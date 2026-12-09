@@ -4,7 +4,7 @@
 
 ### Issue tracker
 
-GitHub Issues on k3robin/wkng_helm, via `gh`. See `docs/agents/issue-tracker.md`.
+GitHub Issues on wkng/wkng_helm, via `gh`. See `docs/agents/issue-tracker.md`.
 
 ### Triage labels
 
