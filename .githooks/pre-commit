@@ -1,0 +1,9 @@
+#!/bin/sh
+# Refuse commits that touch infra/ or Terraform state (wkng-oarmaster rule).
+blocked=$(git diff --cached --name-only | grep -E '^infra/|\.tfstate' || true)
+if [ -n "$blocked" ]; then
+  echo "pre-commit: refusing changes to infra/ or Terraform state:" >&2
+  echo "$blocked" >&2
+  exit 1
+fi
+exit 0
