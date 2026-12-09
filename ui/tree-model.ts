@@ -123,6 +123,32 @@ export function flattenTree<E>(
   return rows;
 }
 
+/**
+ * Each visible row's 1-based position among its siblings and their count, for
+ * `aria-posinset` / `aria-setsize`: a tree that draws only some rows can't
+ * leave screen readers to count them.
+ */
+export function siblingPositions<E>(rows: readonly TreeNode<E>[]): { position: number; size: number }[] {
+  const out = rows.map(() => ({ position: 0, size: 0 }));
+  // Per open depth: the indexes of the rows seen so far under the current parent.
+  const open: number[][] = [];
+  const close = (depth: number) => {
+    while (open.length > depth) {
+      const siblings = open.pop()!;
+      siblings.forEach((index) => (out[index]!.size = siblings.length));
+    }
+  };
+  rows.forEach((row, index) => {
+    close(row.depth + 1);
+    while (open.length < row.depth + 1) open.push([]);
+    const siblings = open[row.depth]!;
+    siblings.push(index);
+    out[index]!.position = siblings.length;
+  });
+  close(0);
+  return out;
+}
+
 /** Every file in tree order (folders first at each level), for the diff column. */
 export function filesInTreeOrder<E>(roots: readonly TreeNode<E>[]): E[] {
   const out: E[] = [];

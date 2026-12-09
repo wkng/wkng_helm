@@ -9,6 +9,7 @@ import {
   flattenTree,
   groupByArea,
   parentRowIndex,
+  siblingPositions,
   type TreeNode,
 } from "./tree-model.ts";
 
@@ -90,4 +91,16 @@ test("grouped tree nests each area's folders one level down with distinct keys",
   assert.deepEqual(allDirectoryKeys(roots), ["group:changes", "dir:changes:a", "group:committed", "dir:committed:a"]);
   assert.deepEqual(names(flattenTree(roots, new Set(["group:changes"]))), ["Changes", "Committed", "  a", "    y.ts", "    z.ts"]);
   assert.deepEqual(filesInTreeOrder(roots).map((x) => x.path), ["a/x.ts", "a/y.ts", "a/z.ts"]);
+});
+
+test("numbers each row among its siblings, skipping collapsed children", () => {
+  const roots = buildTree([e("a/x.ts"), e("a/y.ts"), e("b.ts")]);
+  const rows = flattenTree(roots, new Set());
+  assert.deepEqual(names(rows), ["a", "  x.ts", "  y.ts", "b.ts"]);
+  assert.deepEqual(siblingPositions(rows), [
+    { position: 1, size: 2 },
+    { position: 1, size: 2 },
+    { position: 2, size: 2 },
+    { position: 2, size: 2 },
+  ]);
 });

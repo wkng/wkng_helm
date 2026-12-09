@@ -649,6 +649,7 @@ function CombinedDiffView({
                   onToggleViewed={onToggleViewed}
                   onBodySettled={onBodySettled}
                   view={options.view}
+                  environmentId={environmentId}
                 />
               </GroupedSection>
             ))}

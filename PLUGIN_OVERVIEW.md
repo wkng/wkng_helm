@@ -22,6 +22,7 @@ file in one scrolling diff, with a folder tree beside it.
 - Viewed checkboxes shared with bb's own Diff tab. Viewed files collapse in
   the diff and dim in the tree. **Next unviewed** (N / Shift+N) jumps between
   files you haven't viewed yet.
+- Each file header can copy the file's path or open it in your editor.
 - bb's own **Add to chat** works in the tab and the popup: select lines in a
   diff to add them to the thread's message box.
 - Patches load as their sections come near the viewport.

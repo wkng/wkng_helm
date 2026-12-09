@@ -2,9 +2,13 @@ import { memo, useEffect, useState } from "react";
 import type { ReactNode } from "react";
 import {
   experimental_Diff as Diff,
+  experimental_copyToClipboard,
+  experimental_useCanOpenFileExternally,
   experimental_useRpcKeyedQuery,
+  useBbNavigate,
   type DiffViewMode,
 } from "@get-bb/plugin-sdk/app";
+import { toast } from "sonner";
 import { Icon } from "@/components/ui/icon";
 import { cn } from "@/lib/utils";
 import { GIT_PLUGIN_ID, gitContract, type ChangedFile } from "./git-contract";
@@ -38,6 +42,7 @@ type Props = {
   /** The body stopped waiting: its patch, a notice or an error is showing. */
   onBodySettled: (path: string) => void;
   view: DiffViewMode;
+  environmentId: string;
 };
 
 export const DiffSection = memo(function DiffSection({
@@ -52,6 +57,7 @@ export const DiffSection = memo(function DiffSection({
   onToggleViewed,
   onBodySettled,
   view,
+  environmentId,
 }: Props) {
   if (!near) {
     // Far sections are a bare box of the same height: rendering 500 full
@@ -105,6 +111,7 @@ export const DiffSection = memo(function DiffSection({
           {file.previousPath && <span className="text-muted-foreground"> → </span>}
           <SplitPath path={file.path} />
         </span>
+        <FileActions environmentId={environmentId} file={file} />
         <LineCounts file={file} />
         <label
           className={cn(
@@ -200,5 +207,64 @@ function SplitPath({ path }: { path: string }) {
       {slash >= 0 && <span className="text-muted-foreground">{path.slice(0, slash + 1)}</span>}
       <span className="font-semibold text-foreground">{path.slice(slash + 1)}</span>
     </>
+  );
+}
+
+/** Copy the path, and open the working copy in the user's editor, as bb's Diff tab does. */
+function FileActions({ environmentId, file }: { environmentId: string; file: ChangedFile }) {
+  const navigate = useBbNavigate();
+  const target = { kind: "workspace", environmentId, path: file.path } as const;
+  // A deleted file has no working copy to open.
+  const canOpen = experimental_useCanOpenFileExternally(target) && file.changeKind !== "deleted";
+  return (
+    <span className="flex shrink-0 items-center">
+      <HeaderIconButton
+        label={`Copy path for ${file.path}`}
+        icon="Copy"
+        testId="combined-diff-copy-path"
+        onClick={() => {
+          void experimental_copyToClipboard({ text: file.path }).then((copied) =>
+            copied ? toast.success("Path copied") : toast.error("Couldn't copy the path"),
+          );
+        }}
+      />
+      {canOpen && (
+        <HeaderIconButton
+          label={`Open ${file.path} in editor`}
+          icon="ExternalLink"
+          testId="combined-diff-open-in-editor"
+          onClick={() => {
+            if (!navigate.experimental_openFileExternally({ target, location: null })) {
+              toast.error("Couldn't open the file in your editor");
+            }
+          }}
+        />
+      )}
+    </span>
+  );
+}
+
+function HeaderIconButton({
+  label,
+  icon,
+  testId,
+  onClick,
+}: {
+  label: string;
+  icon: string;
+  testId: string;
+  onClick: () => void;
+}) {
+  return (
+    <button
+      type="button"
+      aria-label={label}
+      title={label}
+      data-testid={testId}
+      onClick={onClick}
+      className="inline-flex size-5 shrink-0 items-center justify-center rounded-sm text-muted-foreground hover:bg-accent hover:text-foreground"
+    >
+      <Icon name={icon} aria-hidden className="size-3.5" />
+    </button>
   );
 }

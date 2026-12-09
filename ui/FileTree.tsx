@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { KeyboardEvent as ReactKeyboardEvent } from "react";
 import { Icon } from "@/components/ui/icon";
 import { Input } from "@/components/ui/input";
@@ -12,6 +12,7 @@ import {
   filterEntries,
   flattenTree,
   parentRowIndex,
+  siblingPositions,
   type ChangeArea,
   type TreeNode,
 } from "./tree-model";
@@ -19,6 +20,14 @@ import type { useTreeWidth } from "./use-tree-width";
 
 const INDENT_PX = 12;
 const ROW_PAD_PX = 8;
+// Rows have fixed heights so only the ones near the viewport need drawing.
+const ROW_PX = 24;
+const GROUP_ROW_PX = 28;
+const LIST_PAD_PX = 4;
+/** Rows drawn above and below the visible part of the list. */
+const OVERSCAN_PX = 480;
+
+const isGroupRow = (node: TreeNode<ChangedFile>) => node.key.startsWith("group:");
 
 type Props = {
   groups: readonly { area: ChangeArea; entries: readonly ChangedFile[] }[];
@@ -53,16 +62,71 @@ export function FileTree({
   const total = groups.reduce((count, group) => count + group.entries.length, 0);
   const shown = filteredGroups.reduce((count, group) => count + group.entries.length, 0);
   const rows = useMemo(() => flattenTree(roots, collapsed), [roots, collapsed]);
+  const positions = useMemo(() => siblingPositions(rows), [rows]);
   const activeKey = activePath ? `file:${activePath}` : null;
+  const clampedFocus = Math.min(focusIndex, Math.max(0, rows.length - 1));
 
-  // The tree follows the diff: keep the current file's row in view.
+  /** Top offset of each row, plus the total height at the end. */
+  const tops = useMemo(() => {
+    const out = [LIST_PAD_PX];
+    rows.forEach((row) => out.push(out.at(-1)! + (isGroupRow(row) ? GROUP_ROW_PX : ROW_PX)));
+    return out;
+  }, [rows]);
+  const [viewport, setViewport] = useState({ top: 0, height: 0 });
+  useLayoutEffect(() => {
+    const list = listRef.current;
+    if (!list) return;
+    const measure = () => setViewport({ top: list.scrollTop, height: list.clientHeight });
+    measure();
+    list.addEventListener("scroll", measure, { passive: true });
+    const observer = new ResizeObserver(measure);
+    observer.observe(list);
+    return () => {
+      list.removeEventListener("scroll", measure);
+      observer.disconnect();
+    };
+  }, []);
+  const firstRow = Math.max(0, upperBound(tops, viewport.top - OVERSCAN_PX) - 1);
+  const lastRow = Math.min(rows.length - 1, upperBound(tops, viewport.top + viewport.height + OVERSCAN_PX));
+  const drawn = useMemo(() => {
+    const indexes = [];
+    for (let i = firstRow; i <= lastRow; i++) indexes.push(i);
+    // The roving-focus row is always drawn, so Tab and focus always find it.
+    if (clampedFocus < firstRow || clampedFocus > lastRow) indexes.push(clampedFocus);
+    return indexes.filter((i) => rows[i] !== undefined);
+  }, [firstRow, lastRow, clampedFocus, rows]);
+
+  /** Scrolls the list just enough to show row `index`. */
+  const revealRow = useCallback(
+    (index: number) => {
+      const list = listRef.current;
+      if (!list || index < 0 || index >= rows.length) return;
+      const top = tops[index]!;
+      const bottom = tops[index + 1]!;
+      if (top < list.scrollTop) list.scrollTop = top - LIST_PAD_PX;
+      else if (bottom > list.scrollTop + list.clientHeight) list.scrollTop = bottom - list.clientHeight + LIST_PAD_PX;
+    },
+    [rows.length, tops],
+  );
+
+  // The tree follows the diff: the current file's row stays in view and is
+  // where keyboard focus lands when Tab comes back to the tree.
   useEffect(() => {
-    if (!activeKey) return;
-    const row = listRef.current?.querySelector<HTMLElement>(`[data-key="${CSS.escape(activeKey)}"]`);
-    row?.scrollIntoView({ block: "nearest" });
+    const index = activeKey ? rows.findIndex((row) => row.key === activeKey) : -1;
+    if (index < 0) return;
+    revealRow(index);
+    if (!listRef.current?.contains(document.activeElement)) setFocusIndex(index);
+    // Only when the current file changes, not on every expand or collapse.
   }, [activeKey]);
 
-  const clampedFocus = Math.min(focusIndex, Math.max(0, rows.length - 1));
+  // Keyboard moves focus after the target row has been drawn.
+  const pendingFocus = useRef<number | null>(null);
+  useLayoutEffect(() => {
+    const index = pendingFocus.current;
+    if (index === null) return;
+    pendingFocus.current = null;
+    listRef.current?.querySelector<HTMLElement>(`[data-row-index="${index}"]`)?.focus({ preventScroll: true });
+  });
 
   const toggle = (key: string, open?: boolean) =>
     setCollapsed((prev) => {
@@ -81,7 +145,8 @@ export function FileTree({
 
   const focusRow = (index: number) => {
     setFocusIndex(index);
-    listRef.current?.querySelector<HTMLElement>(`[data-row-index="${index}"]`)?.focus();
+    revealRow(index);
+    pendingFocus.current = index;
   };
 
   const onKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
@@ -181,26 +246,33 @@ export function FileTree({
         ref={listRef}
         role="tree"
         aria-label="Changed files"
-        className="min-h-0 flex-1 overflow-auto py-1"
+        className="relative min-h-0 flex-1 overflow-auto"
         onKeyDown={onKeyDown}
       >
         {rows.length === 0 ? (
           <div className="px-3 py-6 text-center text-xs text-muted-foreground">No files match the filter.</div>
         ) : (
-          rows.map((node, index) => (
-            <TreeRow
-              key={node.key}
-              node={node}
-              index={index}
-              focusable={index === clampedFocus}
-              active={node.key === activeKey}
-              expanded={node.type === "directory" ? !collapsed.has(node.key) : undefined}
-              viewed={node.type === "file" && viewedPaths.has(node.path)}
-              onFocus={() => setFocusIndex(index)}
-              onActivate={() => activate(node)}
-              onToggle={() => toggle(node.key)}
-            />
-          ))
+          <div className="relative" style={{ height: tops.at(-1)! + LIST_PAD_PX }}>
+            {drawn.map((index) => {
+              const node = rows[index]!;
+              return (
+                <TreeRow
+                  key={node.key}
+                  node={node}
+                  index={index}
+                  top={tops[index]!}
+                  position={positions[index]!}
+                  focusable={index === clampedFocus}
+                  active={node.key === activeKey}
+                  expanded={node.type === "directory" ? !collapsed.has(node.key) : undefined}
+                  viewed={node.type === "file" && viewedPaths.has(node.path)}
+                  onFocus={() => setFocusIndex(index)}
+                  onActivate={() => activate(node)}
+                  onToggle={() => toggle(node.key)}
+                />
+              );
+            })}
+          </div>
         )}
       </div>
       <div
@@ -239,6 +311,8 @@ function TreeButton({ label, icon, onClick }: { label: string; icon: string; onC
 function TreeRow({
   node,
   index,
+  top,
+  position,
   focusable,
   active,
   expanded,
@@ -249,6 +323,8 @@ function TreeRow({
 }: {
   node: TreeNode<ChangedFile>;
   index: number;
+  top: number;
+  position: { position: number; size: number };
   focusable: boolean;
   active: boolean;
   expanded: boolean | undefined;
@@ -261,23 +337,32 @@ function TreeRow({
     role: "treeitem",
     "aria-level": node.depth + 1,
     "aria-selected": active,
+    "aria-posinset": position.position,
+    "aria-setsize": position.size,
     "data-key": node.key,
     "data-row-index": index,
     tabIndex: focusable ? 0 : -1,
     onFocus,
-    style: { paddingLeft: node.depth * INDENT_PX + ROW_PAD_PX },
+    style: {
+      position: "absolute",
+      top,
+      left: 0,
+      right: 0,
+      height: isGroupRow(node) ? GROUP_ROW_PX : ROW_PX,
+      paddingLeft: node.depth * INDENT_PX + ROW_PAD_PX,
+    },
   } as const;
 
   if (node.type === "directory") {
-    const isGroup = node.key.startsWith("group:");
+    const isGroup = isGroupRow(node);
     return (
       <div
         {...common}
         aria-expanded={expanded}
         title={isGroup ? undefined : node.path}
         className={cn(
-          "group flex w-full cursor-pointer items-center gap-1 py-1 pr-2 text-xs text-muted-foreground outline-none hover:bg-accent/40 hover:text-foreground focus-visible:bg-accent/60",
-          isGroup && "mt-1 text-[11px] font-semibold uppercase tracking-[0.05em]",
+          "group flex w-full cursor-pointer items-center gap-1 pr-2 text-xs text-muted-foreground outline-none hover:bg-accent/40 hover:text-foreground focus-visible:bg-accent/60",
+          isGroup && "pt-1 text-[11px] font-semibold uppercase tracking-[0.05em]",
         )}
         onClick={onToggle}
       >
@@ -299,7 +384,7 @@ function TreeRow({
       {...common}
       title={file.previousPath ? `${file.previousPath} → ${file.path}` : file.path}
       className={cn(
-        "flex w-full cursor-pointer items-center gap-1.5 py-1 pr-2 text-xs outline-none hover:bg-accent/40 focus-visible:bg-accent/60",
+        "flex w-full cursor-pointer items-center gap-1.5 pr-2 text-xs outline-none hover:bg-accent/40 focus-visible:bg-accent/60",
         active && "bg-accent text-foreground shadow-[inset_2px_0_0_var(--primary)]",
         viewed && "opacity-50",
       )}
@@ -327,4 +412,16 @@ export function LineCounts({ file }: { file: ChangedFile }) {
       {file.deletions > 0 && <span style={{ color: "var(--diff-removed)" }}>−{file.deletions}</span>}
     </span>
   );
+}
+
+/** The first index whose value is greater than `value` (`values` ascending). */
+function upperBound(values: readonly number[], value: number): number {
+  let lo = 0;
+  let hi = values.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (values[mid]! <= value) lo = mid + 1;
+    else hi = mid;
+  }
+  return lo;
 }
