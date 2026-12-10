@@ -19,6 +19,12 @@ issue `needs-human` with a comment. It never merges and never pushes `main`.
 
 Run `plan` before `run` when the user wants to know what will happen.
 
+The **Foreman** page in bb's navigation shows any bb project's specs and tickets.
+The first visit to a project asks where its tickets live: GitHub issues (repo and
+gh account) or a folder of markdown files such as `.scratch`. The page's "Change"
+link edits that later. Read-only: starting work still goes through `run`, which
+still uses the `project`/`repository` settings and GitHub only.
+
 ## Eligible issues
 
 Open, labelled `afk`, not labelled `in-progress`, `needs-human` or `blocked`,

@@ -8,6 +8,11 @@ Turns GitHub issues you label `afk` into reviewed pull requests, while you are a
   rounds, findings go back to the implementer), then a PR that closes the issue, or a
   `needs-human` label with a comment explaining why.
 - An optional nightly run at 02:00.
+- A **Foreman** page (read-only for now): pick a bb project, then its specs in the
+  sidebar, each spec's tickets grouped by what needs you, and a ticket's details,
+  blockers and PR beside them. Each project says once where its tickets live:
+  GitHub issues (a spec is an issue with sub-issues) or markdown files in the
+  project (`<folder>/<spec>/spec.md` and `issues/NN-*.md`, status from `Status:`).
 
 ## Rules enforced in code
 

@@ -1,0 +1,82 @@
+import { experimental_useRpcMutation, type PluginRpcResult } from "@get-bb/plugin-sdk/app";
+import { useId, useState } from "react";
+import { cn } from "@/lib/utils";
+import { rpcContract } from "../rpc";
+
+type Project = PluginRpcResult<(typeof rpcContract)["projects"]>[number];
+type Kind = "github" | "local";
+
+/** Where a project keeps its specs and tickets: GitHub issues, or markdown files in the project. */
+export function TrackerForm({ project, onDone }: { project: Project; onDone?: () => void }) {
+  const start: Project["suggested"] = project.tracker ? { ...project.suggested, ...project.tracker } : project.suggested;
+  const [kind, setKind] = useState<Kind>(start.kind);
+  const [repository, setRepository] = useState(start.repository);
+  const [githubUser, setGithubUser] = useState(start.githubUser);
+  const [directory, setDirectory] = useState(start.directory);
+  const save = experimental_useRpcMutation({ contract: rpcContract, method: "setTracker" });
+  const ids = { repo: useId(), user: useId(), dir: useId() };
+
+  async function submit() {
+    const tracker =
+      kind === "github" ? { kind, repository: repository.trim(), githubUser: githubUser.trim() } : { kind, directory: directory.trim() };
+    await save.mutate({ project: project.id, tracker });
+    onDone?.();
+  }
+
+  const input = "h-8 rounded-lg border border-border bg-background px-2 font-mono text-sm";
+  return (
+    <form
+      onSubmit={(e) => {
+        e.preventDefault();
+        submit().catch(() => undefined); // the failure shows from save.error
+      }} className="flex flex-col gap-4">
+      <fieldset className="flex flex-col gap-2">
+        <legend className="mb-2 text-sm font-medium">Where does {project.name} keep its tickets?</legend>
+        {(
+          [
+            ["github", "GitHub issues", "A spec is an issue with sub-issues."],
+            ["local", "Markdown files in the project", "<folder>/<spec>/spec.md and <folder>/<spec>/issues/NN-*.md."],
+          ] as const
+        ).map(([value, label, hint]) => (
+          <label key={value} className={cn("flex cursor-pointer gap-3 rounded-lg border border-border p-3", kind === value && "bg-accent")}>
+            <input type="radio" name="kind" value={value} checked={kind === value} onChange={() => setKind(value)} className="mt-1" />
+            <span className="flex flex-col gap-0.5">
+              <span className="text-sm font-medium">{label}</span>
+              <span className="text-xs text-muted-foreground">{hint}</span>
+            </span>
+          </label>
+        ))}
+      </fieldset>
+
+      {kind === "github" ? (
+        <div className="grid grid-cols-[140px_1fr] items-center gap-x-3 gap-y-2 text-sm">
+          <label htmlFor={ids.repo}>Repository</label>
+          <input id={ids.repo} required value={repository} onChange={(e) => setRepository(e.target.value)} placeholder="owner/name" className={input} />
+          <label htmlFor={ids.user}>gh account</label>
+          <input id={ids.user} required value={githubUser} onChange={(e) => setGithubUser(e.target.value)} placeholder="gh auth status" className={input} />
+        </div>
+      ) : (
+        <div className="grid grid-cols-[140px_1fr] items-center gap-x-3 gap-y-2 text-sm">
+          <label htmlFor={ids.dir}>Folder</label>
+          <input id={ids.dir} required value={directory} onChange={(e) => setDirectory(e.target.value)} placeholder=".scratch" className={input} />
+        </div>
+      )}
+
+      {save.error && (
+        <p role="alert" className="text-sm text-destructive">
+          {save.error.message}
+        </p>
+      )}
+      <div className="flex gap-2">
+        <button type="submit" disabled={save.isPending} className="rounded-lg bg-primary px-3 py-1.5 text-sm font-medium text-primary-foreground hover:bg-primary/90 disabled:opacity-50">
+          {save.isPending ? "Saving…" : "Save"}
+        </button>
+        {onDone && (
+          <button type="button" onClick={onDone} className="rounded-lg border border-border px-3 py-1.5 text-sm hover:bg-accent">
+            Cancel
+          </button>
+        )}
+      </div>
+    </form>
+  );
+}

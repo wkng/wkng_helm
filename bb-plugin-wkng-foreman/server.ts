@@ -1,12 +1,23 @@
 // bb-plugin-wkng-foreman — turns `afk` GitHub issues into reviewed PRs.
 // The control flow lives in foreman.ts; this file wires it to bb, GitHub and git.
-import { PluginCliError, cliCommand, defineCli, type BbPluginApi } from "@get-bb/plugin-sdk";
+import {
+  PluginCliError,
+  cliCommand,
+  defineCli,
+  experimental_BbHttpError,
+  experimental_PluginRpcRefusal,
+  experimental_joinHostPath,
+  type BbPluginApi,
+} from "@get-bb/plugin-sdk";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { z } from "zod";
 import { MAX_ISSUES_CAP, runForeman, selectIssues, type ForemanDeps } from "./foreman.ts";
+import { createGitHubBoard, type Board } from "./board.ts";
 import { createGit } from "./git.ts";
 import { createGitHub } from "./github.ts";
+import { createLocalBoard, type ProjectFiles } from "./local-board.ts";
+import { boardTag, rpcContract, trackerConfig, trackersTag, type TrackerConfig } from "./rpc.ts";
 
 const PROVIDER = "claude-code";
 const REASONING = ["low", "medium", "high", "xhigh", "max"];
@@ -28,6 +39,22 @@ async function ghToken(user: string): Promise<string> {
     throw new PluginCliError(`${reason} for ${user}`, { code: "not_configured", hint: `gh auth login (as ${user})` });
   }
   throw new PluginCliError(`gh has no token for ${user}`, { code: "not_configured", hint: `gh auth login (as ${user})` });
+}
+
+/** Run at most `n` of the returned function's tasks at once. */
+function limit(n: number) {
+  let active = 0;
+  const queue: Array<() => void> = [];
+  return async <T>(task: () => Promise<T>): Promise<T> => {
+    if (active >= n) await new Promise<void>((resolve) => queue.push(resolve));
+    active++;
+    try {
+      return await task();
+    } finally {
+      active--;
+      queue.shift()?.();
+    }
+  };
 }
 
 export default async function plugin(bb: BbPluginApi) {
@@ -73,6 +100,112 @@ export default async function plugin(bb: BbPluginApi) {
   });
 
   let current: { controller: AbortController; state: RunState } | null = null;
+
+  // The Foreman page: each bb project picks where its specs and tickets live (rpc.ts trackerConfig).
+  const trackerKey = (project: string) => `tracker:${project}`;
+
+  async function savedTracker(project: string): Promise<TrackerConfig | null> {
+    const raw = await bb.storage.kv.get<unknown>(trackerKey(project));
+    return raw === null || raw === undefined ? null : trackerConfig.parse(raw);
+  }
+
+  async function projectFolder(projectId: string, signal: AbortSignal) {
+    const project = await bb.sdk.projects.get({ projectId, signal });
+    const source = project.sources.find((src) => src.isDefault);
+    if (!source) throw new Error(`project ${project.name} has no default folder`);
+    return { project, hostId: source.hostId, root: source.path };
+  }
+
+  function projectFiles(folder: { hostId: string; root: string }, signal: AbortSignal): ProjectFiles {
+    const inside = (relativePath: string) => {
+      const path = experimental_joinHostPath({ rootPath: folder.root, relativePath });
+      if (path === null) throw new Error(`${relativePath.slice(0, 100)} is outside the project`);
+      return path;
+    };
+    const LIMIT = 5000;
+    // A spec folder can hold hundreds of tickets; unbounded parallel reads exhaust bb's loopback connections.
+    const read = limit(8);
+    return {
+      async list(dir) {
+        const res = await bb.sdk.files.list({ hostId: folder.hostId, path: inside(dir), limit: LIMIT, signal });
+        if (res.truncated) throw new Error(`${dir} has more than ${LIMIT} files; the Foreman page reads at most ${LIMIT}`);
+        return res.files.map((f) => f.path);
+      },
+      async read(relativePath) {
+        try {
+          const res = await read(() => bb.sdk.files.read({ hostId: folder.hostId, rootPath: folder.root, path: inside(relativePath), signal }));
+          if (res.contentEncoding !== "utf8") throw new Error(`${relativePath} is not a text file`);
+          return res.content;
+        } catch (error) {
+          if (error instanceof experimental_BbHttpError && error.status === 404) return null;
+          throw error;
+        }
+      },
+      locate: (relativePath) => ({ hostId: folder.hostId, path: inside(relativePath) }),
+    };
+  }
+
+  async function boardFor(projectId: string): Promise<{ source: string; read: Board }> {
+    const tracker = await savedTracker(projectId);
+    if (!tracker) throw new experimental_PluginRpcRefusal({ code: "not_found", message: "Choose where this project keeps its tickets first" });
+    const signal = AbortSignal.timeout(30_000);
+    if (tracker.kind === "github") {
+      return { source: tracker.repository, read: createGitHubBoard(tracker.repository, await ghToken(tracker.githubUser), signal) };
+    }
+    const folder = await projectFolder(projectId, signal);
+    return { source: tracker.directory, read: createLocalBoard(projectFiles(folder, signal), tracker.directory) };
+  }
+
+  type ProjectRow = { id: string; gitRemoteUrl: string | null; sources: Array<{ hostId: string; path: string; isDefault: boolean }> };
+
+  async function suggestTracker(project: ProjectRow, signal: AbortSignal) {
+    const s = await settings.get();
+    const fromRemote = project.gitRemoteUrl?.match(/github\.com[/:]([\w.-]+\/[\w.-]+?)(?:\.git)?\/?$/)?.[1];
+    const github = {
+      kind: "github" as const,
+      repository: fromRemote ?? (project.id === s.project ? s.repository : ""),
+      githubUser: s.githubUser,
+      directory: ".scratch",
+    };
+    const source = project.sources.find((src) => src.isDefault);
+    const doc = source
+      ? await projectFiles({ hostId: source.hostId, root: source.path }, signal).read("docs/agents/issue-tracker.md")
+      : null;
+    if (!doc || !/^#.*local markdown/im.test(doc)) return github;
+    const directory = doc.match(/markdown files in `([\w./-]+?)\/?`/i)?.[1] ?? ".scratch";
+    return { ...github, kind: "local" as const, directory };
+  }
+
+  bb.rpc.register(rpcContract, {
+    async projects() {
+      const signal = AbortSignal.timeout(30_000);
+      const projects = await bb.sdk.projects.list({ signal });
+      return Promise.all(
+        projects.map(async (p) => ({
+          id: p.id,
+          name: p.name,
+          tracker: await savedTracker(p.id),
+          suggested: await suggestTracker(p, signal),
+        })),
+      );
+    },
+    async setTracker({ project, tracker }) {
+      await bb.sdk.projects.get({ projectId: project }); // refuses an unknown project
+      await bb.storage.kv.set(trackerKey(project), tracker);
+      bb.rpc.experimental_invalidate([trackersTag, ...boardTag({ project })]);
+      return null;
+    },
+    async specs({ project }) {
+      const { source, read } = await boardFor(project);
+      return { source, specs: await read.listSpecs() };
+    },
+    async spec({ project, spec }) {
+      return (await boardFor(project)).read.getSpec(spec);
+    },
+    async ticket({ project, spec, ticket }) {
+      return (await boardFor(project)).read.getTicket(spec, ticket);
+    },
+  });
 
   async function config() {
     const s = await settings.get();
