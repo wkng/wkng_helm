@@ -133,6 +133,8 @@ export default async function plugin(bb: BbPluginApi) {
       },
       async read(relativePath) {
         try {
+          // `rootPath` is the symlink guard: bb refuses a read whose real path leaves the project
+          // ("escapes read root"), and `files.list` skips symlinks. Keep it on every read.
           const res = await read(() => bb.sdk.files.read({ hostId: folder.hostId, rootPath: folder.root, path: inside(relativePath), signal }));
           if (res.contentEncoding !== "utf8") throw new Error(`${relativePath} is not a text file`);
           return res.content;
