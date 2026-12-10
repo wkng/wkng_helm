@@ -33,8 +33,9 @@ const PINNED = [
 ];
 
 // Local/worktree config keys a worktree may carry (includes resolved). Anything else is refused.
+// `branch.<b>.bbowned` is bb's marker for branches it created; git never reads it.
 const SAFE_KEY =
-  /^(core\.(repositoryformatversion|filemode|bare|logallrefupdates|ignorecase|precomposeunicode|symlinks|hookspath)|extensions\.(worktreeconfig|objectformat|refstorage)|remote\..+\.(url|fetch)|branch\..+\.(remote|merge|rebase)|user\.(name|email))$/is;
+  /^(core\.(repositoryformatversion|filemode|bare|logallrefupdates|ignorecase|precomposeunicode|symlinks|hookspath)|extensions\.(worktreeconfig|objectformat|refstorage)|remote\..+\.(url|fetch)|branch\..+\.(remote|merge|rebase|bbowned)|user\.(name|email))$/is;
 
 export function isAllowedConfigKey(key: string): boolean {
   return SAFE_KEY.test(key);

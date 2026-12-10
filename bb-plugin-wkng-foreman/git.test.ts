@@ -23,7 +23,7 @@ function repo(): string {
 const git = (remote = "unused") => createGit(remote, async () => "unused");
 
 test("config allowlist", () => {
-  for (const k of ["core.hookspath", "core.bare", "remote.origin.url", "remote.a.b.fetch", "branch.main.merge", "user.name"]) {
+  for (const k of ["core.hookspath", "core.bare", "remote.origin.url", "remote.a.b.fetch", "branch.main.merge", "branch.bb/x-thr_1.bbowned", "user.name"]) {
     assert.ok(isAllowedConfigKey(k), k);
   }
   for (const k of ["filter.x.clean", "url.https://evil/.insteadof", "http.proxy", "core.sshcommand", "include.path",

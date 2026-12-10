@@ -282,7 +282,9 @@ export default async function plugin(bb: BbPluginApi) {
       agents: {
         spawnImplementer: async (issue, prompt) => {
           const s = await settings.get();
-          return spawn(`foreman #${issue.number}: ${issue.title}`.slice(0, 80), prompt, s.implementerModel, s.implementerReasoning, BASE_REF);
+          // A default base is local main when it is ahead of origin, and a pass would push those commits.
+          // The full ref skips bb's host fetch, which the host's git credentials may not be allowed to make.
+          return spawn(`foreman #${issue.number}: ${issue.title}`.slice(0, 80), prompt, s.implementerModel, s.implementerReasoning, `refs/remotes/${BASE_REF}`);
         },
         spawnReviewer: async (issue, branch, round, prompt) => {
           const s = await settings.get();
