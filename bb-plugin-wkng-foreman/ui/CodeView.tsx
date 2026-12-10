@@ -8,8 +8,10 @@ import {
 import { useEffect, useMemo, useState } from "react";
 import { cn } from "@/lib/utils";
 import { rpcContract } from "../rpc";
-import { dirOf, nameOf, sections, type Kind, type Section } from "./files";
-import { Chevron, SectionLabel } from "./ui";
+import { FileTree } from "./FileTree";
+import { dirOf, groupKey, nameOf, sectionTree } from "./files";
+import { filesInTreeOrder } from "./tree-model";
+import { SectionLabel } from "./ui";
 
 // Layout and type follow the Paper design "B4 · Code review 100 files", in bb's own colours.
 
@@ -27,18 +29,12 @@ export function CodeView({ input }: { input: Key }) {
   return <Review code={data} input={input} />;
 }
 
-const SECTION_TITLE: Record<Kind, string> = { source: "Source", tests: "Tests", generated: "Generated" };
-// Folders start open on a change this small; on a bigger one only the current file's folder does.
-const OPEN_ALL_BELOW = 40;
-
 function Review({ code, input }: { code: Code; input: Key }) {
   const viewed = new Set(code.viewed);
-  const groups = useMemo(() => sections(code.files), [code.files]);
+  const groups = useMemo(() => sectionTree(code.files), [code.files]);
   // Generated files stay folded away, as in the design; j / k walk the rest.
-  const order = useMemo(() => groups.filter((g) => g.kind !== "generated").flatMap((g) => g.folders.flatMap((f) => f.files)), [groups]);
+  const order = useMemo(() => filesInTreeOrder(groups.filter((g) => g.key !== groupKey("generated"))), [groups]);
   const [selected, setSelected] = useState<string | null>(() => (order.find((f) => !viewed.has(f.path)) ?? order[0] ?? code.files[0])?.path ?? null);
-  const [openDirs, setOpenDirs] = useState<Set<string>>(() => new Set(code.files.length < OPEN_ALL_BELOW ? code.files.map((f) => dirOf(f.path)) : selected ? [dirOf(selected)] : []));
-  const [showGenerated, setShowGenerated] = useState(false);
   const mark = experimental_useRpcMutation({ contract: rpcContract, method: "markViewed" });
 
   const file = code.files.find((f) => f.path === selected) ?? null;
@@ -47,7 +43,6 @@ function Review({ code, input }: { code: Code; input: Key }) {
   const select = (f: File | undefined) => {
     if (!f) return;
     setSelected(f.path);
-    setOpenDirs((d) => new Set(d).add(dirOf(f.path)));
   };
   const toggleViewed = (f: File) =>
     mark.mutate({ ...input, files: [{ path: f.path, blob: f.blob }], viewed: !viewed.has(f.path) }).catch(() => undefined); // shown from mark.error
@@ -90,26 +85,7 @@ function Review({ code, input }: { code: Code; input: Key }) {
               {code.viewed.length} / {code.files.length} viewed{code.truncated ? " · first files only" : ""}
             </span>
           </div>
-          {groups.map((g) => (
-            <FileSection
-              key={g.kind}
-              section={g}
-              hidden={g.kind === "generated" && !showGenerated}
-              onShow={() => setShowGenerated(true)}
-              openDirs={openDirs}
-              onToggleDir={(dir) =>
-                setOpenDirs((d) => {
-                  const next = new Set(d);
-                  if (!next.delete(dir)) next.add(dir);
-                  return next;
-                })
-              }
-              viewed={viewed}
-              selected={selected}
-              onSelect={select}
-              onToggleViewed={toggleViewed}
-            />
-          ))}
+          <FileTree groups={groups} activePath={selected} viewed={viewed} onSelect={select} onToggleViewed={toggleViewed} />
         </nav>
 
         <div className="flex min-w-0 flex-1 flex-col gap-2.5 overflow-auto px-5 py-3.5">
@@ -145,123 +121,6 @@ function Review({ code, input }: { code: Code; input: Key }) {
           )}
         </div>
       </div>
-    </div>
-  );
-}
-
-function FileSection({
-  section,
-  hidden,
-  onShow,
-  openDirs,
-  onToggleDir,
-  viewed,
-  selected,
-  onSelect,
-  onToggleViewed,
-}: {
-  section: Section<File>;
-  hidden: boolean;
-  onShow: () => void;
-  openDirs: Set<string>;
-  onToggleDir: (dir: string) => void;
-  viewed: Set<string>;
-  selected: string | null;
-  onSelect: (f: File) => void;
-  onToggleViewed: (f: File) => void;
-}) {
-  const quiet = section.kind === "generated";
-  return (
-    <>
-      <SectionLabel className={cn("px-1.5 pt-2.5 pb-0.5", quiet && "opacity-70")}>
-        {SECTION_TITLE[section.kind]} · {section.count}
-        {hidden ? " · hidden" : ""}
-      </SectionLabel>
-      {hidden ? (
-        <button onClick={onShow} className="flex items-center gap-2 rounded-md px-1.5 py-1.25 text-left hover:bg-accent/60">
-          <Chevron open={false} />
-          <span className="min-w-0 truncate font-mono text-xs text-muted-foreground">
-            {section.folders.flatMap((f) => f.files.map((x) => nameOf(x.path))).slice(0, 3).join(", ")}
-            {section.count > 3 ? ", …" : ""}
-          </span>
-        </button>
-      ) : (
-        section.folders.map((folder) => {
-          // Files at the root of the change need no folder row.
-          const open = folder.dir === "" || openDirs.has(folder.dir);
-          return (
-            <div key={folder.dir} className="flex flex-col gap-0.5">
-              {folder.dir !== "" && (
-                <button
-                  aria-expanded={open}
-                  onClick={() => onToggleDir(folder.dir)}
-                  title={folder.dir}
-                  className="flex items-center gap-2 rounded-md px-1.5 py-1.25 text-left hover:bg-accent/60"
-                >
-                  <Chevron open={open} />
-                  {/* rtl puts the ellipsis on the left, so a long path keeps its last folders; bdi keeps the path in order. */}
-                  <span dir="rtl" className="min-w-0 flex-1 truncate text-left font-mono text-xs text-muted-foreground">
-                    <bdi dir="ltr">{folder.dir}</bdi>
-                  </span>
-                  <span className="text-[11px] text-muted-foreground">{folder.files.length}</span>
-                </button>
-              )}
-              {open &&
-                folder.files.map((f) => (
-                  <FileRow
-                    key={f.path}
-                    file={f}
-                    indent={folder.dir !== ""}
-                    viewed={viewed.has(f.path)}
-                    current={selected === f.path}
-                    onSelect={() => onSelect(f)}
-                    onToggleViewed={() => onToggleViewed(f)}
-                  />
-                ))}
-            </div>
-          );
-        })
-      )}
-    </>
-  );
-}
-
-function FileRow({
-  file,
-  indent,
-  viewed,
-  current,
-  onSelect,
-  onToggleViewed,
-}: {
-  file: File;
-  indent: boolean;
-  viewed: boolean;
-  current: boolean;
-  onSelect: () => void;
-  onToggleViewed: () => void;
-}) {
-  return (
-    <div className={cn("flex items-center gap-2 rounded-md py-1.25 pr-1.5", indent ? "pl-6" : "pl-1.5", current ? "bg-accent" : "hover:bg-accent/60")}>
-      <button
-        role="checkbox"
-        aria-checked={viewed}
-        aria-label={`Viewed ${file.path}`}
-        onClick={onToggleViewed}
-        className={cn("size-[11px] shrink-0 rounded-[3px]", viewed ? "bg-success" : "border-[1.5px] border-muted-foreground")}
-      />
-      <button
-        onClick={onSelect}
-        aria-current={current ? "true" : undefined}
-        title={file.path}
-        className={cn("flex min-w-0 flex-1 items-baseline gap-2 text-left font-mono", viewed && !current && "text-muted-foreground")}
-      >
-        <span className="min-w-0 flex-1 truncate text-xs">{nameOf(file.path)}</span>
-        <span className={cn("shrink-0 text-[11px]", viewed && "opacity-60")}>
-          <span className="text-success">+{file.additions}</span>
-          {file.deletions > 0 && <span className="text-destructive"> −{file.deletions}</span>}
-        </span>
-      </button>
     </div>
   );
 }

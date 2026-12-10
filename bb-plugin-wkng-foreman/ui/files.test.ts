@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { kindOf, sections } from "./files.ts";
+import { kindOf, sectionTree } from "./files.ts";
+import { flattenTree } from "./tree-model.ts";
 
 test("kindOf sorts tests and generated files out of source", () => {
   assert.equal(kindOf("ui/CodeView.tsx"), "source");
@@ -12,14 +13,12 @@ test("kindOf sorts tests and generated files out of source", () => {
   assert.equal(kindOf("docs/build-notes.md"), "source");
 });
 
-test("sections group by kind then folder, in order", () => {
-  const got = sections([{ path: "b/z.ts" }, { path: "a.test.ts" }, { path: "b/a.ts" }, { path: "root.ts" }, { path: "yarn.lock" }]);
+test("sectionTree puts each kind's folder tree under its own group row", () => {
+  const groups = sectionTree([{ path: "b/z.ts" }, { path: "b/y.ts" }, { path: "a.test.ts" }, { path: "yarn.lock" }]);
   assert.deepEqual(
-    got.map((s) => [s.kind, s.count, s.folders.map((f) => [f.dir, f.files.map((x) => x.path)])]),
-    [
-      ["source", 3, [["", ["root.ts"]], ["b/", ["b/a.ts", "b/z.ts"]]]],
-      ["tests", 1, [["", ["a.test.ts"]]]],
-      ["generated", 1, [["", ["yarn.lock"]]]],
-    ],
+    flattenTree(groups, new Set()).map((r) => `${"  ".repeat(r.depth)}${r.name}`),
+    ["Source", "  b", "    y.ts", "    z.ts", "Tests", "  a.test.ts", "Generated", "  yarn.lock"],
   );
+  assert.deepEqual(groups.map((g) => [g.key, g.fileCount]), [["group:source", 2], ["group:tests", 1], ["group:generated", 1]]);
+  assert.equal(groups[0]!.children[0]!.key, "dir:source:b");
 });

@@ -1,5 +1,7 @@
 // How the Code tab sorts a change's files (Paper design "B4 · Code review").
 
+import { buildTree, type TreeDirectory } from "./tree-model.ts";
+
 export type Kind = "source" | "tests" | "generated";
 
 const TESTS = /(^|\/)(__tests__|tests?|e2e)\/|\.(test|spec)\.[^/]+$/;
@@ -15,21 +17,28 @@ export function kindOf(path: string): Kind {
 export const dirOf = (path: string) => path.slice(0, path.lastIndexOf("/") + 1);
 export const nameOf = (path: string) => path.slice(path.lastIndexOf("/") + 1);
 
-export type Folder<F> = { dir: string; files: F[] };
-export type Section<F> = { kind: Kind; count: number; folders: Folder<F>[] };
+export const SECTION_TITLE: Record<Kind, string> = { source: "Source", tests: "Tests", generated: "Generated" };
 
-/** Files split into Source, Tests and Generated, each grouped by folder, folders and files sorted. Empty sections drop out. */
-export function sections<F extends { path: string }>(files: readonly F[]): Section<F>[] {
+/**
+ * Files split into Source, Tests and Generated, one group row each holding that
+ * kind's folder tree one level down (as combined-diff's buildGroupedTree). Empty kinds drop out.
+ */
+export function sectionTree<F extends { path: string }>(files: readonly F[]): TreeDirectory<F>[] {
   const order: Kind[] = ["source", "tests", "generated"];
   return order
-    .map((kind) => {
+    .map((kind): TreeDirectory<F> => {
       const mine = files.filter((f) => kindOf(f.path) === kind);
-      const byDir = new Map<string, F[]>();
-      for (const f of mine) byDir.set(dirOf(f.path), [...(byDir.get(dirOf(f.path)) ?? []), f]);
-      const folders = [...byDir]
-        .sort(([a], [b]) => a.localeCompare(b))
-        .map(([dir, fs]) => ({ dir, files: fs.sort((a, b) => a.path.localeCompare(b.path)) }));
-      return { kind, count: mine.length, folders };
+      return {
+        type: "directory",
+        key: groupKey(kind),
+        name: SECTION_TITLE[kind],
+        path: "",
+        depth: 0,
+        fileCount: mine.length,
+        children: buildTree(mine, { keyPrefix: `${kind}:`, depth: 1 }),
+      };
     })
-    .filter((s) => s.count > 0);
+    .filter((g) => g.fileCount > 0);
 }
+
+export const groupKey = (kind: Kind) => `group:${kind}`;
