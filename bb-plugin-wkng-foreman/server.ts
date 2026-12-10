@@ -84,31 +84,7 @@ async function activeGhUser(): Promise<string | null> {
 }
 
 export default async function plugin(bb: BbPluginApi) {
-  // shortcut: bb's select options are fixed when the plugin loads, so a later `gh auth login`
-  // shows up after a plugin reload; move to a custom settings field if that gets annoying.
-  const loggedIn = await ghAccounts().then(
-    (accounts) => accounts.map((a) => a.login),
-    (error: Error) => {
-      bb.log.warn(`gh accounts unavailable: ${error.message}`);
-      return [];
-    },
-  );
   const settings = bb.settings.define({
-    project: { type: "project", label: "bb project the foreman works in" },
-    repository: {
-      type: "string",
-      label: "GitHub repository (owner/name)",
-      default: "wkng/wkng_helm",
-      experimental_schema: z.string().regex(/^[\w.-]+\/[\w.-]+$/, "Use owner/name"),
-    },
-    githubUser: {
-      type: "select",
-      label: "gh account to act as",
-      description: "Accounts logged in with gh auth login. Reload the plugin after logging in to a new one.",
-      // The default stays listed, so a stored value never disappears from the list.
-      options: [...new Set([...loggedIn, "wkng"])],
-      default: "wkng",
-    },
     maxIssues: {
       type: "number",
       label: `Max issues per run (1–${MAX_ISSUES_CAP})`,
@@ -128,11 +104,6 @@ export default async function plugin(bb: BbPluginApi) {
       label: "Reviewer reasoning",
       options: REASONING,
       default: "high",
-    },
-    nightly: {
-      type: "boolean",
-      label: "Run nightly at 02:00 (server time)",
-      default: false,
     },
   });
 
@@ -239,17 +210,8 @@ export default async function plugin(bb: BbPluginApi) {
   type ProjectRow = { id: string; gitRemoteUrl: string | null; sources: Array<{ hostId: string; path: string; isDefault: boolean }> };
 
   async function suggestTracker(project: ProjectRow, signal: AbortSignal) {
-    const s = await settings.get();
-    const fromRemote = project.gitRemoteUrl?.match(/github\.com[/:]([\w.-]+\/[\w.-]+?)(?:\.git)?\/?$/)?.[1];
-    const repository = fromRemote ?? (project.id === s.project ? s.repository : "");
-    // The configured account for the foreman's own owner; elsewhere whoever gh is logged in as.
-    const sameOwner = repository.split("/")[0] === s.repository.split("/")[0];
-    const github = {
-      kind: "github" as const,
-      repository,
-      githubUser: sameOwner ? s.githubUser : ((await activeGhUser()) ?? ""),
-      directory: ".scratch",
-    };
+    const repository = project.gitRemoteUrl?.match(/github\.com[/:]([\w.-]+\/[\w.-]+?)(?:\.git)?\/?$/)?.[1] ?? "";
+    const github = { kind: "github" as const, repository, githubUser: (await activeGhUser()) ?? "", directory: ".scratch" };
     const source = project.sources.find((src) => src.isDefault);
     const doc = source
       ? await projectFiles({ hostId: source.hostId, root: source.path }, signal).read("docs/agents/issue-tracker.md")
@@ -259,17 +221,6 @@ export default async function plugin(bb: BbPluginApi) {
     return { ...github, kind: "local" as const, directory };
   }
 
-
-  async function config() {
-    const s = await settings.get();
-    if (!s.project) {
-      throw new PluginCliError("no project configured", {
-        code: "not_configured",
-        hint: "bb plugin config wkng-foreman set project <proj_id>",
-      });
-    }
-    return { ...s, project: String(s.project) };
-  }
 
   /** Where a run works: the bb project its threads start in and the GitHub repository its issue lives in. */
   type Target = { project: string; repository: string; githubToken: string };
@@ -604,15 +555,36 @@ export default async function plugin(bb: BbPluginApi) {
     bb.log.info(`foreman: ${line}`);
   }
 
-  /** The configured project's eligible afk issues, queued like the page's Implement. */
-  async function runConfigured(only?: number): Promise<number> {
-    const s = await config();
-    const target = { project: s.project, repository: s.repository, githubToken: await ghToken(s.githubUser) };
-    const picked = await selectIssues(buildDeps(target, AbortSignal.timeout(60_000), () => {}), s.maxIssues, only);
-    if (!picked.length) log("no eligible afk issues");
-    const fresh = picked.filter((c) => !isBusy(s.project, c.number));
+  type GithubProject = { project: string; name: string; tracker: Extract<TrackerConfig, { kind: "github" }> };
+
+  /** Projects whose tickets are GitHub issues, set up on the Foreman page; just `only` when given. */
+  async function githubProjects(only?: string): Promise<GithubProject[]> {
+    const projects = await bb.sdk.projects.list({ signal: AbortSignal.timeout(30_000) });
+    const found: GithubProject[] = [];
+    for (const p of projects.filter((p) => !only || p.id === only)) {
+      const tracker = await savedTracker(p.id);
+      if (tracker?.kind === "github") found.push({ project: p.id, name: p.name, tracker });
+    }
+    if (only && !found.length) {
+      throw new PluginCliError(`${only} is not a bb project set up with GitHub issues`, {
+        code: "not_configured",
+        hint: "Pick the project on the Foreman page and choose GitHub Issues",
+      });
+    }
+    return found;
+  }
+
+  async function projectTarget(p: GithubProject): Promise<Target> {
+    return { project: p.project, repository: p.tracker.repository, githubToken: await ghToken(p.tracker.githubUser) };
+  }
+
+  /** A project's eligible afk issues, queued like the page's Implement. */
+  async function queueProject(p: GithubProject, only?: number): Promise<number> {
+    const target = await projectTarget(p);
+    const picked = await selectIssues(buildDeps(target, AbortSignal.timeout(60_000), () => {}), (await settings.get()).maxIssues, only);
+    const fresh = picked.filter((c) => !isBusy(p.project, c.number));
     for (const c of fresh) await enqueue({ ...target, issue: c.number, notes: null });
-    if (fresh.length) log(`queued ${fresh.map((c) => `#${c.number}`).join(", ")}`);
+    log(fresh.length ? `${p.name}: queued ${fresh.map((c) => `#${c.number}`).join(", ")}` : `${p.name}: no eligible afk issues`);
     return fresh.length;
   }
 
@@ -622,13 +594,16 @@ export default async function plugin(bb: BbPluginApi) {
       summary: "Turn afk GitHub issues into reviewed PRs with Claude Code threads",
       commands: {
         run: cliCommand({
-          summary: `Queue eligible afk issues; at most ${MAX_ISSUES_CAP} run at once`,
+          summary: `Queue eligible afk issues of every project set up with GitHub issues, or one; at most ${MAX_ISSUES_CAP} run at once`,
           options: {
-            issue: { type: "integer", min: 1, max: 1_000_000, description: "Only this issue number, if it is eligible" },
+            project: { type: "string", description: "Only this bb project (proj_…), with the repo and gh account saved on the Foreman page" },
+            issue: { type: "integer", min: 1, max: 1_000_000, description: "Only this issue number, if it is eligible; needs --project" },
           },
           async run(input) {
-            const issue = input.options.issue;
-            const queued = await runConfigured(issue === undefined ? undefined : Number(issue));
+            const { project, issue } = input.options;
+            if (issue !== undefined && !project) throw new PluginCliError("--issue needs --project", { code: "invalid_value" });
+            let queued = 0;
+            for (const p of await githubProjects(project)) queued += await queueProject(p, issue === undefined ? undefined : Number(issue));
             return {
               exitCode: 0,
               stdout: queued ? `Queued ${queued} issue${queued === 1 ? "" : "s"}. Follow with: bb wkng-foreman status` : "No eligible afk issues.",
@@ -636,13 +611,19 @@ export default async function plugin(bb: BbPluginApi) {
           },
         }),
         plan: cliCommand({
-          summary: "List the issues a run would pick now, without changing anything",
-          async run() {
-            const s = await config();
-            const target = { project: s.project, repository: s.repository, githubToken: await ghToken(s.githubUser) };
-            const picked = await selectIssues(buildDeps(target, AbortSignal.timeout(60_000), () => {}), s.maxIssues);
-            const text = picked.length ? picked.map((c) => `#${c.number} ${c.title}`).join("\n") : "No eligible afk issues.";
-            return { exitCode: 0, stdout: text };
+          summary: "List the issues a run would pick now, per project, without changing anything",
+          options: {
+            project: { type: "string", description: "Only this bb project (proj_…)" },
+          },
+          async run(input) {
+            const { maxIssues } = await settings.get();
+            const lines: string[] = [];
+            for (const p of await githubProjects(input.options.project)) {
+              const picked = await selectIssues(buildDeps(await projectTarget(p), AbortSignal.timeout(60_000), () => {}), maxIssues);
+              lines.push(`${p.name} (${p.tracker.repository} as ${p.tracker.githubUser}${p.tracker.nightly ? ", nightly" : ""}):`);
+              lines.push(...(picked.length ? picked.map((c) => `  #${c.number} ${c.title}`) : ["  no eligible afk issues"]));
+            }
+            return { exitCode: 0, stdout: lines.join("\n") || "No project is set up with GitHub issues." };
           },
         }),
         status: cliCommand({
@@ -669,8 +650,10 @@ export default async function plugin(bb: BbPluginApi) {
   );
 
   bb.background.schedule("nightly", "0 2 * * *", async () => {
-    if (!(await settings.get()).nightly) return;
-    await runConfigured();
+    for (const p of (await githubProjects()).filter((p) => p.tracker.nightly)) {
+      // One project's failure (say, a gh login gone) is logged and doesn't stop the others.
+      await queueProject(p).catch((error: Error) => log(`${p.name}: nightly run failed: ${error.message}`));
+    }
   });
 
   bb.onDispose(() => {

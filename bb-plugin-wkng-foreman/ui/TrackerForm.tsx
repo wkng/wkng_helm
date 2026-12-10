@@ -18,6 +18,7 @@ export function TrackerForm({ project, onDone }: { project: Project; onDone?: ()
   const [repository, setRepository] = useState(start.repository);
   const [githubUser, setGithubUser] = useState(start.githubUser);
   const [directory, setDirectory] = useState(start.directory);
+  const [nightly, setNightly] = useState(t?.kind === "github" && t.nightly);
   const save = experimental_useRpcMutation({ contract: rpcContract, method: "setTracker" });
   const { data: accounts } = experimental_useRpcQuery({ contract: rpcContract, method: "githubAccounts", input: null });
   // Logged-in accounts, plus the saved one if gh no longer has it, so the form shows what is stored.
@@ -29,7 +30,7 @@ export function TrackerForm({ project, onDone }: { project: Project; onDone?: ()
     // A local tracker's GitHub repo is optional: both fields blank means no Code tab.
     const tracker =
       kind === "github"
-        ? { kind, ...gh }
+        ? { kind, ...gh, nightly }
         : { kind, directory: directory.trim(), code: gh.repository || gh.githubUser ? gh : null };
     await save.mutate({ project: project.id, tracker });
     onDone?.();
@@ -95,6 +96,16 @@ export function TrackerForm({ project, onDone }: { project: Project; onDone?: ()
           ))}
         </select>
       </div>
+
+      {kind === "github" && (
+        <label className="flex cursor-pointer items-start gap-3 text-sm">
+          <input type="checkbox" checked={nightly} onChange={(e) => setNightly(e.target.checked)} className="mt-0.5" />
+          <span className="flex flex-col gap-0.5">
+            <span>Run nightly at 02:00</span>
+            <span className="text-xs text-muted-foreground">The foreman takes this project's open afk issues (up to "Max issues per run" in Settings) and opens a PR for each that passes review.</span>
+          </span>
+        </label>
+      )}
 
       {save.error && (
         <p role="alert" className="text-sm text-destructive">

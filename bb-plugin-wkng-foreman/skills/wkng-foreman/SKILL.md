@@ -12,8 +12,10 @@ issue `needs-human` with a comment. It never merges and never pushes `main`.
 
 ## Commands
 
-- `bb wkng-foreman plan` — list the issues a run would pick now. Changes nothing.
-- `bb wkng-foreman run [--issue <n>]` — queue the eligible issues (at most 3 per call).
+- `bb wkng-foreman plan [--project <proj_id>]` — list the issues a run would pick now,
+  per project. Changes nothing.
+- `bb wkng-foreman run [--project <proj_id> [--issue <n>]]` — queue the eligible issues of
+  every project set up with GitHub issues on the Foreman page, or just one.
   At most 3 run at once; the rest wait in the queue.
 - `bb wkng-foreman status` — running and queued issues, and the recent log.
 - `bb wkng-foreman stop` — stop every run and clear the queue: stops their threads,
@@ -32,8 +34,8 @@ For a GitHub tracker the page also starts work: **Implement** on a ready ticket 
 project's repo and gh account. A ticket's Run tab shows the steps, the implementer's
 latest output and the files it touched; its Review tab shows each review round and,
 for a failed ticket, **Retry** with notes for the implementer (removes
-`needs-human`). Markdown trackers stay read-only. The CLI's `run` still uses the
-`project`/`repository` settings.
+`needs-human`). Markdown trackers stay read-only. The same form has **Run nightly
+at 02:00** for a GitHub tracker; it is off by default.
 
 ## Eligible issues
 
@@ -42,6 +44,6 @@ no open blocking issues, no open sub-issues. Oldest first.
 
 ## Settings
 
-`bb plugin config wkng-foreman` shows them: `project`, `repository`,
-`githubUser` (the `gh` account it acts as, picked from the accounts gh is logged in to; reload the plugin after a new `gh auth login`), `maxIssues` (1–3),
-implementer/reviewer model and reasoning, and `nightly` (02:00 server time, off by default).
+`bb plugin config wkng-foreman` shows the shared ones: `maxIssues` (1–3) and
+implementer/reviewer model and reasoning. Each project's repo, gh account and nightly
+run are set on the Foreman page, not here.

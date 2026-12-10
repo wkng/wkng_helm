@@ -8,7 +8,7 @@ Turns GitHub issues you label `afk` into reviewed pull requests, while you are a
   own token first, so local unpushed commits never reach a PR), a fresh Claude Code thread reviews it (up to 2
   rounds, findings go back to the implementer), then a PR that closes the issue, or a
   `needs-human` label with a comment explaining why.
-- An optional nightly run at 02:00.
+- An optional nightly run at 02:00, switched on per project.
 - In the plugin's settings, the gh accounts logged in on this Mac, with the active one marked and
   a button to make another active (`gh auth switch`, for the whole Mac).
 - A **Foreman** page: pick a bb project (it opens on the project you were last working in), then its specs in the
@@ -32,6 +32,6 @@ Terraform state. A reviewer that changes files has its verdict discarded.
 
 ## Setup
 
-Set `project` and `repository` in Settings → Installed plugins. GitHub access uses
-your `gh` login for the `githubUser` account (default `wkng`), read fresh each run;
+Open the Foreman page, pick a project and choose GitHub Issues with its repo and gh
+account. GitHub access uses your `gh` login for that account, read fresh each run;
 the token stays on the server and is never given to an agent.

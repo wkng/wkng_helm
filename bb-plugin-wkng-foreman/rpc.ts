@@ -18,7 +18,8 @@ const github = {
 
 /** Where one bb project keeps its specs and tickets. A local tracker names its GitHub repo only to show code. */
 export const trackerConfig = z.discriminatedUnion("kind", [
-  z.object({ kind: z.literal("github"), ...github }).strict(),
+  // `nightly`: the 02:00 run takes this project's eligible afk issues.
+  z.object({ kind: z.literal("github"), ...github, nightly: z.boolean().default(false) }).strict(),
   z.object({ kind: z.literal("local"), directory: relativeDir, code: z.object(github).strict().nullable() }).strict(),
 ]);
 export type TrackerConfig = z.infer<typeof trackerConfig>;

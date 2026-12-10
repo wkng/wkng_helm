@@ -46,7 +46,8 @@ function ProjectPage({ route }: { route: Route & { project: string } }) {
         <p>Pick a spec on the left.</p>
         <p>
           Tickets come from{" "}
-          <span className="font-mono text-foreground">{t.kind === "github" ? `${t.repository} (as ${t.githubUser})` : t.directory}</span>.{" "}
+          <span className="font-mono text-foreground">{t.kind === "github" ? `${t.repository} (as ${t.githubUser})` : t.directory}</span>
+          {t.kind === "github" && t.nightly && ", run nightly at 02:00"}.{" "}
           <button onClick={() => setEditing(true)} className="text-foreground underline underline-offset-2">
             Change
           </button>
