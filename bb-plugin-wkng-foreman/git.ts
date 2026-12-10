@@ -92,14 +92,26 @@ function authEnv(token: string): Record<string, string> {
 /**
  * Bring `refs/remotes/origin/<branch>` in the project's checkout up to date with the remote,
  * using the foreman's token: the host's own git login may not be allowed to read the repo.
+ * Like push, the token is only used from a server-owned bare repo: the checkout's config is
+ * shared with agent worktrees, so a key like `url.x.insteadOf` there could redirect it. The
+ * checkout then fetches from that bare repo with no token, and the result is checked.
  */
 export async function fetchBranch(repoPath: string, remoteUrl: string, token: string, branch: string): Promise<void> {
   if (!/^[\w][\w./-]*$/.test(branch) || branch.includes("..")) throw new Error("fetch: unexpected branch name");
-  await assertSafeConfig(repoPath);
-  await runGit(
-    ["-C", repoPath, "fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "--no-recurse-submodules", remoteUrl, `+refs/heads/${branch}:refs/remotes/origin/${branch}`],
-    authEnv(token),
-  );
+  const objects = join((await git(repoPath, ["rev-parse", "--path-format=absolute", "--git-common-dir"])).trim(), "objects");
+  const bare = await mkdtemp(join(tmpdir(), "foreman-fetch-"));
+  try {
+    await runGit(["init", "--bare", "-q", bare]);
+    await writeFile(join(bare, "objects", "info", "alternates"), `${objects}\n`);
+    await runGit(["--git-dir", bare, "fetch", "--quiet", "--no-tags", remoteUrl, `+refs/heads/${branch}:refs/heads/fetched`], authEnv(token));
+    const tip = (await runGit(["--git-dir", bare, "rev-parse", "--verify", "refs/heads/fetched^{commit}"])).trim();
+    const ref = `refs/remotes/origin/${branch}`;
+    await git(repoPath, ["fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "--no-recurse-submodules", bare, `+refs/heads/fetched:${ref}`]);
+    const now = (await git(repoPath, ["rev-parse", "--verify", `${ref}^{commit}`])).trim();
+    if (now !== tip) throw new Error(`fetch: ${ref} is ${now}, expected ${tip}`);
+  } finally {
+    await rm(bare, { recursive: true, force: true });
+  }
 }
 
 export function createGit(remoteUrl: string, token: () => Promise<string>): ForemanDeps["git"] {
