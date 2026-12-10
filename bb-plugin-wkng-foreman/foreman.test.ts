@@ -100,6 +100,11 @@ test("parseVerdict reads the last line, tolerating markdown bold", () => {
   assert.match(missing.findings, /no verdict/);
 });
 
+test("parseVerdict accepts a trailing period on the verdict line", () => {
+  assert.deepEqual(parseVerdict("1. nit\nVERDICT: PASS."), { pass: true, findings: "1. nit" });
+  assert.deepEqual(parseVerdict("1. bug\nVERDICT: FAIL."), { pass: false, findings: "1. bug" });
+});
+
 test("selectIssues skips claimed, blocked and parent issues and never exceeds 3", async () => {
   const candidates: Candidate[] = [
     { number: 1, title: "", labels: ["afk", "in-progress"] },

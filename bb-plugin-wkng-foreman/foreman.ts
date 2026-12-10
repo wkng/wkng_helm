@@ -70,7 +70,7 @@ export type IssueResult =
 export function parseVerdict(output: string): { pass: boolean; findings: string } {
   const lines = output.trimEnd().split("\n");
   const last = (lines.at(-1) ?? "").trim().replace(/\*/g, "");
-  const match = /^VERDICT:\s*(PASS|FAIL)$/i.exec(last);
+  const match = /^VERDICT:\s*(PASS|FAIL)\.?$/i.exec(last);
   const findings = lines.slice(0, -1).join("\n").trim();
   if (!match) return { pass: false, findings: `Reviewer gave no verdict line.\n\n${output.trim()}` };
   return { pass: match[1].toUpperCase() === "PASS", findings };
