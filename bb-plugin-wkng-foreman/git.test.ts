@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import assert from "node:assert/strict";
 import test from "node:test";
-import { createGit, diffStat, isAllowedConfigKey } from "./git.ts";
+import { createGit, isAllowedConfigKey } from "./git.ts";
 
 const env = { ...process.env, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null" };
 const sh = (cwd: string, ...args: string[]) => execFileSync("git", args, { cwd, env }).toString().trim();
@@ -64,21 +64,4 @@ test("push sends exactly the given commit from a server-owned repo", async () =>
 
 test("push rejects a non-hash commit", async () => {
   await assert.rejects(git().push(repo(), "HEAD", "b"), /not a full hash/);
-});
-
-test("diffStat counts committed and uncommitted changes since the base", async () => {
-  const dir = repo();
-  sh(dir, "branch", "base");
-  writeFileSync(join(dir, "new.ts"), "1\n2\n");
-  sh(dir, "add", ".");
-  sh(dir, "commit", "-q", "-m", "add");
-  writeFileSync(join(dir, "a.txt"), "b\n");
-  const stats = await diffStat(dir, "base");
-  assert.deepEqual(
-    stats.sort((x, y) => x.path.localeCompare(y.path)),
-    [
-      { path: "a.txt", additions: 1, deletions: 1 },
-      { path: "new.ts", additions: 2, deletions: 0 },
-    ],
-  );
 });

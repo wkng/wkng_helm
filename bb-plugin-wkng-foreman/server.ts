@@ -14,7 +14,7 @@ import { promisify } from "node:util";
 import { z } from "zod";
 import { MAX_ISSUES_CAP, formatResult, runIssue, selectIssues, type ForemanDeps } from "./foreman.ts";
 import { createGitHubBoard, type Board } from "./board.ts";
-import { createGit, diffStat } from "./git.ts";
+import { createGit } from "./git.ts";
 import { createGitHub } from "./github.ts";
 import { createLocalBoard, type ProjectFiles } from "./local-board.ts";
 import { createCodeReader, resolvedSiblings, type TicketCode } from "./code.ts";
@@ -311,19 +311,37 @@ export default async function plugin(bb: BbPluginApi) {
     };
   }
 
-  /** A thread's worktree, or null while bb is still creating it. */
-  async function threadWorkspaceIfReady(threadId: string, signal: AbortSignal) {
+  async function threadWorkspace(threadId: string, signal: AbortSignal) {
     const thread = await bb.sdk.threads.get({ threadId, signal });
-    if (!thread.environmentId) return null;
+    if (!thread.environmentId) throw new Error(`thread ${threadId} has no environment`);
     const env = await bb.sdk.environments.get({ environmentId: thread.environmentId, signal });
-    if (!env.path || !env.branchName) return null;
+    if (!env.path || !env.branchName) throw new Error(`environment ${env.id} has no path or branch`);
     return { path: env.path, branch: env.branchName };
   }
 
-  async function threadWorkspace(threadId: string, signal: AbortSignal) {
-    const ws = await threadWorkspaceIfReady(threadId, signal);
-    if (!ws) throw new Error(`thread ${threadId} has no worktree`);
-    return ws;
+  const gitFiles = z.discriminatedUnion("outcome", [
+    z.object({ outcome: z.literal("available"), files: z.array(z.object({ path: z.string(), additions: z.number(), deletions: z.number() }).passthrough()) }).passthrough(),
+    z.object({ outcome: z.literal("not_applicable"), message: z.string() }).passthrough(),
+    z.object({ outcome: z.literal("unavailable"), failure: z.unknown() }).passthrough(),
+  ]);
+
+  /**
+   * What a working implementer has changed since main, committed or not. Read through bb's
+   * Git plugin, never by running git ourselves: the agent is still writing that worktree,
+   * including its git config, so our own git there could be made to run its programs.
+   */
+  async function touchedFiles(threadId: string, signal: AbortSignal) {
+    const thread = await bb.sdk.threads.get({ threadId, signal });
+    if (!thread.environmentId) return []; // bb is still creating the worktree
+    const res = await bb.sdk.plugins.callRpc({
+      pluginId: "bb--git",
+      method: "files",
+      input: { environmentId: thread.environmentId, target: { type: "all", mergeBaseBranch: BASE_REF }, ignoreWhitespace: false },
+      outputSchema: gitFiles,
+      signal,
+    });
+    if (res.outcome !== "available") throw new Error(`bb's Git plugin could not read the implementer's changes (${res.outcome})`);
+    return res.files.map((f) => ({ path: f.path, additions: f.additions, deletions: f.deletions }));
   }
 
   // Runs: one per ticket, at most MAX_ISSUES_CAP at once, the rest queued in order. The
@@ -493,9 +511,9 @@ export default async function plugin(bb: BbPluginApi) {
       if (!working || !r.implementer) return { ...base, record: view(r), live: null };
       const signal = AbortSignal.timeout(20_000);
       const threadId = r.implementer.threadId;
-      const [output, ws] = await Promise.all([bb.sdk.threads.output({ threadId, signal }), threadWorkspaceIfReady(threadId, signal)]);
+      const [output, files] = await Promise.all([bb.sdk.threads.output({ threadId, signal }), touchedFiles(threadId, signal)]);
       const latest = (output.output ?? "").split("\n").map((l) => l.trimEnd()).filter(Boolean).slice(-LATEST_LINES);
-      return { ...base, record: view(r), live: { latest, files: ws ? await diffStat(ws.path, BASE_REF) : [] } };
+      return { ...base, record: view(r), live: { latest, files } };
     },
     async implement({ project, spec, tickets }) {
       const target = await githubTarget(project);
