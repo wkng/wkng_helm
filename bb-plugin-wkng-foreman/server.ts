@@ -17,7 +17,8 @@ import { createGitHubBoard, type Board } from "./board.ts";
 import { createGit } from "./git.ts";
 import { createGitHub } from "./github.ts";
 import { createLocalBoard, type ProjectFiles } from "./local-board.ts";
-import { boardTag, rpcContract, trackerConfig, trackersTag, type TrackerConfig } from "./rpc.ts";
+import { createCodeReader, resolvedSiblings, type TicketCode } from "./code.ts";
+import { boardTag, rpcContract, trackerConfig, trackersTag, viewedTag, type TrackerConfig } from "./rpc.ts";
 
 const PROVIDER = "claude-code";
 const REASONING = ["low", "medium", "high", "xhigh", "max"];
@@ -55,6 +56,16 @@ function limit(n: number) {
       queue.shift()?.();
     }
   };
+}
+
+/** The gh account `gh` uses by default (no network call), or null when gh has none. */
+async function activeGhUser(): Promise<string | null> {
+  try {
+    const { stdout } = await run("gh", ["config", "get", "-h", "github.com", "user"]);
+    return stdout.trim() || null;
+  } catch {
+    return null; // gh missing or never logged in: the suggestion stays blank and the form asks
+  }
 }
 
 export default async function plugin(bb: BbPluginApi) {
@@ -147,10 +158,14 @@ export default async function plugin(bb: BbPluginApi) {
     };
   }
 
-  async function boardFor(projectId: string): Promise<{ source: string; read: Board }> {
+  async function requireTracker(projectId: string): Promise<TrackerConfig> {
     const tracker = await savedTracker(projectId);
     if (!tracker) throw new experimental_PluginRpcRefusal({ code: "not_found", message: "Choose where this project keeps its tickets first" });
-    const signal = AbortSignal.timeout(30_000);
+    return tracker;
+  }
+
+  async function boardFor(projectId: string, signal = AbortSignal.timeout(30_000)): Promise<{ source: string; read: Board }> {
+    const tracker = await requireTracker(projectId);
     if (tracker.kind === "github") {
       return { source: tracker.repository, read: createGitHubBoard(tracker.repository, await ghToken(tracker.githubUser), signal) };
     }
@@ -158,15 +173,54 @@ export default async function plugin(bb: BbPluginApi) {
     return { source: tracker.directory, read: createLocalBoard(projectFiles(folder, signal), tracker.directory) };
   }
 
+  type TicketKey = { project: string; spec: string; ticket: string };
+  const readViewed = async (key: TicketKey) => (await bb.storage.kv.get<Record<string, string>>(viewedTag(key))) ?? {};
+
+  async function ticketCodeFor(key: TicketKey): Promise<Omit<TicketCode, "viewed">> {
+    const none = (reason: string) => ({ source: null, reason, alsoResolves: [], files: [], truncated: false });
+    const signal = AbortSignal.timeout(60_000);
+    const tracker = await requireTracker(key.project);
+    const ticket = await (await boardFor(key.project, signal)).read.getTicket(key.spec, key.ticket);
+
+    if (tracker.kind === "github") {
+      if (!ticket.pr) return none("No PR closes this ticket yet.");
+      const code = createCodeReader(tracker.repository, await ghToken(tracker.githubUser), signal);
+      return { ...(await code.pullRequest(ticket.pr.number)), reason: null, alsoResolves: [] };
+    }
+
+    if (!tracker.code) return none("Add this project's GitHub repository to its tracker settings to see code.");
+    if (ticket.location.kind !== "local") throw new Error("a local tracker returned a GitHub ticket");
+    const code = createCodeReader(tracker.code.repository, await ghToken(tracker.code.githubUser), signal);
+    const found = await code.resolvingCommit(ticket.location.path);
+    if (!found) {
+      return none(
+        ticket.state === "closed"
+          ? "None of the recent commits on GitHub set this ticket resolved."
+          : "Not resolved yet. Code shows here once a commit on GitHub sets Status: resolved.",
+      );
+    }
+    const issuesDir = ticket.location.path.slice(0, ticket.location.path.lastIndexOf("/"));
+    return {
+      source: found.source,
+      reason: null,
+      alsoResolves: resolvedSiblings(found.raw, issuesDir, ticket.location.path),
+      files: found.files,
+      truncated: found.truncated,
+    };
+  }
+
   type ProjectRow = { id: string; gitRemoteUrl: string | null; sources: Array<{ hostId: string; path: string; isDefault: boolean }> };
 
   async function suggestTracker(project: ProjectRow, signal: AbortSignal) {
     const s = await settings.get();
     const fromRemote = project.gitRemoteUrl?.match(/github\.com[/:]([\w.-]+\/[\w.-]+?)(?:\.git)?\/?$/)?.[1];
+    const repository = fromRemote ?? (project.id === s.project ? s.repository : "");
+    // The configured account for the foreman's own owner; elsewhere whoever gh is logged in as.
+    const sameOwner = repository.split("/")[0] === s.repository.split("/")[0];
     const github = {
       kind: "github" as const,
-      repository: fromRemote ?? (project.id === s.project ? s.repository : ""),
-      githubUser: s.githubUser,
+      repository,
+      githubUser: sameOwner ? s.githubUser : ((await activeGhUser()) ?? ""),
       directory: ".scratch",
     };
     const source = project.sources.find((src) => src.isDefault);
@@ -206,6 +260,20 @@ export default async function plugin(bb: BbPluginApi) {
     },
     async ticket({ project, spec, ticket }) {
       return (await boardFor(project)).read.getTicket(spec, ticket);
+    },
+    async code(key) {
+      const [code, marks] = await Promise.all([ticketCodeFor(key), readViewed(key)]);
+      return { ...code, viewed: code.files.filter((f) => marks[f.path] === f.blob).map((f) => f.path) };
+    },
+    async markViewed({ files, viewed, ...key }) {
+      const marks = await readViewed(key);
+      for (const f of files) {
+        if (viewed) marks[f.path] = f.blob;
+        else delete marks[f.path];
+      }
+      await bb.storage.kv.set(viewedTag(key), marks);
+      bb.rpc.experimental_invalidate([viewedTag(key)]);
+      return null;
     },
   });
 

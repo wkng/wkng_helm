@@ -8,7 +8,12 @@ type Kind = "github" | "local";
 
 /** Where a project keeps its specs and tickets: GitHub issues, or markdown files in the project. */
 export function TrackerForm({ project, onDone }: { project: Project; onDone?: () => void }) {
-  const start: Project["suggested"] = project.tracker ? { ...project.suggested, ...project.tracker } : project.suggested;
+  const t = project.tracker;
+  const start: Project["suggested"] = !t
+    ? project.suggested
+    : t.kind === "github"
+      ? { ...project.suggested, ...t }
+      : { ...project.suggested, kind: "local", directory: t.directory, repository: t.code?.repository ?? "", githubUser: t.code?.githubUser ?? "" };
   const [kind, setKind] = useState<Kind>(start.kind);
   const [repository, setRepository] = useState(start.repository);
   const [githubUser, setGithubUser] = useState(start.githubUser);
@@ -17,8 +22,12 @@ export function TrackerForm({ project, onDone }: { project: Project; onDone?: ()
   const ids = { repo: useId(), user: useId(), dir: useId() };
 
   async function submit() {
+    const gh = { repository: repository.trim(), githubUser: githubUser.trim() };
+    // A local tracker's GitHub repo is optional: both fields blank means no Code tab.
     const tracker =
-      kind === "github" ? { kind, repository: repository.trim(), githubUser: githubUser.trim() } : { kind, directory: directory.trim() };
+      kind === "github"
+        ? { kind, ...gh }
+        : { kind, directory: directory.trim(), code: gh.repository || gh.githubUser ? gh : null };
     await save.mutate({ project: project.id, tracker });
     onDone?.();
   }
@@ -48,19 +57,35 @@ export function TrackerForm({ project, onDone }: { project: Project; onDone?: ()
         ))}
       </fieldset>
 
-      {kind === "github" ? (
-        <div className="grid grid-cols-[140px_1fr] items-center gap-x-3 gap-y-2 text-sm">
-          <label htmlFor={ids.repo}>Repository</label>
-          <input id={ids.repo} required value={repository} onChange={(e) => setRepository(e.target.value)} placeholder="owner/name" className={input} />
-          <label htmlFor={ids.user}>gh account</label>
-          <input id={ids.user} required value={githubUser} onChange={(e) => setGithubUser(e.target.value)} placeholder="gh auth status" className={input} />
-        </div>
-      ) : (
-        <div className="grid grid-cols-[140px_1fr] items-center gap-x-3 gap-y-2 text-sm">
-          <label htmlFor={ids.dir}>Folder</label>
-          <input id={ids.dir} required value={directory} onChange={(e) => setDirectory(e.target.value)} placeholder=".scratch" className={input} />
-        </div>
-      )}
+      <div className="grid grid-cols-[140px_1fr] items-center gap-x-3 gap-y-2 text-sm">
+        {kind === "local" && (
+          <>
+            <label htmlFor={ids.dir}>Folder</label>
+            <input id={ids.dir} required value={directory} onChange={(e) => setDirectory(e.target.value)} placeholder=".scratch" className={input} />
+            <p className="col-span-2 mt-2 text-xs text-muted-foreground">
+              Optional: the GitHub repo, to show the code that resolved each ticket.
+            </p>
+          </>
+        )}
+        <label htmlFor={ids.repo}>Repository</label>
+        <input
+          id={ids.repo}
+          required={kind === "github"}
+          value={repository}
+          onChange={(e) => setRepository(e.target.value)}
+          placeholder="owner/name"
+          className={input}
+        />
+        <label htmlFor={ids.user}>gh account</label>
+        <input
+          id={ids.user}
+          required={kind === "github" || repository.trim() !== ""}
+          value={githubUser}
+          onChange={(e) => setGithubUser(e.target.value)}
+          placeholder="from gh auth status"
+          className={input}
+        />
+      </div>
 
       {save.error && (
         <p role="alert" className="text-sm text-destructive">

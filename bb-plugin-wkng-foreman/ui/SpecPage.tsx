@@ -4,7 +4,7 @@ import { cn } from "@/lib/utils";
 import { rpcContract } from "../rpc";
 import { PANEL_PATH, parseRoute, routePath, type Route } from "./route";
 import { groupTickets, statusDot, statusText, statusTone, type Group, type Ticket } from "./status";
-import { Location, TicketPanel } from "./TicketPanel";
+import { Location, TicketPanel, type PanelTab } from "./TicketPanel";
 import { TrackerForm } from "./TrackerForm";
 
 export function SpecPage({ subPath }: PluginNavPanelProps) {
@@ -52,6 +52,8 @@ function ProjectPage({ route }: { route: Route & { project: string } }) {
 function Spec({ route }: { route: Route & { project: string; spec: string } }) {
   const navigate = useBbNavigate();
   const [tab, setTab] = useState<"tickets" | "spec">("tickets");
+  // Kept here so moving between tickets stays on the same panel tab.
+  const [panelTab, setPanelTab] = useState<PanelTab>("details");
   const { data, error, isLoading } = experimental_useRpcQuery({
     contract: rpcContract,
     method: "spec",
@@ -117,6 +119,8 @@ function Spec({ route }: { route: Route & { project: string; spec: string } }) {
         <TicketPanel
           key={route.ticket}
           input={{ project: route.project, spec: route.spec, ticket: route.ticket }}
+          tab={panelTab}
+          onTab={setPanelTab}
           onOpen={(ref) => go({ ...route, spec: ref.spec ?? route.spec, ticket: ref.id })}
           onClose={() => go({ ...route, ticket: null })}
         />

@@ -2,22 +2,22 @@
 import { defineRpcContract } from "@get-bb/plugin-sdk";
 import { z } from "zod";
 import { specDetail, specSummary, ticketDetail } from "./board.ts";
+import { ticketCode } from "./code.ts";
 
 const relativeDir = z
   .string()
   .regex(/^[\w.-]+(\/[\w.-]+)*$/, "A folder inside the project, like .scratch")
   .refine((d) => !d.split("/").some((s) => s === "." || s === ".."), "Stay inside the project");
 
-/** Where one bb project keeps its specs and tickets. */
+const github = {
+  repository: z.string().regex(/^[\w.-]+\/[\w.-]+$/, "Use owner/name"),
+  githubUser: z.string().regex(/^[\w-]+$/, "A gh account name"),
+};
+
+/** Where one bb project keeps its specs and tickets. A local tracker names its GitHub repo only to show code. */
 export const trackerConfig = z.discriminatedUnion("kind", [
-  z
-    .object({
-      kind: z.literal("github"),
-      repository: z.string().regex(/^[\w.-]+\/[\w.-]+$/, "Use owner/name"),
-      githubUser: z.string().regex(/^[\w-]+$/, "A gh account name"),
-    })
-    .strict(),
-  z.object({ kind: z.literal("local"), directory: relativeDir }).strict(),
+  z.object({ kind: z.literal("github"), ...github }).strict(),
+  z.object({ kind: z.literal("local"), directory: relativeDir, code: z.object(github).strict().nullable() }).strict(),
 ]);
 export type TrackerConfig = z.infer<typeof trackerConfig>;
 
@@ -26,6 +26,9 @@ const itemId = z.string().regex(/^[\w.-]{1,100}$/);
 
 export const trackersTag = "trackers";
 export const boardTag = (input: { project: string }) => [`board:${input.project}`];
+
+const ticketInput = z.object({ project: projectId, spec: itemId, ticket: itemId }).strict();
+export const viewedTag = (input: { project: string; spec: string; ticket: string }) => `viewed:${input.project}:${input.spec}:${input.ticket}`;
 
 export const rpcContract = defineRpcContract({
   projects: {
@@ -61,8 +64,21 @@ export const rpcContract = defineRpcContract({
     tags: boardTag,
   },
   ticket: {
-    input: z.object({ project: projectId, spec: itemId, ticket: itemId }).strict(),
+    input: ticketInput,
     output: ticketDetail,
     tags: boardTag,
+  },
+  code: {
+    input: ticketInput,
+    output: ticketCode,
+    tags: (input) => [...boardTag(input), viewedTag(input)],
+  },
+  /** Mark files Viewed (or not) at the version the Code tab showed. */
+  markViewed: {
+    input: ticketInput.extend({
+      files: z.array(z.object({ path: z.string().min(1).max(1000), blob: z.string().regex(/^[0-9a-f]{40}$/) })).min(1).max(300),
+      viewed: z.boolean(),
+    }),
+    output: z.null(),
   },
 });

@@ -13,6 +13,9 @@ Turns GitHub issues you label `afk` into reviewed pull requests, while you are a
   blockers and PR beside them. Each project says once where its tickets live:
   GitHub issues (a spec is an issue with sub-issues) or markdown files in the
   project (`<folder>/<spec>/spec.md` and `issues/NN-*.md`, status from `Status:`).
+  A ticket's Code tab shows its changed files and diffs, with Viewed marks: the PR
+  that closes a GitHub ticket, or for a markdown ticket the GitHub commit that set
+  it `Status: resolved` (and that commit's PR), which may cover sibling tickets.
 
 ## Rules enforced in code
 

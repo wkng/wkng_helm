@@ -22,7 +22,10 @@ Run `plan` before `run` when the user wants to know what will happen.
 The **Foreman** page in bb's navigation shows any bb project's specs and tickets.
 The first visit to a project asks where its tickets live: GitHub issues (repo and
 gh account) or a folder of markdown files such as `.scratch`. The page's "Change"
-link edits that later. Read-only: starting work still goes through `run`, which
+link edits that later. A ticket's Code tab shows the PR that closes it; for a
+markdown tracker it needs the project's GitHub repo and gh account (also set in
+the tracker form) and finds the commit that set the ticket `Status: resolved`.
+Read-only: starting work still goes through `run`, which
 still uses the `project`/`repository` settings and GitHub only.
 
 ## Eligible issues
