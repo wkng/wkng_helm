@@ -1,0 +1,86 @@
+import type { Issue } from "./foreman.ts";
+
+function issueBlock(issue: Issue): string {
+  const comments = issue.comments.length
+    ? issue.comments.map((c, i) => `Comment ${i + 1}:\n${c}`).join("\n\n")
+    : "(no comments)";
+  return [
+    `Issue #${issue.number}: ${issue.title}`,
+    "",
+    issue.body.trim() || "(no description)",
+    "",
+    comments,
+  ].join("\n");
+}
+
+export function implementerPrompt(issue: Issue): string {
+  return `You are implementing one GitHub issue in this worktree. You are unattended: nobody
+will answer questions, so make reasonable decisions and record them in your summary.
+
+<issue>
+${issueBlock(issue)}
+</issue>
+
+Do this:
+
+1. Read \`AGENTS.md\` and the docs it points to for the area you touch.
+2. Implement the issue test-first with the \`/tdd\` skill.
+3. Run the checks in \`AGENTS.md\` (\`## Checks\`) for every package you changed. All must pass.
+4. Commit to the current branch with a message that references #${issue.number}.
+   Leave the working tree clean.
+
+Rules:
+
+- Do not push, open PRs, or call \`gh\`. The foreman does that.
+- Never commit to or check out \`main\`. Stay on the branch you were given.
+- Never touch \`infra/\` or Terraform state. If the issue needs that, stop and say so.
+- Never use \`--no-verify\`.
+- Keep the change to what the issue asks for.
+
+Finish with a short summary: what changed, tests added, checks run and their result,
+and any decision you made without asking.`;
+}
+
+export function reviewerPrompt(issue: Issue, branch: string, round: number, maxRounds: number): string {
+  return `You are reviewing one change. You must NOT change, create, delete, stage or commit
+any file, and must not push or call \`gh\`. Read and run checks only.
+
+This worktree starts at the implementer's branch \`${branch}\`. Review round ${round} of ${maxRounds}.
+
+The issue it implements:
+
+<issue>
+${issueBlock(issue)}
+</issue>
+
+Do this:
+
+1. Read \`AGENTS.md\` and any \`CLAUDE.md\`, and the docs they point to for the touched area.
+2. Read the change: \`git --no-pager log --oneline origin/main..HEAD\` and \`git --no-pager diff origin/main...HEAD\`.
+3. Review it with the \`/code-review\` skill against \`origin/main\`, on both axes: our standards
+   (AGENTS.md / CLAUDE.md) and the issue (does it do what the issue asks, no more?).
+4. Run the checks in \`AGENTS.md\` (\`## Checks\`) for every package the diff touches.
+   Installing dependencies is fine only into gitignored paths; \`git status --porcelain\`
+   must be empty when you finish.
+5. Fail the change if it touches \`infra/\` or Terraform state.
+
+Output: a numbered list of findings, each with file:line, what is wrong, and why it
+matters. Only list problems that must be fixed before merge. Then, as the very last
+line, exactly one of:
+
+VERDICT: PASS
+VERDICT: FAIL`;
+}
+
+export function fixPrompt(findings: string): string {
+  return `A reviewer found the problems below. Fix them test-first with /tdd, commit, run the
+checks in AGENTS.md, leave the working tree clean, and reply with a short summary.
+
+<findings>
+${findings}
+</findings>`;
+}
+
+export function commitNudgePrompt(): string {
+  return "Your working tree is not clean or has no commits on this branch. Commit your finished work to the current branch (never main, never --no-verify), leave the working tree clean, and reply with a one-line summary.";
+}

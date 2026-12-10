@@ -1,0 +1,33 @@
+{
+  "name": "bb-plugin-wkng-foreman",
+  "version": "0.1.0",
+  "type": "module",
+  "keywords": [
+    "bb-plugin"
+  ],
+  "engines": {
+    "bb": ">=0.51",
+    "bbPluginSdk": ">=0.6.216"
+  },
+  "scripts": {
+    "typecheck": "tsc -p .",
+    "build": "bb plugin build .",
+    "test": "node --test *.test.ts"
+  },
+  "bb": {
+    "name": "Wkng Foreman [Experimental]",
+    "description": "Turns GitHub issues labelled afk into reviewed pull requests: one fresh Claude Code thread implements each issue test-first, a fresh one reviews it, and the foreman opens the PR or hands the issue to a human.",
+    "branding": {
+      "icon": "HardHat"
+    },
+    "server": "./server.ts"
+  },
+  "dependencies": {
+    "zod": "^4.6.5"
+  },
+  "devDependencies": {
+    "@get-bb/plugin-sdk": "0.6.216",
+    "@types/node": "^22.0.0",
+    "typescript": "^5.7.0"
+  }
+}

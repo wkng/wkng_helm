@@ -1,0 +1,213 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import {
+  parseVerdict,
+  runForeman,
+  runIssue,
+  selectIssues,
+  type Candidate,
+  type ForemanConfig,
+  type ForemanDeps,
+} from "./foreman.ts";
+import { isTrusted } from "./github.ts";
+
+const cfg: ForemanConfig = {
+  maxIssues: 3,
+  baseRef: "origin/main",
+  implementerTimeoutMs: 1,
+  fixTimeoutMs: 1,
+  reviewerTimeoutMs: 1,
+};
+
+type FakeOpts = {
+  candidates?: Candidate[];
+  blockers?: Record<number, number>;
+  subIssues?: Record<number, number>;
+  verdicts?: string[];
+  branch?: string;
+  reviewerDirty?: boolean;
+  changedFiles?: string[];
+  cleanAfterNudges?: number;
+  onWait?: (threadId: string) => void;
+};
+
+function fake(opts: FakeOpts = {}) {
+  const calls: string[] = [];
+  const verdicts = [...(opts.verdicts ?? ["VERDICT: PASS"])];
+  let spawned = 0;
+  let nudges = 0;
+  const reviewerIds = new Set<string>();
+  const deps: ForemanDeps = {
+    log: () => {},
+    github: {
+      listAfkIssues: async () => opts.candidates ?? [{ number: 1, title: "One", labels: ["afk"] }],
+      openBlockerCount: async (n) => opts.blockers?.[n] ?? 0,
+      openSubIssueCount: async (n) => opts.subIssues?.[n] ?? 0,
+      getIssue: async (n) => ({ number: n, title: `Issue ${n}`, body: "body", comments: [] }),
+      addLabel: async (n, l) => void calls.push(`label+ #${n} ${l}`),
+      removeLabel: async (n, l) => void calls.push(`label- #${n} ${l}`),
+      comment: async (n) => void calls.push(`comment #${n}`),
+      openPullRequest: async ({ head }) => {
+        calls.push(`pr ${head}`);
+        return 99;
+      },
+    },
+    agents: {
+      spawnImplementer: async (issue) => {
+        calls.push(`spawn impl #${issue.number}`);
+        return `impl-${issue.number}-${++spawned}`;
+      },
+      spawnReviewer: async (issue, base, round) => {
+        calls.push(`spawn review #${issue.number} r${round} from ${base}`);
+        const id = `rev-${issue.number}-${++spawned}`;
+        reviewerIds.add(id);
+        return id;
+      },
+      waitIdle: async (id) => opts.onWait?.(id),
+      send: async (id, text) => {
+        if (text.startsWith("Your working tree")) nudges++;
+        calls.push(`send ${id}`);
+      },
+      output: async (id) => (reviewerIds.has(id) ? (verdicts.shift() ?? "VERDICT: FAIL") : "summary"),
+      workspace: async (id) =>
+        reviewerIds.has(id)
+          ? { path: `/wt/${id}`, branch: `rev-branch-${id}` }
+          : { path: `/wt/${id}`, branch: opts.branch ?? "bb/feature" },
+      archive: async (id) => void calls.push(`archive ${id}`),
+      stop: async (id) => void calls.push(`stop ${id}`),
+    },
+    git: {
+      isClean: async (path) =>
+        path.includes("rev-") ? !opts.reviewerDirty : nudges >= (opts.cleanAfterNudges ?? 0),
+      head: async () => "abc123",
+      commitsAhead: async () => 1,
+      changedFiles: async () => opts.changedFiles ?? ["src/a.ts"],
+      push: async (_path, branch) => void calls.push(`push ${branch}`),
+    },
+  };
+  return { deps, calls };
+}
+
+const one: Candidate = { number: 1, title: "One", labels: ["afk"] };
+const live = () => new AbortController().signal;
+
+test("parseVerdict reads the last line, tolerating markdown bold", () => {
+  assert.equal(parseVerdict("1. bug\nVERDICT: PASS").pass, true);
+  assert.equal(parseVerdict("1. bug\n**VERDICT: FAIL**\n").pass, false);
+  assert.equal(parseVerdict("1. bug\nVERDICT: FAIL").findings, "1. bug");
+  const missing = parseVerdict("looks good to me");
+  assert.equal(missing.pass, false);
+  assert.match(missing.findings, /no verdict/);
+});
+
+test("selectIssues skips claimed, blocked and parent issues and never exceeds 3", async () => {
+  const candidates: Candidate[] = [
+    { number: 1, title: "", labels: ["afk", "in-progress"] },
+    { number: 2, title: "", labels: ["afk", "needs-human"] },
+    { number: 3, title: "", labels: ["afk", "blocked"] },
+    { number: 4, title: "", labels: ["afk"] },
+    { number: 5, title: "", labels: ["afk"] },
+    { number: 6, title: "", labels: ["afk"] },
+    { number: 7, title: "", labels: ["afk"] },
+    { number: 8, title: "", labels: ["afk"] },
+    { number: 9, title: "", labels: ["afk"] },
+  ];
+  const { deps } = fake({ candidates, blockers: { 4: 1 }, subIssues: { 5: 2 } });
+  const picked = await selectIssues(deps, 10);
+  assert.deepEqual(picked.map((c) => c.number), [6, 7, 8]);
+  assert.deepEqual((await selectIssues(deps, 10, 7)).map((c) => c.number), [7]);
+  assert.deepEqual(await selectIssues(deps, 10, 4), []);
+});
+
+test("pass on first review: pushes the branch, opens a PR, never merges", async () => {
+  const { deps, calls } = fake();
+  const result = await runIssue(deps, cfg, one, live());
+  assert.deepEqual(result, { issue: 1, outcome: "pass", pr: 99, rounds: 1 });
+  assert.ok(calls.includes("push bb/feature"));
+  assert.ok(calls.includes("pr bb/feature"));
+  assert.ok(calls.includes("label+ #1 in-progress"));
+  assert.ok(calls.includes("label- #1 in-progress"));
+  assert.ok(!calls.some((c) => c.includes("needs-human")));
+  assert.ok(calls.includes("spawn review #1 r1 from bb/feature"));
+});
+
+test("fail then pass: findings go to the same implementer, each review is a fresh thread", async () => {
+  const { deps, calls } = fake({ verdicts: ["1. broken\nVERDICT: FAIL", "VERDICT: PASS"] });
+  const result = await runIssue(deps, cfg, one, live());
+  assert.equal(result.outcome, "pass");
+  assert.equal(result.rounds, 2);
+  assert.equal(calls.filter((c) => c.startsWith("spawn impl")).length, 1);
+  assert.equal(calls.filter((c) => c.startsWith("spawn review")).length, 2);
+  assert.ok(calls.includes("send impl-1-1"));
+});
+
+test("fail twice: labels needs-human, comments, and never pushes", async () => {
+  const { deps, calls } = fake({ verdicts: ["VERDICT: FAIL", "VERDICT: FAIL"] });
+  const result = await runIssue(deps, cfg, one, live());
+  assert.equal(result.outcome, "fail");
+  assert.equal(result.rounds, 2);
+  assert.equal(calls.filter((c) => c.startsWith("spawn review")).length, 2);
+  assert.ok(calls.includes("label+ #1 needs-human"));
+  assert.ok(calls.includes("comment #1"));
+  assert.ok(!calls.some((c) => c.startsWith("push") || c.startsWith("pr ")));
+});
+
+test("a reviewer that changes files has its PASS discarded", async () => {
+  const { deps, calls } = fake({ reviewerDirty: true, verdicts: ["VERDICT: PASS", "VERDICT: PASS"] });
+  const result = await runIssue(deps, cfg, one, live());
+  assert.equal(result.outcome, "fail");
+  assert.ok(!calls.some((c) => c.startsWith("push")));
+});
+
+test("never pushes main even when the review passes", async () => {
+  const { deps, calls } = fake({ branch: "main" });
+  const result = await runIssue(deps, cfg, one, live());
+  assert.equal(result.outcome, "fail");
+  assert.ok(!calls.some((c) => c.startsWith("push")));
+});
+
+test("changes under infra/ or Terraform state fail before any review", async () => {
+  for (const file of ["infra/main.tf", "envs/prod/terraform.tfstate"]) {
+    const { deps, calls } = fake({ changedFiles: ["src/a.ts", file] });
+    const result = await runIssue(deps, cfg, one, live());
+    assert.equal(result.outcome, "fail");
+    assert.ok(!calls.some((c) => c.startsWith("spawn review")));
+  }
+});
+
+test("uncommitted work gets one nudge, then fails", async () => {
+  const fixed = fake({ cleanAfterNudges: 1 });
+  assert.equal((await runIssue(fixed.deps, cfg, one, live())).outcome, "pass");
+  const stuck = fake({ cleanAfterNudges: 5 });
+  const result = await runIssue(stuck.deps, cfg, one, live());
+  assert.equal(result.outcome, "fail");
+  assert.match(result.outcome === "fail" ? result.reason : "", /no clean commits/);
+});
+
+test("stop: aborting mid-run stops threads and releases the issue without needs-human", async () => {
+  const controller = new AbortController();
+  const { deps, calls } = fake({
+    onWait: () => {
+      controller.abort();
+      throw new Error("aborted");
+    },
+  });
+  const result = await runIssue(deps, cfg, one, controller.signal);
+  assert.equal(result.outcome, "stopped");
+  assert.ok(calls.includes("stop impl-1-1"));
+  assert.ok(calls.includes("label- #1 in-progress"));
+  assert.ok(!calls.some((c) => c.includes("needs-human")));
+});
+
+test("runForeman handles at most 3 issues", async () => {
+  const candidates = [1, 2, 3, 4, 5].map((n) => ({ number: n, title: "", labels: ["afk"] }));
+  const { deps, calls } = fake({ candidates, verdicts: Array(5).fill("VERDICT: PASS") });
+  const results = await runForeman(deps, { ...cfg, maxIssues: 99 }, live());
+  assert.equal(results.length, 3);
+  assert.equal(calls.filter((c) => c.startsWith("spawn impl")).length, 3);
+});
+
+test("only collaborators' issue text is trusted", () => {
+  for (const a of ["OWNER", "MEMBER", "COLLABORATOR"]) assert.equal(isTrusted(a), true);
+  for (const a of ["CONTRIBUTOR", "FIRST_TIMER", "NONE", undefined]) assert.equal(isTrusted(a), false);
+});
