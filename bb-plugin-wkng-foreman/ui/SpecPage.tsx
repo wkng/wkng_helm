@@ -1,11 +1,16 @@
-import { Markdown, experimental_useRpcQuery, useBbNavigate, type PluginNavPanelProps } from "@get-bb/plugin-sdk/app";
+import { Markdown, experimental_useRpcQuery, useBbNavigate, type PluginNavPanelProps, type PluginRpcResult } from "@get-bb/plugin-sdk/app";
 import { useState, type ReactNode } from "react";
 import { cn } from "@/lib/utils";
 import { rpcContract } from "../rpc";
 import { PANEL_PATH, parseRoute, routePath, type Route } from "./route";
-import { groupTickets, statusDot, statusText, statusTone, type Group, type Ticket } from "./status";
-import { Location, TicketPanel, type PanelTab } from "./TicketPanel";
+import { ago, groupTickets, isQuiet, statusDot, statusText, statusTone, type Group, type Status, type Ticket } from "./status";
+import { LocationButton, TicketPanel, type PanelTab } from "./TicketPanel";
 import { TrackerForm } from "./TrackerForm";
+import { Chevron, SectionLabel, Tabs, outlineButton } from "./ui";
+
+// Layout and type follow the Paper designs "B1 · Spec tickets" and "B2 · Spec details", in bb's own colours.
+
+type SpecData = PluginRpcResult<(typeof rpcContract)["spec"]>;
 
 export function SpecPage({ subPath }: PluginNavPanelProps) {
   const route = parseRoute(subPath);
@@ -38,7 +43,8 @@ function ProjectPage({ route }: { route: Route & { project: string } }) {
       <div className="flex h-full flex-col items-center justify-center gap-3 p-6 text-sm text-muted-foreground">
         <p>Pick a spec on the left.</p>
         <p>
-          Tickets come from <span className="font-mono text-foreground">{t.kind === "github" ? `${t.repository} (as ${t.githubUser})` : t.directory}</span>.{" "}
+          Tickets come from{" "}
+          <span className="font-mono text-foreground">{t.kind === "github" ? `${t.repository} (as ${t.githubUser})` : t.directory}</span>.{" "}
           <button onClick={() => setEditing(true)} className="text-foreground underline underline-offset-2">
             Change
           </button>
@@ -54,153 +60,228 @@ function Spec({ route }: { route: Route & { project: string; spec: string } }) {
   const [tab, setTab] = useState<"tickets" | "spec">("tickets");
   // Kept here so moving between tickets stays on the same panel tab.
   const [panelTab, setPanelTab] = useState<PanelTab>("details");
-  const { data, error, isLoading } = experimental_useRpcQuery({
-    contract: rpcContract,
-    method: "spec",
-    input: { project: route.project, spec: route.spec },
-  });
+  const { data, error, isLoading } = experimental_useRpcQuery({ contract: rpcContract, method: "spec", input: { project: route.project, spec: route.spec } });
+  const { data: list } = experimental_useRpcQuery({ contract: rpcContract, method: "specs", input: { project: route.project } });
   const go = (r: Route) => navigate.toPluginPanel(PANEL_PATH, { subPath: routePath(r) });
+  const open = (ticket: string, as: PanelTab) => {
+    setPanelTab(as);
+    go({ ...route, ticket });
+  };
+  const doneWord = list?.kind === "local" ? "resolved" : "merged";
+
+  const panel =
+    route.ticket === null ? null : (
+      <TicketPanel
+        key={route.ticket}
+        input={{ project: route.project, spec: route.spec, ticket: route.ticket }}
+        specLabel={data?.label ?? route.spec}
+        tab={panelTab}
+        onTab={setPanelTab}
+        onOpen={(ref) => go({ ...route, spec: ref.spec ?? route.spec, ticket: ref.id })}
+        onClose={() => go({ ...route, ticket: null })}
+      />
+    );
+  // Reviewing code takes the whole page (design B4); details sit beside the spec (design B3).
+  if (panel && panelTab === "code") return <div className="flex h-full min-h-0">{panel}</div>;
 
   return (
     <div className="flex h-full min-h-0">
-      <div className="min-w-0 flex-1 overflow-y-auto">
-        <div className="mx-auto flex w-full max-w-4xl flex-col gap-4 p-4 md:p-6">
-          {isLoading && <p className="text-sm text-muted-foreground">Loading {route.spec}…</p>}
-          {error && <p className="text-sm text-destructive">{error.message}</p>}
-          {data && (
-            <>
-              <header className="flex items-start gap-3">
-                <div className="flex min-w-0 flex-1 flex-col gap-1">
-                  <span className="font-mono text-xs text-muted-foreground">
-                    {data.label} · {data.tickets.length} tickets{data.state === "closed" ? " · closed" : ""}
-                  </span>
-                  <h1 title={data.title} className="line-clamp-2 text-xl font-semibold tracking-tight text-balance">
-                    {data.title}
-                  </h1>
-                </div>
-                {/* A local spec's folder is already in the label above. */}
-                {data.location.kind === "github" && <Location location={data.location} />}
-              </header>
-
-              <div role="tablist" aria-label="Spec views" className="flex gap-4 border-b border-border">
-                {(
-                  [
-                    ["tickets", `Tickets ${data.tickets.length}`],
-                    ["spec", "Spec"],
-                  ] as const
-                ).map(([id, label]) => (
-                  <button
-                    key={id}
-                    role="tab"
-                    aria-selected={tab === id}
-                    onClick={() => setTab(id)}
-                    className={cn(
-                      "-mb-px border-b-2 border-transparent pb-2 text-sm text-muted-foreground",
-                      tab === id && "border-foreground font-medium text-foreground",
-                    )}
-                  >
-                    {label}
-                  </button>
-                ))}
+      <div className={cn("flex min-w-0 flex-1 flex-col gap-4.5 overflow-y-auto py-7", panel ? "px-8" : "px-8 xl:px-14")}>
+        {isLoading && <p className="text-sm text-muted-foreground">Loading {route.spec}…</p>}
+        {error && <p className="text-sm text-destructive">{error.message}</p>}
+        {data && (
+          <>
+            <header className="flex items-start gap-4">
+              <div className="flex min-w-0 flex-1 flex-col gap-1.5">
+                <span className="font-mono text-[11px] text-muted-foreground">
+                  {data.label} · {data.tickets.length} tickets{data.state === "closed" ? " · closed" : ""}
+                </span>
+                <h1 title={data.title} className="line-clamp-2 text-[22px] leading-7 font-semibold tracking-[-0.01em] text-balance">
+                  {data.title}
+                </h1>
               </div>
-
-              {tab === "tickets" ? (
-                <Tickets tickets={data.tickets} selected={route.ticket} onSelect={(t) => go({ ...route, ticket: t })} />
-              ) : data.body.trim() ? (
-                <Markdown content={data.body} className="text-sm" />
-              ) : (
-                <p className="text-sm text-muted-foreground">This spec has no description.</p>
+              {tab === "tickets" && (
+                <button onClick={() => setTab("spec")} className={cn(outlineButton, "shrink-0")}>
+                  Read spec
+                </button>
               )}
-            </>
-          )}
-        </div>
+            </header>
+
+            <Tabs
+              label="Spec views"
+              value={tab}
+              onChange={setTab}
+              className="gap-4.5"
+              tabs={[
+                ["tickets", `Tickets ${data.tickets.length}`],
+                ["spec", "Spec"],
+              ]}
+            />
+
+            {tab === "tickets" ? (
+              <Tickets tickets={data.tickets} doneWord={doneWord} selected={route.ticket} onOpen={open} />
+            ) : (
+              <SpecText spec={data} source={list?.source ?? null} />
+            )}
+          </>
+        )}
       </div>
-      {route.ticket !== null && (
-        <TicketPanel
-          key={route.ticket}
-          input={{ project: route.project, spec: route.spec, ticket: route.ticket }}
-          tab={panelTab}
-          onTab={setPanelTab}
-          onOpen={(ref) => go({ ...route, spec: ref.spec ?? route.spec, ticket: ref.id })}
-          onClose={() => go({ ...route, ticket: null })}
-        />
-      )}
+      {panel}
     </div>
   );
 }
 
-function Tickets({ tickets, selected, onSelect }: { tickets: Ticket[]; selected: string | null; onSelect: (id: string) => void }) {
+/** Spec text with the source beside it (design B2). */
+function SpecText({ spec, source }: { spec: SpecData; source: string | null }) {
+  return (
+    <div className="flex gap-10">
+      <div className="flex max-w-170 min-w-0 flex-1 flex-col">
+        {spec.body.trim() ? (
+          <Markdown
+            content={spec.body}
+            className="text-sm leading-5.5 text-foreground/80 [&_h1]:text-[15px] [&_h1]:font-semibold [&_h1]:text-foreground [&_h2]:text-[15px] [&_h2]:font-semibold [&_h2]:text-foreground [&_h3]:text-sm [&_h3]:font-semibold [&_h3]:text-foreground"
+          />
+        ) : (
+          <p className="text-sm text-muted-foreground">This spec has no description.</p>
+        )}
+      </div>
+      <aside className="flex w-55 shrink-0 flex-col gap-3.5">
+        <div className="flex flex-col gap-1">
+          <SectionLabel>Source</SectionLabel>
+          <span className="font-mono text-xs break-all text-foreground/80">
+            {spec.location.kind === "github" ? `${spec.label.replace(/^spec /, "issue ")}${source ? ` · ${source}` : ""}` : spec.location.path}
+          </span>
+        </div>
+        <LocationButton location={spec.location} className="justify-center" />
+      </aside>
+    </div>
+  );
+}
+
+type Segment = { n: number; label: string; bar: string; text: string };
+
+function Tickets({
+  tickets,
+  doneWord,
+  selected,
+  onOpen,
+}: {
+  tickets: Ticket[];
+  doneWord: string;
+  selected: string | null;
+  onOpen: (id: string, as: PanelTab) => void;
+}) {
   if (tickets.length === 0) return <p className="text-sm text-muted-foreground">No tickets yet.</p>;
-  const counts = (s: Ticket["status"][]) => tickets.filter((t) => s.includes(t.status)).length;
-  const segments = [
-    { n: counts(["merged", "done", "closed"]), className: "bg-success", label: "done" },
-    { n: counts(["review", "failed", "triage"]), className: "bg-warning", label: "need you" },
-    { n: counts(["running"]), className: "bg-muted-foreground", label: "running" },
-    { n: counts(["ready", "waiting", "human", "todo"]), className: "bg-muted", label: "to do" },
+  const n = (...s: Status[]) => tickets.filter((t) => s.includes(t.status)).length;
+  const segments: Segment[] = [
+    { n: n("merged", "done", "closed"), label: doneWord, bar: "bg-success", text: "text-success" },
+    { n: n("review", "triage"), label: "need you", bar: "bg-warning", text: "text-warning" },
+    { n: n("failed"), label: "failed", bar: "bg-destructive", text: "text-destructive" },
+    { n: n("running"), label: "running", bar: "bg-muted-foreground", text: "text-muted-foreground" },
+    { n: n("ready"), label: "ready", bar: "bg-muted-foreground/45", text: "text-muted-foreground" },
+    { n: n("human"), label: "for a human", bar: "bg-muted-foreground/45", text: "text-muted-foreground" },
+    { n: n("waiting", "todo"), label: "waiting", bar: "bg-muted", text: "text-muted-foreground/70" },
   ].filter((s) => s.n > 0);
 
   return (
-    <div className="flex flex-col gap-4">
+    <div className="flex flex-col gap-4.5">
       <div className="flex flex-col gap-2">
-        <div className="flex h-1.5 gap-0.5" aria-hidden>
+        <div className="flex h-1.5 shrink-0 gap-0.5" aria-hidden>
           {segments.map((s) => (
-            <span key={s.label} className={cn("rounded-full", s.className)} style={{ flexGrow: s.n }} />
+            <span key={s.label} className={cn("basis-0 rounded-[3px]", s.bar)} style={{ flexGrow: s.n }} />
           ))}
         </div>
-        <p className="flex flex-wrap gap-x-4 text-xs text-muted-foreground">
+        <p className="flex flex-wrap gap-x-4 text-xs">
           {segments.map((s) => (
-            <span key={s.label}>
+            <span key={s.label} className={s.text}>
               {s.n} {s.label}
             </span>
           ))}
         </p>
       </div>
-      {groupTickets(tickets).map((g) => (
-        <TicketGroup key={g.id} group={g} selected={selected} onSelect={onSelect} />
-      ))}
+      <div className="flex flex-col gap-3.5">
+        {groupTickets(tickets).map((g) =>
+          g.id === "done" ? (
+            <DoneGroup key={g.id} group={g} doneWord={doneWord} selected={selected} onOpen={onOpen} />
+          ) : (
+            <section key={g.id} aria-label={g.title} className="flex flex-col rounded-lg border border-border">
+              <GroupHeader tone={g.id === "needs-you" ? "text-warning" : "text-muted-foreground"}>
+                {g.title}
+                {g.id === "next" ? "" : ` · ${g.tickets.length}`}
+              </GroupHeader>
+              <TicketRows group={g} selected={selected} onOpen={onOpen} />
+            </section>
+          ),
+        )}
+      </div>
     </div>
   );
 }
 
-function TicketGroup({ group, selected, onSelect }: { group: Group; selected: string | null; onSelect: (id: string) => void }) {
-  const [open, setOpen] = useState(group.id !== "done");
-  const id = `group-${group.id}`;
+function GroupHeader({ tone, children }: { tone: string; children: ReactNode }) {
   return (
-    <section className="rounded-lg border border-border" aria-labelledby={id}>
-      <h2 id={id}>
-        <button
-          aria-expanded={open}
-          onClick={() => setOpen(!open)}
-          className={cn(
-            "flex w-full items-center gap-2 px-3 py-2 text-left text-xs font-semibold uppercase tracking-wide",
-            group.id === "needs-you" ? "text-warning" : group.id === "done" ? "text-success" : "text-muted-foreground",
-            open && "border-b border-border",
-          )}
-        >
-          {group.title} · {group.tickets.length}
-        </button>
-      </h2>
-      {open && (
-        <ul>
-          {group.tickets.map((t) => (
-            <li key={t.id} className="border-b border-border/60 last:border-b-0">
-              <button
-                aria-current={selected === t.id ? "true" : undefined}
-                onClick={() => onSelect(t.id)}
-                className={cn(
-                  "flex w-full items-center gap-3 px-3 py-2 text-left hover:bg-accent",
-                  selected === t.id && "bg-accent shadow-[inset_2px_0_0_var(--color-foreground)]",
-                )}
-              >
-                <span className={cn("size-2 shrink-0 rounded-full", statusDot[t.status])} aria-hidden />
-                <span className="w-10 shrink-0 font-mono text-xs text-muted-foreground">{t.label}</span>
-                <span className="min-w-0 flex-1 truncate text-sm">{t.title}</span>
-                <span className={cn("shrink-0 text-xs", statusTone[t.status])}>{statusText(t)}</span>
-              </button>
-            </li>
-          ))}
-        </ul>
-      )}
+    <h2 className={cn("border-b border-border px-3 py-2 text-[11px] leading-3.5 font-semibold tracking-[0.06em] uppercase", tone)}>{children}</h2>
+  );
+}
+
+/** Done tickets fold into one line listing them, as in the design; it opens on click. */
+function DoneGroup({ group, doneWord, selected, onOpen }: { group: Group; doneWord: string; selected: string | null; onOpen: (id: string, as: PanelTab) => void }) {
+  const [open, setOpen] = useState(false);
+  const last = group.tickets.map((t) => t.closedAt).filter((c): c is string => c !== null).sort().pop();
+  return (
+    <section aria-label={doneWord} className="flex flex-col rounded-lg border border-border">
+      <button aria-expanded={open} onClick={() => setOpen(!open)} className={cn("flex items-center gap-2.5 px-3 py-2.25 text-left", open && "border-b border-border")}>
+        <Chevron open={open} />
+        <span className="shrink-0 text-[11px] leading-3.5 font-semibold tracking-[0.06em] text-success uppercase">
+          {doneWord} · {group.tickets.length}
+        </span>
+        <span className="min-w-0 flex-1 truncate text-xs text-muted-foreground">{group.tickets.map((t) => t.label).join(" ")}</span>
+        {last && <span className="shrink-0 text-[11px] text-muted-foreground">last {ago(last)}</span>}
+      </button>
+      {open && <TicketRows group={group} selected={selected} onOpen={onOpen} />}
     </section>
+  );
+}
+
+function TicketRows({ group, selected, onOpen }: { group: Group; selected: string | null; onOpen: (id: string, as: PanelTab) => void }) {
+  return (
+    <ul>
+      {group.tickets.map((t) => {
+        const current = selected === t.id;
+        return (
+          <li
+            key={t.id}
+            className={cn(
+              "flex items-center gap-2.5 border-b border-border/60 pr-3 last:border-b-0",
+              current ? "bg-accent shadow-[inset_2px_0_0_var(--color-foreground)]" : "hover:bg-accent/50",
+            )}
+          >
+            <button
+              aria-current={current ? "true" : undefined}
+              onClick={() => onOpen(t.id, "details")}
+              className={cn("flex min-w-0 flex-1 items-center gap-2.5 py-1.75 pl-3 text-left", group.id === "needs-you" && "py-2")}
+            >
+              <span className={cn("size-1.75 shrink-0 rounded-sm", statusDot[t.status])} aria-hidden />
+              <span className={cn("min-w-8 shrink-0 font-mono text-xs text-muted-foreground", isQuiet(t.status) && "opacity-70")}>{t.label}</span>
+              <span className={cn("min-w-0 flex-1 truncate text-[13px]", isQuiet(t.status) ? "text-muted-foreground" : "text-foreground/90")}>{t.title}</span>
+              <span className={cn("shrink-0 text-[11px]", statusTone[t.status])}>{statusText(t)}</span>
+            </button>
+            {t.status === "review" && t.pr && (
+              <button
+                onClick={() => onOpen(t.id, "code")}
+                className="shrink-0 rounded-md bg-primary px-2.5 py-1 text-xs font-medium text-primary-foreground hover:bg-primary/90"
+              >
+                Review PR #{t.pr.number}
+              </button>
+            )}
+            {(t.status === "failed" || t.status === "triage") && (
+              <button onClick={() => onOpen(t.id, "details")} className="shrink-0 rounded-md border border-border px-2.5 py-1 text-xs hover:bg-accent">
+                Open
+              </button>
+            )}
+          </li>
+        );
+      })}
+    </ul>
   );
 }

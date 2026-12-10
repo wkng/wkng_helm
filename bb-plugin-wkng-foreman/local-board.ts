@@ -1,6 +1,6 @@
 // The local markdown tracker: `<dir>/<slug>/spec.md` is a spec and `<dir>/<slug>/issues/NN-*.md` its
 // tickets, each with a `Status:` line and a `Blocked by:` line (mattpocock/skills' local issue tracker).
-import { countNeedsYou, type Board, type SpecDetail, type TicketRef, type TicketRow, type TicketStatus } from "./board.ts";
+import { countTickets, type Board, type SpecDetail, type TicketRef, type TicketRow, type TicketStatus } from "./board.ts";
 
 /** Files of one project, by path relative to the project folder. */
 export type ProjectFiles = {
@@ -101,14 +101,19 @@ export function createLocalBoard(files: ProjectFiles, dir: string): Board {
     return { slug, specPath, specDoc, tickets, state };
   }
 
+  // A blocker missing from the spec counts as open.
+  const openBlockers = (t: Ticket, all: Ticket[]) => t.blockedBy.filter((b) => !isClosed(all.find((o) => o.n === b)?.status ?? "todo"));
+
   const toRow = (t: Ticket, all: Ticket[]): TicketRow => ({
     id: pad(t.n),
     label: pad(t.n),
     title: t.doc.title ?? t.path.split("/").pop()!,
     status: t.status,
     note: t.note,
-    blockedBy: t.blockedBy.filter((b) => !isClosed(all.find((o) => o.n === b)?.status ?? "todo")).length,
+    blockedBy: openBlockers(t, all).length,
+    waitsOn: openBlockers(t, all).map(pad),
     pr: null,
+    closedAt: null,
   });
 
   const toRef = (slug: string) => (t: Ticket): TicketRef => ({
@@ -138,8 +143,7 @@ export function createLocalBoard(files: ProjectFiles, dir: string): Board {
           state: s.state,
           total: rows.length,
           completed: rows.filter((t) => isClosed(t.status)).length,
-          needsYou: s.state === "open" ? countNeedsYou(rows) : 0,
-          running: 0,
+          ...(s.state === "open" ? countTickets(rows) : countTickets([])),
         };
       });
     },

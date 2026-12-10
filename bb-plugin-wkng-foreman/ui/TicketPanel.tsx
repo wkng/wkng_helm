@@ -1,121 +1,135 @@
-import { Markdown, UrlLink, experimental_FileLink as FileLink, experimental_Icon as Icon, experimental_useRpcQuery, type PluginRpcResult } from "@get-bb/plugin-sdk/app";
+import { Markdown, UrlLink, experimental_FileLink as FileLink, experimental_useRpcQuery, type PluginRpcResult } from "@get-bb/plugin-sdk/app";
 import type { ReactNode } from "react";
 import { cn } from "@/lib/utils";
 import { rpcContract } from "../rpc";
 import { CodeView } from "./CodeView";
-import { statusTone, statusText } from "./status";
+import { statusText } from "./status";
+import { Chip, CloseGlyph, SectionLabel, Tabs, outlineButton } from "./ui";
+
+// Layout and type follow the Paper designs "B3 · Ticket details" and "B4 · Code review", in bb's own colours.
 
 type Detail = PluginRpcResult<(typeof rpcContract)["ticket"]>;
 export type Ref = Detail["blockedBy"][number];
-
 export type PanelTab = "details" | "code";
+type Key = { project: string; spec: string; ticket: string };
 
 export function TicketPanel({
   input,
+  specLabel,
   tab,
   onTab,
   onOpen,
   onClose,
 }: {
-  input: { project: string; spec: string; ticket: string };
+  input: Key;
+  specLabel: string;
   tab: PanelTab;
   onTab: (tab: PanelTab) => void;
   onOpen: (ref: Ref) => void;
   onClose: () => void;
 }) {
   const { data, error, isLoading } = experimental_useRpcQuery({ contract: rpcContract, method: "ticket", input });
+  // Same input as CodeView's read, so this shares its cache rather than asking twice.
+  const { data: code } = experimental_useRpcQuery({ contract: rpcContract, method: "code", input, enabled: tab === "code" });
   const label = data?.label ?? input.ticket;
+  const status = data ? statusText({ ...data, waitsOn: data.blockedBy.filter((b) => b.state === "open").map((b) => b.label) }) : null;
+  const chips = data && status ? [status, ...data.labels.filter((l) => l !== status && l !== data.note)] : [];
+  const pr = code?.source?.pr ?? data?.pr ?? null;
 
   return (
     <aside
       aria-label={`Ticket ${label}`}
-      className={cn("flex shrink-0 flex-col border-l border-border bg-sidebar", tab === "code" ? "w-[min(1100px,72%)]" : "w-[440px]")}
+      className={cn("flex min-w-0 flex-col border-l border-border bg-sidebar", tab === "code" ? "flex-1" : "w-115 shrink-0")}
     >
-      <div className="flex items-center gap-2 px-5 pt-4">
-        <span className="font-mono text-xs text-muted-foreground">{label}</span>
-        {data && <span className={cn("text-xs", statusTone[data.status])}>{statusText({ ...data, blockedBy: data.blockedBy.filter((b) => b.state === "open").length })}</span>}
-        <span className="flex-1" />
-        <button onClick={onClose} aria-label="Close ticket" className="rounded-md p-1 text-muted-foreground hover:bg-accent">
-          <Icon name="X" className="size-4" />
-        </button>
+      <div className="flex flex-col gap-2 px-5 pt-4.5">
+        <div className="flex items-center gap-2">
+          <span className="min-w-0 truncate font-mono text-[11px] leading-3.5 text-muted-foreground">
+            {label}
+            {tab === "code" ? (
+              <>
+                {pr && ` · PR #${pr.number}`}
+                {code?.source && ` · ${code.files.length}${code.truncated ? "+" : ""} files`}
+                {" · "}
+                <button onClick={() => onTab("details")} className="hover:text-foreground hover:underline">
+                  ← back to {specLabel}
+                </button>
+              </>
+            ) : (
+              data && ` · ${data.location.kind === "github" ? "issue on GitHub" : "markdown file"}`
+            )}
+          </span>
+          <span className="flex-1" />
+          {chips.map((c) => (
+            <Chip key={c}>{c}</Chip>
+          ))}
+          <button onClick={onClose} aria-label="Close ticket" className="rounded-md p-0.5 text-muted-foreground hover:bg-accent hover:text-foreground">
+            <CloseGlyph />
+          </button>
+        </div>
+        <h2 className="min-h-5.5 text-[17px] leading-5.5 font-semibold">{data?.title}</h2>
+        <Tabs
+          label="Ticket views"
+          value={tab}
+          onChange={onTab}
+          className="pt-1"
+          tabs={[
+            ["details", "Details"],
+            ["code", "Code"],
+          ]}
+        />
       </div>
-      {isLoading && <p className="px-5 py-3 text-sm text-muted-foreground">Loading…</p>}
-      {error && <p className="px-5 py-3 text-sm text-destructive">{error.message}</p>}
-      {data && (
-        <>
-          <h2 className="px-5 pb-2 pt-1 text-lg font-semibold">{data.title}</h2>
-          <div role="tablist" aria-label="Ticket views" className="flex gap-4 border-b border-border px-5">
-            {(
-              [
-                ["details", "Details"],
-                ["code", "Code"],
-              ] as const
-            ).map(([id, text]) => (
-              <button
-                key={id}
-                role="tab"
-                aria-selected={tab === id}
-                onClick={() => onTab(id)}
-                className={cn(
-                  "-mb-px border-b-2 border-transparent pb-2 text-sm text-muted-foreground",
-                  tab === id && "border-foreground font-medium text-foreground",
-                )}
-              >
-                {text}
-              </button>
-            ))}
-          </div>
-          {tab === "code" ? (
-            <CodeView input={input} />
-          ) : (
-            <>
-              <div className="flex min-h-0 flex-1 flex-col gap-5 overflow-y-auto px-5 py-4">
-                {data.body.trim() ? (
-                  <Markdown content={data.body} className="text-sm" />
-                ) : (
-                  <p className="text-sm text-muted-foreground">No description.</p>
-                )}
-                <dl className="grid grid-cols-[80px_1fr] gap-x-3 gap-y-1.5 text-sm">
-                  {data.parent && (
-                    <Row label="Spec">
-                      <span>{data.parent.title}</span>
-                    </Row>
-                  )}
-                  <Row label="Waits on">
-                    <Refs refs={data.blockedBy} onOpen={onOpen} />
-                  </Row>
-                  <Row label="Blocks">
-                    <Refs refs={data.blocking} onOpen={onOpen} />
-                  </Row>
-                  <Row label={data.location.kind === "github" ? "Labels" : "Status"}>
-                    {data.labels.length ? data.labels.join(", ") : <span className="text-muted-foreground">none</span>}
-                  </Row>
-                  {data.pr && (
-                    <Row label="PR">
-                      <UrlLink href={data.pr.url} className="underline-offset-2 hover:underline">
-                        #{data.pr.number} · {data.pr.state}
-                      </UrlLink>
-                    </Row>
-                  )}
-                </dl>
-              </div>
-              <div className="flex gap-2 border-t border-border px-5 py-3">
-                <Location location={data.location} />
-              </div>
-            </>
-          )}
-        </>
-      )}
+
+      {isLoading && <p className="px-5 py-4 text-sm text-muted-foreground">Loading…</p>}
+      {error && <p className="px-5 py-4 text-sm text-destructive">{error.message}</p>}
+      {data && (tab === "code" ? <CodeView input={input} /> : <Details data={data} onOpen={onOpen} />)}
     </aside>
   );
 }
 
-function Row({ label, children }: { label: string; children: ReactNode }) {
+function Details({ data, onOpen }: { data: Detail; onOpen: (ref: Ref) => void }) {
   return (
     <>
-      <dt className="text-muted-foreground">{label}</dt>
-      <dd className="min-w-0">{children}</dd>
+      <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto px-5 py-4">
+        {data.body.trim() ? (
+          // The tickets' own "## What to build" / "## Acceptance criteria" headings read as the design's section labels.
+          <Markdown
+            content={data.body}
+            className="text-[13px] leading-5 text-foreground/80 [&_h1]:text-[11px] [&_h1]:font-semibold [&_h1]:tracking-[0.06em] [&_h1]:text-muted-foreground [&_h1]:uppercase [&_h2]:text-[11px] [&_h2]:font-semibold [&_h2]:tracking-[0.06em] [&_h2]:text-muted-foreground [&_h2]:uppercase [&_h3]:text-[11px] [&_h3]:font-semibold [&_h3]:tracking-[0.06em] [&_h3]:text-muted-foreground [&_h3]:uppercase"
+          />
+        ) : (
+          <p className="text-[13px] text-muted-foreground">No description.</p>
+        )}
+        <section className="flex flex-col gap-1.5">
+          <SectionLabel>Links</SectionLabel>
+          {data.parent && <Link label="Spec">{data.parent.title}</Link>}
+          <Link label="Blocks">
+            <Refs refs={data.blocking} onOpen={onOpen} />
+          </Link>
+          <Link label="Waits on">
+            <Refs refs={data.blockedBy} onOpen={onOpen} />
+          </Link>
+          {data.pr && (
+            <Link label="PR">
+              <UrlLink href={data.pr.url} className="hover:underline">
+                #{data.pr.number} · {data.pr.state}
+              </UrlLink>
+            </Link>
+          )}
+        </section>
+      </div>
+      <div className="flex gap-2 border-t border-border px-5 py-3.5">
+        <LocationButton location={data.location} />
+      </div>
     </>
+  );
+}
+
+function Link({ label, children }: { label: string; children: ReactNode }) {
+  return (
+    <div className="flex gap-2 text-[13px] leading-4">
+      <span className="w-17.5 shrink-0 text-muted-foreground">{label}</span>
+      <span className="min-w-0 text-foreground/80">{children}</span>
+    </div>
   );
 }
 
@@ -137,22 +151,18 @@ function Refs({ refs, onOpen }: { refs: Ref[]; onOpen: (ref: Ref) => void }) {
   );
 }
 
-/** A GitHub link, or the file's path inside the project for a local tracker. */
-export function Location({ location }: { location: Detail["location"] }) {
+/** "Edit on GitHub", or for a markdown tracker the file itself, opened in bb. */
+export function LocationButton({ location, className }: { location: Detail["location"]; className?: string }) {
   if (location.kind === "github") {
     return (
-      <UrlLink href={location.url} className="shrink-0 rounded-lg border border-border px-3 py-1.5 text-sm hover:bg-accent">
-        Open on GitHub
+      <UrlLink href={location.url} className={cn(outlineButton, className)}>
+        Edit on GitHub
       </UrlLink>
     );
   }
   return (
-    <FileLink
-      target={{ kind: "host", hostId: location.file.hostId, path: location.file.path }}
-      title={location.path}
-      className="min-w-0 truncate py-1.5 font-mono text-xs text-muted-foreground hover:text-foreground hover:underline"
-    >
-      {location.path}
+    <FileLink target={{ kind: "host", hostId: location.file.hostId, path: location.file.path }} title={location.path} className={cn(outlineButton, className)}>
+      Open file
     </FileLink>
   );
 }

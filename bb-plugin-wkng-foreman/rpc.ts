@@ -55,7 +55,7 @@ export const rpcContract = defineRpcContract({
   },
   specs: {
     input: z.object({ project: projectId }).strict(),
-    output: z.object({ source: z.string(), specs: z.array(specSummary) }),
+    output: z.object({ kind: z.enum(["github", "local"]), source: z.string(), specs: z.array(specSummary) }),
     tags: boardTag,
   },
   spec: {

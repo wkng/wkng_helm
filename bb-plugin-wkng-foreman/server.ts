@@ -164,13 +164,16 @@ export default async function plugin(bb: BbPluginApi) {
     return tracker;
   }
 
-  async function boardFor(projectId: string, signal = AbortSignal.timeout(30_000)): Promise<{ source: string; read: Board }> {
+  async function boardFor(
+    projectId: string,
+    signal = AbortSignal.timeout(30_000),
+  ): Promise<{ kind: TrackerConfig["kind"]; source: string; read: Board }> {
     const tracker = await requireTracker(projectId);
     if (tracker.kind === "github") {
-      return { source: tracker.repository, read: createGitHubBoard(tracker.repository, await ghToken(tracker.githubUser), signal) };
+      return { kind: "github", source: tracker.repository, read: createGitHubBoard(tracker.repository, await ghToken(tracker.githubUser), signal) };
     }
     const folder = await projectFolder(projectId, signal);
-    return { source: tracker.directory, read: createLocalBoard(projectFiles(folder, signal), tracker.directory) };
+    return { kind: "local", source: tracker.directory, read: createLocalBoard(projectFiles(folder, signal), tracker.directory) };
   }
 
   type TicketKey = { project: string; spec: string; ticket: string };
@@ -252,8 +255,8 @@ export default async function plugin(bb: BbPluginApi) {
       return null;
     },
     async specs({ project }) {
-      const { source, read } = await boardFor(project);
-      return { source, specs: await read.listSpecs() };
+      const { kind, source, read } = await boardFor(project);
+      return { kind, source, specs: await read.listSpecs() };
     },
     async spec({ project, spec }) {
       return (await boardFor(project)).read.getSpec(spec);

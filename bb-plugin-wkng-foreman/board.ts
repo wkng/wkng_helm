@@ -41,7 +41,11 @@ export const ticketRow = z.object({
   /** The tracker's own word for the status, shown when `status` alone would hide it. */
   note: z.string().nullable(),
   blockedBy: z.number(),
+  /** Labels of the blockers still open ("#28", "02"). */
+  waitsOn: z.array(z.string()),
   pr: pullRequest.nullable(),
+  /** ISO time the ticket closed; null when open or the tracker doesn't record it. */
+  closedAt: z.string().nullable(),
 });
 export type TicketRow = z.infer<typeof ticketRow>;
 
@@ -51,9 +55,11 @@ export const specSummary = z.object({
   state,
   total: z.number(),
   completed: z.number(),
-  /** Open tickets waiting on a human: a PR to review, a failed run or triage. Only counted for open specs. */
+  /** Open tickets waiting on a human: a PR to review or triage. Only counted for open specs, as are the next three. */
   needsYou: z.number(),
+  failed: z.number(),
   running: z.number(),
+  ready: z.number(),
 });
 export type SpecSummary = z.infer<typeof specSummary>;
 
@@ -99,8 +105,11 @@ export type Board = {
   getTicket(spec: string, ticket: string): Promise<TicketDetail>;
 };
 
-export const countNeedsYou = (tickets: readonly TicketRow[]) =>
-  tickets.filter((t) => t.status === "review" || t.status === "failed" || t.status === "triage").length;
+/** The sidebar's counts for one spec's tickets. */
+export const countTickets = (tickets: readonly Pick<TicketRow, "status">[]) => {
+  const n = (...s: TicketStatus[]) => tickets.filter((t) => s.includes(t.status)).length;
+  return { needsYou: n("review", "triage"), failed: n("failed"), running: n("running"), ready: n("ready") };
+};
 
 type RawIssue = {
   number: number;
@@ -112,6 +121,7 @@ type RawIssue = {
   pull_request?: unknown;
   issue_dependencies_summary?: { blocked_by?: number };
   sub_issues_summary?: { total?: number; completed?: number };
+  closed_at: string | null;
 };
 
 type RawPull = { number: number; state: "open" | "closed"; merged_at: string | null; html_url: string; body: string | null };
@@ -194,9 +204,21 @@ export function createGitHubBoard(repo: string, token: string, signal: AbortSign
       status: deriveStatus({ state: raw.state, labels: labelNames(raw), blockedBy, pr }),
       note: null,
       blockedBy,
+      waitsOn: [],
       pr,
+      closedAt: raw.closed_at,
     };
   }
+
+  // The list endpoint only counts blockers; name the open ones for the tickets that have any.
+  const withWaitsOn = (rows: TicketRow[]) =>
+    Promise.all(
+      rows.map(async (r) => {
+        if (r.blockedBy === 0 || r.status === "merged" || r.status === "closed") return r;
+        const blockers = await get<RawIssue[]>(`/issues/${r.id}/dependencies/blocked_by?per_page=100`);
+        return { ...r, waitsOn: blockers.filter((b) => b.state === "open").map((b) => `#${b.number}`) };
+      }),
+    );
 
   const parentOf = (n: number) =>
     get<RawIssue>(`/issues/${n}/parent`).catch((error: unknown) => {
@@ -229,8 +251,7 @@ export function createGitHubBoard(repo: string, token: string, signal: AbortSign
           state: s.state,
           total: s.sub_issues_summary?.total ?? 0,
           completed: s.sub_issues_summary?.completed ?? 0,
-          needsYou: countNeedsYou(tickets),
-          running: tickets.filter((t) => t.status === "running").length,
+          ...countTickets(tickets),
         };
       });
     },
@@ -245,7 +266,7 @@ export function createGitHubBoard(repo: string, token: string, signal: AbortSign
         state: raw.state,
         body: raw.body ?? "",
         location: { kind: "github", url: raw.html_url },
-        tickets: children.map((t) => toRow(t, prs)),
+        tickets: await withWaitsOn(children.map((t) => toRow(t, prs))),
       };
     },
 

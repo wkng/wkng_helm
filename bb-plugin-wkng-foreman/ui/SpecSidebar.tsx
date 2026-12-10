@@ -1,11 +1,14 @@
-import { experimental_useRpcQuery, useBbNavigate, type PluginNavPanelProps } from "@get-bb/plugin-sdk/app";
+import { experimental_useRpcQuery, useBbNavigate, type PluginNavPanelProps, type PluginRpcResult } from "@get-bb/plugin-sdk/app";
 import { useId, useState } from "react";
 import { cn } from "@/lib/utils";
 import { rpcContract } from "../rpc";
 import { PANEL_PATH, parseRoute, routePath } from "./route";
+import { SearchGlyph } from "./ui";
 
 type Tab = "open" | "closed";
+type Spec = PluginRpcResult<(typeof rpcContract)["specs"]>["specs"][number];
 
+// Layout and type follow the Paper design "B1 · Spec-first", in bb's own colours.
 export function SpecSidebar({ subPath }: PluginNavPanelProps) {
   const navigate = useBbNavigate();
   const route = parseRoute(subPath);
@@ -14,7 +17,7 @@ export function SpecSidebar({ subPath }: PluginNavPanelProps) {
   const project = projects?.find((p) => p.id === route.project);
 
   return (
-    <div className="flex h-full flex-col gap-2 p-2">
+    <div className="flex h-full flex-col gap-2.5 px-2.5 py-3">
       <label htmlFor={selectId} className="sr-only">
         Project
       </label>
@@ -24,7 +27,7 @@ export function SpecSidebar({ subPath }: PluginNavPanelProps) {
         onChange={(e) =>
           navigate.toPluginPanel(PANEL_PATH, { subPath: routePath({ project: e.target.value || null, spec: null, ticket: null }) })
         }
-        className="h-8 rounded-lg border border-border bg-background px-2 text-sm"
+        className="h-8 rounded-lg border border-border bg-transparent px-2 text-[13px]"
       >
         <option value="" disabled>
           {projects ? "Pick a project" : "Loading projects…"}
@@ -35,7 +38,7 @@ export function SpecSidebar({ subPath }: PluginNavPanelProps) {
           </option>
         ))}
       </select>
-      {error && <p className="px-2 py-1 text-xs text-destructive">{error.message}</p>}
+      {error && <p className="px-2 text-xs text-destructive">{error.message}</p>}
       {project?.tracker && <SpecList key={project.id} project={project.id} selected={route.spec} />}
     </div>
   );
@@ -44,13 +47,28 @@ export function SpecSidebar({ subPath }: PluginNavPanelProps) {
 function SpecList({ project, selected }: { project: string; selected: string | null }) {
   const navigate = useBbNavigate();
   const [tab, setTab] = useState<Tab>("open");
+  const [query, setQuery] = useState("");
   const { data, error, isLoading } = experimental_useRpcQuery({ contract: rpcContract, method: "specs", input: { project } });
   const specs = data?.specs ?? [];
-  const shown = specs.filter((s) => s.state === tab);
+  const q = query.trim().toLowerCase();
+  const shown = specs.filter((s) => s.state === tab && (!q || s.title.toLowerCase().includes(q) || s.id.toLowerCase().includes(q)));
   const count = (state: Tab) => specs.filter((s) => s.state === state).length;
+  const doneWord = data?.kind === "local" ? "resolved" : "merged";
 
   return (
     <>
+      <label className="flex items-center gap-2 rounded-lg border border-border px-2.5 py-1.5 focus-within:border-ring">
+        <SearchGlyph />
+        <span className="sr-only">Search specs</span>
+        <input
+          type="search"
+          value={query}
+          onChange={(e) => setQuery(e.target.value)}
+          placeholder="Search specs"
+          className="min-w-0 flex-1 bg-transparent text-[13px] outline-none placeholder:text-muted-foreground"
+        />
+      </label>
+
       <div role="tablist" aria-label="Specs" className="flex gap-0.5 rounded-lg bg-muted p-0.5">
         {(["open", "closed"] as const).map((t) => (
           <button
@@ -58,49 +76,71 @@ function SpecList({ project, selected }: { project: string; selected: string | n
             role="tab"
             aria-selected={tab === t}
             onClick={() => setTab(t)}
-            className={cn(
-              "flex-1 rounded-md py-1 text-xs text-muted-foreground",
-              tab === t && "bg-background font-medium text-foreground shadow-xs",
-            )}
+            className={cn("flex-1 rounded-md py-1 text-xs text-muted-foreground", tab === t && "bg-accent font-medium text-foreground")}
           >
             {t === "open" ? "Active" : "Done"} {data ? count(t) : ""}
           </button>
         ))}
       </div>
 
-      {isLoading && <p className="px-2 py-1 text-xs text-muted-foreground">Loading specs…</p>}
-      {error && <p className="px-2 py-1 text-xs text-destructive">{error.message}</p>}
+      {isLoading && <p className="px-2.5 text-xs text-muted-foreground">Loading specs…</p>}
+      {error && <p className="px-2.5 text-xs text-destructive">{error.message}</p>}
       {data && shown.length === 0 && (
-        <p className="px-2 py-1 text-xs text-muted-foreground">
-          {tab === "open" ? `No open specs in ${data.source}.` : "No finished specs."}
+        <p className="px-2.5 text-xs text-muted-foreground">
+          {q ? "No spec matches." : tab === "open" ? `No open specs in ${data.source}.` : "No finished specs."}
         </p>
       )}
 
-      <nav aria-label="Specs" className="flex min-h-0 flex-col gap-0.5 overflow-y-auto">
-        {shown.map((s) => {
-          const pct = s.total ? (s.completed / s.total) * 100 : 0;
-          const current = selected === s.id;
-          return (
-            <button
-              key={s.id}
-              aria-current={current ? "page" : undefined}
-              onClick={() => navigate.toPluginPanel(PANEL_PATH, { subPath: routePath({ project, spec: s.id, ticket: null }) })}
-              className={cn("flex flex-col gap-1.5 rounded-lg px-2.5 py-2 text-left hover:bg-accent", current && "bg-accent")}
-            >
-              <span className="flex items-baseline justify-between gap-2">
-                <span className={cn("truncate text-sm", current ? "font-semibold" : "font-medium")}>{s.title}</span>
-                {s.needsYou > 0 && <span className="shrink-0 text-xs text-warning">{s.needsYou} need you</span>}
-              </span>
-              <span className="h-1 overflow-hidden rounded-full bg-muted" aria-hidden>
-                <span className="block h-full bg-success" style={{ width: `${pct}%` }} />
-              </span>
-              <span className="text-xs text-muted-foreground">
-                {s.completed} / {s.total} done{s.running ? ` · ${s.running} running` : ""}
-              </span>
-            </button>
-          );
-        })}
+      <nav aria-label="Specs" className="-mx-0.5 flex min-h-0 flex-col gap-0.5 overflow-y-auto px-0.5">
+        {shown.map((s) => (
+          <SpecRow
+            key={s.id}
+            spec={s}
+            doneWord={doneWord}
+            current={selected === s.id}
+            onOpen={() => navigate.toPluginPanel(PANEL_PATH, { subPath: routePath({ project, spec: s.id, ticket: null }) })}
+          />
+        ))}
       </nav>
     </>
+  );
+}
+
+function SpecRow({ spec: s, doneWord, current, onOpen }: { spec: Spec; doneWord: string; current: boolean; onOpen: () => void }) {
+  const pct = (n: number) => (s.total ? `${(n / s.total) * 100}%` : "0%");
+  const flag =
+    s.needsYou > 0
+      ? { text: `${s.needsYou} need you`, tone: "text-warning" }
+      : s.failed > 0
+        ? { text: `${s.failed} failed`, tone: "text-destructive" }
+        : s.total === 0
+          ? { text: "no tickets", tone: "text-muted-foreground" }
+          : s.running > 0
+            ? { text: "running", tone: "text-muted-foreground" }
+            : s.ready > 0
+              ? { text: "ready", tone: "text-muted-foreground" }
+              : null;
+  return (
+    <button
+      aria-current={current ? "page" : undefined}
+      onClick={onOpen}
+      className={cn("flex flex-col gap-1.5 rounded-lg px-2.5 py-2.25 text-left hover:bg-accent/60", current && "bg-accent")}
+    >
+      <span className="flex items-baseline justify-between gap-2">
+        <span className={cn("truncate text-[13px]", current ? "font-semibold" : "font-medium")}>{s.title}</span>
+        {flag && <span className={cn("shrink-0 text-[11px]", flag.tone)}>{flag.text}</span>}
+      </span>
+      <span className="flex h-1 shrink-0 overflow-hidden rounded-xs bg-muted" aria-hidden>
+        <span className="bg-success" style={{ width: pct(s.completed) }} />
+        <span className="bg-muted-foreground" style={{ width: pct(s.running) }} />
+        <span className="bg-warning" style={{ width: pct(s.needsYou) }} />
+        <span className="bg-destructive" style={{ width: pct(s.failed) }} />
+      </span>
+      <span className="text-[11px] text-muted-foreground">
+        {s.total === 0
+          ? "Spec written · make tickets"
+          : `${s.completed} / ${s.total} ${doneWord}${s.running ? ` · ${s.running} running` : ""}`}
+      </span>
+    </button>
   );
 }
