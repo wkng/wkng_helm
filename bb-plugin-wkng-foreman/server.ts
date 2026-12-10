@@ -7,6 +7,7 @@ import { z } from "zod";
 import { MAX_ISSUES_CAP, runForeman, selectIssues, type ForemanDeps } from "./foreman.ts";
 import { createGit } from "./git.ts";
 import { createGitHub } from "./github.ts";
+import { versionLine } from "./version.ts";
 
 const PROVIDER = "claude-code";
 const REASONING = ["low", "medium", "high", "xhigh", "max"];
@@ -242,6 +243,12 @@ export default async function plugin(bb: BbPluginApi) {
             if (!current || current.state.finishedAt) return { exitCode: 0, stdout: "No run in progress." };
             current.controller.abort();
             return { exitCode: 0, stdout: "Stopping. Check with: bb wkng-foreman status" };
+          },
+        }),
+        version: cliCommand({
+          summary: "Print the plugin version",
+          async run() {
+            return { exitCode: 0, stdout: versionLine() };
           },
         }),
       },
