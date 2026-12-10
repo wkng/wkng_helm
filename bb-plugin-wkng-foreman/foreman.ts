@@ -6,7 +6,7 @@ export const MAX_ISSUES_CAP = 3;
 export const MAX_REVIEW_ROUNDS = 2;
 const SKIP_LABELS = ["in-progress", "needs-human", "blocked"];
 const PROTECTED_BRANCHES = ["main", "master"];
-const FORBIDDEN_PATH = /^infra\/|\.tfstate/;
+const FORBIDDEN_PATH = /^infra\/|\.tfstate/i; // i: macOS paths are case-insensitive
 
 export type Issue = {
   number: number;
