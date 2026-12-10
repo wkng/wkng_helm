@@ -53,7 +53,8 @@ function SpecList({ project, selected }: { project: string; selected: string | n
   const q = query.trim().toLowerCase();
   const shown = specs.filter((s) => s.state === tab && (!q || s.title.toLowerCase().includes(q) || s.id.toLowerCase().includes(q)));
   const count = (state: Tab) => specs.filter((s) => s.state === state).length;
-  const doneWord = data?.kind === "local" ? "resolved" : "merged";
+  // GitHub counts every closed sub-issue as completed, merged or not.
+  const doneWord = data?.kind === "local" ? "resolved" : "done";
 
   return (
     <>

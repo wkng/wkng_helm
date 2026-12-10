@@ -57,7 +57,7 @@ export function runSteps(
   const implAside = r.phase === "fixing" && r.fixingSince ? `fixing · ${elapsed(r.fixingSince, now)}` : r.implementer && implementing && !over ? elapsed(r.implementer.startedAt, now) : null;
   const reviewAside = last ? `round ${last.round} of ${maxRounds}` : `up to ${maxRounds} rounds`;
   return [
-    { label: "Worktree from main", state: worktree, aside: r.branch },
+    { label: "Worktree from origin/main", state: worktree, aside: r.branch },
     { label: `Implementer · /tdd · ${reasoning.implementer}`, state: implementer, aside: implAside },
     { label: `Reviewer · ${reasoning.reviewer} · read only`, state: reviewer, aside: reviewAside },
     { label: "Push branch and open PR", state: push, aside: r.outcome?.kind === "pass" ? `PR #${r.outcome.pr}` : null },

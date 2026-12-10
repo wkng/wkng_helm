@@ -58,10 +58,14 @@ export function RunTab({ input, canImplement }: { input: Key; canImplement: bool
         {steps.map((s) => (
           <div key={s.label} className="flex items-center gap-2.5 py-1.75">
             <StepIcon state={s.state} />
-            <span className={cn("min-w-0 flex-1 text-[13px] leading-4", s.state === "active" ? "font-medium text-foreground" : s.state === "todo" ? "text-muted-foreground" : "text-foreground/80")}>
+            <span className={cn("flex-none text-[13px] leading-4", s.state === "active" ? "font-medium text-foreground" : s.state === "todo" ? "text-muted-foreground" : "text-foreground/80")}>
               {s.label}
             </span>
-            {s.aside && <span className={cn("shrink-0 text-[11px]", s.label.startsWith("Worktree") ? "font-mono text-muted-foreground" : "text-muted-foreground")}>{s.aside}</span>}
+            {s.aside && (
+              <span title={s.aside} className={cn("ml-auto min-w-0 truncate text-[11px] text-muted-foreground", s.label.startsWith("Worktree") && "font-mono")}>
+                {s.aside}
+              </span>
+            )}
           </div>
         ))}
       </div>
@@ -140,13 +144,13 @@ export function ReviewTab({ input, canRetry, onClose }: { input: Key; canRetry: 
       }
       error={retry.error?.message}
     >
+      {summary && (
+        <p className={cn("text-[13px] leading-4.75", summary.tone === "fail" ? "text-destructive" : summary.tone === "pass" ? "text-success" : "text-muted-foreground")}>{summary.text}</p>
+      )}
       {!r || r.rounds.length === 0 ? (
         <p className="text-[13px] text-muted-foreground">{r && isActive(r) ? "No review yet: the implementer is still working." : "No reviews yet."}</p>
       ) : (
         <>
-          {summary && (
-            <p className={cn("text-[13px] leading-4.75", summary.tone === "fail" ? "text-destructive" : summary.tone === "pass" ? "text-success" : "text-muted-foreground")}>{summary.text}</p>
-          )}
           {r.rounds.map((round) => (
             <div key={round.round} className="flex flex-col gap-1.5 rounded-lg border border-border px-3.5 py-3">
               <div className="flex items-center gap-2">
@@ -154,7 +158,7 @@ export function ReviewTab({ input, canRetry, onClose }: { input: Key; canRetry: 
                 <Verdict pass={round.pass} />
                 <span className="flex-1" />
                 <span className="text-[11px] text-muted-foreground">
-                  {round.files} file{round.files === 1 ? "" : "s"} · {elapsed(round.finishedAt ?? round.startedAt)}
+                  {round.files} file{round.files === 1 ? "" : "s"} · {elapsed(round.startedAt, round.finishedAt ? Date.parse(round.finishedAt) : undefined)}
                 </span>
               </div>
               {round.findings?.trim() ? (

@@ -65,3 +65,15 @@ test("a run the plugin lost on reload says so and has no row note", () => {
   assert.equal(reviewSummary(r, 2)?.tone, "quiet");
   assert.deepEqual(states(r, 1), ["failed", "todo", "todo up to 2 rounds", "todo"]);
 });
+
+test("a run that fails before any review says why", () => {
+  const r = run([
+    [0, { type: "started" }],
+    [0, { type: "implementer", threadId: "impl" }],
+    [1, { type: "done", outcome: { kind: "fail", reason: "thread impl ended in status error" } }],
+  ]);
+  assert.deepEqual(reviewSummary(r, 2), {
+    tone: "fail",
+    text: "The run stopped: thread impl ended in status error. Nothing was pushed. The issue is labelled needs-human.",
+  });
+});

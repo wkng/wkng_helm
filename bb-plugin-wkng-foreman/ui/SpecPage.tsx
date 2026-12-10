@@ -199,7 +199,8 @@ function Tickets({
   if (tickets.length === 0) return <p className="text-sm text-muted-foreground">No tickets yet.</p>;
   const n = (...s: Status[]) => tickets.filter((t) => s.includes(t.status)).length;
   const segments: Segment[] = [
-    { n: n("merged", "done", "closed"), label: doneWord, bar: "bg-success", text: "text-success" },
+    { n: n("merged", "done"), label: doneWord, bar: "bg-success", text: "text-success" },
+    { n: n("closed"), label: "closed", bar: "bg-muted-foreground/45", text: "text-muted-foreground" },
     { n: n("review", "triage"), label: "need you", bar: "bg-warning", text: "text-warning" },
     { n: n("failed"), label: "failed", bar: "bg-destructive", text: "text-destructive" },
     { n: n("running"), label: "running", bar: "bg-muted-foreground", text: "text-muted-foreground" },
@@ -265,12 +266,14 @@ function DoneGroup({
 }) {
   const [open, setOpen] = useState(false);
   const last = group.tickets.map((t) => t.closedAt).filter((c): c is string => c !== null).sort().pop();
+  // Issues closed without a merged PR sit here too; then "merged" would be wrong.
+  const word = group.tickets.some((t) => t.status === "closed") ? "done" : doneWord;
   return (
-    <section aria-label={doneWord} className="flex flex-col rounded-lg border border-border">
+    <section aria-label={word} className="flex flex-col rounded-lg border border-border">
       <button aria-expanded={open} onClick={() => setOpen(!open)} className={cn("flex items-center gap-2.5 px-3 py-2.25 text-left", open && "border-b border-border")}>
         <Chevron open={open} />
         <span className="shrink-0 text-[11px] leading-3.5 font-semibold tracking-[0.06em] text-success uppercase">
-          {doneWord} · {group.tickets.length}
+          {word} · {group.tickets.length}
         </span>
         <span className="min-w-0 flex-1 truncate text-xs text-muted-foreground">{group.tickets.map((t) => t.label).join(" ")}</span>
         {last && <span className="shrink-0 text-[11px] text-muted-foreground">last {ago(last)}</span>}
