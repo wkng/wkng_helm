@@ -33,7 +33,9 @@ export function CodeView({ input }: { input: Key }) {
 }
 
 function Review({ code, input }: { code: Code; input: Key }) {
-  const viewed = new Set(code.viewed);
+  const { data: marks } = experimental_useRpcQuery({ contract: rpcContract, method: "viewed", input });
+  // A mark counts only at the version it was made, so a changed file shows as unviewed again.
+  const viewed = new Set(code.files.filter((f) => marks?.[f.path] === f.blob).map((f) => f.path));
   const groups = useMemo(() => sectionTree(code.files), [code.files]);
   // Generated files stay folded away, as in the design; j / k walk the rest.
   const order = useMemo(() => filesInTreeOrder(groups.filter((g) => g.key !== groupKey("generated"))), [groups]);
@@ -83,7 +85,7 @@ function Review({ code, input }: { code: Code; input: Key }) {
     lineSelection.clear();
   };
 
-  const pct = code.files.length ? (code.viewed.length / code.files.length) * 100 : 0;
+  const pct = code.files.length ? (viewed.size / code.files.length) * 100 : 0;
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
@@ -100,7 +102,7 @@ function Review({ code, input }: { code: Code; input: Key }) {
               <span className="rounded-xs bg-muted-foreground" style={{ width: `${pct}%` }} />
             </span>
             <span className="text-[11px] text-muted-foreground">
-              {code.viewed.length} / {code.files.length} viewed{code.truncated ? " · first files only" : ""}
+              {viewed.size} / {code.files.length} viewed{code.truncated ? " · first files only" : ""}
             </span>
           </div>
           <FileTree groups={groups} activePath={selected} viewed={viewed} onSelect={select} onToggleViewed={toggleViewed} />

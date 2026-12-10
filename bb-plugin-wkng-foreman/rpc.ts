@@ -78,7 +78,13 @@ export const rpcContract = defineRpcContract({
   code: {
     input: ticketInput,
     output: ticketCode,
-    tags: (input) => [...boardTag(input), viewedTag(input)],
+    tags: boardTag,
+  },
+  /** Path → the blob the user marked Viewed. Its own query, so a mark doesn't re-read the diff. */
+  viewed: {
+    input: ticketInput,
+    output: z.record(z.string(), z.string()),
+    tags: (input) => [viewedTag(input)],
   },
   /** Every run the foreman has recorded for the project's tickets (GitHub trackers only). */
   runs: {

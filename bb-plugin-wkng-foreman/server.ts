@@ -178,7 +178,7 @@ export default async function plugin(bb: BbPluginApi) {
   type TicketKey = { project: string; spec: string; ticket: string };
   const readViewed = async (key: TicketKey) => (await bb.storage.kv.get<Record<string, string>>(viewedTag(key))) ?? {};
 
-  async function ticketCodeFor(key: TicketKey): Promise<Omit<TicketCode, "viewed">> {
+  async function ticketCodeFor(key: TicketKey): Promise<TicketCode> {
     const none = (reason: string) => ({ source: null, reason, alsoResolves: [], files: [], truncated: false });
     const signal = AbortSignal.timeout(60_000);
     const tracker = await requireTracker(key.project);
@@ -486,8 +486,10 @@ export default async function plugin(bb: BbPluginApi) {
       return (await boardFor(project)).read.getTicket(spec, ticket);
     },
     async code(key) {
-      const [code, marks] = await Promise.all([ticketCodeFor(key), readViewed(key)]);
-      return { ...code, viewed: code.files.filter((f) => marks[f.path] === f.blob).map((f) => f.path) };
+      return ticketCodeFor(key);
+    },
+    async viewed(key) {
+      return readViewed(key);
     },
     async markViewed({ files, viewed, ...key }) {
       const marks = await readViewed(key);

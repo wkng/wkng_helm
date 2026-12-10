@@ -33,8 +33,6 @@ export const ticketCode = z.object({
   files: z.array(changedFile),
   /** True when the change has more files than we read. */
   truncated: z.boolean(),
-  /** Paths the user marked Viewed at their current version. */
-  viewed: z.array(z.string()),
 });
 export type TicketCode = z.infer<typeof ticketCode>;
 
