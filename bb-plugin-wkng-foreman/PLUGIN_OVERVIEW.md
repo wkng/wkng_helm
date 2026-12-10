@@ -9,7 +9,9 @@ Turns GitHub issues you label `afk` into reviewed pull requests, while you are a
   rounds, findings go back to the implementer), then a PR that closes the issue, or a
   `needs-human` label with a comment explaining why.
 - An optional nightly run at 02:00.
-- A **Foreman** page: pick a bb project, then its specs in the
+- In the plugin's settings, the gh accounts logged in on this Mac, with the active one marked and
+  a button to make another active (`gh auth switch`, for the whole Mac).
+- A **Foreman** page: pick a bb project (it opens on the project you were last working in), then its specs in the
   sidebar, each spec's tickets grouped by what needs you, and a ticket's details,
   blockers and PR beside them. Each project says once where its tickets live:
   GitHub issues (a spec is an issue with sub-issues) or markdown files in the

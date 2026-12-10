@@ -3,6 +3,7 @@ import { defineRpcContract } from "@get-bb/plugin-sdk";
 import { z } from "zod";
 import { specDetail, specSummary, ticketDetail } from "./board.ts";
 import { ticketCode } from "./code.ts";
+import { ghAccount } from "./gh-accounts.ts";
 import { runRecord } from "./run-record.ts";
 
 const relativeDir = z
@@ -26,6 +27,7 @@ const projectId = z.string().regex(/^proj_[a-z0-9]{1,40}$/);
 const itemId = z.string().regex(/^[\w.-]{1,100}$/);
 
 export const trackersTag = "trackers";
+export const ghAccountsTag = "gh-accounts";
 export const boardTag = (input: { project: string }) => [`board:${input.project}`];
 
 const ticketInput = z.object({ project: projectId, spec: itemId, ticket: itemId }).strict();
@@ -38,6 +40,17 @@ export const runView = runRecord.extend({ interrupted: z.boolean() });
 const fileStat = z.object({ path: z.string(), additions: z.number(), deletions: z.number() });
 
 export const rpcContract = defineRpcContract({
+  /** The gh accounts logged in on this Mac; the active one is what gh and git over HTTPS use. */
+  githubAccounts: {
+    input: z.null(),
+    output: z.array(ghAccount),
+    tags: () => [ghAccountsTag],
+  },
+  /** Make a logged-in gh account the active one, for the whole Mac. */
+  switchGithubAccount: {
+    input: z.object({ login: github.githubUser }).strict(),
+    output: z.null(),
+  },
   projects: {
     input: z.null(),
     output: z.array(

@@ -15,10 +15,11 @@ import { z } from "zod";
 import { MAX_ISSUES_CAP, formatResult, runIssue, selectIssues, type ForemanDeps } from "./foreman.ts";
 import { createGitHubBoard, type Board } from "./board.ts";
 import { createGit, fetchBranch } from "./git.ts";
+import { parseGhAccounts, type GhAccount } from "./gh-accounts.ts";
 import { createGitHub } from "./github.ts";
 import { createLocalBoard, type ProjectFiles } from "./local-board.ts";
 import { createCodeReader, resolvedSiblings, type TicketCode } from "./code.ts";
-import { boardTag, rpcContract, runsTag, trackerConfig, trackersTag, viewedTag, type TrackerConfig } from "./rpc.ts";
+import { boardTag, ghAccountsTag, rpcContract, runsTag, trackerConfig, trackersTag, viewedTag, type TrackerConfig } from "./rpc.ts";
 import { applyEvent, queuedRecord, runRecord, type RunRecord } from "./run-record.ts";
 
 const PROVIDER = "claude-code";
@@ -57,6 +58,19 @@ function limit(n: number) {
       queue.shift()?.();
     }
   };
+}
+
+/** The github.com accounts gh is logged in to. */
+async function ghAccounts(): Promise<GhAccount[]> {
+  try {
+    const { stdout } = await run("gh", ["auth", "status", "--hostname", "github.com", "--json", "hosts"]);
+    return parseGhAccounts(stdout);
+  } catch (error) {
+    // gh exits 1 when an account's token fails, and still prints the JSON; that account shows as not ok.
+    const { code, stdout } = error as { code?: string | number; stdout?: string };
+    if (code === 1 && stdout) return parseGhAccounts(stdout);
+    throw new Error(code === "ENOENT" ? "gh not found on PATH" : "gh auth status failed");
+  }
 }
 
 /** The gh account `gh` uses by default (no network call), or null when gh has none. */
@@ -476,6 +490,19 @@ export default async function plugin(bb: BbPluginApi) {
           suggested: await suggestTracker(p, signal),
         })),
       );
+    },
+    async githubAccounts() {
+      return ghAccounts();
+    },
+    async switchGithubAccount({ login }) {
+      if (!(await ghAccounts()).some((a) => a.login === login)) {
+        throw new experimental_PluginRpcRefusal({ code: "not_found", message: `gh is not logged in as ${login}` });
+      }
+      await run("gh", ["auth", "switch", "--hostname", "github.com", "--user", login]);
+      log(`gh active account switched to ${login}`);
+      // The tracker form suggests the active account.
+      bb.rpc.experimental_invalidate([ghAccountsTag, trackersTag]);
+      return null;
     },
     async setTracker({ project, tracker }) {
       await bb.sdk.projects.get({ projectId: project }); // refuses an unknown project

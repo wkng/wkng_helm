@@ -1,7 +1,8 @@
 import { experimental_useRpcQuery, useBbNavigate, type PluginNavPanelProps, type PluginRpcResult } from "@get-bb/plugin-sdk/app";
-import { useId, useState } from "react";
+import { useEffect, useId, useState } from "react";
 import { cn } from "@/lib/utils";
 import { rpcContract } from "../rpc";
+import { lastProject } from "./last-project";
 import { PANEL_PATH, parseRoute, routePath } from "./route";
 import { SearchGlyph } from "./ui";
 
@@ -15,6 +16,15 @@ export function SpecSidebar({ subPath }: PluginNavPanelProps) {
   const selectId = useId();
   const { data: projects, error } = experimental_useRpcQuery({ contract: rpcContract, method: "projects", input: null });
   const project = projects?.find((p) => p.id === route.project);
+
+  // Opened with no project picked: start in the project the user was just working in.
+  useEffect(() => {
+    if (route.project || !projects) return;
+    const last = lastProject();
+    if (last && projects.some((p) => p.id === last)) {
+      navigate.toPluginPanel(PANEL_PATH, { subPath: routePath({ project: last, spec: null, ticket: null }), replace: true });
+    }
+  }, [route.project, projects, navigate]);
 
   return (
     <div className="flex h-full flex-col gap-2.5 px-2.5 py-3">
