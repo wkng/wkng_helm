@@ -52,7 +52,7 @@ test("failing both rounds reads as design B5; the steps show where it failed", (
     [15, { type: "done", outcome: { kind: "fail", reason: "review failed after 2 rounds" } }],
   ]);
   assert.equal(runNote(r), null);
-  assert.deepEqual(reviewSummary(r, 2), {
+  assert.deepEqual(reviewSummary(r, 2, null), {
     tone: "fail",
     text: "The reviewer failed it in both rounds. Nothing was pushed. The issue is labelled needs-human.",
   });
@@ -62,7 +62,7 @@ test("failing both rounds reads as design B5; the steps show where it failed", (
 test("a run the plugin lost on reload says so and has no row note", () => {
   const r = run([[0, { type: "started" }]], true);
   assert.equal(runNote(r), null);
-  assert.equal(reviewSummary(r, 2)?.tone, "quiet");
+  assert.equal(reviewSummary(r, 2, null)?.tone, "quiet");
   assert.deepEqual(states(r, 1), ["failed", "todo", "todo up to 2 rounds", "todo"]);
 });
 
@@ -72,8 +72,23 @@ test("a run that fails before any review says why", () => {
     [0, { type: "implementer", threadId: "impl" }],
     [1, { type: "done", outcome: { kind: "fail", reason: "thread impl ended in status error" } }],
   ]);
-  assert.deepEqual(reviewSummary(r, 2), {
+  assert.deepEqual(reviewSummary(r, 2, null), {
     tone: "fail",
     text: "The run stopped: thread impl ended in status error. Nothing was pushed. The issue is labelled needs-human.",
   });
+});
+
+test("a passed run's summary follows the PR's current state", () => {
+  const r = run([
+    [0, { type: "started" }],
+    [0, { type: "implementer", threadId: "impl" }],
+    [1, { type: "review-started", round: 1, threadId: "rev", files: 2 }],
+    [2, { type: "review", round: 1, pass: true, findings: "" }],
+    [3, { type: "done", outcome: { kind: "pass", pr: 10 } }],
+  ]);
+  const text = (pr: Parameters<typeof reviewSummary>[2]) => reviewSummary(r, 2, pr)?.text;
+  assert.equal(text({ number: 10, state: "open" }), "The reviewer passed it in round 1. PR #10 is open for you.");
+  assert.equal(text({ number: 10, state: "merged" }), "The reviewer passed it in round 1. PR #10 was merged.");
+  assert.equal(text({ number: 10, state: "closed" }), "The reviewer passed it in round 1. PR #10 was closed without merging.");
+  assert.equal(text({ number: 11, state: "open" }), "The reviewer passed it in round 1. PR #10 was opened.");
 });

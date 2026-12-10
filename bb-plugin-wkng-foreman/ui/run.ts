@@ -65,11 +65,20 @@ export function runSteps(
 }
 
 /** The Review tab's line above the rounds (design B5), or null while nothing is decided. */
-export function reviewSummary(r: Run, maxRounds: number): { tone: "fail" | "pass" | "quiet"; text: string } | null {
+/** `pr` is the ticket's PR as GitHub has it now; the record only knows the PR the run opened. */
+export function reviewSummary(
+  r: Run,
+  maxRounds: number,
+  pr: { number: number; state: "open" | "merged" | "closed" } | null,
+): { tone: "fail" | "pass" | "quiet"; text: string } | null {
   if (r.interrupted) return { tone: "quiet", text: "The run stopped when the plugin reloaded. Its in-progress label may still be on the issue." };
   const o = r.outcome;
   if (!o) return null;
-  if (o.kind === "pass") return { tone: "pass", text: `The reviewer passed it in round ${r.rounds.length}. PR #${o.pr} is open for you.` };
+  if (o.kind === "pass") {
+    const now = pr?.number === o.pr ? pr.state : null;
+    const after = now === "merged" ? "was merged" : now === "closed" ? "was closed without merging" : now === "open" ? "is open for you" : "was opened";
+    return { tone: "pass", text: `The reviewer passed it in round ${r.rounds.length}. PR #${o.pr} ${after}.` };
+  }
   if (o.kind === "stopped") return { tone: "quiet", text: "The run was stopped. Nothing was pushed." };
   const all = r.rounds.length === maxRounds && r.rounds.every((x) => x.pass === false);
   return {

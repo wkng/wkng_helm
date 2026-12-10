@@ -1,6 +1,7 @@
 import { Markdown, experimental_useRpcMutation, experimental_useRpcQuery, useBbNavigate, type PluginRpcResult } from "@get-bb/plugin-sdk/app";
 import { useState, type ReactNode } from "react";
 import { cn } from "@/lib/utils";
+import type { PullRequest } from "../board";
 import { rpcContract } from "../rpc";
 import { elapsed, reviewSummary, runSteps, type Run, type StepState } from "./run";
 import { SectionLabel, outlineButton, primaryButton } from "./ui";
@@ -69,7 +70,7 @@ export function RunTab({ input, canImplement }: { input: Key; canImplement: bool
           </div>
         ))}
       </div>
-      {r.interrupted && <p className="text-[13px] text-muted-foreground">{reviewSummary(r, MAX_ROUNDS)?.text}</p>}
+      {r.interrupted && <p className="text-[13px] text-muted-foreground">{reviewSummary(r, MAX_ROUNDS, null)?.text}</p>}
       {data.live && <Live live={data.live} />}
     </Shell>
   );
@@ -104,7 +105,7 @@ function Live({ live }: { live: NonNullable<RunData["live"]> }) {
   );
 }
 
-export function ReviewTab({ input, canRetry, onClose }: { input: Key; canRetry: boolean; onClose: () => void }) {
+export function ReviewTab({ input, pr, canRetry, onClose }: { input: Key; pr: PullRequest | null; canRetry: boolean; onClose: () => void }) {
   const { data, error, isLoading } = useRun(input);
   const navigate = useBbNavigate();
   const retry = experimental_useRpcMutation({ contract: rpcContract, method: "retry" });
@@ -112,7 +113,7 @@ export function ReviewTab({ input, canRetry, onClose }: { input: Key; canRetry: 
   if (isLoading) return <Body>Loading review…</Body>;
   if (error) return <Body tone="error">{error.message}</Body>;
   const r = data?.record ?? null;
-  const summary = r ? reviewSummary(r, MAX_ROUNDS) : null;
+  const summary = r ? reviewSummary(r, MAX_ROUNDS, pr) : null;
   const retryable = canRetry && !isActive(r);
   return (
     <Shell
