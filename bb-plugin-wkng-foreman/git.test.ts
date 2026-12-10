@@ -4,10 +4,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import assert from "node:assert/strict";
 import test from "node:test";
-import { createGit, isUnsafeConfigKey } from "./git.ts";
+import { createGit, isAllowedConfigKey } from "./git.ts";
 
 const env = { ...process.env, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null" };
-const sh = (cwd: string, ...args: string[]) => execFileSync("git", args, { cwd, env }).toString();
+const sh = (cwd: string, ...args: string[]) => execFileSync("git", args, { cwd, env }).toString().trim();
 
 function repo(): string {
   const dir = mkdtempSync(join(tmpdir(), "foreman-git-"));
@@ -20,22 +20,22 @@ function repo(): string {
   return dir;
 }
 
-const git = createGit("o/r", async () => "unused");
+const git = (remote = "unused") => createGit(remote, async () => "unused");
 
-test("unsafe config keys", () => {
-  for (const k of ["filter.x.clean", "url.https://evil/.insteadof", "http.proxy", "core.sshcommand",
-    "includeif.gitdir:/x.path", "include.path", "credential.helper", "remote.origin.pushurl", "diff.x.textconv"]) {
-    assert.ok(isUnsafeConfigKey(k), k);
+test("config allowlist", () => {
+  for (const k of ["core.hookspath", "core.bare", "remote.origin.url", "remote.a.b.fetch", "branch.main.merge", "user.name"]) {
+    assert.ok(isAllowedConfigKey(k), k);
   }
-  for (const k of ["core.hookspath", "core.bare", "remote.origin.url", "remote.origin.fetch", "branch.main.merge", "user.name"]) {
-    assert.ok(!isUnsafeConfigKey(k), k);
+  for (const k of ["filter.x.clean", "url.https://evil/.insteadof", "http.proxy", "core.sshcommand", "include.path",
+    "credential.helper", "remote.origin.pushurl", "remote.a.b.receivepack", "push.recursesubmodules", "submodule.x.update"]) {
+    assert.ok(!isAllowedConfigKey(k), k);
   }
 });
 
-test("refuses a worktree whose local config runs a program", async () => {
+test("refuses a worktree whose local config sets an unexpected key", async () => {
   const dir = repo();
   sh(dir, "config", "filter.x.clean", "touch pwned");
-  await assert.rejects(git.isClean(dir), /unsafe git config: filter\.x\.clean/);
+  await assert.rejects(git().isClean(dir), /unexpected git config: filter\.x\.clean/);
 });
 
 test("changedFiles lists odd names unquoted and both sides of a rename", async () => {
@@ -45,7 +45,23 @@ test("changedFiles lists odd names unquoted and both sides of a rename", async (
   sh(dir, "mv", "a.txt", "b.txt");
   sh(dir, "add", ".");
   sh(dir, "commit", "-q", "-m", "change");
-  const files = await git.changedFiles(dir, "HEAD~1");
+  const files = await git().changedFiles(dir, "HEAD~1");
   assert.deepEqual(files.sort(), ["a.txt", "b.txt", "infra/ä \"q\".tf"]);
-  assert.equal(await git.isClean(dir), true);
+  assert.equal(await git().isClean(dir), true);
+});
+
+test("push sends exactly the given commit from a server-owned repo", async () => {
+  const dir = repo();
+  const reviewed = sh(dir, "rev-parse", "HEAD");
+  writeFileSync(join(dir, "late.txt"), "x\n");
+  sh(dir, "add", ".");
+  sh(dir, "commit", "-q", "-m", "after review");
+  const remote = mkdtempSync(join(tmpdir(), "foreman-remote-"));
+  sh(remote, "init", "-q", "--bare");
+  await git(remote).push(dir, reviewed, "foreman/issue-1");
+  assert.equal(sh(remote, "rev-parse", "refs/heads/foreman/issue-1"), reviewed);
+});
+
+test("push rejects a non-hash commit", async () => {
+  await assert.rejects(git().push(repo(), "HEAD", "b"), /not a full hash/);
 });

@@ -4,32 +4,44 @@
 //
 // The worktrees are agent-written, so their repo config is untrusted: a key such as
 // `filter.x.clean` or `url.x.insteadOf` would make git run a program or send the token
-// elsewhere. Every call runs without system/global config, with the exec keys we can
-// pin overridden on the command line, and refuses a repo whose local config sets any
-// other key that runs programs or changes where git connects.
+// elsewhere. So:
+// - read-only calls run without system/global config or the server's environment, with
+//   exec-capable keys pinned on the command line, attributes read from the empty tree
+//   (no filter drivers), submodules ignored, and only allowlisted local config keys;
+// - the push never runs in the worktree: a server-owned bare repo borrows the worktree's
+//   objects (data only, through `objects/info/alternates`) and pushes the reviewed commit.
 import { execFile } from "node:child_process";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { promisify } from "node:util";
 import type { ForemanDeps } from "./foreman.ts";
 
 const run = promisify(execFile);
 
+const EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
+
 const PINNED = [
+  `--attr-source=${EMPTY_TREE}`,
   "-c", "core.fsmonitor=false",
   "-c", "core.hooksPath=/dev/null",
   "-c", "core.pager=cat",
   "-c", "core.quotePath=false",
+  "-c", "submodule.recurse=false",
+  "-c", "diff.ignoreSubmodules=all",
+  "-c", "status.submoduleSummary=false",
 ];
 
-// Matched against keys from local/worktree config (includes resolved).
-const UNSAFE_KEY =
-  /^(filter|diff|merge|url|http|credential|include|includeif|protocol|gpg|uploadpack|receive|transfer|submodule)\.|^core\.(sshcommand|gitproxy|askpass|editor|alternaterefscommand|attributesfile|excludesfile|worktree)$|^remote\.[^.]+\.(pushurl|proxy|receivepack|uploadpack|vcs)$/i;
+// Local/worktree config keys a worktree may carry (includes resolved). Anything else is refused.
+const SAFE_KEY =
+  /^(core\.(repositoryformatversion|filemode|bare|logallrefupdates|ignorecase|precomposeunicode|symlinks|hookspath)|extensions\.(worktreeconfig|objectformat|refstorage)|remote\..+\.(url|fetch)|branch\..+\.(remote|merge|rebase)|user\.(name|email))$/is;
 
-export function isUnsafeConfigKey(key: string): boolean {
-  return UNSAFE_KEY.test(key);
+export function isAllowedConfigKey(key: string): boolean {
+  return SAFE_KEY.test(key);
 }
 
-async function runGit(path: string, args: string[], extraEnv: Record<string, string> = {}): Promise<string> {
-  const { stdout } = await run("git", ["-C", path, ...PINNED, ...args], {
+async function runGit(args: string[], extraEnv: Record<string, string> = {}): Promise<string> {
+  const { stdout } = await run("git", [...PINNED, ...args], {
     // Not process.env: no inherited GIT_* or credential helpers reach these calls.
     env: {
       PATH: process.env.PATH ?? "/usr/bin:/bin",
@@ -45,48 +57,68 @@ async function runGit(path: string, args: string[], extraEnv: Record<string, str
 
 async function assertSafeConfig(path: string): Promise<void> {
   // Keys only: values can hold secrets and are never read.
-  const out = await runGit(path, ["config", "--list", "--name-only", "--show-scope", "--includes"]);
-  const unsafe = out
+  const out = await runGit(["-C", path, "config", "--list", "--name-only", "--show-scope", "--includes"]);
+  const refused = out
     .split("\n")
     .map((line) => line.split("\t"))
-    .filter(([scope, key]) => (scope === "local" || scope === "worktree") && key && isUnsafeConfigKey(key))
+    .filter(([scope, key]) => scope !== "command" && key && !isAllowedConfigKey(key))
     .map(([, key]) => key);
-  if (unsafe.length) throw new Error(`refusing worktree with unsafe git config: ${[...new Set(unsafe)].join(", ")}`);
+  if (refused.length) {
+    throw new Error(`refusing worktree with unexpected git config: ${[...new Set(refused)].join(", ")}`);
+  }
 }
 
-async function git(path: string, args: string[], extraEnv?: Record<string, string>): Promise<string> {
+// shortcut: check-then-run leaves a window if a process in the worktree rewrites the config
+// between the two calls; the agent thread is idle by then and the push does not use this
+// config at all. Close it with server-owned clones if worker threads ever keep background jobs.
+async function git(path: string, args: string[]): Promise<string> {
   await assertSafeConfig(path);
-  return runGit(path, args, extraEnv);
+  return runGit(["-C", path, ...args]);
 }
 
-export function createGit(repo: string, token: () => Promise<string>): ForemanDeps["git"] {
+export function createGit(remoteUrl: string, token: () => Promise<string>): ForemanDeps["git"] {
   return {
     async isClean(path) {
-      return (await git(path, ["status", "--porcelain"])).trim() === "";
+      return (await git(path, ["status", "--porcelain", "--ignore-submodules=all"])).trim() === "";
     },
     async head(path) {
-      return (await git(path, ["rev-parse", "HEAD"])).trim();
+      return (await git(path, ["rev-parse", "--verify", "HEAD^{commit}"])).trim();
     },
     async commitsAhead(path, base) {
       return Number((await git(path, ["rev-list", "--count", `${base}..HEAD`])).trim());
     },
     async changedFiles(path, base) {
       // NUL-separated and unquoted; renames split into delete + add so both paths are listed.
-      const out = await git(path, ["diff", "--name-only", "-z", "--no-renames", "--no-relative", `${base}...HEAD`]);
+      const out = await git(path, [
+        "diff", "--name-only", "-z", "--no-renames", "--no-relative", "--ignore-submodules=all", `${base}...HEAD`,
+      ]);
       return out.split("\0").filter(Boolean);
     },
-    async push(path, branch) {
-      // The token goes in through the environment, not argv, so it never shows in `ps`.
-      const basic = Buffer.from(`x-access-token:${await token()}`).toString("base64");
-      // Hooks are pinned off, so the repo's pre-push guard does not run; foreman.ts refuses
-      // protected branches itself.
-      await git(path, ["push", `https://github.com/${repo}.git`, `HEAD:refs/heads/${branch}`], {
-        GIT_CONFIG_COUNT: "2",
-        GIT_CONFIG_KEY_0: "credential.helper",
-        GIT_CONFIG_VALUE_0: "",
-        GIT_CONFIG_KEY_1: "http.https://github.com/.extraheader",
-        GIT_CONFIG_VALUE_1: `AUTHORIZATION: basic ${basic}`,
-      });
+    async push(path, commit, branch) {
+      if (!/^[0-9a-f]{40}([0-9a-f]{24})?$/.test(commit)) throw new Error("push: commit is not a full hash");
+      if (!/^[\w][\w./-]*$/.test(branch) || branch.includes("..")) throw new Error("push: unexpected branch name");
+      const objects = join(
+        (await git(path, ["rev-parse", "--path-format=absolute", "--git-common-dir"])).trim(),
+        "objects",
+      );
+      const bare = await mkdtemp(join(tmpdir(), "foreman-push-"));
+      try {
+        await runGit(["init", "--bare", "-q", bare]);
+        await writeFile(join(bare, "objects", "info", "alternates"), `${objects}\n`);
+        // The token goes in through the environment, not argv, so it never shows in `ps`.
+        const basic = Buffer.from(`x-access-token:${await token()}`).toString("base64");
+        // Hooks are pinned off, so the repo's pre-push guard does not run; foreman.ts refuses
+        // protected branches itself.
+        await runGit(["--git-dir", bare, "push", remoteUrl, `${commit}:refs/heads/${branch}`], {
+          GIT_CONFIG_COUNT: "2",
+          GIT_CONFIG_KEY_0: "credential.helper",
+          GIT_CONFIG_VALUE_0: "",
+          GIT_CONFIG_KEY_1: "http.https://github.com/.extraheader",
+          GIT_CONFIG_VALUE_1: `AUTHORIZATION: basic ${basic}`,
+        });
+      } finally {
+        await rm(bare, { recursive: true, force: true });
+      }
     },
   };
 }

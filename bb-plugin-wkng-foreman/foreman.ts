@@ -48,7 +48,8 @@ export type ForemanDeps = {
     head(path: string): Promise<string>;
     commitsAhead(path: string, base: string): Promise<number>;
     changedFiles(path: string, base: string): Promise<string[]>;
-    push(path: string, branch: string): Promise<void>;
+    // Pushes exactly `commit` (the reviewed HEAD), not whatever the worktree points at now.
+    push(path: string, commit: string, branch: string): Promise<void>;
   };
   log(line: string): void;
 };
@@ -153,7 +154,7 @@ export async function runIssue(
         if (PROTECTED_BRANCHES.includes(ws.branch)) {
           throw new IssueFailure(`refusing to push protected branch ${ws.branch}`);
         }
-        await git.push(ws.path, ws.branch);
+        await git.push(ws.path, implHead, ws.branch);
         const implSummary = await agents.output(implId);
         const pr = await github.openPullRequest({
           head: ws.branch,

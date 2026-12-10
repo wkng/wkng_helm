@@ -112,7 +112,7 @@ export default async function plugin(bb: BbPluginApi) {
     }
     return {
       github: createGitHub(s.repository, s.githubToken, signal),
-      git: createGit(s.repository, async () => s.githubToken),
+      git: createGit(`https://github.com/${s.repository}.git`, async () => s.githubToken),
       log,
       agents: {
         spawnImplementer: (issue, prompt) =>

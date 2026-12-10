@@ -82,7 +82,7 @@ function fake(opts: FakeOpts = {}) {
       head: async () => "abc123",
       commitsAhead: async () => 1,
       changedFiles: async () => opts.changedFiles ?? ["src/a.ts"],
-      push: async (_path, branch) => void calls.push(`push ${branch}`),
+      push: async (_path, _commit, branch) => void calls.push(`push ${branch}`),
     },
   };
   return { deps, calls };
