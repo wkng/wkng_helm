@@ -84,6 +84,15 @@ async function activeGhUser(): Promise<string | null> {
 }
 
 export default async function plugin(bb: BbPluginApi) {
+  // shortcut: bb's select options are fixed when the plugin loads, so a later `gh auth login`
+  // shows up after a plugin reload; move to a custom settings field if that gets annoying.
+  const loggedIn = await ghAccounts().then(
+    (accounts) => accounts.map((a) => a.login),
+    (error: Error) => {
+      bb.log.warn(`gh accounts unavailable: ${error.message}`);
+      return [];
+    },
+  );
   const settings = bb.settings.define({
     project: { type: "project", label: "bb project the foreman works in" },
     repository: {
@@ -93,10 +102,12 @@ export default async function plugin(bb: BbPluginApi) {
       experimental_schema: z.string().regex(/^[\w.-]+\/[\w.-]+$/, "Use owner/name"),
     },
     githubUser: {
-      type: "string",
-      label: "gh account to act as (must be logged in: gh auth login)",
+      type: "select",
+      label: "gh account to act as",
+      description: "Accounts logged in with gh auth login. Reload the plugin after logging in to a new one.",
+      // The default stays listed, so a stored value never disappears from the list.
+      options: [...new Set([...loggedIn, "wkng"])],
       default: "wkng",
-      experimental_schema: z.string().regex(/^[\w-]+$/, "GitHub username"),
     },
     maxIssues: {
       type: "number",

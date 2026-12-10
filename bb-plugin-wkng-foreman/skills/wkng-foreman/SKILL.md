@@ -43,5 +43,5 @@ no open blocking issues, no open sub-issues. Oldest first.
 ## Settings
 
 `bb plugin config wkng-foreman` shows them: `project`, `repository`,
-`githubUser` (the `gh` account it acts as; must be logged in), `maxIssues` (1–3),
+`githubUser` (the `gh` account it acts as, picked from the accounts gh is logged in to; reload the plugin after a new `gh auth login`), `maxIssues` (1–3),
 implementer/reviewer model and reasoning, and `nightly` (02:00 server time, off by default).

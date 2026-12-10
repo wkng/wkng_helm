@@ -1,4 +1,4 @@
-import { experimental_useRpcMutation, type PluginRpcResult } from "@get-bb/plugin-sdk/app";
+import { experimental_useRpcMutation, experimental_useRpcQuery, type PluginRpcResult } from "@get-bb/plugin-sdk/app";
 import { useId, useState } from "react";
 import { cn } from "@/lib/utils";
 import { rpcContract } from "../rpc";
@@ -19,6 +19,9 @@ export function TrackerForm({ project, onDone }: { project: Project; onDone?: ()
   const [githubUser, setGithubUser] = useState(start.githubUser);
   const [directory, setDirectory] = useState(start.directory);
   const save = experimental_useRpcMutation({ contract: rpcContract, method: "setTracker" });
+  const { data: accounts } = experimental_useRpcQuery({ contract: rpcContract, method: "githubAccounts", input: null });
+  // Logged-in accounts, plus the saved one if gh no longer has it, so the form shows what is stored.
+  const logins = [...new Set([...(accounts ?? []).map((a) => a.login), ...(githubUser ? [githubUser] : [])])];
   const ids = { repo: useId(), user: useId(), dir: useId() };
 
   async function submit() {
@@ -77,14 +80,20 @@ export function TrackerForm({ project, onDone }: { project: Project; onDone?: ()
           className={input}
         />
         <label htmlFor={ids.user}>gh account</label>
-        <input
+        <select
           id={ids.user}
           required={kind === "github" || repository.trim() !== ""}
           value={githubUser}
           onChange={(e) => setGithubUser(e.target.value)}
-          placeholder="from gh auth status"
           className={input}
-        />
+        >
+          <option value="">{accounts ? "Pick a gh account" : "Loading gh accounts…"}</option>
+          {logins.map((login) => (
+            <option key={login} value={login}>
+              {login}
+            </option>
+          ))}
+        </select>
       </div>
 
       {save.error && (
