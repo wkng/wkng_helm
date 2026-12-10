@@ -72,4 +72,5 @@ export function CloseGlyph({ className }: { className?: string }) {
   );
 }
 
-export const outlineButton = "inline-flex items-center rounded-lg border border-border px-3 py-1.75 text-[13px] leading-4 hover:bg-accent";
+export const outlineButton = "inline-flex items-center rounded-lg border border-border px-3 py-1.75 text-[13px] leading-4 hover:bg-accent disabled:opacity-50";
+export const primaryButton = "inline-flex items-center rounded-lg bg-primary px-3 py-1.75 text-[13px] leading-4 font-medium text-primary-foreground hover:bg-primary/90 disabled:opacity-50";

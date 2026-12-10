@@ -3,6 +3,7 @@ import type { ReactNode } from "react";
 import { cn } from "@/lib/utils";
 import { rpcContract } from "../rpc";
 import { CodeView } from "./CodeView";
+import { ImplementButton, ReviewTab, RunTab } from "./RunTabs";
 import { statusText } from "./status";
 import { Chip, CloseGlyph, SectionLabel, Tabs, outlineButton } from "./ui";
 
@@ -10,13 +11,13 @@ import { Chip, CloseGlyph, SectionLabel, Tabs, outlineButton } from "./ui";
 
 type Detail = PluginRpcResult<(typeof rpcContract)["ticket"]>;
 export type Ref = Detail["blockedBy"][number];
-export type PanelTab = "details" | "code";
+export type PanelTab = "details" | "code" | "review" | "run";
 type Key = { project: string; spec: string; ticket: string };
 
 export function TicketPanel({
   input,
   specLabel,
-  tab,
+  tab: chosen,
   onTab,
   onOpen,
   onClose,
@@ -29,6 +30,8 @@ export function TicketPanel({
   onClose: () => void;
 }) {
   const { data, error, isLoading } = experimental_useRpcQuery({ contract: rpcContract, method: "ticket", input });
+  // Markdown tickets have no runs, so a Review or Run tab chosen on a GitHub ticket shows Details here.
+  const tab: PanelTab = data?.location.kind === "local" && (chosen === "review" || chosen === "run") ? "details" : chosen;
   // Same input as CodeView's read, so this shares its cache rather than asking twice.
   const { data: code } = experimental_useRpcQuery({ contract: rpcContract, method: "code", input, enabled: tab === "code" });
   const label = data?.label ?? input.ticket;
@@ -75,18 +78,29 @@ export function TicketPanel({
           tabs={[
             ["details", "Details"],
             ["code", "Code"],
+            // The foreman runs GitHub issues only, so markdown tickets have no runs to show.
+            ...(data?.location.kind === "local" ? [] : ([["review", "Review"], ["run", "Run"]] as const)),
           ]}
         />
       </div>
 
       {isLoading && <p className="px-5 py-4 text-sm text-muted-foreground">Loading…</p>}
       {error && <p className="px-5 py-4 text-sm text-destructive">{error.message}</p>}
-      {data && (tab === "code" ? <CodeView input={input} /> : <Details data={data} onOpen={onOpen} />)}
+      {data &&
+        (tab === "code" ? (
+          <CodeView input={input} />
+        ) : tab === "review" ? (
+          <ReviewTab input={input} canRetry={data.status === "failed"} onClose={onClose} />
+        ) : tab === "run" ? (
+          <RunTab input={input} canImplement={data.status === "ready" && data.location.kind === "github"} />
+        ) : (
+          <Details data={data} input={input} onOpen={onOpen} />
+        ))}
     </aside>
   );
 }
 
-function Details({ data, onOpen }: { data: Detail; onOpen: (ref: Ref) => void }) {
+function Details({ data, input, onOpen }: { data: Detail; input: Key; onOpen: (ref: Ref) => void }) {
   return (
     <>
       <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto px-5 py-4">
@@ -117,7 +131,8 @@ function Details({ data, onOpen }: { data: Detail; onOpen: (ref: Ref) => void })
           )}
         </section>
       </div>
-      <div className="flex gap-2 border-t border-border px-5 py-3.5">
+      <div className="flex flex-wrap gap-2 border-t border-border px-5 py-3.5">
+        {data.status === "ready" && data.location.kind === "github" && <ImplementButton input={input} />}
         <LocationButton location={data.location} />
       </div>
     </>

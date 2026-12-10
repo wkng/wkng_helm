@@ -13,14 +13,24 @@ function issueBlock(issue: Issue): string {
   ].join("\n");
 }
 
-export function implementerPrompt(issue: Issue): string {
+export function implementerPrompt(issue: Issue, notes?: string): string {
+  const retry = notes?.trim()
+    ? `
+An earlier attempt failed review. A human read the review and left these notes for
+this attempt; follow them:
+
+<notes>
+${notes.trim()}
+</notes>
+`
+    : "";
   return `You are implementing one GitHub issue in this worktree. You are unattended: nobody
 will answer questions, so make reasonable decisions and record them in your summary.
 
 <issue>
 ${issueBlock(issue)}
 </issue>
-
+${retry}
 Do this:
 
 1. Read \`AGENTS.md\` and the docs it points to for the area you touch.

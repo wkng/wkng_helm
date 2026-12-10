@@ -3,12 +3,12 @@ Turns GitHub issues you label `afk` into reviewed pull requests, while you are a
 ## What you get
 
 - `bb wkng-foreman plan | run | status | stop`.
-- For each eligible issue (at most 3 per run): a fresh Claude Code thread implements
+- For each eligible issue (at most 3 at once, the rest queued): a fresh Claude Code thread implements
   it test-first in its own worktree, a fresh Claude Code thread reviews it (up to 2
   rounds, findings go back to the implementer), then a PR that closes the issue, or a
   `needs-human` label with a comment explaining why.
 - An optional nightly run at 02:00.
-- A **Foreman** page (read-only for now): pick a bb project, then its specs in the
+- A **Foreman** page: pick a bb project, then its specs in the
   sidebar, each spec's tickets grouped by what needs you, and a ticket's details,
   blockers and PR beside them. Each project says once where its tickets live:
   GitHub issues (a spec is an issue with sub-issues) or markdown files in the
@@ -19,6 +19,8 @@ Turns GitHub issues you label `afk` into reviewed pull requests, while you are a
   it `Status: resolved` (and that commit's PR), which may cover sibling tickets.
   Lines selected in a diff go to a Chat pane with Add to chat: quoted into a new
   thread in the project, or into the composer of one of the project's threads.
+  For GitHub trackers, Implement queues ready tickets; the Run tab follows a run and
+  the Review tab shows its review rounds, with Retry (and notes) for a failed one.
 
 ## Rules enforced in code
 

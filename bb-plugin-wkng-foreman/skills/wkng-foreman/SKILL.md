@@ -13,9 +13,11 @@ issue `needs-human` with a comment. It never merges and never pushes `main`.
 ## Commands
 
 - `bb wkng-foreman plan` — list the issues a run would pick now. Changes nothing.
-- `bb wkng-foreman run [--issue <n>]` — start a run in the background. At most 3 issues.
-- `bb wkng-foreman status` — log of the current or last run.
-- `bb wkng-foreman stop` — stop the run: stops its threads, removes `in-progress`.
+- `bb wkng-foreman run [--issue <n>]` — queue the eligible issues (at most 3 per call).
+  At most 3 run at once; the rest wait in the queue.
+- `bb wkng-foreman status` — running and queued issues, and the recent log.
+- `bb wkng-foreman stop` — stop every run and clear the queue: stops their threads,
+  removes `in-progress`.
 
 Run `plan` before `run` when the user wants to know what will happen.
 
@@ -25,8 +27,13 @@ gh account) or a folder of markdown files such as `.scratch`. The page's "Change
 link edits that later. A ticket's Code tab shows the PR that closes it; for a
 markdown tracker it needs the project's GitHub repo and gh account (also set in
 the tracker form) and finds the commit that set the ticket `Status: resolved`.
-Read-only: starting work still goes through `run`, which
-still uses the `project`/`repository` settings and GitHub only.
+For a GitHub tracker the page also starts work: **Implement** on a ready ticket (or
+"Implement remaining N" on a spec) queues it in the same queue as `run`, using that
+project's repo and gh account. A ticket's Run tab shows the steps, the implementer's
+latest output and the files it touched; its Review tab shows each review round and,
+for a failed ticket, **Retry** with notes for the implementer (removes
+`needs-human`). Markdown trackers stay read-only. The CLI's `run` still uses the
+`project`/`repository` settings.
 
 ## Eligible issues
 

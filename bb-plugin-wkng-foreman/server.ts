@@ -12,19 +12,20 @@ import {
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { z } from "zod";
-import { MAX_ISSUES_CAP, runForeman, selectIssues, type ForemanDeps } from "./foreman.ts";
+import { MAX_ISSUES_CAP, formatResult, runIssue, selectIssues, type ForemanDeps } from "./foreman.ts";
 import { createGitHubBoard, type Board } from "./board.ts";
-import { createGit } from "./git.ts";
+import { createGit, diffStat } from "./git.ts";
 import { createGitHub } from "./github.ts";
 import { createLocalBoard, type ProjectFiles } from "./local-board.ts";
 import { createCodeReader, resolvedSiblings, type TicketCode } from "./code.ts";
-import { boardTag, rpcContract, trackerConfig, trackersTag, viewedTag, type TrackerConfig } from "./rpc.ts";
+import { boardTag, rpcContract, runsTag, trackerConfig, trackersTag, viewedTag, type TrackerConfig } from "./rpc.ts";
+import { applyEvent, queuedRecord, runRecord, type RunRecord } from "./run-record.ts";
 
 const PROVIDER = "claude-code";
 const REASONING = ["low", "medium", "high", "xhigh", "max"];
 const LOG_LIMIT = 500;
+const LATEST_LINES = 6;
 
-type RunState = { startedAt: string; finishedAt?: string; lines: string[] };
 
 const run = promisify(execFile);
 
@@ -109,8 +110,6 @@ export default async function plugin(bb: BbPluginApi) {
       default: false,
     },
   });
-
-  let current: { controller: AbortController; state: RunState } | null = null;
 
   // The Foreman page: each bb project picks where its specs and tickets live (rpc.ts trackerConfig).
   const trackerKey = (project: string) => `tracker:${project}`;
@@ -235,6 +234,208 @@ export default async function plugin(bb: BbPluginApi) {
     return { ...github, kind: "local" as const, directory };
   }
 
+
+  async function config() {
+    const s = await settings.get();
+    if (!s.project) {
+      throw new PluginCliError("no project configured", {
+        code: "not_configured",
+        hint: "bb plugin config wkng-foreman set project <proj_id>",
+      });
+    }
+    return { ...s, project: String(s.project) };
+  }
+
+  /** Where a run works: the bb project its threads start in and the GitHub repository its issue lives in. */
+  type Target = { project: string; repository: string; githubToken: string };
+
+  function buildDeps(target: Target, signal: AbortSignal, record: ForemanDeps["record"]): ForemanDeps {
+    const threads = bb.sdk.threads;
+    async function spawn(title: string, prompt: string, model: string, reasoning: string, baseBranch?: string) {
+      const project = await bb.sdk.projects.get({ projectId: target.project, signal });
+      const hostId = project.sources.find((src) => src.isDefault)?.hostId;
+      if (!hostId) throw new Error(`project ${target.project} has no default source host`);
+      const thread = await threads.spawn({
+        projectId: target.project,
+        providerId: PROVIDER,
+        model,
+        reasoningLevel: reasoning,
+        permissionMode: "auto", // never inherit `full`: workers stay in the workspace sandbox
+        title,
+        prompt,
+        environment: {
+          type: "host",
+          hostId,
+          workspace: {
+            type: "managed-worktree",
+            baseBranch: baseBranch ? { kind: "named", name: baseBranch } : { kind: "default" },
+          },
+        },
+      });
+      return String(thread.id);
+    }
+    return {
+      github: createGitHub(target.repository, target.githubToken, signal),
+      git: createGit(`https://github.com/${target.repository}.git`, async () => target.githubToken),
+      log,
+      record,
+      agents: {
+        spawnImplementer: async (issue, prompt) => {
+          const s = await settings.get();
+          return spawn(`foreman #${issue.number}: ${issue.title}`.slice(0, 80), prompt, s.implementerModel, s.implementerReasoning);
+        },
+        spawnReviewer: async (issue, branch, round, prompt) => {
+          const s = await settings.get();
+          return spawn(`foreman #${issue.number} review ${round}`, prompt, s.reviewerModel, s.reviewerReasoning, branch);
+        },
+        async waitIdle(threadId, timeoutMs) {
+          const result = await threads.wait({ threadId, status: "idle", timeoutMs, signal });
+          if (result.target.kind === "status" && "thread" in result && result.thread.status !== "idle") {
+            throw new Error(`thread ${threadId} ended in status ${result.thread.status}`);
+          }
+        },
+        async send(threadId, text) {
+          await threads.send({ threadId, mode: "auto", input: [{ type: "text", text, mentions: [] }] });
+        },
+        async output(threadId) {
+          return (await threads.output({ threadId, signal })).output ?? "";
+        },
+        workspace: (threadId) => threadWorkspace(threadId, signal),
+        async archive(threadId) {
+          await threads.archive({ threadId });
+        },
+        async stop(threadId) {
+          await threads.stop({ threadId });
+        },
+      },
+    };
+  }
+
+  /** A thread's worktree, or null while bb is still creating it. */
+  async function threadWorkspaceIfReady(threadId: string, signal: AbortSignal) {
+    const thread = await bb.sdk.threads.get({ threadId, signal });
+    if (!thread.environmentId) return null;
+    const env = await bb.sdk.environments.get({ environmentId: thread.environmentId, signal });
+    if (!env.path || !env.branchName) return null;
+    return { path: env.path, branch: env.branchName };
+  }
+
+  async function threadWorkspace(threadId: string, signal: AbortSignal) {
+    const ws = await threadWorkspaceIfReady(threadId, signal);
+    if (!ws) throw new Error(`thread ${threadId} has no worktree`);
+    return ws;
+  }
+
+  // Runs: one per ticket, at most MAX_ISSUES_CAP at once, the rest queued in order. The
+  // Foreman page and the CLI share this queue. Each run's record is saved as it changes.
+  type Job = Target & { issue: number; notes: string | null };
+  const queue: Job[] = [];
+  const active = new Map<string, AbortController>();
+  const records = new Map<string, RunRecord>();
+  const jobKey = (project: string, issue: number) => `${project}:${issue}`;
+  const recordKey = (project: string, issue: number) => `run:${project}:${issue}`;
+  const BASE_REF = "origin/main";
+
+  async function readRecord(project: string, issue: number): Promise<RunRecord | null> {
+    const k = jobKey(project, issue);
+    const cached = records.get(k);
+    if (cached) return cached;
+    const raw = await bb.storage.kv.get<unknown>(recordKey(project, issue));
+    return raw === undefined || raw === null ? null : runRecord.parse(raw);
+  }
+
+  async function saveRecord(r: RunRecord) {
+    records.set(jobKey(r.project, r.issue), r);
+    await bb.storage.kv.set(recordKey(r.project, r.issue), r);
+    bb.rpc.experimental_invalidate(runsTag({ project: r.project }));
+  }
+
+  const view = (r: RunRecord) => {
+    const k = jobKey(r.project, r.issue);
+    return { ...r, interrupted: r.phase !== "done" && !active.has(k) && !queue.some((j) => jobKey(j.project, j.issue) === k) };
+  };
+
+  function isBusy(project: string, issue: number) {
+    const k = jobKey(project, issue);
+    return active.has(k) || queue.some((j) => jobKey(j.project, j.issue) === k);
+  }
+
+  async function enqueue(job: Job) {
+    if (isBusy(job.project, job.issue)) throw new Error(`#${job.issue} is already queued or running`);
+    queue.push(job);
+    await saveRecord(queuedRecord(job.project, job.issue, job.notes, new Date().toISOString()));
+    pump();
+  }
+
+  function pump() {
+    while (active.size < MAX_ISSUES_CAP && queue.length) startJob(queue.shift()!);
+  }
+
+  function startJob(job: Job) {
+    const k = jobKey(job.project, job.issue);
+    const controller = new AbortController();
+    active.set(k, controller);
+    // Events arrive in order; each waits for the save before it, so the record is never written out of order.
+    let saving = Promise.resolve();
+    const record: ForemanDeps["record"] = (issue, event) => {
+      saving = saving.then(async () => {
+        const current = (await readRecord(job.project, issue)) ?? queuedRecord(job.project, issue, job.notes, new Date().toISOString());
+        await saveRecord(applyEvent(current, event, new Date().toISOString()));
+        if (event.type === "started" || event.type === "done") bb.rpc.experimental_invalidate(boardTag({ project: job.project }));
+      }).catch((error: unknown) => log(`#${issue} could not save its run record: ${error instanceof Error ? error.message : String(error)}`));
+    };
+    const deps = buildDeps(job, controller.signal, record);
+    void runIssue(
+      deps,
+      { maxIssues: MAX_ISSUES_CAP, baseRef: BASE_REF, implementerTimeoutMs: 2 * 60 * 60_000, fixTimeoutMs: 60 * 60_000, reviewerTimeoutMs: 45 * 60_000 },
+      { number: job.issue, title: "", labels: [] },
+      controller.signal,
+      job.notes ?? undefined,
+    )
+      .then((result) => log(formatResult(result)))
+      .catch((error: unknown) => {
+        log(`#${job.issue} run failed: ${error instanceof Error ? error.message : String(error)}`);
+        record(job.issue, { type: "done", outcome: { kind: "fail", reason: error instanceof Error ? error.message.split("\n")[0]! : String(error) } });
+      })
+      .finally(async () => {
+        await saving;
+        active.delete(k);
+        pump();
+      });
+  }
+
+  async function stopJob(project: string, issue: number) {
+    const k = jobKey(project, issue);
+    const queued = queue.findIndex((j) => jobKey(j.project, j.issue) === k);
+    if (queued >= 0) {
+      queue.splice(queued, 1);
+      const r = await readRecord(project, issue);
+      if (r) await saveRecord(applyEvent(r, { type: "done", outcome: { kind: "stopped" } }, new Date().toISOString()));
+      return;
+    }
+    active.get(k)?.abort();
+  }
+
+  // shortcut: re-reads every 10 s while a run works, since the page has no push for a thread's progress; subscribe to thread events if bb exposes them to plugins.
+  const refresh = setInterval(() => {
+    for (const project of new Set([...active.keys()].map((k) => k.split(":")[0]!))) bb.rpc.experimental_invalidate(runsTag({ project }));
+  }, 10_000);
+
+  /** The tracker a page action works through; the foreman runs GitHub issues only. */
+  async function githubTarget(project: string): Promise<Target & { githubUser: string }> {
+    const tracker = await requireTracker(project);
+    if (tracker.kind !== "github") {
+      throw new experimental_PluginRpcRefusal({ code: "invalid", message: "The foreman runs GitHub issues only; this project keeps its tickets in markdown files." });
+    }
+    return { project, repository: tracker.repository, githubUser: tracker.githubUser, githubToken: await ghToken(tracker.githubUser) };
+  }
+
+  const issueNumber = (ticket: string) => {
+    const n = Number(ticket);
+    if (!Number.isInteger(n) || n < 1) throw new experimental_PluginRpcRefusal({ code: "invalid", message: `${ticket} is not a GitHub issue number` });
+    return n;
+  };
+
   bb.rpc.register(rpcContract, {
     async projects() {
       const signal = AbortSignal.timeout(30_000);
@@ -278,129 +479,73 @@ export default async function plugin(bb: BbPluginApi) {
       bb.rpc.experimental_invalidate([viewedTag(key)]);
       return null;
     },
+    async runs({ project }) {
+      const keys = await bb.storage.kv.list(`run:${project}:`);
+      const all = await Promise.all(keys.map((key) => readRecord(project, Number(key.slice(key.lastIndexOf(":") + 1)))));
+      return all.filter((r): r is RunRecord => r !== null).map(view);
+    },
+    async run({ project, ticket }) {
+      const s = await settings.get();
+      const r = await readRecord(project, issueNumber(ticket));
+      const base = { implementerReasoning: s.implementerReasoning, reviewerReasoning: s.reviewerReasoning };
+      if (!r) return { ...base, record: null, live: null };
+      const working = (r.phase === "implementing" || r.phase === "fixing") && r.implementer && active.has(jobKey(project, r.issue));
+      if (!working || !r.implementer) return { ...base, record: view(r), live: null };
+      const signal = AbortSignal.timeout(20_000);
+      const threadId = r.implementer.threadId;
+      const [output, ws] = await Promise.all([bb.sdk.threads.output({ threadId, signal }), threadWorkspaceIfReady(threadId, signal)]);
+      const latest = (output.output ?? "").split("\n").map((l) => l.trimEnd()).filter(Boolean).slice(-LATEST_LINES);
+      return { ...base, record: view(r), live: { latest, files: ws ? await diffStat(ws.path, BASE_REF) : [] } };
+    },
+    async implement({ project, spec, tickets }) {
+      const target = await githubTarget(project);
+      const board = createGitHubBoard(target.repository, target.githubToken, AbortSignal.timeout(60_000));
+      const ready = [];
+      for (const id of tickets) {
+        const t = await board.getTicket(spec, id);
+        if (t.status !== "ready") throw new experimental_PluginRpcRefusal({ code: "invalid", message: `${t.label} is ${t.status}, not ready` });
+        if (t.labels.includes("blocked")) throw new experimental_PluginRpcRefusal({ code: "invalid", message: `${t.label} is labelled blocked` });
+        if (!isBusy(project, issueNumber(id))) ready.push(issueNumber(id));
+      }
+      for (const issue of ready) await enqueue({ ...target, issue, notes: null });
+      return { queued: ready.length };
+    },
+    async retry({ project, spec, ticket, notes }) {
+      const target = await githubTarget(project);
+      const signal = AbortSignal.timeout(60_000);
+      const t = await createGitHubBoard(target.repository, target.githubToken, signal).getTicket(spec, ticket);
+      if (t.status !== "failed") throw new experimental_PluginRpcRefusal({ code: "invalid", message: `${t.label} is ${t.status}; only a failed ticket can be retried` });
+      const issue = issueNumber(ticket);
+      if (isBusy(project, issue)) throw new experimental_PluginRpcRefusal({ code: "conflict", message: `${t.label} is already queued or running` });
+      await createGitHub(target.repository, target.githubToken, signal).removeLabel(issue, "needs-human");
+      await enqueue({ ...target, issue, notes: notes.trim() || null });
+      bb.rpc.experimental_invalidate(boardTag({ project }));
+      return null;
+    },
+    async stopRun({ project, ticket }) {
+      await stopJob(project, issueNumber(ticket));
+      return null;
+    },
   });
 
-  async function config() {
-    const s = await settings.get();
-    if (!s.project) {
-      throw new PluginCliError("no project configured", {
-        code: "not_configured",
-        hint: "bb plugin config wkng-foreman set project <proj_id>",
-      });
-    }
-    return { ...s, project: String(s.project), githubToken: await ghToken(s.githubUser) };
+  // The CLI's log of what runs did, newest last; `status` prints it.
+  const logLines: string[] = [];
+  function log(line: string) {
+    logLines.push(`${new Date().toISOString()} ${line}`);
+    if (logLines.length > LOG_LIMIT) logLines.shift();
+    bb.log.info(`foreman: ${line}`);
   }
 
-  function buildDeps(
-    s: Awaited<ReturnType<typeof config>>,
-    signal: AbortSignal,
-    log: (line: string) => void,
-  ): ForemanDeps {
-    const threads = bb.sdk.threads;
-    async function spawn(title: string, prompt: string, model: string, reasoning: string, baseBranch?: string) {
-      const project = await bb.sdk.projects.get({ projectId: s.project, signal });
-      const hostId = project.sources.find((src) => src.isDefault)?.hostId;
-      if (!hostId) throw new Error(`project ${s.project} has no default source host`);
-      const thread = await threads.spawn({
-        projectId: s.project,
-        providerId: PROVIDER,
-        model,
-        reasoningLevel: reasoning,
-        permissionMode: "auto", // never inherit `full`: workers stay in the workspace sandbox
-        title,
-        prompt,
-        environment: {
-          type: "host",
-          hostId,
-          workspace: {
-            type: "managed-worktree",
-            baseBranch: baseBranch ? { kind: "named", name: baseBranch } : { kind: "default" },
-          },
-        },
-      });
-      return String(thread.id);
-    }
-    return {
-      github: createGitHub(s.repository, s.githubToken, signal),
-      git: createGit(`https://github.com/${s.repository}.git`, async () => s.githubToken),
-      log,
-      agents: {
-        spawnImplementer: (issue, prompt) =>
-          spawn(
-            `foreman #${issue.number}: ${issue.title}`.slice(0, 80),
-            prompt,
-            s.implementerModel,
-            s.implementerReasoning,
-          ),
-        spawnReviewer: (issue, branch, round, prompt) =>
-          spawn(`foreman #${issue.number} review ${round}`, prompt, s.reviewerModel, s.reviewerReasoning, branch),
-        async waitIdle(threadId, timeoutMs) {
-          const result = await threads.wait({ threadId, status: "idle", timeoutMs, signal });
-          if (result.target.kind === "status" && "thread" in result && result.thread.status !== "idle") {
-            throw new Error(`thread ${threadId} ended in status ${result.thread.status}`);
-          }
-        },
-        async send(threadId, text) {
-          await threads.send({ threadId, mode: "auto", input: [{ type: "text", text, mentions: [] }] });
-        },
-        async output(threadId) {
-          return (await threads.output({ threadId, signal })).output ?? "";
-        },
-        async workspace(threadId) {
-          const thread = await threads.get({ threadId, signal });
-          if (!thread.environmentId) throw new Error(`thread ${threadId} has no environment`);
-          const env = await bb.sdk.environments.get({ environmentId: thread.environmentId, signal });
-          if (!env.path || !env.branchName) {
-            throw new Error(`environment ${env.id} has no path or branch`);
-          }
-          return { path: env.path, branch: env.branchName };
-        },
-        async archive(threadId) {
-          await threads.archive({ threadId });
-        },
-        async stop(threadId) {
-          await threads.stop({ threadId });
-        },
-      },
-    };
-  }
-
-  async function start(only?: number): Promise<string> {
-    if (current && !current.state.finishedAt) {
-      throw new PluginCliError("a foreman run is already in progress", {
-        code: "already_running",
-        hint: "bb wkng-foreman status",
-      });
-    }
+  /** The configured project's eligible afk issues, queued like the page's Implement. */
+  async function runConfigured(only?: number): Promise<number> {
     const s = await config();
-    const controller = new AbortController();
-    const state: RunState = { startedAt: new Date().toISOString(), lines: [] };
-    const log = (line: string) => {
-      const stamped = `${new Date().toISOString()} ${line}`;
-      state.lines.push(stamped);
-      if (state.lines.length > LOG_LIMIT) state.lines.shift();
-      bb.log.info(`foreman: ${line}`);
-    };
-    current = { controller, state };
-    const deps = buildDeps(s, controller.signal, log);
-    void runForeman(
-      deps,
-      {
-        maxIssues: s.maxIssues,
-        baseRef: "origin/main",
-        implementerTimeoutMs: 2 * 60 * 60_000,
-        fixTimeoutMs: 60 * 60_000,
-        reviewerTimeoutMs: 45 * 60_000,
-      },
-      controller.signal,
-      only,
-    )
-      .catch((error: unknown) => log(`run failed: ${error instanceof Error ? error.message : String(error)}`))
-      .finally(async () => {
-        state.finishedAt = new Date().toISOString();
-        await bb.storage.kv.set("lastRun", state);
-      });
-    return state.startedAt;
+    const target = { project: s.project, repository: s.repository, githubToken: await ghToken(s.githubUser) };
+    const picked = await selectIssues(buildDeps(target, AbortSignal.timeout(60_000), () => {}), s.maxIssues, only);
+    if (!picked.length) log("no eligible afk issues");
+    const fresh = picked.filter((c) => !isBusy(s.project, c.number));
+    for (const c of fresh) await enqueue({ ...target, issue: c.number, notes: null });
+    if (fresh.length) log(`queued ${fresh.map((c) => `#${c.number}`).join(", ")}`);
+    return fresh.length;
   }
 
   bb.cli.register(
@@ -409,16 +554,16 @@ export default async function plugin(bb: BbPluginApi) {
       summary: "Turn afk GitHub issues into reviewed PRs with Claude Code threads",
       commands: {
         run: cliCommand({
-          summary: `Start a run in the background (at most ${MAX_ISSUES_CAP} issues)`,
+          summary: `Queue eligible afk issues; at most ${MAX_ISSUES_CAP} run at once`,
           options: {
             issue: { type: "integer", min: 1, max: 1_000_000, description: "Only this issue number, if it is eligible" },
           },
           async run(input) {
             const issue = input.options.issue;
-            const startedAt = await start(issue === undefined ? undefined : Number(issue));
+            const queued = await runConfigured(issue === undefined ? undefined : Number(issue));
             return {
               exitCode: 0,
-              stdout: `Foreman run started at ${startedAt}. Follow it with: bb wkng-foreman status`,
+              stdout: queued ? `Queued ${queued} issue${queued === 1 ? "" : "s"}. Follow with: bb wkng-foreman status` : "No eligible afk issues.",
             };
           },
         }),
@@ -426,31 +571,28 @@ export default async function plugin(bb: BbPluginApi) {
           summary: "List the issues a run would pick now, without changing anything",
           async run() {
             const s = await config();
-            const controller = new AbortController();
-            const deps = buildDeps(s, controller.signal, () => {});
-            const picked = await selectIssues(deps, s.maxIssues);
-            const text = picked.length
-              ? picked.map((c) => `#${c.number} ${c.title}`).join("\n")
-              : "No eligible afk issues.";
+            const target = { project: s.project, repository: s.repository, githubToken: await ghToken(s.githubUser) };
+            const picked = await selectIssues(buildDeps(target, AbortSignal.timeout(60_000), () => {}), s.maxIssues);
+            const text = picked.length ? picked.map((c) => `#${c.number} ${c.title}`).join("\n") : "No eligible afk issues.";
             return { exitCode: 0, stdout: text };
           },
         }),
         status: cliCommand({
-          summary: "Show the current or last run's log",
+          summary: "Show running and queued issues and the recent log",
           async run() {
-            const state = current?.state ?? (await bb.storage.kv.get<RunState>("lastRun"));
-            if (!state) return { exitCode: 0, stdout: "No runs yet." };
-            const head = state.finishedAt
-              ? `Last run ${state.startedAt} → ${state.finishedAt}`
-              : `Running since ${state.startedAt}`;
-            return { exitCode: 0, stdout: [head, ...state.lines.slice(-100)].join("\n") };
+            const head = [
+              `Running: ${[...active.keys()].map((k) => `#${k.split(":")[1]}`).join(", ") || "none"}`,
+              `Queued: ${queue.map((j) => `#${j.issue}`).join(", ") || "none"}`,
+            ];
+            return { exitCode: 0, stdout: [...head, ...logLines.slice(-100)].join("\n") };
           },
         }),
         stop: cliCommand({
-          summary: "Stop the current run: stops its threads and removes in-progress labels",
+          summary: "Stop every run and clear the queue: stops their threads and removes in-progress labels",
           async run() {
-            if (!current || current.state.finishedAt) return { exitCode: 0, stdout: "No run in progress." };
-            current.controller.abort();
+            if (!active.size && !queue.length) return { exitCode: 0, stdout: "No run in progress." };
+            for (const j of [...queue]) await stopJob(j.project, j.issue);
+            for (const c of active.values()) c.abort();
             return { exitCode: 0, stdout: "Stopping. Check with: bb wkng-foreman status" };
           },
         }),
@@ -460,13 +602,13 @@ export default async function plugin(bb: BbPluginApi) {
 
   bb.background.schedule("nightly", "0 2 * * *", async () => {
     if (!(await settings.get()).nightly) return;
-    await start();
+    await runConfigured();
   });
 
   bb.onDispose(() => {
-    current?.controller.abort();
+    clearInterval(refresh);
+    for (const c of active.values()) c.abort();
   });
 
   bb.log.info("loaded");
 }
-

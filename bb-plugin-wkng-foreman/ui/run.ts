@@ -1,0 +1,81 @@
+// How a ticket's run reads on the Foreman page (designs B5 "Failed review", B6 "Running ticket").
+import type { PluginRpcResult } from "@get-bb/plugin-sdk/app";
+import type { rpcContract } from "../rpc";
+
+export type Run = PluginRpcResult<(typeof rpcContract)["runs"]>[number];
+
+/** "6m", "45s", "2h": how long since `iso`. */
+export function elapsed(iso: string, now = Date.now()): string {
+  const s = Math.max(0, Math.floor((now - Date.parse(iso)) / 1000));
+  if (s < 60) return `${s}s`;
+  if (s < 3600) return `${Math.floor(s / 60)}m`;
+  return `${Math.floor(s / 3600)}h`;
+}
+
+/** A running ticket's row note: "implementing · 6m", "review round 1 · 2m". Null once the run is over. */
+export function runNote(r: Run, now = Date.now()): string | null {
+  if (r.interrupted) return null;
+  const last = r.rounds.at(-1);
+  switch (r.phase) {
+    case "queued":
+      return "queued";
+    case "implementing":
+      return `implementing · ${elapsed(r.implementer?.startedAt ?? r.startedAt ?? r.queuedAt, now)}`;
+    case "reviewing":
+      return last ? `review round ${last.round} · ${elapsed(last.startedAt, now)}` : "reviewing";
+    case "fixing":
+      return `fixing round ${last?.round ?? 1} · ${elapsed(r.fixingSince ?? r.queuedAt, now)}`;
+    case "pushing":
+      return "opening PR";
+    case "done":
+      return null;
+  }
+}
+
+export type StepState = "done" | "active" | "todo" | "failed";
+export type Step = { label: string; state: StepState; aside: string | null };
+
+/** The Run tab's four steps (design B6), from the record. */
+export function runSteps(
+  r: Run,
+  reasoning: { implementer: string; reviewer: string },
+  maxRounds: number,
+  now = Date.now(),
+): Step[] {
+  const over = r.phase === "done" || r.interrupted;
+  const failed = r.outcome?.kind === "fail" || r.outcome?.kind === "stopped" || r.interrupted;
+  const implementing = r.phase === "implementing" || r.phase === "fixing";
+  const reviewed = r.rounds.length > 0;
+  const last = r.rounds.at(-1);
+
+  const worktree: StepState = r.implementer ? "done" : over ? "failed" : r.phase === "queued" ? "todo" : "active";
+  const implementer: StepState = implementing && !over ? "active" : reviewed || r.phase === "pushing" ? "done" : over && r.implementer ? "failed" : "todo";
+  const reviewer: StepState =
+    r.phase === "reviewing" && !over ? "active" : last?.pass ? "done" : over && reviewed && failed ? "failed" : reviewed ? "done" : "todo";
+  const push: StepState = r.outcome?.kind === "pass" ? "done" : r.phase === "pushing" && !over ? "active" : "todo";
+
+  const implAside = r.phase === "fixing" && r.fixingSince ? `fixing · ${elapsed(r.fixingSince, now)}` : r.implementer && implementing && !over ? elapsed(r.implementer.startedAt, now) : null;
+  const reviewAside = last ? `round ${last.round} of ${maxRounds}` : `up to ${maxRounds} rounds`;
+  return [
+    { label: "Worktree from main", state: worktree, aside: r.branch },
+    { label: `Implementer · /tdd · ${reasoning.implementer}`, state: implementer, aside: implAside },
+    { label: `Reviewer · ${reasoning.reviewer} · read only`, state: reviewer, aside: reviewAside },
+    { label: "Push branch and open PR", state: push, aside: r.outcome?.kind === "pass" ? `PR #${r.outcome.pr}` : null },
+  ];
+}
+
+/** The Review tab's line above the rounds (design B5), or null while nothing is decided. */
+export function reviewSummary(r: Run, maxRounds: number): { tone: "fail" | "pass" | "quiet"; text: string } | null {
+  if (r.interrupted) return { tone: "quiet", text: "The run stopped when the plugin reloaded. Its in-progress label may still be on the issue." };
+  const o = r.outcome;
+  if (!o) return null;
+  if (o.kind === "pass") return { tone: "pass", text: `The reviewer passed it in round ${r.rounds.length}. PR #${o.pr} is open for you.` };
+  if (o.kind === "stopped") return { tone: "quiet", text: "The run was stopped. Nothing was pushed." };
+  const all = r.rounds.length === maxRounds && r.rounds.every((x) => x.pass === false);
+  return {
+    tone: "fail",
+    text: all
+      ? `The reviewer failed it in ${maxRounds === 2 ? "both" : "all"} rounds. Nothing was pushed. The issue is labelled needs-human.`
+      : `The run stopped: ${o.reason}. Nothing was pushed. The issue is labelled needs-human.`,
+  };
+}

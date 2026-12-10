@@ -1,4 +1,4 @@
-import { Markdown, experimental_useRpcQuery, useBbNavigate, type PluginNavPanelProps, type PluginRpcResult } from "@get-bb/plugin-sdk/app";
+import { Markdown, experimental_useRpcMutation, experimental_useRpcQuery, useBbNavigate, type PluginNavPanelProps, type PluginRpcResult } from "@get-bb/plugin-sdk/app";
 import { useState, type ReactNode } from "react";
 import { cn } from "@/lib/utils";
 import { rpcContract } from "../rpc";
@@ -6,7 +6,9 @@ import { PANEL_PATH, parseRoute, routePath, type Route } from "./route";
 import { ago, groupTickets, isQuiet, statusDot, statusText, statusTone, type Group, type Status, type Ticket } from "./status";
 import { LocationButton, TicketPanel, type PanelTab } from "./TicketPanel";
 import { TrackerForm } from "./TrackerForm";
-import { Chevron, SectionLabel, Tabs, outlineButton } from "./ui";
+import { runNote, type Run } from "./run";
+import { isActive } from "./RunTabs";
+import { Chevron, SectionLabel, Tabs, outlineButton, primaryButton } from "./ui";
 
 // Layout and type follow the Paper designs "B1 · Spec tickets" and "B2 · Spec details", in bb's own colours.
 
@@ -68,6 +70,14 @@ function Spec({ route }: { route: Route & { project: string; spec: string } }) {
     go({ ...route, ticket });
   };
   const doneWord = list?.kind === "local" ? "resolved" : "merged";
+  // The foreman runs GitHub issues only; markdown tickets get no run actions.
+  const canRun = list?.kind === "github";
+  const { data: runList } = experimental_useRpcQuery({ contract: rpcContract, method: "runs", input: { project: route.project }, enabled: canRun });
+  const runs = new Map((runList ?? []).map((r) => [String(r.issue), r]));
+  const implement = experimental_useRpcMutation({ contract: rpcContract, method: "implement" });
+  const runIt = (tickets: string[]) => implement.mutate({ project: route.project, spec: route.spec, tickets }).catch(() => undefined);
+  const remaining = canRun ? (data?.tickets ?? []).filter((t) => t.status === "ready" && !isActive(runs.get(t.id))).map((t) => t.id) : [];
+  const actions: RowActions = { runs, canRun, onImplement: (id) => runIt([id]) };
 
   const panel =
     route.ticket === null ? null : (
@@ -100,13 +110,23 @@ function Spec({ route }: { route: Route & { project: string; spec: string } }) {
                   {data.title}
                 </h1>
               </div>
-              {tab === "tickets" && (
-                <button onClick={() => setTab("spec")} className={cn(outlineButton, "shrink-0")}>
-                  Read spec
-                </button>
-              )}
+              {tab === "tickets" &&
+                (remaining.length > 0 ? (
+                  <button onClick={() => runIt(remaining)} disabled={implement.isPending} className={cn(primaryButton, "shrink-0")}>
+                    Implement remaining {remaining.length}
+                  </button>
+                ) : (
+                  <button onClick={() => setTab("spec")} className={cn(outlineButton, "shrink-0")}>
+                    Read spec
+                  </button>
+                ))}
             </header>
 
+            {implement.error && (
+              <p role="alert" className="text-xs text-destructive">
+                {implement.error.message}
+              </p>
+            )}
             <Tabs
               label="Spec views"
               value={tab}
@@ -119,7 +139,7 @@ function Spec({ route }: { route: Route & { project: string; spec: string } }) {
             />
 
             {tab === "tickets" ? (
-              <Tickets tickets={data.tickets} doneWord={doneWord} selected={route.ticket} onOpen={open} />
+              <Tickets tickets={data.tickets} doneWord={doneWord} selected={route.ticket} onOpen={open} actions={actions} />
             ) : (
               <SpecText spec={data} source={list?.source ?? null} />
             )}
@@ -160,16 +180,21 @@ function SpecText({ spec, source }: { spec: SpecData; source: string | null }) {
 
 type Segment = { n: number; label: string; bar: string; text: string };
 
+/** What the rows need to show and start foreman runs. */
+type RowActions = { runs: Map<string, Run>; canRun: boolean; onImplement: (id: string) => void };
+
 function Tickets({
   tickets,
   doneWord,
   selected,
   onOpen,
+  actions,
 }: {
   tickets: Ticket[];
   doneWord: string;
   selected: string | null;
   onOpen: (id: string, as: PanelTab) => void;
+  actions: RowActions;
 }) {
   if (tickets.length === 0) return <p className="text-sm text-muted-foreground">No tickets yet.</p>;
   const n = (...s: Status[]) => tickets.filter((t) => s.includes(t.status)).length;
@@ -202,14 +227,14 @@ function Tickets({
       <div className="flex flex-col gap-3.5">
         {groupTickets(tickets).map((g) =>
           g.id === "done" ? (
-            <DoneGroup key={g.id} group={g} doneWord={doneWord} selected={selected} onOpen={onOpen} />
+            <DoneGroup key={g.id} group={g} doneWord={doneWord} selected={selected} onOpen={onOpen} actions={actions} />
           ) : (
             <section key={g.id} aria-label={g.title} className="flex flex-col rounded-lg border border-border">
               <GroupHeader tone={g.id === "needs-you" ? "text-warning" : "text-muted-foreground"}>
                 {g.title}
                 {g.id === "next" ? "" : ` · ${g.tickets.length}`}
               </GroupHeader>
-              <TicketRows group={g} selected={selected} onOpen={onOpen} />
+              <TicketRows group={g} selected={selected} onOpen={onOpen} actions={actions} />
             </section>
           ),
         )}
@@ -225,7 +250,19 @@ function GroupHeader({ tone, children }: { tone: string; children: ReactNode }) 
 }
 
 /** Done tickets fold into one line listing them, as in the design; it opens on click. */
-function DoneGroup({ group, doneWord, selected, onOpen }: { group: Group; doneWord: string; selected: string | null; onOpen: (id: string, as: PanelTab) => void }) {
+function DoneGroup({
+  group,
+  doneWord,
+  selected,
+  onOpen,
+  actions,
+}: {
+  group: Group;
+  doneWord: string;
+  selected: string | null;
+  onOpen: (id: string, as: PanelTab) => void;
+  actions: RowActions;
+}) {
   const [open, setOpen] = useState(false);
   const last = group.tickets.map((t) => t.closedAt).filter((c): c is string => c !== null).sort().pop();
   return (
@@ -238,16 +275,30 @@ function DoneGroup({ group, doneWord, selected, onOpen }: { group: Group; doneWo
         <span className="min-w-0 flex-1 truncate text-xs text-muted-foreground">{group.tickets.map((t) => t.label).join(" ")}</span>
         {last && <span className="shrink-0 text-[11px] text-muted-foreground">last {ago(last)}</span>}
       </button>
-      {open && <TicketRows group={group} selected={selected} onOpen={onOpen} />}
+      {open && <TicketRows group={group} selected={selected} onOpen={onOpen} actions={actions} />}
     </section>
   );
 }
 
-function TicketRows({ group, selected, onOpen }: { group: Group; selected: string | null; onOpen: (id: string, as: PanelTab) => void }) {
+function TicketRows({
+  group,
+  selected,
+  onOpen,
+  actions,
+}: {
+  group: Group;
+  selected: string | null;
+  onOpen: (id: string, as: PanelTab) => void;
+  actions: RowActions;
+}) {
   return (
     <ul>
       {group.tickets.map((t) => {
         const current = selected === t.id;
+        const run = actions.runs.get(t.id);
+        const note = run ? runNote(run) : null;
+        // Opening a running ticket shows its run; a failed one, its review (designs B6, B5).
+        const view: PanelTab = t.status === "failed" ? "review" : t.status === "running" || isActive(run) ? "run" : "details";
         return (
           <li
             key={t.id}
@@ -258,13 +309,13 @@ function TicketRows({ group, selected, onOpen }: { group: Group; selected: strin
           >
             <button
               aria-current={current ? "true" : undefined}
-              onClick={() => onOpen(t.id, "details")}
+              onClick={() => onOpen(t.id, view)}
               className={cn("flex min-w-0 flex-1 items-center gap-2.5 py-1.75 pl-3 text-left", group.id === "needs-you" && "py-2")}
             >
               <span className={cn("size-1.75 shrink-0 rounded-sm", statusDot[t.status])} aria-hidden />
               <span className={cn("min-w-8 shrink-0 font-mono text-xs text-muted-foreground", isQuiet(t.status) && "opacity-70")}>{t.label}</span>
               <span className={cn("min-w-0 flex-1 truncate text-[13px]", isQuiet(t.status) ? "text-muted-foreground" : "text-foreground/90")}>{t.title}</span>
-              <span className={cn("shrink-0 text-[11px]", statusTone[t.status])}>{statusText(t)}</span>
+              <span className={cn("shrink-0 text-[11px]", note ? "text-muted-foreground" : statusTone[t.status])}>{note ?? statusText(t)}</span>
             </button>
             {t.status === "review" && t.pr && (
               <button
@@ -274,8 +325,13 @@ function TicketRows({ group, selected, onOpen }: { group: Group; selected: strin
                 Review PR #{t.pr.number}
               </button>
             )}
+            {actions.canRun && t.status === "ready" && !isActive(run) && (
+              <button onClick={() => actions.onImplement(t.id)} className="shrink-0 rounded-md px-1.5 py-0.5 text-xs font-medium text-foreground hover:bg-accent">
+                Implement
+              </button>
+            )}
             {(t.status === "failed" || t.status === "triage") && (
-              <button onClick={() => onOpen(t.id, "details")} className="shrink-0 rounded-md border border-border px-2.5 py-1 text-xs hover:bg-accent">
+              <button onClick={() => onOpen(t.id, view)} className="shrink-0 rounded-md border border-border px-2.5 py-1 text-xs hover:bg-accent">
                 Open
               </button>
             )}

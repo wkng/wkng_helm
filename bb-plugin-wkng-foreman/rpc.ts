@@ -3,6 +3,7 @@ import { defineRpcContract } from "@get-bb/plugin-sdk";
 import { z } from "zod";
 import { specDetail, specSummary, ticketDetail } from "./board.ts";
 import { ticketCode } from "./code.ts";
+import { runRecord } from "./run-record.ts";
 
 const relativeDir = z
   .string()
@@ -29,6 +30,12 @@ export const boardTag = (input: { project: string }) => [`board:${input.project}
 
 const ticketInput = z.object({ project: projectId, spec: itemId, ticket: itemId }).strict();
 export const viewedTag = (input: { project: string; spec: string; ticket: string }) => `viewed:${input.project}:${input.spec}:${input.ticket}`;
+
+export const runsTag = (input: { project: string }) => [`runs:${input.project}`];
+
+/** A ticket's run; `interrupted` when it never finished because the plugin reloaded. */
+export const runView = runRecord.extend({ interrupted: z.boolean() });
+const fileStat = z.object({ path: z.string(), additions: z.number(), deletions: z.number() });
 
 export const rpcContract = defineRpcContract({
   projects: {
@@ -72,6 +79,38 @@ export const rpcContract = defineRpcContract({
     input: ticketInput,
     output: ticketCode,
     tags: (input) => [...boardTag(input), viewedTag(input)],
+  },
+  /** Every run the foreman has recorded for the project's tickets (GitHub trackers only). */
+  runs: {
+    input: z.object({ project: projectId }).strict(),
+    output: z.array(runView),
+    tags: runsTag,
+  },
+  /** One ticket's run, with what its implementer is doing now while it works. */
+  run: {
+    input: ticketInput,
+    output: z.object({
+      record: runView.nullable(),
+      live: z.object({ latest: z.array(z.string()), files: z.array(fileStat) }).nullable(),
+      implementerReasoning: z.string(),
+      reviewerReasoning: z.string(),
+    }),
+    tags: runsTag,
+  },
+  /** Queue ready tickets for the foreman; it runs at most 3 at once. */
+  implement: {
+    input: z.object({ project: projectId, spec: itemId, tickets: z.array(itemId).min(1).max(50) }).strict(),
+    output: z.object({ queued: z.number() }),
+  },
+  /** Run a failed ticket again with the human's notes; clears needs-human. */
+  retry: {
+    input: ticketInput.extend({ notes: z.string().max(4000) }).strict(),
+    output: z.null(),
+  },
+  /** Stop a ticket's run, or take it off the queue. */
+  stopRun: {
+    input: ticketInput,
+    output: z.null(),
   },
   /** Mark files Viewed (or not) at the version the Code tab showed. */
   markViewed: {

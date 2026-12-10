@@ -1,0 +1,236 @@
+import { Markdown, experimental_useRpcMutation, experimental_useRpcQuery, useBbNavigate, type PluginRpcResult } from "@get-bb/plugin-sdk/app";
+import { useState, type ReactNode } from "react";
+import { cn } from "@/lib/utils";
+import { rpcContract } from "../rpc";
+import { elapsed, reviewSummary, runSteps, type Run, type StepState } from "./run";
+import { SectionLabel, outlineButton, primaryButton } from "./ui";
+
+// The ticket panel's Run and Review tabs, laid out as the Paper designs "B6 · Running
+// ticket" and "B5 · Failed review", in bb's own colours.
+
+type Key = { project: string; spec: string; ticket: string };
+type RunData = PluginRpcResult<(typeof rpcContract)["run"]>;
+
+// Mirrors foreman.ts MAX_REVIEW_ROUNDS; the page shows it, the server enforces it.
+const MAX_ROUNDS = 2;
+
+export const isActive = (r: Run | null | undefined) => !!r && r.phase !== "done" && !r.interrupted;
+
+export function useRun(input: Key) {
+  return experimental_useRpcQuery({ contract: rpcContract, method: "run", input });
+}
+
+export function RunTab({ input, canImplement }: { input: Key; canImplement: boolean }) {
+  const { data, error, isLoading } = useRun(input);
+  const navigate = useBbNavigate();
+  const stop = experimental_useRpcMutation({ contract: rpcContract, method: "stopRun" });
+  if (isLoading) return <Body>Loading run…</Body>;
+  if (error) return <Body tone="error">{error.message}</Body>;
+  const r = data?.record;
+  if (!data || !r) {
+    return (
+      <Shell footer={canImplement ? <ImplementButton input={input} /> : null}>
+        <p className="text-[13px] text-muted-foreground">The foreman hasn't run this ticket.{canImplement ? "" : " It runs tickets that are ready: labelled afk with nothing open blocking them."}</p>
+      </Shell>
+    );
+  }
+  const steps = runSteps(r, { implementer: data.implementerReasoning, reviewer: data.reviewerReasoning }, MAX_ROUNDS);
+  return (
+    <Shell
+      footer={
+        <>
+          {r.implementer && (
+            <button onClick={() => navigate.toThread(r.implementer!.threadId)} className={primaryButton}>
+              Open implementer thread
+            </button>
+          )}
+          {isActive(r) && (
+            <button onClick={() => stop.mutate(input).catch(() => undefined)} disabled={stop.isPending} className={outlineButton}>
+              {r.phase === "queued" ? "Remove from queue" : "Stop run"}
+            </button>
+          )}
+          {!isActive(r) && canImplement && <ImplementButton input={input} />}
+        </>
+      }
+      error={stop.error?.message}
+    >
+      <div className="flex flex-col">
+        {steps.map((s) => (
+          <div key={s.label} className="flex items-center gap-2.5 py-1.75">
+            <StepIcon state={s.state} />
+            <span className={cn("min-w-0 flex-1 text-[13px] leading-4", s.state === "active" ? "font-medium text-foreground" : s.state === "todo" ? "text-muted-foreground" : "text-foreground/80")}>
+              {s.label}
+            </span>
+            {s.aside && <span className={cn("shrink-0 text-[11px]", s.label.startsWith("Worktree") ? "font-mono text-muted-foreground" : "text-muted-foreground")}>{s.aside}</span>}
+          </div>
+        ))}
+      </div>
+      {r.interrupted && <p className="text-[13px] text-muted-foreground">{reviewSummary(r, MAX_ROUNDS)?.text}</p>}
+      {data.live && <Live live={data.live} />}
+    </Shell>
+  );
+}
+
+function Live({ live }: { live: NonNullable<RunData["live"]> }) {
+  return (
+    <>
+      <section className="flex flex-col gap-1.5">
+        <SectionLabel>Latest from the implementer</SectionLabel>
+        <div className="flex flex-col gap-1.25 rounded-lg border border-border bg-background px-3 py-2.5">
+          {live.latest.length === 0 ? (
+            <span className="font-mono text-[11px] leading-4 text-muted-foreground">Nothing yet.</span>
+          ) : (
+            live.latest.map((line, i) => (
+              <span key={i} className={cn("font-mono text-[11px] leading-4 break-words", i === live.latest.length - 1 ? "text-foreground" : "text-muted-foreground")}>
+                {line}
+              </span>
+            ))
+          )}
+        </div>
+      </section>
+      <section className="flex flex-col gap-1.5">
+        <SectionLabel>Files touched so far · {live.files.length}</SectionLabel>
+        {live.files.map((f) => (
+          <span key={f.path} className="font-mono text-xs leading-4 text-foreground/80">
+            {f.path} {f.additions > 0 && <span className="text-success">+{f.additions}</span>} {f.deletions > 0 && <span className="text-destructive">−{f.deletions}</span>}
+          </span>
+        ))}
+      </section>
+    </>
+  );
+}
+
+export function ReviewTab({ input, canRetry, onClose }: { input: Key; canRetry: boolean; onClose: () => void }) {
+  const { data, error, isLoading } = useRun(input);
+  const navigate = useBbNavigate();
+  const retry = experimental_useRpcMutation({ contract: rpcContract, method: "retry" });
+  const [notes, setNotes] = useState("");
+  if (isLoading) return <Body>Loading review…</Body>;
+  if (error) return <Body tone="error">{error.message}</Body>;
+  const r = data?.record ?? null;
+  const summary = r ? reviewSummary(r, MAX_ROUNDS) : null;
+  const retryable = canRetry && !isActive(r);
+  return (
+    <Shell
+      footer={
+        <>
+          {retryable && (
+            <button
+              onClick={() =>
+                retry
+                  .mutate({ ...input, notes })
+                  .then(() => setNotes(""))
+                  .catch(() => undefined)
+              }
+              disabled={retry.isPending}
+              className={primaryButton}
+            >
+              {notes.trim() ? "Retry with notes" : "Retry"}
+            </button>
+          )}
+          {r?.implementer && (
+            <button onClick={() => navigate.toThread(r.implementer!.threadId)} className={outlineButton}>
+              Take over in thread
+            </button>
+          )}
+          <button onClick={onClose} className={outlineButton}>
+            Close
+          </button>
+        </>
+      }
+      error={retry.error?.message}
+    >
+      {!r || r.rounds.length === 0 ? (
+        <p className="text-[13px] text-muted-foreground">{r && isActive(r) ? "No review yet: the implementer is still working." : "No reviews yet."}</p>
+      ) : (
+        <>
+          {summary && (
+            <p className={cn("text-[13px] leading-4.75", summary.tone === "fail" ? "text-destructive" : summary.tone === "pass" ? "text-success" : "text-muted-foreground")}>{summary.text}</p>
+          )}
+          {r.rounds.map((round) => (
+            <div key={round.round} className="flex flex-col gap-1.5 rounded-lg border border-border px-3.5 py-3">
+              <div className="flex items-center gap-2">
+                <span className="text-xs leading-4 font-semibold">Round {round.round}</span>
+                <Verdict pass={round.pass} />
+                <span className="flex-1" />
+                <span className="text-[11px] text-muted-foreground">
+                  {round.files} file{round.files === 1 ? "" : "s"} · {elapsed(round.finishedAt ?? round.startedAt)}
+                </span>
+              </div>
+              {round.findings?.trim() ? (
+                <Markdown content={round.findings} className="text-[13px] leading-4.75 text-foreground/80" />
+              ) : (
+                round.pass !== null && <p className="text-[13px] text-muted-foreground">No findings.</p>
+              )}
+            </div>
+          ))}
+        </>
+      )}
+      {retryable && (
+        <label className="flex flex-col gap-1.5">
+          <SectionLabel>Your notes for the retry</SectionLabel>
+          <textarea
+            value={notes}
+            onChange={(e) => setNotes(e.target.value)}
+            maxLength={4000}
+            rows={3}
+            placeholder="e.g. Reuse the 60s refresh from the spec list. Don't poll."
+            className="min-h-18 rounded-lg border border-border bg-transparent px-3 py-2.5 text-[13px] leading-4.75 placeholder:text-muted-foreground focus-visible:ring-1 focus-visible:ring-ring focus-visible:outline-none"
+          />
+        </label>
+      )}
+    </Shell>
+  );
+}
+
+export function ImplementButton({ input, className }: { input: Key; className?: string }) {
+  const implement = experimental_useRpcMutation({ contract: rpcContract, method: "implement" });
+  return (
+    <>
+      <button
+        onClick={() => implement.mutate({ project: input.project, spec: input.spec, tickets: [input.ticket] }).catch(() => undefined)}
+        disabled={implement.isPending}
+        className={cn(primaryButton, className)}
+      >
+        Implement
+      </button>
+      {implement.error && <span className="self-center text-xs text-destructive">{implement.error.message}</span>}
+    </>
+  );
+}
+
+function Verdict({ pass }: { pass: boolean | null }) {
+  if (pass === null) return <span className="rounded-sm bg-muted px-1.5 py-px text-[11px] leading-3.5 text-muted-foreground">reviewing</span>;
+  return (
+    <span className={cn("rounded-sm px-1.5 py-px text-[11px] leading-3.5", pass ? "bg-success/12 text-success" : "bg-destructive/12 text-destructive")}>
+      {pass ? "PASS" : "FAIL"}
+    </span>
+  );
+}
+
+function StepIcon({ state }: { state: StepState }) {
+  if (state === "done") return <span className="size-3.5 shrink-0 rounded-full bg-success" aria-label="done" />;
+  if (state === "failed") return <span className="size-3.5 shrink-0 rounded-full bg-destructive" aria-label="failed" />;
+  if (state === "active") return <span className="size-3.5 shrink-0 animate-spin rounded-full border-2 border-foreground/80 border-r-transparent" aria-label="working" />;
+  return <span className="size-3.5 shrink-0 rounded-full border-[1.5px] border-border" aria-label="to do" />;
+}
+
+function Shell({ children, footer, error }: { children: ReactNode; footer: ReactNode; error?: string }) {
+  return (
+    <>
+      <div className="flex min-h-0 flex-1 flex-col gap-3.5 overflow-y-auto px-5 py-4">
+        {children}
+        {error && (
+          <p role="alert" className="text-xs text-destructive">
+            {error}
+          </p>
+        )}
+      </div>
+      {footer && <div className="flex flex-wrap gap-2 border-t border-border px-5 py-3.5">{footer}</div>}
+    </>
+  );
+}
+
+function Body({ children, tone }: { children: ReactNode; tone?: "error" }) {
+  return <p className={cn("px-5 py-4 text-sm", tone === "error" ? "text-destructive" : "text-muted-foreground")}>{children}</p>;
+}

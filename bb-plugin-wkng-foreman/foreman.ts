@@ -1,6 +1,7 @@
 // The foreman loop: pure control flow over injected GitHub, agent-thread and git
 // operations, so every rule here is enforced by code and covered by tests.
 import { commitNudgePrompt, fixPrompt, implementerPrompt, reviewerPrompt } from "./prompts.ts";
+import type { RunEvent } from "./run-record.ts";
 
 export const MAX_ISSUES_CAP = 3;
 export const MAX_REVIEW_ROUNDS = 2;
@@ -52,6 +53,8 @@ export type ForemanDeps = {
     push(path: string, commit: string, branch: string): Promise<void>;
   };
   log(line: string): void;
+  /** Each step of a ticket's run, for the Foreman page's Run and Review tabs. */
+  record(issue: number, event: RunEvent): void;
 };
 
 export type ForemanConfig = {
@@ -108,6 +111,26 @@ export async function runIssue(
   cfg: ForemanConfig,
   candidate: Candidate,
   signal: AbortSignal,
+  /** A human's notes for a retry, passed to the implementer. */
+  notes?: string,
+): Promise<IssueResult> {
+  const result = await runIssueSteps(deps, cfg, candidate, signal, notes);
+  deps.record(
+    result.issue,
+    {
+      type: "done",
+      outcome: result.outcome === "pass" ? { kind: "pass", pr: result.pr } : result.outcome === "fail" ? { kind: "fail", reason: result.reason } : { kind: "stopped" },
+    },
+  );
+  return result;
+}
+
+async function runIssueSteps(
+  deps: ForemanDeps,
+  cfg: ForemanConfig,
+  candidate: Candidate,
+  signal: AbortSignal,
+  notes: string | undefined,
 ): Promise<IssueResult> {
   const n = candidate.number;
   const { github, agents, git } = deps;
@@ -115,13 +138,16 @@ export async function runIssue(
   let implId: string | undefined;
   let revId: string | undefined;
 
+  deps.record(n, { type: "started" });
   await github.addLabel(n, "in-progress");
   try {
     const issue = await github.getIssue(n);
-    implId = await agents.spawnImplementer(issue, implementerPrompt(issue));
+    implId = await agents.spawnImplementer(issue, implementerPrompt(issue, notes));
+    deps.record(n, { type: "implementer", threadId: implId });
     deps.log(`#${n} implementer ${implId} started`);
     await agents.waitIdle(implId, cfg.implementerTimeoutMs);
     const ws = await agents.workspace(implId);
+    deps.record(n, { type: "worktree", branch: ws.branch });
     await ensureCommitted(implId, ws);
 
     let findings = "";
@@ -134,6 +160,7 @@ export async function runIssue(
         round,
         reviewerPrompt(issue, ws.branch, round, MAX_REVIEW_ROUNDS),
       );
+      deps.record(n, { type: "review-started", round, threadId: revId, files: (await git.changedFiles(ws.path, cfg.baseRef)).length });
       deps.log(`#${n} reviewer ${revId} round ${round}`);
       let verdict: { pass: boolean; findings: string };
       try {
@@ -150,7 +177,10 @@ export async function runIssue(
         revId = undefined;
       }
 
+      deps.record(n, { type: "review", round, pass: verdict.pass, findings: verdict.findings });
+
       if (verdict.pass) {
+        deps.record(n, { type: "pushing" });
         if (PROTECTED_BRANCHES.includes(ws.branch)) {
           throw new IssueFailure(`refusing to push protected branch ${ws.branch}`);
         }
@@ -169,6 +199,7 @@ export async function runIssue(
 
       findings = verdict.findings;
       if (round === MAX_REVIEW_ROUNDS) break;
+      deps.record(n, { type: "fixing" });
       await agents.send(implId, fixPrompt(findings));
       await agents.waitIdle(implId, cfg.fixTimeoutMs);
       await ensureCommitted(implId, ws);

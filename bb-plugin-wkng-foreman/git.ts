@@ -122,3 +122,27 @@ export function createGit(remoteUrl: string, token: () => Promise<string>): Fore
     },
   };
 }
+
+export type FileStat = { path: string; additions: number; deletions: number };
+
+/** `git diff --numstat -z` output; binary files count as 0 / 0. */
+export function parseNumstat(out: string): FileStat[] {
+  return out
+    .split("\0")
+    .filter(Boolean)
+    .map((entry) => {
+      const [add = "", del = "", ...rest] = entry.split("\t");
+      return { path: rest.join("\t"), additions: Number(add) || 0, deletions: Number(del) || 0 };
+    })
+    .filter((f) => f.path !== "");
+}
+
+/**
+ * What a worktree changed since it left `base`, committed or not (untracked files show
+ * once added or committed), for the Foreman page's "Files touched so far".
+ */
+export async function diffStat(path: string, base: string): Promise<FileStat[]> {
+  const from = (await git(path, ["merge-base", base, "HEAD"])).trim();
+  const out = await git(path, ["diff", "--numstat", "-z", "--no-renames", "--no-relative", "--no-ext-diff", "--no-textconv", from]);
+  return parseNumstat(out);
+}
