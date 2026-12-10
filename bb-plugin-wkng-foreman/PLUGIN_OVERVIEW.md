@@ -24,6 +24,10 @@ Turns GitHub issues you label `afk` into reviewed pull requests, while you are a
   thread in the project, or into the composer of one of the project's threads.
   For GitHub trackers, Implement queues ready tickets; the Run tab follows a run and
   the Review tab shows its review rounds, with Retry (and notes) for a failed one.
+- **New idea** in the Foreman sidebar starts a Claude Code thread in the project checkout that
+  grills the idea (`/grill-me`, or `/mattpocock-skills:grill-with-docs` with "with docs", which also
+  writes the glossary and ADRs). A row under that thread's header shows grilling · spec · tickets,
+  with Write spec (`/to-spec`), then Make tickets (`/to-tickets`), and Open in Foreman.
 
 ## Rules enforced in code
 

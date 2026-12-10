@@ -5,10 +5,12 @@ import { PANEL_PATH } from "./ui/route";
 
 const SpecPage = experimental_lazy(() => import("./ui/SpecPage").then((m) => ({ default: m.SpecPage })));
 const GithubAccounts = experimental_lazy(() => import("./ui/GithubAccounts").then((m) => ({ default: m.GithubAccounts })));
+const DraftRow = experimental_lazy(() => import("./ui/DraftRow").then((m) => ({ default: m.DraftRow })));
 const SpecSidebar = experimental_lazy(() => import("./ui/SpecSidebar").then((m) => ({ default: m.SpecSidebar })));
 
 export default definePluginApp((app) => {
   app.slots.experimental_appOverlay({ id: "project-tracker", component: ProjectTracker });
+  app.slots.experimental_threadHeaderRow({ id: "draft-stage", component: DraftRow });
   app.slots.settingsSection({
     id: "github-accounts",
     title: "GitHub accounts",
