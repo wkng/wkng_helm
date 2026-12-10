@@ -282,7 +282,7 @@ export default async function plugin(bb: BbPluginApi) {
       agents: {
         spawnImplementer: async (issue, prompt) => {
           const s = await settings.get();
-          return spawn(`foreman #${issue.number}: ${issue.title}`.slice(0, 80), prompt, s.implementerModel, s.implementerReasoning);
+          return spawn(`foreman #${issue.number}: ${issue.title}`.slice(0, 80), prompt, s.implementerModel, s.implementerReasoning, BASE_REF);
         },
         spawnReviewer: async (issue, branch, round, prompt) => {
           const s = await settings.get();
