@@ -92,6 +92,9 @@ export default async function plugin(bb: BbPluginApi) {
   ): ForemanDeps {
     const threads = bb.sdk.threads;
     async function spawn(title: string, prompt: string, model: string, reasoning: string, baseBranch?: string) {
+      const project = await bb.sdk.projects.get({ projectId: s.project, signal });
+      const hostId = project.sources.find((src) => src.isDefault)?.hostId;
+      if (!hostId) throw new Error(`project ${s.project} has no default source host`);
       const thread = await threads.spawn({
         projectId: s.project,
         providerId: PROVIDER,
@@ -102,6 +105,7 @@ export default async function plugin(bb: BbPluginApi) {
         prompt,
         environment: {
           type: "host",
+          hostId,
           workspace: {
             type: "managed-worktree",
             baseBranch: baseBranch ? { kind: "named", name: baseBranch } : { kind: "default" },
