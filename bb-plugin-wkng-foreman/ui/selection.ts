@@ -95,3 +95,16 @@ export function rowRect(root: ShadowRoot, row: number): DOMRect | null {
   const el = [...root.querySelectorAll("[data-content] > [data-line-index]")].find((e) => rowOf(e) === row);
   return el?.getBoundingClientRect() ?? null;
 }
+
+/** A row's line-number cell, where bb puts its + button. */
+export function gutterRect(root: ShadowRoot, row: number): DOMRect | null {
+  const el = [...root.querySelectorAll("[data-gutter] > [data-line-index]")].find((e) => rowOf(e) === row);
+  return el?.getBoundingClientRect() ?? null;
+}
+
+/** Tints the hovered row's line number, as bb's diff does under the pointer; null clears. */
+export function markHover(root: ShadowRoot, row: number | null) {
+  for (const el of root.querySelectorAll("[data-gutter] > [data-hovered]")) el.removeAttribute("data-hovered");
+  if (row === null) return;
+  [...root.querySelectorAll("[data-gutter] > [data-line-index]")].find((e) => rowOf(e) === row)?.setAttribute("data-hovered", "");
+}
