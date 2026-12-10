@@ -11,7 +11,7 @@ import { rpcContract } from "../rpc";
 import { ChatPane, type ChatTarget } from "./ChatPane";
 import { FileTree } from "./FileTree";
 import { dirOf, groupKey, nameOf, sectionTree } from "./files";
-import { quoteFor, readDiffSelection, type DiffSelection } from "./selection";
+import { diffQuote, diffRoot, markRows, patchLines, rowOf, rowRect, selectedRows } from "./selection";
 import { filesInTreeOrder } from "./tree-model";
 import { SectionLabel } from "./ui";
 
@@ -41,7 +41,8 @@ function Review({ code, input }: { code: Code; input: Key }) {
   const [chatOpen, setChatOpen] = useState(false);
   const [chatTarget, setChatTarget] = useState<ChatTarget>({ kind: "new" });
   const [pending, setPending] = useState<string[]>([]);
-  const [diffSelection, setDiffSelection] = useState<DiffSelection | null>(null);
+  const [rows, setRows] = useState<{ start: number; end: number } | null>(null);
+  const [pill, setPill] = useState<DOMRect | null>(null);
   const diffRef = useRef<HTMLDivElement>(null);
 
   const file = code.files.find((f) => f.path === selected) ?? null;
@@ -50,7 +51,7 @@ function Review({ code, input }: { code: Code; input: Key }) {
   const select = (f: File | undefined) => {
     if (!f) return;
     setSelected(f.path);
-    setDiffSelection(null);
+    setRows(null);
   };
   const toggleViewed = (f: File) =>
     mark.mutate({ ...input, files: [{ path: f.path, blob: f.blob }], viewed: !viewed.has(f.path) }).catch(() => undefined); // shown from mark.error
@@ -74,12 +75,58 @@ function Review({ code, input }: { code: Code; input: Key }) {
   });
 
   // Selecting lines in the diff offers Add to chat, as bb's own diff does inside a thread.
-  const readSelection = () => setDiffSelection(diffRef.current ? readDiffSelection(diffRef.current) : null);
+  const lines = useMemo(() => (file?.patch ? patchLines(file.patch) : []), [file?.patch]);
+  const root = () => (diffRef.current ? diffRoot(diffRef.current) : null);
+  // The chosen rows keep the diff's own selected-line marking until Add to chat or a new choice.
+  useEffect(() => {
+    const r = root();
+    if (!r) return;
+    markRows(r, rows);
+    setPill(rows ? rowRect(r, rows.end) : null);
+  }, [rows, file?.path]);
+  // Dragging over line numbers chooses whole lines, as in bb's diff; so does selecting code text.
+  useEffect(() => {
+    const card = diffRef.current;
+    if (!card) return;
+    let anchor: number | null = null;
+    const isNumber = (e: Event) => (e.composedPath()[0] as Element | undefined)?.closest?.("[data-column-number]") != null;
+    const down = (e: PointerEvent) => {
+      if (e.button !== 0 || !isNumber(e)) return;
+      anchor = rowOf(e.composedPath()[0] as Node);
+      if (anchor !== null) {
+        e.preventDefault();
+        setRows({ start: anchor, end: anchor });
+      }
+    };
+    const move = (e: PointerEvent) => {
+      if (anchor === null) return;
+      const row = rowOf(e.composedPath()[0] as Node);
+      if (row !== null) setRows({ start: Math.min(anchor, row), end: Math.max(anchor, row) });
+    };
+    const up = (e: PointerEvent) => {
+      if (anchor !== null) {
+        anchor = null;
+        return;
+      }
+      // A click in the code without a selection drops the marked lines.
+      if (!e.composedPath().includes(card)) return;
+      const r = root();
+      setRows(r ? selectedRows(r) : null);
+    };
+    card.addEventListener("pointerdown", down);
+    card.addEventListener("pointermove", move);
+    window.addEventListener("pointerup", up);
+    return () => {
+      card.removeEventListener("pointerdown", down);
+      card.removeEventListener("pointermove", move);
+      window.removeEventListener("pointerup", up);
+    };
+  }, [file?.path]);
   const addToChat = () => {
-    const quote = file && diffSelection ? quoteFor(file.path, diffSelection.lines, diffSelection.text) : null;
+    const quote = file && rows ? diffQuote(file.path, lines, rows.start, rows.end) : null;
     if (quote) setPending((p) => [...p, quote]);
     setChatOpen(true);
-    setDiffSelection(null);
+    setRows(null);
     document.getSelection()?.removeAllRanges();
   };
 
@@ -125,7 +172,7 @@ function Review({ code, input }: { code: Code; input: Key }) {
           {file === null ? (
             <p className="text-sm text-muted-foreground">No files changed.</p>
           ) : (
-            <div ref={diffRef} onMouseUp={readSelection} onKeyUp={readSelection} className="flex min-h-0 flex-col overflow-hidden rounded-lg border border-border">
+            <div ref={diffRef} className="flex min-h-0 flex-col overflow-hidden rounded-lg border border-border">
               <div className="flex items-center justify-between gap-3 border-b border-border bg-muted/40 px-2.5 py-1.75 font-mono text-[11px]">
                 <span className="min-w-0 truncate" title={file.path}>
                   <span className="text-muted-foreground">{dirOf(file.path)}</span>
@@ -155,11 +202,11 @@ function Review({ code, input }: { code: Code; input: Key }) {
           />
         )}
       </div>
-      {diffSelection && (
+      {rows && pill && (
         <button
           onMouseDown={(e) => e.preventDefault()}
           onClick={addToChat}
-          style={{ position: "fixed", top: Math.max(8, diffSelection.rect.top - 34), left: diffSelection.rect.left }}
+          style={{ position: "fixed", top: pill.bottom + 4, left: pill.left + 48 }}
           className="z-50 rounded-md border border-border bg-popover px-2.5 py-1 text-xs shadow-md hover:bg-accent"
         >
           Add to chat
