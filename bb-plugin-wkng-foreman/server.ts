@@ -21,6 +21,7 @@ import { createLocalBoard, type ProjectFiles } from "./local-board.ts";
 import { createCodeReader, resolvedSiblings, type TicketCode } from "./code.ts";
 import { boardTag, ghAccountsTag, rpcContract, runsTag, trackerConfig, trackersTag, viewedTag, type TrackerConfig } from "./rpc.ts";
 import { applyEvent, queuedRecord, runRecord, type RunRecord } from "./run-record.ts";
+import { versionLine } from "./version.ts";
 
 const PROVIDER = "claude-code";
 const REASONING = ["low", "medium", "high", "xhigh", "max"];
@@ -643,6 +644,12 @@ export default async function plugin(bb: BbPluginApi) {
             for (const j of [...queue]) await stopJob(j.project, j.issue);
             for (const c of active.values()) c.abort();
             return { exitCode: 0, stdout: "Stopping. Check with: bb wkng-foreman status" };
+          },
+        }),
+        version: cliCommand({
+          summary: "Print the plugin version",
+          async run() {
+            return { exitCode: 0, stdout: versionLine() };
           },
         }),
       },

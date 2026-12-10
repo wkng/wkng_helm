@@ -2,7 +2,7 @@ Turns GitHub issues you label `afk` into reviewed pull requests, while you are a
 
 ## What you get
 
-- `bb wkng-foreman plan | run | status | stop`.
+- `bb wkng-foreman plan | run | status | stop | version`.
 - For each eligible issue (at most 3 at once, the rest queued): a fresh Claude Code thread implements
   it test-first in its own worktree (from `origin/main`, which the foreman fetches with its
   own token first, so local unpushed commits never reach a PR), a fresh Claude Code thread reviews it (up to 2
