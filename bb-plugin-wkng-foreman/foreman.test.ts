@@ -127,6 +127,7 @@ test("pass on first review: pushes the branch, opens a PR, never merges", async 
   assert.ok(calls.includes("pr bb/feature"));
   assert.ok(calls.includes("label+ #1 in-progress"));
   assert.ok(calls.includes("label- #1 in-progress"));
+  assert.ok(calls.includes("label- #1 afk"), "a PR exists, so the next run must not pick the issue again");
   assert.ok(!calls.some((c) => c.includes("needs-human")));
   assert.ok(calls.includes("spawn review #1 r1 from bb/feature"));
 });

@@ -162,6 +162,7 @@ export async function runIssue(
           body: prBody(n, implSummary, verdict.findings, round),
         });
         await github.removeLabel(n, "in-progress");
+        await github.removeLabel(n, "afk"); // the PR is the next step; a human re-adds afk to retry
         await agents.archive(implId);
         return { issue: n, outcome: "pass", pr, rounds };
       }
