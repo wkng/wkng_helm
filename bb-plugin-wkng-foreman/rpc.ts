@@ -1,0 +1,143 @@
+// RPC contract between the Foreman page (app.tsx) and the server. The app imports only its type.
+import { defineRpcContract } from "@get-bb/plugin-sdk";
+import { z } from "zod";
+import { specDetail, specSummary, ticketDetail } from "./board.ts";
+import { ticketCode } from "./code.ts";
+import { ghAccount } from "./gh-accounts.ts";
+import { runRecord } from "./run-record.ts";
+
+const relativeDir = z
+  .string()
+  .regex(/^[\w.-]+(\/[\w.-]+)*$/, "A folder inside the project, like .scratch")
+  .refine((d) => !d.split("/").some((s) => s === "." || s === ".."), "Stay inside the project");
+
+const github = {
+  repository: z.string().regex(/^[\w.-]+\/[\w.-]+$/, "Use owner/name"),
+  githubUser: z.string().regex(/^[\w-]+$/, "A gh account name"),
+};
+
+/** Where one bb project keeps its specs and tickets. A local tracker names its GitHub repo only to show code. */
+export const trackerConfig = z.discriminatedUnion("kind", [
+  // `nightly`: the 02:00 run takes this project's eligible afk issues.
+  z.object({ kind: z.literal("github"), ...github, nightly: z.boolean().default(false) }).strict(),
+  z.object({ kind: z.literal("local"), directory: relativeDir, code: z.object(github).strict().nullable() }).strict(),
+]);
+export type TrackerConfig = z.infer<typeof trackerConfig>;
+
+const projectId = z.string().regex(/^proj_[a-z0-9]{1,40}$/);
+const itemId = z.string().regex(/^[\w.-]{1,100}$/);
+
+export const trackersTag = "trackers";
+export const ghAccountsTag = "gh-accounts";
+export const boardTag = (input: { project: string }) => [`board:${input.project}`];
+
+const ticketInput = z.object({ project: projectId, spec: itemId, ticket: itemId }).strict();
+export const viewedTag = (input: { project: string; spec: string; ticket: string }) => `viewed:${input.project}:${input.spec}:${input.ticket}`;
+
+export const runsTag = (input: { project: string }) => [`runs:${input.project}`];
+
+/** A ticket's run; `interrupted` when it never finished because the plugin reloaded. */
+export const runView = runRecord.extend({ interrupted: z.boolean() });
+const fileStat = z.object({ path: z.string(), additions: z.number(), deletions: z.number() });
+
+export const rpcContract = defineRpcContract({
+  /** The gh accounts logged in on this Mac; the active one is what gh and git over HTTPS use. */
+  githubAccounts: {
+    input: z.null(),
+    output: z.array(ghAccount),
+    tags: () => [ghAccountsTag],
+  },
+  /** Make a logged-in gh account the active one, for the whole Mac. */
+  switchGithubAccount: {
+    input: z.object({ login: github.githubUser }).strict(),
+    output: z.null(),
+  },
+  projects: {
+    input: z.null(),
+    output: z.array(
+      z.object({
+        id: z.string(),
+        name: z.string(),
+        tracker: trackerConfig.nullable(),
+        /** A starting point for the setup form, from the project's docs and git remote; fields may be blank. */
+        suggested: z.object({
+          kind: z.enum(["github", "local"]),
+          repository: z.string(),
+          githubUser: z.string(),
+          directory: z.string(),
+        }),
+      }),
+    ),
+    tags: () => [trackersTag],
+  },
+  setTracker: {
+    input: z.object({ project: projectId, tracker: trackerConfig }).strict(),
+    output: z.null(),
+  },
+  specs: {
+    input: z.object({ project: projectId }).strict(),
+    output: z.object({ kind: z.enum(["github", "local"]), source: z.string(), specs: z.array(specSummary) }),
+    tags: boardTag,
+  },
+  spec: {
+    input: z.object({ project: projectId, spec: itemId }).strict(),
+    output: specDetail,
+    tags: boardTag,
+  },
+  ticket: {
+    input: ticketInput,
+    output: ticketDetail,
+    tags: boardTag,
+  },
+  code: {
+    input: ticketInput,
+    output: ticketCode,
+    tags: boardTag,
+  },
+  /** Path → the blob the user marked Viewed. Its own query, so a mark doesn't re-read the diff. */
+  viewed: {
+    input: ticketInput,
+    output: z.record(z.string(), z.string()),
+    tags: (input) => [viewedTag(input)],
+  },
+  /** Every run the foreman has recorded for the project's tickets (GitHub trackers only). */
+  runs: {
+    input: z.object({ project: projectId }).strict(),
+    output: z.array(runView),
+    tags: runsTag,
+  },
+  /** One ticket's run, with what its implementer is doing now while it works. */
+  run: {
+    input: ticketInput,
+    output: z.object({
+      record: runView.nullable(),
+      live: z.object({ latest: z.array(z.string()), files: z.array(fileStat) }).nullable(),
+      implementerReasoning: z.string(),
+      reviewerReasoning: z.string(),
+    }),
+    tags: runsTag,
+  },
+  /** Queue ready tickets for the foreman; it runs at most 3 at once. */
+  implement: {
+    input: z.object({ project: projectId, spec: itemId, tickets: z.array(itemId).min(1).max(50) }).strict(),
+    output: z.object({ queued: z.number() }),
+  },
+  /** Run a failed ticket again with the human's notes; clears needs-human. */
+  retry: {
+    input: ticketInput.extend({ notes: z.string().max(4000) }).strict(),
+    output: z.null(),
+  },
+  /** Stop a ticket's run, or take it off the queue. */
+  stopRun: {
+    input: ticketInput,
+    output: z.null(),
+  },
+  /** Mark files Viewed (or not) at the version the Code tab showed. */
+  markViewed: {
+    input: ticketInput.extend({
+      files: z.array(z.object({ path: z.string().min(1).max(1000), blob: z.string().regex(/^[0-9a-f]{40}$/) })).min(1).max(300),
+      viewed: z.boolean(),
+    }),
+    output: z.null(),
+  },
+});

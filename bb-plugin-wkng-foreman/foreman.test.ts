@@ -33,12 +33,15 @@ type FakeOpts = {
 
 function fake(opts: FakeOpts = {}) {
   const calls: string[] = [];
+  const events: string[] = [];
+  const prompts: string[] = [];
   const verdicts = [...(opts.verdicts ?? ["VERDICT: PASS"])];
   let spawned = 0;
   let nudges = 0;
   const reviewerIds = new Set<string>();
   const deps: ForemanDeps = {
     log: () => {},
+    record: (n, e) => void events.push(`#${n} ${e.type}${"round" in e ? ` ${e.round}` : ""}${e.type === "done" ? ` ${e.outcome.kind}` : ""}`),
     github: {
       listAfkIssues: async () => opts.candidates ?? [{ number: 1, title: "One", labels: ["afk"] }],
       openBlockerCount: async (n) => opts.blockers?.[n] ?? 0,
@@ -53,7 +56,8 @@ function fake(opts: FakeOpts = {}) {
       },
     },
     agents: {
-      spawnImplementer: async (issue) => {
+      spawnImplementer: async (issue, prompt) => {
+        prompts.push(prompt);
         calls.push(`spawn impl #${issue.number}`);
         return `impl-${issue.number}-${++spawned}`;
       },
@@ -85,7 +89,7 @@ function fake(opts: FakeOpts = {}) {
       push: async (_path, _commit, branch) => void calls.push(`push ${branch}`),
     },
   };
-  return { deps, calls };
+  return { deps, calls, events, prompts };
 }
 
 const one: Candidate = { number: 1, title: "One", labels: ["afk"] };
@@ -211,4 +215,28 @@ test("runForeman handles at most 3 issues", async () => {
 test("only collaborators' issue text is trusted", () => {
   for (const a of ["OWNER", "MEMBER", "COLLABORATOR"]) assert.equal(isTrusted(a), true);
   for (const a of ["CONTRIBUTOR", "FIRST_TIMER", "NONE", undefined]) assert.equal(isTrusted(a), false);
+});
+
+test("a run reports its steps in order, ending in its outcome", async () => {
+  const { deps, events } = fake({ verdicts: ["1. broken\nVERDICT: FAIL", "VERDICT: PASS"] });
+  await runIssue(deps, cfg, one, live());
+  assert.deepEqual(events, [
+    "#1 started",
+    "#1 implementer",
+    "#1 worktree",
+    "#1 review-started 1",
+    "#1 review 1",
+    "#1 fixing",
+    "#1 review-started 2",
+    "#1 review 2",
+    "#1 pushing",
+    "#1 done pass",
+  ]);
+});
+
+test("a failed run ends in a fail outcome; a retry's notes reach the implementer", async () => {
+  const { deps, events, prompts } = fake({ verdicts: ["VERDICT: FAIL", "VERDICT: FAIL"] });
+  await runIssue(deps, cfg, one, live(), "Reuse the 60s refresh. Don't poll.");
+  assert.equal(events.at(-1), "#1 done fail");
+  assert.match(prompts[0]!, /Reuse the 60s refresh\. Don't poll\./);
 });

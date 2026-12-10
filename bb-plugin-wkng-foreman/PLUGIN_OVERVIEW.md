@@ -3,11 +3,27 @@ Turns GitHub issues you label `afk` into reviewed pull requests, while you are a
 ## What you get
 
 - `bb wkng-foreman plan | run | status | stop | version`.
-- For each eligible issue (at most 3 per run): a fresh Claude Code thread implements
-  it test-first in its own worktree, a fresh Claude Code thread reviews it (up to 2
+- For each eligible issue (at most 3 at once, the rest queued): a fresh Claude Code thread implements
+  it test-first in its own worktree (from `origin/main`, which the foreman fetches with its
+  own token first, so local unpushed commits never reach a PR), a fresh Claude Code thread reviews it (up to 2
   rounds, findings go back to the implementer), then a PR that closes the issue, or a
   `needs-human` label with a comment explaining why.
-- An optional nightly run at 02:00.
+- An optional nightly run at 02:00, switched on per project.
+- In the plugin's settings, the gh accounts logged in on this Mac, with the active one marked and
+  a button to make another active (`gh auth switch`, for the whole Mac).
+- A **Foreman** page: pick a bb project (it opens on the project you were last working in), then its specs in the
+  sidebar, each spec's tickets grouped by what needs you, and a ticket's details,
+  blockers and PR beside them. Each project says once where its tickets live:
+  GitHub issues (a spec is an issue with sub-issues) or markdown files in the
+  project (`<folder>/<spec>/spec.md` and `issues/NN-*.md`, status from `Status:`).
+  A ticket's Code tab takes the page: its changed files as a folder tree under source,
+  tests and generated (hidden), each diff in bb's viewer, Viewed marks and j / k / v keys: the PR
+  that closes a GitHub ticket, or for a markdown ticket the GitHub commit that set
+  it `Status: resolved` (and that commit's PR), which may cover sibling tickets.
+  Lines selected in a diff go to a Chat pane with Add to chat: quoted into a new
+  thread in the project, or into the composer of one of the project's threads.
+  For GitHub trackers, Implement queues ready tickets; the Run tab follows a run and
+  the Review tab shows its review rounds, with Retry (and notes) for a failed one.
 
 ## Rules enforced in code
 
@@ -16,6 +32,6 @@ Terraform state. A reviewer that changes files has its verdict discarded.
 
 ## Setup
 
-Set `project` and `repository` in Settings → Installed plugins. GitHub access uses
-your `gh` login for the `githubUser` account (default `wkng`), read fresh each run;
+Open the Foreman page, pick a project and choose GitHub Issues with its repo and gh
+account. GitHub access uses your `gh` login for that account, read fresh each run;
 the token stays on the server and is never given to an agent.

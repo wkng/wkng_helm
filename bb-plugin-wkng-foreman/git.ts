@@ -33,8 +33,9 @@ const PINNED = [
 ];
 
 // Local/worktree config keys a worktree may carry (includes resolved). Anything else is refused.
+// `branch.<b>.bbowned` is bb's marker for branches it created; git never reads it.
 const SAFE_KEY =
-  /^(core\.(repositoryformatversion|filemode|bare|logallrefupdates|ignorecase|precomposeunicode|symlinks|hookspath)|extensions\.(worktreeconfig|objectformat|refstorage)|remote\..+\.(url|fetch)|branch\..+\.(remote|merge|rebase)|user\.(name|email))$/is;
+  /^(core\.(repositoryformatversion|filemode|bare|logallrefupdates|ignorecase|precomposeunicode|symlinks|hookspath)|extensions\.(worktreeconfig|objectformat|refstorage)|remote\..+\.(url|fetch)|branch\..+\.(remote|merge|rebase|bbowned)|user\.(name|email))$/is;
 
 export function isAllowedConfigKey(key: string): boolean {
   return SAFE_KEY.test(key);
@@ -76,6 +77,43 @@ async function git(path: string, args: string[]): Promise<string> {
   return runGit(["-C", path, ...args]);
 }
 
+/** GitHub auth for one git call. Through the environment, not argv, so the token never shows in `ps`. */
+function authEnv(token: string): Record<string, string> {
+  const basic = Buffer.from(`x-access-token:${token}`).toString("base64");
+  return {
+    GIT_CONFIG_COUNT: "2",
+    GIT_CONFIG_KEY_0: "credential.helper",
+    GIT_CONFIG_VALUE_0: "",
+    GIT_CONFIG_KEY_1: "http.https://github.com/.extraheader",
+    GIT_CONFIG_VALUE_1: `AUTHORIZATION: basic ${basic}`,
+  };
+}
+
+/**
+ * Bring `refs/remotes/origin/<branch>` in the project's checkout up to date with the remote,
+ * using the foreman's token: the host's own git login may not be allowed to read the repo.
+ * Like push, the token is only used from a server-owned bare repo: the checkout's config is
+ * shared with agent worktrees, so a key like `url.x.insteadOf` there could redirect it. The
+ * checkout then fetches from that bare repo with no token, and the result is checked.
+ */
+export async function fetchBranch(repoPath: string, remoteUrl: string, token: string, branch: string): Promise<void> {
+  if (!/^[\w][\w./-]*$/.test(branch) || branch.includes("..")) throw new Error("fetch: unexpected branch name");
+  const objects = join((await git(repoPath, ["rev-parse", "--path-format=absolute", "--git-common-dir"])).trim(), "objects");
+  const bare = await mkdtemp(join(tmpdir(), "foreman-fetch-"));
+  try {
+    await runGit(["init", "--bare", "-q", bare]);
+    await writeFile(join(bare, "objects", "info", "alternates"), `${objects}\n`);
+    await runGit(["--git-dir", bare, "fetch", "--quiet", "--no-tags", remoteUrl, `+refs/heads/${branch}:refs/heads/fetched`], authEnv(token));
+    const tip = (await runGit(["--git-dir", bare, "rev-parse", "--verify", "refs/heads/fetched^{commit}"])).trim();
+    const ref = `refs/remotes/origin/${branch}`;
+    await git(repoPath, ["fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "--no-recurse-submodules", bare, `+refs/heads/fetched:${ref}`]);
+    const now = (await git(repoPath, ["rev-parse", "--verify", `${ref}^{commit}`])).trim();
+    if (now !== tip) throw new Error(`fetch: ${ref} is ${now}, expected ${tip}`);
+  } finally {
+    await rm(bare, { recursive: true, force: true });
+  }
+}
+
 export function createGit(remoteUrl: string, token: () => Promise<string>): ForemanDeps["git"] {
   return {
     async isClean(path) {
@@ -105,17 +143,9 @@ export function createGit(remoteUrl: string, token: () => Promise<string>): Fore
       try {
         await runGit(["init", "--bare", "-q", bare]);
         await writeFile(join(bare, "objects", "info", "alternates"), `${objects}\n`);
-        // The token goes in through the environment, not argv, so it never shows in `ps`.
-        const basic = Buffer.from(`x-access-token:${await token()}`).toString("base64");
         // Hooks are pinned off, so the repo's pre-push guard does not run; foreman.ts refuses
         // protected branches itself.
-        await runGit(["--git-dir", bare, "push", remoteUrl, `${commit}:refs/heads/${branch}`], {
-          GIT_CONFIG_COUNT: "2",
-          GIT_CONFIG_KEY_0: "credential.helper",
-          GIT_CONFIG_VALUE_0: "",
-          GIT_CONFIG_KEY_1: "http.https://github.com/.extraheader",
-          GIT_CONFIG_VALUE_1: `AUTHORIZATION: basic ${basic}`,
-        });
+        await runGit(["--git-dir", bare, "push", remoteUrl, `${commit}:refs/heads/${branch}`], authEnv(await token()));
       } finally {
         await rm(bare, { recursive: true, force: true });
       }

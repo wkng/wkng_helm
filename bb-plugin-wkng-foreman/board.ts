@@ -1,0 +1,300 @@
+// Read-only view of specs and their tickets for the Foreman page.
+// Shared shapes for both trackers, and the GitHub tracker: a spec is an issue with sub-issues,
+// each sub-issue a ticket (see docs/agents/issue-tracker.md). The local tracker is local-board.ts.
+import { z } from "zod";
+
+const API = "https://api.github.com";
+
+export const ticketStatus = z.enum([
+  "merged", // GitHub: closed by a merged PR
+  "done", // local: Status resolved
+  "closed",
+  "review",
+  "failed",
+  "triage", // local: needs-info, needs-triage or a Status we don't know; `note` says which
+  "running",
+  "ready",
+  "waiting",
+  "human", // local: ready-for-human
+  "todo",
+]);
+export type TicketStatus = z.infer<typeof ticketStatus>;
+
+const pullRequest = z.object({
+  number: z.number(),
+  state: z.enum(["open", "merged", "closed"]),
+  url: z.string(),
+});
+export type PullRequest = z.infer<typeof pullRequest>;
+
+const state = z.enum(["open", "closed"]);
+
+/** `id` goes in the URL; `label` is what the page prints ("#6" on GitHub, "01" in a local tracker). `spec` is null for a ticket outside any spec. */
+export const ticketRef = z.object({ id: z.string(), label: z.string(), title: z.string(), state, spec: z.string().nullable() });
+export type TicketRef = z.infer<typeof ticketRef>;
+
+export const ticketRow = z.object({
+  id: z.string(),
+  label: z.string(),
+  title: z.string(),
+  status: ticketStatus,
+  /** The tracker's own word for the status, shown when `status` alone would hide it. */
+  note: z.string().nullable(),
+  blockedBy: z.number(),
+  /** Labels of the blockers still open ("#28", "02"). */
+  waitsOn: z.array(z.string()),
+  pr: pullRequest.nullable(),
+  /** ISO time the ticket closed; null when open or the tracker doesn't record it. */
+  closedAt: z.string().nullable(),
+});
+export type TicketRow = z.infer<typeof ticketRow>;
+
+export const specSummary = z.object({
+  id: z.string(),
+  title: z.string(),
+  state,
+  total: z.number(),
+  completed: z.number(),
+  /** Open tickets waiting on a human: a PR to review or triage. Only counted for open specs, as are the next three. */
+  needsYou: z.number(),
+  failed: z.number(),
+  running: z.number(),
+  ready: z.number(),
+});
+export type SpecSummary = z.infer<typeof specSummary>;
+
+/** Where the item lives: a GitHub link, or a path inside the project for a local tracker. */
+const location = z.discriminatedUnion("kind", [
+  z.object({ kind: z.literal("github"), url: z.string() }),
+  /** `path` is relative to the project; `file` is the absolute path on the host that holds it. */
+  z.object({ kind: z.literal("local"), path: z.string(), file: z.object({ hostId: z.string(), path: z.string() }) }),
+]);
+
+export const specDetail = z.object({
+  id: z.string(),
+  label: z.string(),
+  title: z.string(),
+  state,
+  body: z.string(),
+  location,
+  tickets: z.array(ticketRow),
+});
+export type SpecDetail = z.infer<typeof specDetail>;
+
+export const ticketDetail = z.object({
+  id: z.string(),
+  label: z.string(),
+  title: z.string(),
+  state,
+  body: z.string(),
+  location,
+  labels: z.array(z.string()),
+  status: ticketStatus,
+  note: z.string().nullable(),
+  pr: pullRequest.nullable(),
+  parent: z.object({ id: z.string(), title: z.string() }).nullable(),
+  blockedBy: z.array(ticketRef),
+  blocking: z.array(ticketRef),
+});
+export type TicketDetail = z.infer<typeof ticketDetail>;
+
+/** Both trackers answer the page through this. */
+export type Board = {
+  listSpecs(): Promise<SpecSummary[]>;
+  getSpec(id: string): Promise<SpecDetail>;
+  getTicket(spec: string, ticket: string): Promise<TicketDetail>;
+};
+
+/** The sidebar's counts for one spec's tickets. */
+export const countTickets = (tickets: readonly Pick<TicketRow, "status">[]) => {
+  const n = (...s: TicketStatus[]) => tickets.filter((t) => s.includes(t.status)).length;
+  return { needsYou: n("review", "triage"), failed: n("failed"), running: n("running"), ready: n("ready") };
+};
+
+type RawIssue = {
+  number: number;
+  title: string;
+  state: "open" | "closed";
+  body: string | null;
+  html_url: string;
+  labels: Array<{ name: string } | string>;
+  pull_request?: unknown;
+  issue_dependencies_summary?: { blocked_by?: number };
+  sub_issues_summary?: { total?: number; completed?: number };
+  closed_at: string | null;
+};
+
+type RawPull = { number: number; state: "open" | "closed"; merged_at: string | null; html_url: string; body: string | null };
+
+const labelNames = (raw: RawIssue) => raw.labels.map((l) => (typeof l === "string" ? l : l.name));
+
+/** Where a ticket stands. The first matching rule wins. */
+export function deriveStatus(t: {
+  state: "open" | "closed";
+  labels: readonly string[];
+  blockedBy: number;
+  pr: PullRequest | null;
+}): TicketStatus {
+  if (t.state === "closed") return t.pr?.state === "merged" ? "merged" : "closed";
+  if (t.pr?.state === "open") return "review";
+  if (t.labels.includes("needs-human")) return "failed";
+  if (t.labels.includes("in-progress")) return "running";
+  if (t.blockedBy > 0) return "waiting";
+  if (t.labels.includes("afk")) return "ready";
+  return "todo";
+}
+
+const CLOSING = /\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\s+#(\d+)\b/gi;
+
+/** Issue number → the PR that closes it. An open PR beats a merged one, which beats a closed one. */
+export function pullsByIssue(pulls: readonly RawPull[]): Map<number, PullRequest> {
+  const rank = { open: 0, merged: 1, closed: 2 } as const;
+  const out = new Map<number, PullRequest>();
+  for (const p of pulls) {
+    const pr: PullRequest = {
+      number: p.number,
+      state: p.state === "open" ? "open" : p.merged_at ? "merged" : "closed",
+      url: p.html_url,
+    };
+    for (const m of (p.body ?? "").matchAll(CLOSING)) {
+      const n = Number(m[1]);
+      const seen = out.get(n);
+      if (!seen || rank[pr.state] < rank[seen.state]) out.set(n, pr);
+    }
+  }
+  return out;
+}
+
+const asNumber = (id: string) => {
+  if (!/^\d{1,9}$/.test(id)) throw new Error(`not a GitHub issue number: ${id.slice(0, 20)}`);
+  return Number(id);
+};
+
+export function createGitHubBoard(repo: string, token: string, signal: AbortSignal): Board {
+  async function get<T>(path: string): Promise<T> {
+    const res = await fetch(`${API}/repos/${repo}${path}`, {
+      signal,
+      headers: {
+        authorization: `Bearer ${token}`,
+        accept: "application/vnd.github+json",
+        "x-github-api-version": "2022-11-28",
+        "user-agent": "bb-plugin-wkng-foreman",
+      },
+    });
+    if (!res.ok) {
+      const text = (await res.text()).slice(0, 300);
+      throw new Error(`GitHub GET ${path} failed: ${res.status} ${text}`);
+    }
+    return (await res.json()) as T;
+  }
+
+  // shortcut: newest 100 PRs only; a ticket whose PR is older shows no PR. Page through when that happens.
+  const pulls = async () => pullsByIssue(await get<RawPull[]>("/pulls?state=all&sort=updated&direction=desc&per_page=100"));
+
+  // shortcut: 100 sub-issues per spec; paginate if a spec ever has more.
+  const subIssues = (n: number) => get<RawIssue[]>(`/issues/${n}/sub_issues?per_page=100`);
+
+  function toRow(raw: RawIssue, prs: Map<number, PullRequest>): TicketRow {
+    const pr = prs.get(raw.number) ?? null;
+    const blockedBy = raw.issue_dependencies_summary?.blocked_by ?? 0;
+    return {
+      id: String(raw.number),
+      label: `#${raw.number}`,
+      title: raw.title,
+      status: deriveStatus({ state: raw.state, labels: labelNames(raw), blockedBy, pr }),
+      note: null,
+      blockedBy,
+      waitsOn: [],
+      pr,
+      closedAt: raw.closed_at,
+    };
+  }
+
+  // The list endpoint only counts blockers; name the open ones for the tickets that have any.
+  const withWaitsOn = (rows: TicketRow[]) =>
+    Promise.all(
+      rows.map(async (r) => {
+        if (r.blockedBy === 0 || r.status === "merged" || r.status === "closed") return r;
+        const blockers = await get<RawIssue[]>(`/issues/${r.id}/dependencies/blocked_by?per_page=100`);
+        return { ...r, waitsOn: blockers.filter((b) => b.state === "open").map((b) => `#${b.number}`) };
+      }),
+    );
+
+  const parentOf = (n: number) =>
+    get<RawIssue>(`/issues/${n}/parent`).catch((error: unknown) => {
+      if (error instanceof Error && error.message.includes(" 404 ")) return null; // no parent
+      throw error;
+    });
+
+  // shortcut: one parent lookup per blocker; fine for a handful, batch through GraphQL if tickets get dozens.
+  const toRefs = (raws: RawIssue[]): Promise<TicketRef[]> =>
+    Promise.all(
+      raws.map(async (raw) => {
+        const parent = await parentOf(raw.number);
+        return { id: String(raw.number), label: `#${raw.number}`, title: raw.title, state: raw.state, spec: parent ? String(parent.number) : null };
+      }),
+    );
+
+  return {
+    async listSpecs() {
+      // shortcut: the 100 most recently updated issues; older specs drop off the list. Page through when they matter.
+      const raw = await get<RawIssue[]>("/issues?state=all&sort=updated&direction=desc&per_page=100");
+      const specs = raw.filter((r) => r.pull_request === undefined && (r.sub_issues_summary?.total ?? 0) > 0);
+      const open = specs.filter((s) => s.state === "open");
+      const prs = open.length ? await pulls() : new Map<number, PullRequest>();
+      const rows = new Map(await Promise.all(open.map(async (s) => [s.number, (await subIssues(s.number)).map((t) => toRow(t, prs))] as const)));
+      return specs.map((s) => {
+        const tickets = rows.get(s.number) ?? [];
+        return {
+          id: String(s.number),
+          title: s.title,
+          state: s.state,
+          total: s.sub_issues_summary?.total ?? 0,
+          completed: s.sub_issues_summary?.completed ?? 0,
+          ...countTickets(tickets),
+        };
+      });
+    },
+
+    async getSpec(id) {
+      const n = asNumber(id);
+      const [raw, children, prs] = await Promise.all([get<RawIssue>(`/issues/${n}`), subIssues(n), pulls()]);
+      return {
+        id,
+        label: `spec #${raw.number}`,
+        title: raw.title,
+        state: raw.state,
+        body: raw.body ?? "",
+        location: { kind: "github", url: raw.html_url },
+        tickets: await withWaitsOn(children.map((t) => toRow(t, prs))),
+      };
+    },
+
+    async getTicket(_spec, id) {
+      const n = asNumber(id);
+      const [raw, prs, blockedBy, blocking, parent] = await Promise.all([
+        get<RawIssue>(`/issues/${n}`),
+        pulls(),
+        get<RawIssue[]>(`/issues/${n}/dependencies/blocked_by?per_page=100`),
+        get<RawIssue[]>(`/issues/${n}/dependencies/blocking?per_page=100`),
+        parentOf(n),
+      ]);
+      const row = toRow(raw, prs);
+      return {
+        id: row.id,
+        label: row.label,
+        title: raw.title,
+        state: raw.state,
+        body: raw.body ?? "",
+        location: { kind: "github", url: raw.html_url },
+        labels: labelNames(raw),
+        status: row.status,
+        note: null,
+        pr: row.pr,
+        parent: parent ? { id: String(parent.number), title: parent.title } : null,
+        blockedBy: await toRefs(blockedBy),
+        blocking: await toRefs(blocking),
+      };
+    },
+  };
+}
