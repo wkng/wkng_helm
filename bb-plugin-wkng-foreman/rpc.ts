@@ -1,5 +1,6 @@
 // RPC contract between the Foreman page (app.tsx) and the server. The app imports only its type.
 import { defineRpcContract } from "@get-bb/plugin-sdk";
+import { draft, grillSkill } from "./drafts.ts";
 import { z } from "zod";
 import { specDetail, specSummary, ticketDetail } from "./board.ts";
 import { ticketCode } from "./code.ts";
@@ -34,6 +35,7 @@ export const boardTag = (input: { project: string }) => [`board:${input.project}
 const ticketInput = z.object({ project: projectId, spec: itemId, ticket: itemId }).strict();
 export const viewedTag = (input: { project: string; spec: string; ticket: string }) => `viewed:${input.project}:${input.spec}:${input.ticket}`;
 
+export const draftTag = (input: { threadId: string }) => [`draft:${input.threadId}`];
 export const runsTag = (input: { project: string }) => [`runs:${input.project}`];
 
 /** A ticket's run; `interrupted` when it never finished because the plugin reloaded. */
@@ -138,6 +140,22 @@ export const rpcContract = defineRpcContract({
       files: z.array(z.object({ path: z.string().min(1).max(1000), blob: z.string().regex(/^[0-9a-f]{40}$/) })).min(1).max(300),
       viewed: z.boolean(),
     }),
+    output: z.null(),
+  },
+  /** Start a Claude Code thread that grills a new idea; the thread header then walks it to a spec and tickets. */
+  newIdea: {
+    input: z.object({ project: projectId, idea: z.string().trim().min(1).max(4000), skill: grillSkill }).strict(),
+    output: z.object({ threadId: z.string() }),
+  },
+  /** The idea a thread is grilling, or null for any other thread. */
+  draft: {
+    input: z.object({ threadId: z.string().min(1).max(100) }).strict(),
+    output: draft.nullable(),
+    tags: draftTag,
+  },
+  /** Send the draft's next step (/to-spec, then /to-tickets) to its thread. */
+  advanceDraft: {
+    input: z.object({ threadId: z.string().min(1).max(100) }).strict(),
     output: z.null(),
   },
 });

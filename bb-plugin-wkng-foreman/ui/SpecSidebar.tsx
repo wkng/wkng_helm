@@ -1,4 +1,4 @@
-import { experimental_useRpcQuery, useBbNavigate, type PluginNavPanelProps, type PluginRpcResult } from "@get-bb/plugin-sdk/app";
+import { experimental_useRpcMutation, experimental_useRpcQuery, useBbNavigate, type PluginNavPanelProps, type PluginRpcResult } from "@get-bb/plugin-sdk/app";
 import { useEffect, useId, useState } from "react";
 import { cn } from "@/lib/utils";
 import { rpcContract } from "../rpc";
@@ -49,8 +49,48 @@ export function SpecSidebar({ subPath }: PluginNavPanelProps) {
         ))}
       </select>
       {error && <p className="px-2 text-xs text-destructive">{error.message}</p>}
+      {project?.tracker && <NewIdea key={`idea-${project.id}`} project={project.id} />}
       {project?.tracker && <SpecList key={project.id} project={project.id} selected={route.spec} />}
     </div>
+  );
+}
+
+/** Start a thread that grills an idea; its header row then turns it into a spec and tickets. */
+function NewIdea({ project }: { project: string }) {
+  const navigate = useBbNavigate();
+  const [idea, setIdea] = useState("");
+  const [withDocs, setWithDocs] = useState(false);
+  const start = experimental_useRpcMutation({ contract: rpcContract, method: "newIdea" });
+  const submit = async () => {
+    const { threadId } = await start.mutate({ project, idea: idea.trim(), skill: withDocs ? "grill-with-docs" : "grill-me" });
+    setIdea("");
+    navigate.toThread(threadId);
+  };
+  return (
+    <form
+      onSubmit={(e) => {
+        e.preventDefault();
+        if (idea.trim()) submit().catch(() => undefined);
+      }}
+      className="flex flex-col gap-1"
+    >
+      <label className="flex items-center gap-2 rounded-lg border border-border px-2.5 py-1.5 focus-within:border-ring">
+        <span className="sr-only">New idea</span>
+        <input
+          value={idea}
+          onChange={(e) => setIdea(e.target.value)}
+          placeholder="New idea… (Enter to grill it)"
+          disabled={start.isPending}
+          maxLength={4000}
+          className="min-w-0 flex-1 bg-transparent text-[13px] outline-none placeholder:text-muted-foreground"
+        />
+      </label>
+      <label className="flex items-center gap-1.5 px-1 text-[11px] text-muted-foreground">
+        <input type="checkbox" checked={withDocs} onChange={(e) => setWithDocs(e.target.checked)} />
+        with docs (glossary, ADRs)
+      </label>
+      {start.error && <p className="px-2 text-xs text-destructive">{start.error.message}</p>}
+    </form>
   );
 }
 

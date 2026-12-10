@@ -19,7 +19,8 @@ import { parseGhAccounts, type GhAccount } from "./gh-accounts.ts";
 import { createGitHub } from "./github.ts";
 import { createLocalBoard, type ProjectFiles } from "./local-board.ts";
 import { createCodeReader, resolvedSiblings, type TicketCode } from "./code.ts";
-import { boardTag, ghAccountsTag, rpcContract, runsTag, trackerConfig, trackersTag, viewedTag, type TrackerConfig } from "./rpc.ts";
+import { afterIdle, draft, grillPrompt, makeTickets, startDraft, writeSpec, type Draft } from "./drafts.ts";
+import { boardTag, draftTag, ghAccountsTag, rpcContract, runsTag, trackerConfig, trackersTag, viewedTag, type TrackerConfig } from "./rpc.ts";
 import { applyEvent, queuedRecord, runRecord, type RunRecord } from "./run-record.ts";
 import { versionLine } from "./version.ts";
 
@@ -441,7 +442,58 @@ export default async function plugin(bb: BbPluginApi) {
     return n;
   };
 
+  const draftKey = (threadId: string) => `draft:${threadId}`;
+  async function readDraft(threadId: string): Promise<Draft | null> {
+    const raw = await bb.storage.kv.get<unknown>(draftKey(threadId));
+    return raw === undefined || raw === null ? null : draft.parse(raw);
+  }
+  async function saveDraft(d: Draft) {
+    await bb.storage.kv.set(draftKey(d.threadId), d);
+    bb.rpc.experimental_invalidate(draftTag(d));
+  }
+
+  bb.events.on("thread.idle", async ({ thread, lastAssistantText }) => {
+    const d = await readDraft(String(thread.id));
+    if (!d) return;
+    const next = afterIdle(d, lastAssistantText ?? "");
+    if (next !== d) await saveDraft(next);
+  });
+
   bb.rpc.register(rpcContract, {
+    async newIdea({ project, idea, skill }) {
+      await requireTracker(project); // the spec and tickets land in the project's tracker
+      const p = await bb.sdk.projects.get({ projectId: project });
+      const source = p.sources.find((src) => src.isDefault);
+      if (!source) throw new experimental_PluginRpcRefusal({ code: "invalid", message: `${p.name} has no default source` });
+      const thread = await bb.sdk.threads.spawn({
+        projectId: project,
+        providerId: PROVIDER,
+        permissionMode: "auto",
+        title: `Idea: ${idea.slice(0, 60)}`,
+        prompt: grillPrompt(skill, idea),
+        // Grilling changes no code (grill-with-docs only adds docs), so the thread works in the checkout itself.
+        environment: { type: "host", hostId: source.hostId, workspace: { type: "unmanaged", path: source.path } },
+      });
+      const threadId = String(thread.id);
+      await saveDraft(startDraft({ threadId, project, idea }, new Date().toISOString()));
+      return { threadId };
+    },
+    async draft({ threadId }) {
+      return readDraft(threadId);
+    },
+    async advanceDraft({ threadId }) {
+      const d = await readDraft(threadId);
+      if (!d) throw new experimental_PluginRpcRefusal({ code: "not_found", message: "This thread is not grilling an idea" });
+      let step: { draft: Draft; prompt: string };
+      try {
+        step = d.stage === "grilling" ? writeSpec(d) : makeTickets(d);
+      } catch (error) {
+        throw new experimental_PluginRpcRefusal({ code: "conflict", message: (error as Error).message });
+      }
+      await bb.sdk.threads.send({ threadId, mode: "auto", input: [{ type: "text", text: step.prompt, mentions: [] }] });
+      await saveDraft(step.draft);
+      return null;
+    },
     async projects() {
       const signal = AbortSignal.timeout(30_000);
       const projects = await bb.sdk.projects.list({ signal });
