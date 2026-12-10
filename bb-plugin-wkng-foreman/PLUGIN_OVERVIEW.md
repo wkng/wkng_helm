@@ -4,7 +4,8 @@ Turns GitHub issues you label `afk` into reviewed pull requests, while you are a
 
 - `bb wkng-foreman plan | run | status | stop`.
 - For each eligible issue (at most 3 at once, the rest queued): a fresh Claude Code thread implements
-  it test-first in its own worktree, a fresh Claude Code thread reviews it (up to 2
+  it test-first in its own worktree (from `origin/main`, which the foreman fetches with its
+  own token first, so local unpushed commits never reach a PR), a fresh Claude Code thread reviews it (up to 2
   rounds, findings go back to the implementer), then a PR that closes the issue, or a
   `needs-human` label with a comment explaining why.
 - An optional nightly run at 02:00.

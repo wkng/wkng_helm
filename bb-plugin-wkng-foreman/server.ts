@@ -14,7 +14,7 @@ import { promisify } from "node:util";
 import { z } from "zod";
 import { MAX_ISSUES_CAP, formatResult, runIssue, selectIssues, type ForemanDeps } from "./foreman.ts";
 import { createGitHubBoard, type Board } from "./board.ts";
-import { createGit } from "./git.ts";
+import { createGit, fetchBranch } from "./git.ts";
 import { createGitHub } from "./github.ts";
 import { createLocalBoard, type ProjectFiles } from "./local-board.ts";
 import { createCodeReader, resolvedSiblings, type TicketCode } from "./code.ts";
@@ -251,10 +251,15 @@ export default async function plugin(bb: BbPluginApi) {
 
   function buildDeps(target: Target, signal: AbortSignal, record: ForemanDeps["record"]): ForemanDeps {
     const threads = bb.sdk.threads;
-    async function spawn(title: string, prompt: string, model: string, reasoning: string, baseBranch?: string) {
+    const remoteUrl = `https://github.com/${target.repository}.git`;
+    async function defaultSource() {
       const project = await bb.sdk.projects.get({ projectId: target.project, signal });
-      const hostId = project.sources.find((src) => src.isDefault)?.hostId;
-      if (!hostId) throw new Error(`project ${target.project} has no default source host`);
+      const source = project.sources.find((src) => src.isDefault);
+      if (!source) throw new Error(`project ${target.project} has no default source`);
+      return source;
+    }
+    async function spawn(title: string, prompt: string, model: string, reasoning: string, baseBranch?: string) {
+      const { hostId } = await defaultSource();
       const thread = await threads.spawn({
         projectId: target.project,
         providerId: PROVIDER,
@@ -276,14 +281,16 @@ export default async function plugin(bb: BbPluginApi) {
     }
     return {
       github: createGitHub(target.repository, target.githubToken, signal),
-      git: createGit(`https://github.com/${target.repository}.git`, async () => target.githubToken),
+      git: createGit(remoteUrl, async () => target.githubToken),
       log,
       record,
       agents: {
         spawnImplementer: async (issue, prompt) => {
           const s = await settings.get();
           // A default base is local main when it is ahead of origin, and a pass would push those commits.
-          // The full ref skips bb's host fetch, which the host's git credentials may not be allowed to make.
+          // The full ref skips bb's host fetch, which the host's git login may not be allowed to make,
+          // so the foreman fetches with its own token first.
+          await fetchBranch((await defaultSource()).path, remoteUrl, target.githubToken, BASE_BRANCH);
           return spawn(`foreman #${issue.number}: ${issue.title}`.slice(0, 80), prompt, s.implementerModel, s.implementerReasoning, `refs/remotes/${BASE_REF}`);
         },
         spawnReviewer: async (issue, branch, round, prompt) => {
@@ -354,7 +361,8 @@ export default async function plugin(bb: BbPluginApi) {
   const records = new Map<string, RunRecord>();
   const jobKey = (project: string, issue: number) => `${project}:${issue}`;
   const recordKey = (project: string, issue: number) => `run:${project}:${issue}`;
-  const BASE_REF = "origin/main";
+  const BASE_BRANCH = "main";
+  const BASE_REF = `origin/${BASE_BRANCH}`;
 
   async function readRecord(project: string, issue: number): Promise<RunRecord | null> {
     const k = jobKey(project, issue);

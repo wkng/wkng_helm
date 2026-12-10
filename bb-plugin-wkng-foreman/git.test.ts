@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import assert from "node:assert/strict";
 import test from "node:test";
-import { createGit, isAllowedConfigKey } from "./git.ts";
+import { createGit, fetchBranch, isAllowedConfigKey } from "./git.ts";
 
 const env = { ...process.env, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null" };
 const sh = (cwd: string, ...args: string[]) => execFileSync("git", args, { cwd, env }).toString().trim();
@@ -64,4 +64,15 @@ test("push sends exactly the given commit from a server-owned repo", async () =>
 
 test("push rejects a non-hash commit", async () => {
   await assert.rejects(git().push(repo(), "HEAD", "b"), /not a full hash/);
+});
+
+test("fetchBranch moves origin/<branch> to the remote's tip", async () => {
+  const remote = repo();
+  const dir = mkdtempSync(join(tmpdir(), "foreman-clone-"));
+  sh(dir, "clone", "-q", remote, ".");
+  writeFileSync(join(remote, "new.txt"), "x\n");
+  sh(remote, "add", ".");
+  sh(remote, "commit", "-q", "-m", "newer");
+  await fetchBranch(dir, remote, "unused", "main");
+  assert.equal(sh(dir, "rev-parse", "refs/remotes/origin/main"), sh(remote, "rev-parse", "HEAD"));
 });
