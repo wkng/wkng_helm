@@ -85,7 +85,7 @@ export function RunTab({ input, canImplement }: { input: Key; canImplement: bool
           </div>
         ))}
       </Card>
-      {r.interrupted && <p className="text-[13px] text-muted-foreground">{reviewSummary(r, MAX_ROUNDS, null)?.text}</p>}
+      {r.interrupted && <p className="text-[13px] text-muted-foreground">{reviewSummary(r, MAX_ROUNDS, null)?.title}</p>}
       {data.live && <Live run={r} live={data.live} />}
     </Shell>
   );
@@ -163,6 +163,8 @@ export function ReviewTab({ input, pr, canRetry, onClose }: { input: Key; pr: Pu
   const retryable = canRetry && !isActive(r);
   return (
     <Shell
+      className="gap-5 px-7 py-5"
+      footerClassName="items-center py-4 pr-5 pl-7"
       footer={
         <>
           {retryable && (
@@ -176,57 +178,93 @@ export function ReviewTab({ input, pr, canRetry, onClose }: { input: Key; pr: Pu
               }
               disabled={retry.isPending}
             >
-              {notes.trim() ? "Retry with notes" : "Retry"}
+              <svg width="13" height="13" viewBox="0 0 16 16" aria-hidden className="shrink-0 text-[var(--foreman-accent-strong,currentColor)]">
+                <g fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round">
+                  <path d="M2.5 8a5.5 5.5 0 0 1 9.6-3.7M13.5 8a5.5 5.5 0 0 1-9.6 3.7" />
+                  <path d="M12.5 1.8v2.8H9.7M3.5 14.2v-2.8h2.8" />
+                </g>
+              </svg>
+              Retry with notes
             </Button>
           )}
           {r?.implementer && (
             <Button variant="secondary" onClick={() => navigate.toThread(r.implementer!.threadId)}>
+              <svg width="13" height="13" viewBox="0 0 16 16" aria-hidden className="shrink-0 text-muted-foreground">
+                <path d="M2.5 4.5a2 2 0 0 1 2-2h7a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2H7l-3 2.5v-2.5h0a1.5 1.5 0 0 1-1.5-1.5z" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinejoin="round" />
+              </svg>
               Take over in thread
             </Button>
           )}
-          <Button variant="secondary" onClick={onClose}>
+          <span className="flex-1" />
+          <button type="button" onClick={onClose} className="rounded-md px-2.5 py-2 text-[13px] leading-4 font-medium text-foreground/70 hover:bg-accent hover:text-foreground">
             Close
-          </Button>
+          </button>
         </>
       }
       error={retry.error?.message}
     >
-      {summary && (
-        <p className={cn("text-[13px] leading-4.75", summary.tone === "fail" ? "text-destructive" : summary.tone === "pass" ? "text-success" : "text-muted-foreground")}>{summary.text}</p>
-      )}
+      {summary &&
+        (summary.tone === "fail" ? (
+          <div role="status" className="flex gap-3 rounded-lg border border-destructive/22 bg-destructive/7 px-4 py-3.5">
+            <svg width="18" height="18" viewBox="0 0 16 16" aria-hidden className="shrink-0 text-destructive">
+              <circle cx="8" cy="8" r="6.25" fill="currentColor" fillOpacity="0.14" stroke="currentColor" strokeWidth="1.3" />
+              <path d="M8 4.75v3.75" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
+              <circle cx="8" cy="11" r="0.9" fill="currentColor" />
+            </svg>
+            <div className="flex min-w-0 flex-col gap-0.75">
+              <p className="text-[13.5px] leading-4 font-semibold text-destructive">{summary.title}</p>
+              <p className="text-[13px] leading-4.75 text-foreground/65">
+                Nothing was pushed. The issue is labelled <span className="font-mono text-xs text-foreground/80">needs&#8209;human</span>.
+              </p>
+            </div>
+          </div>
+        ) : (
+          <p className={cn("text-[13px] leading-4.75", summary.tone === "pass" ? "text-success" : "text-muted-foreground")}>{summary.title}</p>
+        ))}
       {!r || r.rounds.length === 0 ? (
         <p className="text-[13px] text-muted-foreground">{r && isActive(r) ? "No review yet: the implementer is still working." : "No reviews yet."}</p>
       ) : (
-        <>
-          {r.rounds.map((round) => (
-            <Card key={round.round} className="gap-1.5 px-3.5 py-3">
-              <div className="flex items-center gap-2">
-                <span className="text-xs leading-4 font-semibold">Round {round.round}</span>
-                <Verdict pass={round.pass} />
-                <span className="flex-1" />
-                <span className="text-[11px] text-muted-foreground">
-                  {round.files} file{round.files === 1 ? "" : "s"} · {elapsed(round.startedAt, round.finishedAt ? Date.parse(round.finishedAt) : undefined)}
+        <section className="flex flex-col gap-2.5">
+          <SectionLabel>Reviewer rounds</SectionLabel>
+          <Card label="Reviewer rounds">
+            {r.rounds.map((round, i) => (
+              <div key={round.round} className={cn("flex gap-3 px-4 py-3.5", i > 0 && "border-t border-border-hairline")}>
+                <span className="shrink-0 pt-px">
+                  <VerdictIcon pass={round.pass} />
                 </span>
+                <div className="flex min-w-0 flex-1 flex-col gap-1.25">
+                  <div className="flex items-center gap-2">
+                    <span className="text-[13px] leading-4 font-semibold text-foreground">Round {round.round}</span>
+                    <Verdict pass={round.pass} />
+                    <span className="flex-1" />
+                    <span className="text-[11.5px] leading-3.5 text-muted-foreground">
+                      {round.files} file{round.files === 1 ? "" : "s"} · {elapsed(round.startedAt, round.finishedAt ? Date.parse(round.finishedAt) : undefined)}
+                    </span>
+                  </div>
+                  {round.findings?.trim() ? (
+                    <Markdown content={round.findings} className="text-[13.5px] leading-5.25 text-foreground/75" />
+                  ) : (
+                    round.pass !== null && <p className="text-[13.5px] leading-5.25 text-muted-foreground">No findings.</p>
+                  )}
+                </div>
               </div>
-              {round.findings?.trim() ? (
-                <Markdown content={round.findings} className="text-[13px] leading-4.75 text-foreground/80" />
-              ) : (
-                round.pass !== null && <p className="text-[13px] text-muted-foreground">No findings.</p>
-              )}
-            </Card>
-          ))}
-        </>
+            ))}
+          </Card>
+        </section>
       )}
       {retryable && (
-        <label className="flex flex-col gap-1.5">
-          <SectionLabel>Your notes for the retry</SectionLabel>
+        <label className="flex flex-col gap-2.5">
+          <span className="flex items-center justify-between">
+            <SectionLabel>Your notes for the retry</SectionLabel>
+            <span className="text-[11.5px] leading-3.5 text-subtle-foreground">Sent with the next run</span>
+          </span>
           <textarea
             value={notes}
             onChange={(e) => setNotes(e.target.value)}
             maxLength={4000}
             rows={3}
             placeholder="e.g. Reuse the 60s refresh from the spec list. Don't poll."
-            className="min-h-18 rounded-lg border border-border bg-transparent px-3 py-2.5 text-[13px] leading-4.75 placeholder:text-muted-foreground focus-visible:ring-1 focus-visible:ring-ring focus-visible:outline-none"
+            className="min-h-24 rounded-lg border border-input bg-background px-3.5 py-3 text-[13.5px] leading-5.25 shadow-[inset_0_1px_2px_#00000066] placeholder:text-subtle-foreground focus-visible:shadow-[inset_0_1px_2px_#00000066,0_0_0_3px_color-mix(in_oklab,var(--foreman-accent,var(--ring))_8%,transparent)] focus-visible:outline-none"
           />
         </label>
       )}
@@ -255,11 +293,18 @@ export function ImplementButton({ input, className }: { input: Key; className?: 
 }
 
 function Verdict({ pass }: { pass: boolean | null }) {
-  if (pass === null) return <span className="rounded-sm bg-muted px-1.5 py-px text-[11px] leading-3.5 text-muted-foreground">reviewing</span>;
+  if (pass === null) return <span className={cn("text-[11.5px] leading-3.5 font-medium", accentText)}>Reviewing</span>;
+  return <span className={cn("text-[11.5px] leading-3.5 font-medium", pass ? "text-success" : "text-destructive")}>{pass ? "Pass" : "Fail"}</span>;
+}
+
+/** A review round's 16px mark: a cross for fail, a tick for pass, a spinner while it runs. */
+function VerdictIcon({ pass }: { pass: boolean | null }) {
+  if (pass === null) return <StepIcon state="active" />;
   return (
-    <span className={cn("rounded-sm px-1.5 py-px text-[11px] leading-3.5", pass ? "bg-success/12 text-success" : "bg-destructive/12 text-destructive")}>
-      {pass ? "PASS" : "FAIL"}
-    </span>
+    <svg width="16" height="16" viewBox="0 0 16 16" role="img" aria-label={pass ? "pass" : "fail"} className={cn("shrink-0", pass ? "text-success" : "text-destructive")}>
+      <circle cx="8" cy="8" r="6.25" fill="currentColor" fillOpacity="0.14" stroke="currentColor" strokeWidth="1.4" />
+      <path d={pass ? "M5.3 8.2l1.8 1.8 3.6-3.8" : "M5.9 5.9l4.2 4.2M10.1 5.9l-4.2 4.2"} fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
+    </svg>
   );
 }
 
@@ -270,10 +315,10 @@ function StepIcon({ state }: { state: StepState }) {
   return <span className="size-3.5 shrink-0 rounded-full border-[1.5px] border-border" aria-label="to do" />;
 }
 
-function Shell({ children, footer, error }: { children: ReactNode; footer: ReactNode; error?: string }) {
+function Shell({ children, footer, error, className, footerClassName }: { children: ReactNode; footer: ReactNode; error?: string; className?: string; footerClassName?: string }) {
   return (
     <>
-      <div className="flex min-h-0 flex-1 flex-col gap-3.5 overflow-y-auto px-5 py-4">
+      <div className={cn("flex min-h-0 flex-1 flex-col gap-3.5 overflow-y-auto px-5 py-4", className)}>
         {children}
         {error && (
           <p role="alert" className="text-xs text-destructive">
@@ -281,7 +326,7 @@ function Shell({ children, footer, error }: { children: ReactNode; footer: React
           </p>
         )}
       </div>
-      {footer && <div className="flex flex-wrap gap-2 border-t border-border px-5 py-3.5">{footer}</div>}
+      {footer && <div className={cn("flex flex-wrap gap-2 border-t border-border px-5 py-3.5", footerClassName)}>{footer}</div>}
     </>
   );
 }
