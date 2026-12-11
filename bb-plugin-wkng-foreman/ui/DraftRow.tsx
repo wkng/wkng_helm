@@ -1,59 +1,124 @@
-// The row under a grilling thread's header: where the idea is, and its next step.
+// The row under the header of a thread that ran /to-spec: spec → tickets → build, and the one next step.
 // Layout follows the Paper design "B9 · Stage row · Buildable".
-import { experimental_useRpcMutation, experimental_useRpcQuery, useBbNavigate, type ExperimentalThreadHeaderRowProps } from "@get-bb/plugin-sdk/app";
+import { UrlLink, experimental_useRpcMutation, experimental_useRpcQuery, useBbNavigate, type ExperimentalThreadHeaderRowProps } from "@get-bb/plugin-sdk/app";
+import { Fragment, type ReactNode } from "react";
 import { cn } from "@/lib/utils";
+import { buildSummary, type Draft } from "../drafts";
 import { rpcContract } from "../rpc";
 import { PANEL_PATH, routePath } from "./route";
-import { Button, ForemanRoot, accentText } from "./ui";
+import { Button, ForemanRoot, accentText, buttonClass } from "./ui";
 
-// The draft stages at which each dot is filled.
-const STAGES = [
-  { label: "grilling", filled: ["grilling", "writing-spec", "spec", "writing-tickets", "tickets"] },
-  { label: "spec", filled: ["spec", "writing-tickets", "tickets"] },
-  { label: "tickets", filled: ["tickets"] },
-] as const;
+type Mark = "done" | "running" | "next" | "todo";
+const STAGES = ["Spec", "Tickets", "Build"] as const;
+
+/** Each stage's mark: the stage at work runs, the one waiting on you is next, earlier ones are done. */
+function marks(d: Draft, buildDone: boolean): Mark[] {
+  const at = d.stage === "grilling" ? 0 : STAGES.findIndex((s) => s.toLowerCase() === d.stage);
+  const current: Mark = d.stage === "build" ? (buildDone ? "done" : "running") : d.running ? "running" : "next";
+  return STAGES.map((_, i) => (i < at ? "done" : i === at ? current : "todo"));
+}
+
+function StageMark({ mark }: { mark: Mark }) {
+  const svg = (className: string, children: ReactNode) => (
+    <svg width="14" height="14" viewBox="0 0 16 16" aria-hidden className={cn("shrink-0", className)}>
+      {children}
+    </svg>
+  );
+  switch (mark) {
+    case "done":
+      return svg(
+        "text-success",
+        <>
+          <circle cx="8" cy="8" r="7" fill="currentColor" />
+          <path d="M5 8.2l2 2 4-4.2" fill="none" stroke="var(--background)" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
+        </>,
+      );
+    case "running":
+      return svg(
+        cn(accentText, "motion-safe:animate-spin"),
+        <>
+          <circle cx="8" cy="8" r="6.25" fill="none" stroke="currentColor" strokeOpacity="0.25" strokeWidth="1.8" />
+          <path d="M8 1.75a6.25 6.25 0 0 1 6.25 6.25" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" />
+        </>,
+      );
+    case "next":
+      return svg("text-muted-foreground", <circle cx="8" cy="8" r="6.25" fill="none" stroke="currentColor" strokeWidth="1.6" />);
+    case "todo":
+      return svg("text-[var(--foreman-control-border,var(--border))]", <circle cx="8" cy="8" r="6.25" fill="none" stroke="currentColor" strokeWidth="1.6" />);
+  }
+}
+
+const labelTone: Record<Mark, string> = {
+  done: "text-foreground/75",
+  running: cn("font-medium", accentText),
+  next: "font-medium text-foreground/90",
+  todo: "text-subtle-foreground",
+};
 
 export function DraftRow({ threadId }: ExperimentalThreadHeaderRowProps) {
   const navigate = useBbNavigate();
   const { data: d } = experimental_useRpcQuery({ contract: rpcContract, method: "draft", input: { threadId } });
+  const specInput = { project: d?.project ?? "", spec: String(d?.spec ?? "") };
+  const { data: spec } = experimental_useRpcQuery({ contract: rpcContract, method: "spec", input: specInput, enabled: d?.spec != null });
   const advance = experimental_useRpcMutation({ contract: rpcContract, method: "advanceDraft" });
   if (!d) return null;
 
-  const reached = (i: number) => (STAGES[i]!.filled as readonly string[]).includes(d.stage);
-  const working = d.stage === "writing-spec" ? "Writing spec…" : d.stage === "writing-tickets" ? "Making tickets…" : null;
-  const next = d.stage === "grilling" ? "Write spec" : d.stage === "spec" ? "Make tickets" : null;
-
-  // The stage being written is running work.
-  const active = d.stage === "writing-spec" ? 1 : d.stage === "writing-tickets" ? 2 : -1;
+  const build = spec && d.stage === "build" ? buildSummary(spec.tickets) : null;
+  const stageMarks = marks(d, build?.done ?? false);
+  const step = () => advance.mutate({ threadId }).catch(() => undefined);
+  const openInForeman = () => navigate.toPluginPanel(PANEL_PATH, { subPath: routePath({ project: d.project, spec: String(d.spec), ticket: null }) });
 
   return (
-    <ForemanRoot className="flex items-center gap-3.5 border-b border-border bg-[var(--foreman-stage-row,color-mix(in_oklab,var(--muted)_40%,transparent))] px-4 py-2">
-      {STAGES.map((s, i) => (
-        <span
-          key={s.label}
-          className={cn("font-mono text-[11px] leading-3.5", i === active ? accentText : reached(i) ? "text-foreground" : "text-subtle-foreground")}
-        >
-          {reached(i) ? "●" : "○"} {s.label}
-          {s.label === "spec" && d.spec !== null ? ` #${d.spec}` : ""}
-          {s.label === "tickets" && d.tickets.length ? ` ${d.tickets.length}` : ""}
-        </span>
+    <ForemanRoot className="flex h-11 items-center gap-2 border-b border-border bg-[var(--foreman-stage-row,color-mix(in_oklab,var(--muted)_40%,transparent))] pr-3.5 pl-4">
+      {STAGES.map((label, i) => (
+        <Fragment key={label}>
+          {i > 0 && <span aria-hidden className="h-px w-3.5 shrink-0 bg-[var(--foreman-control-border,var(--border))]" />}
+          <span className="flex items-center gap-1.5">
+            <StageMark mark={stageMarks[i]!} />
+            <span className={cn("text-[12.5px] leading-4", labelTone[stageMarks[i]!])}>
+              {label}
+              <span className="sr-only"> {stageMarks[i]}</span>
+            </span>
+          </span>
+        </Fragment>
       ))}
       <span className="flex-1" />
       {advance.error && <span className="truncate text-xs text-destructive">{advance.error.message}</span>}
-      {d.spec !== null && (
-        <button
-          onClick={() => navigate.toPluginPanel(PANEL_PATH, { subPath: routePath({ project: d.project, spec: String(d.spec), ticket: null }) })}
-          className="text-xs text-muted-foreground hover:text-foreground"
-        >
-          Open in Foreman
-        </button>
-      )}
-      {working && <span className="text-xs text-muted-foreground">{working}</span>}
-      {next && (
-        <Button variant="primary" size="sm" onClick={() => advance.mutate({ threadId }).catch(() => undefined)} disabled={advance.isPending}>
-          {next}
+      {d.running ? (
+        <span className="text-xs text-muted-foreground">Writing…</span>
+      ) : d.stage === "grilling" ? (
+        <Button variant="primary" size="sm" onClick={step} disabled={advance.isPending}>
+          Write spec
         </Button>
-      )}
+      ) : d.stage === "tickets" ? (
+        <span className="flex items-center gap-1.5">
+          {spec?.location.kind === "github" && (
+            <UrlLink href={spec.location.url} className={buttonClass({ variant: "ghost", size: "sm" }, "text-muted-foreground")}>
+              Read spec
+            </UrlLink>
+          )}
+          <Button variant="primary" size="sm" onClick={step} disabled={advance.isPending}>
+            <svg width="11" height="11" viewBox="0 0 12 12" aria-hidden className="shrink-0 text-[var(--foreman-accent-strong,currentColor)]">
+              <path d="M3.5 2.4v7.2a.6.6 0 0 0 .9.5l5.6-3.6a.6.6 0 0 0 0-1L4.4 1.9a.6.6 0 0 0-.9.5z" fill="currentColor" />
+            </svg>
+            Make tickets
+          </Button>
+        </span>
+      ) : d.stage === "build" ? (
+        <span className="flex items-center gap-2.5">
+          {build && (
+            <span className="text-xs whitespace-pre text-muted-foreground">
+              {build.running} running · <span className={cn("font-medium", accentText)}>{build.merged}</span> of {build.total} merged
+            </span>
+          )}
+          <Button variant="secondary" size="sm" onClick={openInForeman}>
+            Open in Foreman
+            <svg width="10" height="10" viewBox="0 0 12 12" aria-hidden className="shrink-0 text-muted-foreground">
+              <path d="M4.5 2.5L8 6l-3.5 3.5" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
+            </svg>
+          </Button>
+        </span>
+      ) : null}
     </ForemanRoot>
   );
 }

@@ -19,7 +19,7 @@ import { parseGhAccounts, type GhAccount } from "./gh-accounts.ts";
 import { createGitHub } from "./github.ts";
 import { createLocalBoard, type ProjectFiles } from "./local-board.ts";
 import { createCodeReader, resolvedSiblings, type TicketCode } from "./code.ts";
-import { afterIdle, draft, draftForSpec, grillingLog, makeTickets, openDrafts, startDraft, writeSpec, type Draft } from "./drafts.ts";
+import { afterDispatch, afterIdle, draft, draftForSpec, grillingLog, makeTickets, openDrafts, startDraft, withTickets, writeSpec, type Draft } from "./drafts.ts";
 import { boardTag, draftTag, draftsTag, ghAccountsTag, rpcContract, runsTag, slotsTag, trackerConfig, trackersTag, viewedTag, type TrackerConfig } from "./rpc.ts";
 import { IMPLEMENTER_EVENT_TYPES, applyEvent, applyImplementerEvents, queuedRecord, runRecord, type RunRecord } from "./run-record.ts";
 import { serial } from "./serial.ts";
@@ -530,10 +530,30 @@ export default async function plugin(bb: BbPluginApi) {
     return out;
   }
 
+  // Any thread joins the row at /to-spec. The hook only watches: it always proceeds, and the record is
+  // written after it answers so a slow store never holds a message.
+  bb.experimental_hooks.on("message.dispatch", ({ thread, project, input }) => {
+    const threadId = String(thread.id);
+    void (async () => {
+      const d = await readDraft(threadId);
+      const idea = thread.title ?? thread.titleFallback ?? "";
+      const next = afterDispatch(d, input.blocks, { threadId, project: String(project.id), idea }, new Date().toISOString());
+      if (next && next !== d) await saveDraft(next);
+    })().catch((error: unknown) => bb.log.error(`draft for ${threadId} after dispatch: ${(error as Error).message}`));
+    return { action: "proceed" };
+  });
+
   bb.events.on("thread.idle", async ({ thread, lastAssistantText }) => {
     const d = await readDraft(String(thread.id));
     if (!d) return;
-    const next = afterIdle(d, lastAssistantText ?? "");
+    const tracker = await savedTracker(d.project);
+    const repository = tracker?.kind === "github" ? tracker.repository : null;
+    let next = afterIdle(d, lastAssistantText ?? "", repository);
+    // A typed /to-tickets asks for no TICKETS line: the spec's sub-issues on the board say they exist.
+    if (next.stage === "tickets" && next.running && next.spec !== null && repository) {
+      const spec = await (await boardFor(d.project)).read.getSpec(String(next.spec));
+      next = withTickets(next, spec.tickets.map((t) => Number(t.id)));
+    }
     if (next !== d) await saveDraft(next);
   });
 

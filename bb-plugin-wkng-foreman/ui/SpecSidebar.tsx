@@ -234,13 +234,8 @@ function SearchResults({
 }
 
 type DraftItem = PluginRpcResult<(typeof rpcContract)["drafts"]>[number];
-const stageText: Record<DraftItem["stage"], string> = {
-  grilling: "grilling",
-  "writing-spec": "writing spec",
-  spec: "spec written",
-  "writing-tickets": "making tickets",
-  tickets: "tickets",
-};
+const stageText = (d: DraftItem) =>
+  d.stage === "grilling" ? "grilling" : d.stage === "spec" ? "writing spec" : d.stage === "tickets" ? (d.running ? "making tickets" : "spec written") : "tickets";
 
 /** New idea threads that haven't reached tickets; each opens its thread. */
 function DraftList({ drafts, error }: { drafts: DraftItem[] | undefined; error: Error | null }) {
@@ -254,7 +249,7 @@ function DraftList({ drafts, error }: { drafts: DraftItem[] | undefined; error: 
           <button key={d.threadId} onClick={() => navigate.toThread(d.threadId)} className={rowClass(false)}>
             <span className="flex items-baseline justify-between gap-2">
               <span className="truncate text-[13px] font-medium">{d.idea}</span>
-              <span className={cn("shrink-0 text-[11px]", accentText)}>{stageText[d.stage]}</span>
+              <span className={cn("shrink-0 text-[11px]", accentText)}>{stageText(d)}</span>
             </span>
             <span className="text-[11px] text-muted-foreground">
               {d.spec === null ? "Idea" : `Spec #${d.spec}`} · started {new Date(d.createdAt).toLocaleDateString()}
