@@ -7,7 +7,7 @@ import { changeNote, implementable, type Ticket } from "./status.ts";
 const T0 = "2026-12-10T10:00:00Z";
 
 function ticket(id: string, status: Ticket["status"], extra: Partial<Ticket> = {}): Ticket {
-  return { id, label: `#${id}`, title: `Ticket ${id}`, status, note: null, blockedBy: 0, waitsOn: [], pr: null, prSize: null, closedAt: null, ...extra };
+  return { id, label: `#${id}`, title: `Ticket ${id}`, status, note: null, blockedBy: 0, waitsOn: [], pr: null, prSize: null, closedAt: null, createdAt: null, stories: [], ...extra };
 }
 
 function run(issue: number, events: RunEvent[], interrupted = false): Run {

@@ -63,3 +63,25 @@ export const openDrafts = (drafts: readonly Draft[], project: string): Draft[] =
 /** The draft whose thread grilled and published GitHub spec `spec`: its Grilling log. */
 export const draftForSpec = (drafts: readonly Draft[], project: string, spec: string): Draft | null =>
   drafts.find((d) => d.project === project && d.spec !== null && String(d.spec) === spec) ?? null;
+
+export const grillingEntry = z.object({ question: z.string(), answer: z.string().nullable() });
+export type GrillingEntry = z.infer<typeof grillingEntry>;
+
+/**
+ * A grilling thread's questions, each with the answer that followed it. The first user message is the
+ * idea itself; the log ends at the next skill command the user sends (`/to-spec`).
+ */
+export function grillingLog(messages: readonly { role: "user" | "assistant"; text: string }[]): GrillingEntry[] {
+  const log: GrillingEntry[] = [];
+  for (const m of messages.slice(1)) {
+    const last = log.at(-1);
+    if (m.role === "assistant") {
+      if (last && last.answer === null) last.question += `\n\n${m.text.trim()}`;
+      else log.push({ question: m.text.trim(), answer: null });
+    } else {
+      if (m.text.trimStart().startsWith("/")) break;
+      if (last && last.answer === null) last.answer = m.text.trim();
+    }
+  }
+  return log;
+}

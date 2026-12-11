@@ -1,17 +1,16 @@
-import { Markdown, experimental_useRpcMutation, experimental_useRpcQuery, useBbNavigate, type PluginNavPanelProps, type PluginRpcResult } from "@get-bb/plugin-sdk/app";
+import { experimental_useRpcMutation, experimental_useRpcQuery, useBbNavigate, type PluginNavPanelProps } from "@get-bb/plugin-sdk/app";
 import { useState, type ReactNode } from "react";
 import { cn } from "@/lib/utils";
 import { rpcContract } from "../rpc";
 import { PANEL_PATH, parseRoute, routePath, type Route } from "./route";
 import { ago, changeNote, groupTickets, implementable, isQuiet, statusText, statusTone, type Group, type Status, type Ticket } from "./status";
-import { LocationButton, TicketPanel, type PanelTab } from "./TicketPanel";
+import { TicketPanel, type PanelTab } from "./TicketPanel";
+import { GrillingLogTab, SpecTab } from "./SpecDetails";
 import { TrackerForm } from "./TrackerForm";
 import { isActive, runNote, type Run } from "./run";
-import { Button, Card, CardHeader, Chevron, ForemanRoot, ProgressBar, Row, SectionLabel, StatusIcon, Tabs, accentText, type Segment } from "./ui";
+import { Button, Card, CardHeader, Chevron, ForemanRoot, ProgressBar, Row, StatusIcon, Tabs, accentText, type Segment } from "./ui";
 
-// Layout and type follow the Paper designs "B1 · Spec tickets" and "B2 · Spec details" (Buildable).
-
-type SpecData = PluginRpcResult<(typeof rpcContract)["spec"]>;
+// Layout and type follow the Paper designs "B1 · Spec tickets" and "B2 · Spec details" (Buildable); the Spec and Grilling log tabs are in SpecDetails.
 
 export function SpecPage({ subPath }: PluginNavPanelProps) {
   const route = parseRoute(subPath);
@@ -148,61 +147,12 @@ function Spec({ route }: { route: Route & { project: string; spec: string } }) {
             />
 
             {tab === "tickets" && <Tickets tickets={data.tickets} doneWord={doneWord} selected={route.ticket} onOpen={open} actions={actions} slots={slots ?? null} />}
-            {tab === "spec" && <SpecText spec={data} source={list?.source ?? null} />}
-            {tab === "grilling" && <GrillingLog project={route.project} spec={route.spec} />}
+            {tab === "spec" && <SpecTab spec={data} source={list?.source ?? null} input={{ project: route.project, spec: route.spec }} onOpenTicket={(id) => open(id, "details")} />}
+            {tab === "grilling" && <GrillingLogTab input={{ project: route.project, spec: route.spec }} />}
           </>
         )}
       </div>
       {panel}
-    </div>
-  );
-}
-
-/** Spec text with the source beside it (design B2). */
-function SpecText({ spec, source }: { spec: SpecData; source: string | null }) {
-  return (
-    <div className="flex gap-10">
-      <div className="flex max-w-170 min-w-0 flex-1 flex-col">
-        {spec.body.trim() ? (
-          <Markdown
-            content={spec.body}
-            className="text-sm leading-5.5 text-foreground/80 [&_h1]:text-[15px] [&_h1]:font-semibold [&_h1]:text-foreground [&_h2]:text-[15px] [&_h2]:font-semibold [&_h2]:text-foreground [&_h3]:text-sm [&_h3]:font-semibold [&_h3]:text-foreground"
-          />
-        ) : (
-          <p className="text-sm text-muted-foreground">This spec has no description.</p>
-        )}
-      </div>
-      <aside className="flex w-55 shrink-0 flex-col gap-3.5">
-        <div className="flex flex-col gap-1">
-          <SectionLabel>Source</SectionLabel>
-          <span className="font-mono text-xs break-all text-foreground/80">
-            {spec.location.kind === "github" ? `${spec.label.replace(/^spec /, "issue ")}${source ? ` · ${source}` : ""}` : spec.location.path}
-          </span>
-        </div>
-        <LocationButton location={spec.location} className="justify-center" />
-      </aside>
-    </div>
-  );
-}
-
-/** Where the spec's idea was grilled: the New idea thread that published it. */
-function GrillingLog({ project, spec }: { project: string; spec: string }) {
-  const navigate = useBbNavigate();
-  const { data: d, error, isLoading } = experimental_useRpcQuery({ contract: rpcContract, method: "specDraft", input: { project, spec } });
-  if (error) return <p className="text-sm text-destructive">{error.message}</p>;
-  if (isLoading) return <p className="text-sm text-muted-foreground">Loading…</p>;
-  if (!d) return <p className="text-sm text-muted-foreground">This spec wasn't grilled from New idea in Foreman, so there is no grilling log.</p>;
-  return (
-    <div className="flex max-w-170 flex-col gap-3.5">
-      <div className="flex flex-col gap-1">
-        <SectionLabel>Idea · {ago(d.createdAt)}</SectionLabel>
-        <p className="text-sm leading-5.5 whitespace-pre-wrap text-foreground/80">{d.idea}</p>
-      </div>
-      <div>
-        <Button variant="secondary" onClick={() => navigate.toThread(d.threadId)}>
-          Open grilling thread
-        </Button>
-      </div>
     </div>
   );
 }

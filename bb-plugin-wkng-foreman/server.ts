@@ -19,7 +19,7 @@ import { parseGhAccounts, type GhAccount } from "./gh-accounts.ts";
 import { createGitHub } from "./github.ts";
 import { createLocalBoard, type ProjectFiles } from "./local-board.ts";
 import { createCodeReader, resolvedSiblings, type TicketCode } from "./code.ts";
-import { afterIdle, draft, draftForSpec, makeTickets, openDrafts, startDraft, writeSpec, type Draft } from "./drafts.ts";
+import { afterIdle, draft, draftForSpec, grillingLog, makeTickets, openDrafts, startDraft, writeSpec, type Draft } from "./drafts.ts";
 import { boardTag, draftTag, draftsTag, ghAccountsTag, rpcContract, runsTag, slotsTag, trackerConfig, trackersTag, viewedTag, type TrackerConfig } from "./rpc.ts";
 import { applyEvent, queuedRecord, runRecord, type RunRecord } from "./run-record.ts";
 import { PROVIDER, skillThread, type Skill } from "./skill-thread.ts";
@@ -460,6 +460,19 @@ export default async function plugin(bb: BbPluginApi) {
     return Promise.all(keys.map(async (key) => draft.parse(await bb.storage.kv.get<unknown>(key))));
   }
 
+  /** A thread's user and assistant messages in order, full text, read 20 at a time. */
+  async function conversation(threadId: string, signal: AbortSignal) {
+    const { items } = await bb.sdk.threads.conversationOutline({ threadId, signal });
+    const out: { role: "user" | "assistant"; text: string }[] = [];
+    let next: number | undefined = items[0]?.messageSeq;
+    while (next !== undefined) {
+      const page = await bb.sdk.threads.message({ threadId, seq: next, after: 20, signal });
+      out.push(...(out.length ? page.after : [page.message, ...page.after]).map((m) => ({ role: m.role, text: m.text })));
+      next = page.after.length === 20 ? page.after.at(-1)?.messageSeq : undefined;
+    }
+    return out;
+  }
+
   bb.events.on("thread.idle", async ({ thread, lastAssistantText }) => {
     const d = await readDraft(String(thread.id));
     if (!d) return;
@@ -489,8 +502,16 @@ export default async function plugin(bb: BbPluginApi) {
     async drafts({ project }) {
       return openDrafts(await allDrafts(), project);
     },
-    async specDraft({ project, spec }) {
-      return draftForSpec(await allDrafts(), project, spec);
+    async grillingLog({ project, spec }) {
+      const d = draftForSpec(await allDrafts(), project, spec);
+      if (!d) return null;
+      return { threadId: d.threadId, idea: d.idea, createdAt: d.createdAt, entries: grillingLog(await conversation(d.threadId, AbortSignal.timeout(30_000))) };
+    },
+    async grillAgain({ project, spec }) {
+      const s = await (await boardFor(project)).read.getSpec(spec);
+      const where = s.location.kind === "github" ? `GitHub issue ${s.label.replace(/^spec /, "")} (${s.location.url})` : `the file ${s.location.path}`;
+      const threadId = await startSkillThread({ project, skill: "grill-me", argument: `the spec "${s.title}" in ${where}`, title: `Grill again: ${s.title.slice(0, 60)}` });
+      return { threadId };
     },
     async advanceDraft({ threadId }) {
       const d = await readDraft(threadId);

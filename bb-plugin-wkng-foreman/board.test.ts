@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { createGitHubBoard, deriveStatus, isDone, matchesSearch, pullsByIssue } from "./board.ts";
+import { createGitHubBoard, deriveStatus, isDone, matchesSearch, pullsByIssue, specSections, staleTickets, storiesOf } from "./board.ts";
 
 const open = { state: "open" as const, labels: [] as string[], blockedBy: 0, pr: null };
 const pr = (state: "open" | "merged" | "closed") => ({ number: 9, state, url: "u" });
@@ -50,6 +50,66 @@ test("search matches a number exactly, with or without #, and title words in any
   assert.equal(matchesSearch({ id: "feat", title: "Feature" }, "  "), false);
 });
 
+test("a ticket's Story line names the user stories it delivers; no line, no stories", () => {
+  assert.deepEqual(storiesOf("## What to build\n\nStory: 3\n"), [3]);
+  assert.deepEqual(storiesOf("**Story:** 2, 4"), [2, 4]);
+  assert.deepEqual(storiesOf("Parent: #18\n\nNothing else"), []);
+  assert.deepEqual(storiesOf("This story: 3 is prose mid-line"), []);
+  assert.deepEqual(storiesOf("Storybook 7 upgrade"), [], "another word that starts with Story");
+  assert.deepEqual(storiesOf("Story points: 5"), [], "no colon right after Story");
+  assert.deepEqual(storiesOf("Story 3"), [], "no colon");
+  assert.deepEqual(storiesOf("Story: 3 (see #45)"), [3], "only the number list after the colon");
+  assert.deepEqual(storiesOf("Stories: 1, 2"), [], "the line is Story: N");
+});
+
+test("tickets made before the spec body's last edit, and not finished, may be stale", () => {
+  const t = (createdAt: string, status: "ready" | "merged" = "ready") => ({ createdAt, status });
+  const tickets = [t("2026-12-01T10:00:00Z"), t("2026-12-02T10:00:00Z"), t("2026-12-01T09:00:00Z", "merged"), t("2026-12-05T10:00:00Z")];
+  assert.equal(staleTickets("2026-12-03T00:00:00Z", tickets), 2, "the merged one is already built; the newest came after the edit");
+  assert.equal(staleTickets("2026-11-30T00:00:00Z", tickets), 0, "edited before any ticket was made");
+  assert.equal(staleTickets(null, tickets), 0, "never edited");
+});
+
+test("a /to-spec body splits into its sections, user stories numbered as written", () => {
+  const body = [
+    "## Problem Statement",
+    "",
+    "Reviewing means three places.",
+    "",
+    "## Solution",
+    "One view.",
+    "",
+    "## User Stories",
+    "",
+    "1. As the owner, I see every spec.",
+    "2. As the owner, I review code",
+    "   without leaving bb.",
+    "",
+    "## Implementation Decisions",
+    "- zod",
+    "",
+    "## Out of Scope",
+    "Merging.",
+  ].join("\n");
+  assert.deepEqual(specSections(body), {
+    problem: "Reviewing means three places.",
+    solution: "One view.",
+    stories: [
+      { n: 1, text: "As the owner, I see every spec." },
+      { n: 2, text: "As the owner, I review code without leaving bb." },
+    ],
+    outOfScope: "Merging.",
+  });
+});
+
+test("bulleted stories number from 1; a body without the sections gives null", () => {
+  assert.deepEqual(specSections("## User stories\n- First\n- Second")?.stories, [
+    { n: 1, text: "First" },
+    { n: 2, text: "Second" },
+  ]);
+  assert.equal(specSections("Just a note about the idea."), null);
+});
+
 test("a spec's tickets with an open PR carry its size from GitHub; others don't", async (t) => {
   const issue = (number: number, extra: object = {}) => ({ number, title: `T${number}`, state: "open", labels: [], body: "", html_url: `i${number}`, closed_at: null, ...extra });
   const routes: Record<string, unknown> = {
@@ -60,6 +120,7 @@ test("a spec's tickets with an open PR carry its size from GitHub; others don't"
       { number: 22, state: "closed", merged_at: "2026-12-01", html_url: "p22", body: "Closes #18" },
     ],
     "/repos/o/r/pulls/23": { number: 23, changed_files: 9, additions: 142, deletions: 18 },
+    "/graphql": { data: { repository: { issue: { lastEditedAt: null } } } },
   };
   const asked: string[] = [];
   t.mock.method(globalThis, "fetch", async (url: string) => {

@@ -13,7 +13,7 @@ Turns GitHub issues you label `afk` into reviewed pull requests, while you are a
   a button to make another active (`gh auth switch`, for the whole Mac).
 - A **Foreman** page: pick a bb project (it opens on the project you were last working in), then its specs in the
   sidebar under Active / Drafts (New idea threads not yet at tickets) / Done (every ticket merged or closed),
-  with a search over the tracker's specs and tickets by title or number, each spec's tickets grouped by what needs you (a PR's size, or "too big, split?" past 50 files; running work against the foreman's 3 slots), a Grilling log tab opening the New idea thread that wrote the spec, and a ticket's details,
+  with a search over the tracker's specs and tickets by title or number, each spec's tickets grouped by what needs you (a PR's size, or "too big, split?" past 50 files; running work against the foreman's 3 slots), and a ticket's details,
   blockers and PR beside them. Each project says once where its tickets live:
   GitHub issues (a spec is an issue with sub-issues) or markdown files in the
   project (`<folder>/<spec>/spec.md` and `issues/NN-*.md`, status from `Status:`).
@@ -23,6 +23,10 @@ Turns GitHub issues you label `afk` into reviewed pull requests, while you are a
   it `Status: resolved` (and that commit's PR), which may cover sibling tickets.
   Lines selected in a diff go to a Chat pane with Add to chat: quoted into a new
   thread in the project, or into the composer of one of the project's threads.
+  A spec's Spec tab shows its Problem, Solution, User stories (each with chips for the tickets whose
+  `Story: N` line names it) and Out of scope, warns when the spec was edited after unfinished tickets
+  were made, and offers Grill again (a new `/grill-me` thread on the spec) and Edit on GitHub; its
+  Grilling log tab shows the New idea thread's questions and answers.
   For GitHub trackers, Implement queues ready tickets; the Run tab follows a run and
   the Review tab shows its review rounds, with Retry (and notes) for a failed one.
 - **New idea** in the Foreman sidebar starts a Claude Code thread in the project checkout that

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { afterIdle, draftForSpec, makeTickets, openDrafts, startDraft, writeSpec, type Draft } from "./drafts.ts";
+import { afterIdle, draftForSpec, grillingLog, makeTickets, openDrafts, startDraft, writeSpec, type Draft } from "./drafts.ts";
 
 const at = "2026-12-10T10:00:00.000Z";
 const fresh = () => startDraft({ threadId: "thr_a", project: "proj_a", idea: "Nightly runs skip weekends" }, at);
@@ -48,6 +48,28 @@ test("the Drafts tab lists the project's ideas that haven't reached tickets, new
     d("thr_new", "proj_a", "writing-spec", "2026-12-04T00:00:00.000Z"),
   ];
   assert.deepEqual(openDrafts(all, "proj_a").map((x) => x.threadId), ["thr_new", "thr_old"]);
+});
+
+test("the grilling log pairs each question with the answer after it, up to the /to-spec step", () => {
+  const said = (role: "user" | "assistant", text: string) => ({ role, text });
+  const log = grillingLog([
+    said("user", "/grill-me Nightly runs skip weekends"),
+    said("assistant", "Which timezone?"),
+    said("user", "Stockholm"),
+    said("assistant", "Noted."),
+    said("assistant", "Skip holidays too?"),
+    said("user", "No"),
+    said("user", "/to-spec\n\nFollow the skill's steps"),
+    said("assistant", "Published.\nSPEC: #21"),
+  ]);
+  assert.deepEqual(log, [
+    { question: "Which timezone?", answer: "Stockholm" },
+    { question: "Noted.\n\nSkip holidays too?", answer: "No" },
+  ]);
+});
+
+test("a question still waiting for its answer has none", () => {
+  assert.deepEqual(grillingLog([{ role: "user", text: "/grill-me x" }, { role: "assistant", text: "Why?" }]), [{ question: "Why?", answer: null }]);
 });
 
 test("a spec's grilling log is the draft whose thread published it in that project", () => {
