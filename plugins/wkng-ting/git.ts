@@ -77,6 +77,21 @@ async function git(path: string, args: string[]): Promise<string> {
   return runGit(["-C", path, ...args]);
 }
 
+/** The checkout's `origin` URL, or null when it has no `origin`. */
+export async function originUrl(repoPath: string): Promise<string | null> {
+  try {
+    return (await git(repoPath, ["config", "--get", "remote.origin.url"])).trim() || null;
+  } catch (e) {
+    if ((e as { code?: unknown }).code === 1) return null; // git config's "key not set"
+    throw e;
+  }
+}
+
+/** `owner/name` of a GitHub remote URL (HTTPS or SSH), or null for any other host. */
+export function githubRepository(url: string): string | null {
+  return url.match(/github\.com[/:]([\w.-]+\/[\w.-]+?)(?:\.git)?\/?$/)?.[1] ?? null;
+}
+
 /** GitHub auth for one git call. Through the environment, not argv, so the token never shows in `ps`. */
 function authEnv(token: string): Record<string, string> {
   const basic = Buffer.from(`x-access-token:${token}`).toString("base64");

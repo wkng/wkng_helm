@@ -14,7 +14,7 @@ import { promisify } from "node:util";
 import { z } from "zod";
 import { MAX_ISSUES_CAP, formatResult, githubTracker, markdownTracker, runIssue, selectIssues, ticketRun, type TingDeps, type MarkdownTicket, type Tracker } from "./ting.ts";
 import { createGitHubBoard, type Board, type TicketDetail } from "./board.ts";
-import { createGit, fetchBranch } from "./git.ts";
+import { createGit, fetchBranch, githubRepository, originUrl } from "./git.ts";
 import { parseGhAccounts, type GhAccount } from "./gh-accounts.ts";
 import { createGitHub } from "./github.ts";
 import { createLocalBoard, type ProjectFiles } from "./local-board.ts";
@@ -220,9 +220,11 @@ export default async function plugin(bb: BbPluginApi) {
   type ProjectRow = { id: string; gitRemoteUrl: string | null; sources: Array<{ hostId: string; path: string; isDefault: boolean }> };
 
   async function suggestTracker(project: ProjectRow, signal: AbortSignal) {
-    const repository = project.gitRemoteUrl?.match(/github\.com[/:]([\w.-]+\/[\w.-]+?)(?:\.git)?\/?$/)?.[1] ?? "";
-    const github = { kind: "github" as const, repository, githubUser: (await activeGhUser()) ?? "", directory: ".scratch" };
     const source = project.sources.find((src) => src.isDefault);
+    // bb stores gitRemoteUrl only when the project is created; the checkout's origin is current.
+    const remote = source ? await originUrl(source.path) : project.gitRemoteUrl;
+    const repository = (remote && githubRepository(remote)) ?? "";
+    const github = { kind: "github" as const, repository, githubUser: (await activeGhUser()) ?? "", directory: ".scratch" };
     const doc = source
       ? await projectFiles({ hostId: source.hostId, root: source.path }, signal).read("docs/agents/issue-tracker.md")
       : null;
