@@ -183,11 +183,11 @@ test("history keeps the timeline events the Details tab shows, newest first, wit
     { event: "labeled", created_at: "2026-12-02T10:01:00Z", actor: { login: "wkng" }, label: { name: "enhancement" } },
     { event: "commented", created_at: "2026-12-02T11:00:00Z", actor: { login: "bot" } },
     { event: "labeled", created_at: "2026-12-03T09:00:00Z", actor: { login: "foreman-bot" }, label: { name: "in-progress" } },
-    { event: "cross-referenced", created_at: "2026-12-03T12:00:00Z", actor: { login: "foreman-bot" }, source: { type: "issue", issue: { number: 23, pull_request: {} } } },
+    { event: "cross-referenced", created_at: "2026-12-03T12:00:00Z", actor: { login: "foreman-bot" }, source: { type: "issue", issue: { number: 23, pull_request: {}, repository: { full_name: "o/r" } } } },
     { event: "cross-referenced", created_at: "2026-12-03T13:00:00Z", actor: { login: "x" }, source: { type: "issue", issue: { number: 40 } } },
     { event: "closed", created_at: "2026-12-04T08:00:00Z", actor: { login: "wkng" } },
   ];
-  assert.deepEqual(ticketHistory(timeline, { createdAt: "2026-12-01T10:00:00Z", spec: "#14", viewer: "wkng" }), [
+  assert.deepEqual(ticketHistory(timeline, { createdAt: "2026-12-01T10:00:00Z", spec: "#14", viewer: "wkng", repo: "o/r", closingPulls: new Set([23]) }), [
     { kind: "closed", at: "2026-12-04T08:00:00Z", by: "you", detail: null },
     { kind: "pr", at: "2026-12-03T12:00:00Z", by: "foreman-bot", detail: "#23" },
     { kind: "labelled", at: "2026-12-03T09:00:00Z", by: "foreman-bot", detail: "in-progress" },
@@ -197,18 +197,26 @@ test("history keeps the timeline events the Details tab shows, newest first, wit
 });
 
 test("a ticket outside any spec was just created", () => {
-  assert.deepEqual(ticketHistory([], { createdAt: "2026-12-01T10:00:00Z", spec: null, viewer: "wkng" }), [{ kind: "created", at: "2026-12-01T10:00:00Z", by: null, detail: null }]);
+  assert.deepEqual(ticketHistory([], { createdAt: "2026-12-01T10:00:00Z", spec: null, viewer: "wkng", repo: "o/r", closingPulls: new Set() }), [{ kind: "created", at: "2026-12-01T10:00:00Z", by: null, detail: null }]);
 });
 
-test("a GitHub ticket's details carry its history from the issue timeline", async (t) => {
+test("a GitHub ticket's history names only this repo's PRs that close it, not ones that mention it", async (t) => {
   const issue = (number: number, extra: object = {}) => ({ number, title: `T${number}`, state: "open", labels: [], body: "", html_url: `i${number}`, closed_at: null, created_at: "2026-12-01T10:00:00Z", ...extra });
   const routes: Record<string, unknown> = {
     "/repos/o/r/issues/28": issue(28, { labels: [{ name: "afk" }] }),
     "/repos/o/r/issues/28/parent": issue(14),
     "/repos/o/r/issues/28/dependencies/blocked_by?per_page=100": [],
     "/repos/o/r/issues/28/dependencies/blocking?per_page=100": [],
-    "/repos/o/r/issues/28/timeline?per_page=100": [{ event: "labeled", created_at: "2026-12-02T10:00:00Z", actor: { login: "wkng" }, label: { name: "afk" } }],
-    "/repos/o/r/pulls?state=all&sort=updated&direction=desc&per_page=100": [],
+    "/repos/o/r/issues/28/timeline?per_page=100": [
+      { event: "labeled", created_at: "2026-12-02T10:00:00Z", actor: { login: "wkng" }, label: { name: "afk" } },
+      { event: "cross-referenced", created_at: "2026-12-03T10:00:00Z", actor: { login: "bot" }, source: { issue: { number: 31, pull_request: {}, repository: { full_name: "o/r" } } } },
+      { event: "cross-referenced", created_at: "2026-12-03T11:00:00Z", actor: { login: "bot" }, source: { issue: { number: 23, pull_request: {}, repository: { full_name: "o/r" } } } },
+      { event: "cross-referenced", created_at: "2026-12-03T12:00:00Z", actor: { login: "z" }, source: { issue: { number: 23, pull_request: {}, repository: { full_name: "else/where" } } } },
+    ],
+    "/repos/o/r/pulls?state=all&sort=updated&direction=desc&per_page=100": [
+      { number: 31, state: "open", merged_at: null, html_url: "p31", body: "Closes #29; unblocks #28" },
+      { number: 23, state: "closed", merged_at: null, html_url: "p23", body: "Fixes #28" },
+    ],
   };
   t.mock.method(globalThis, "fetch", async (url: string) => {
     const path = url.replace("https://api.github.com", "");
@@ -216,6 +224,7 @@ test("a GitHub ticket's details carry its history from the issue timeline", asyn
   });
   const ticket = await createGitHubBoard("o/r", "tok", AbortSignal.timeout(5000), "wkng").getTicket("14", "28");
   assert.deepEqual(ticket.history, [
+    { kind: "pr", at: "2026-12-03T11:00:00Z", by: "bot", detail: "#23" },
     { kind: "labelled", at: "2026-12-02T10:00:00Z", by: "you", detail: "afk" },
     { kind: "created", at: "2026-12-01T10:00:00Z", by: null, detail: "#14" },
   ]);
