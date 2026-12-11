@@ -9,10 +9,10 @@ test("a failed-then-passed run records both rounds and the PR", () => {
     { type: "implementer", threadId: "impl" },
     { type: "worktree", branch: "bb/x" },
     { type: "review-started", round: 1, threadId: "r1", files: 4 },
-    { type: "review", round: 1, pass: false, findings: "No test." },
+    { type: "review", round: 1, pass: false, findings: "No test.", look: [] },
     { type: "fixing" },
     { type: "review-started", round: 2, threadId: "r2", files: 5 },
-    { type: "review", round: 2, pass: true, findings: "" },
+    { type: "review", round: 2, pass: true, findings: "", look: [{ path: "a.ts", line: 3, note: "New shape." }] },
     { type: "pushing" },
     { type: "done", outcome: { kind: "pass", pr: 7 } },
   ];
@@ -28,6 +28,7 @@ test("a failed-then-passed run records both rounds and the PR", () => {
       [2, 5, true, "", "t6", "t7"],
     ],
   );
+  assert.deepEqual(r.rounds[1]!.look, [{ path: "a.ts", line: 3, note: "New shape." }]);
   assert.deepEqual(r.outcome, { kind: "pass", pr: 7 });
   assert.equal(r.fixingSince, null);
 });

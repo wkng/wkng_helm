@@ -29,6 +29,12 @@ export function patchLines(patch: string): PatchLine[] {
   return out;
 }
 
+/** The row showing line `line` of the changed file (its new side), or null when the patch doesn't show it. */
+export function rowOfLine(lines: readonly PatchLine[], line: number): number | null {
+  const row = lines.findIndex((l) => l.newLine === line);
+  return row < 0 ? null : row;
+}
+
 /** Rows `start`..`end` of the patch as their own small patch: path headers, a hunk header per hunk, the lines. */
 export function diffQuote(path: string, lines: readonly PatchLine[], start: number, end: number): string | null {
   const from = Math.max(0, Math.min(start, end));
@@ -90,10 +96,14 @@ export function markRows(root: ShadowRoot, range: { start: number; end: number }
   }
 }
 
+/** A row's code line, once the diff has drawn it. */
+export function rowElement(root: ShadowRoot, row: number): Element | null {
+  return [...root.querySelectorAll("[data-content] > [data-line-index]")].find((e) => rowOf(e) === row) ?? null;
+}
+
 /** Where to put the Add to chat pill: under the last selected code row. */
 export function rowRect(root: ShadowRoot, row: number): DOMRect | null {
-  const el = [...root.querySelectorAll("[data-content] > [data-line-index]")].find((e) => rowOf(e) === row);
-  return el?.getBoundingClientRect() ?? null;
+  return rowElement(root, row)?.getBoundingClientRect() ?? null;
 }
 
 /** A row's line-number cell, where bb puts its + button. */

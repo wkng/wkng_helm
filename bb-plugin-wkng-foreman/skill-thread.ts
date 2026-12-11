@@ -3,10 +3,11 @@
 import { z } from "zod";
 
 // grill-me is the repo's own skill; grill-with-docs comes from the mattpocock-skills plugin
-// and also writes the glossary and ADRs as decisions land.
+// and also writes the glossary and ADRs as decisions land. to-tickets (the repo's own) splits a ticket.
 const COMMAND = {
   "grill-me": "/grill-me",
   "grill-with-docs": "/mattpocock-skills:grill-with-docs",
+  "to-tickets": "/to-tickets",
 } as const;
 
 export const skill = z.enum(Object.keys(COMMAND) as [keyof typeof COMMAND, ...(keyof typeof COMMAND)[]]);

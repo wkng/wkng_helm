@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { KeyboardEvent as ReactKeyboardEvent } from "react";
 import { cn } from "@/lib/utils";
-import { groupKey } from "./files";
+import { FLAGGED_KEY, groupKey } from "./files";
 import { ancestorKeys, filesInTreeOrder, flattenTree, parentRowIndex, siblingPositions, type TreeDirectory, type TreeNode } from "./tree-model";
 import { Chevron } from "./ui";
 
@@ -20,11 +20,13 @@ type Props<F extends Entry> = {
   viewed: ReadonlySet<string>;
   onSelect: (file: F) => void;
   onToggleViewed: (file: F) => void;
+  /** A short note at the end of a group's label row, by group key ("all pass" on Tests). */
+  notes?: Readonly<Record<string, string>>;
 };
 
 const isGroup = (node: TreeNode<unknown>) => node.key.startsWith("group:");
 
-export function FileTree<F extends Entry>({ groups, activePath, viewed, onSelect, onToggleViewed }: Props<F>) {
+export function FileTree<F extends Entry>({ groups, activePath, viewed, onSelect, onToggleViewed, notes = {} }: Props<F>) {
   const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(() => new Set([groupKey("generated")]));
   const [focusIndex, setFocusIndex] = useState(0);
   const listRef = useRef<HTMLDivElement>(null);
@@ -146,9 +148,18 @@ export function FileTree<F extends Entry>({ groups, activePath, viewed, onSelect
           const open = !collapsed.has(node.key);
           return (
             <div key={node.key} {...common} aria-expanded={open} onClick={() => toggle(node.key)} className="cursor-pointer rounded-md outline-none focus-visible:bg-accent/60">
-              <div className={cn("px-1.5 pt-2.5 pb-0.5 text-[11px] font-semibold tracking-[0.05em] text-muted-foreground uppercase", node.key === groupKey("generated") && "opacity-70")}>
-                {node.name} · {node.fileCount}
-                {open ? "" : " · hidden"}
+              <div
+                className={cn(
+                  "flex items-baseline gap-2 px-1.5 pt-2.5 pb-0.5 text-[11px] font-semibold tracking-[0.05em] text-muted-foreground uppercase",
+                  node.key === groupKey("generated") && "opacity-70",
+                  node.key === FLAGGED_KEY && "text-warning",
+                )}
+              >
+                <span className="min-w-0 flex-1">
+                  {node.name} · {node.fileCount}
+                  {open ? "" : " · hidden"}
+                </span>
+                {notes[node.key] && <span className="shrink-0 font-normal tracking-normal text-success normal-case">{notes[node.key]}</span>}
               </div>
               {!open && (
                 <div className="flex items-center gap-2 rounded-md px-1.5 py-1.25 hover:bg-accent/60">

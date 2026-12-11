@@ -46,10 +46,10 @@ test("failing both rounds reads as design B5; the steps show where it failed", (
     [0, { type: "started" }],
     [0, { type: "implementer", threadId: "impl" }],
     [8, { type: "review-started", round: 1, threadId: "r1", files: 4 }],
-    [9, { type: "review", round: 1, pass: false, findings: "Counts closed tickets." }],
+    [9, { type: "review", round: 1, pass: false, findings: "Counts closed tickets.", look: [] }],
     [9, { type: "fixing" }],
     [14, { type: "review-started", round: 2, threadId: "r2", files: 5 }],
-    [15, { type: "review", round: 2, pass: false, findings: "Polls every second." }],
+    [15, { type: "review", round: 2, pass: false, findings: "Polls every second.", look: [] }],
     [15, { type: "done", outcome: { kind: "fail", reason: "review failed after 2 rounds" } }],
   ]);
   assert.equal(runNote(r), null);
@@ -84,7 +84,7 @@ test("a passed run's summary follows the PR's current state", () => {
     [0, { type: "started" }],
     [0, { type: "implementer", threadId: "impl" }],
     [1, { type: "review-started", round: 1, threadId: "rev", files: 2 }],
-    [2, { type: "review", round: 1, pass: true, findings: "" }],
+    [2, { type: "review", round: 1, pass: true, findings: "", look: [] }],
     [3, { type: "done", outcome: { kind: "pass", pr: 10 } }],
   ]);
   const text = (pr: Parameters<typeof reviewSummary>[2]) => reviewSummary(r, 2, pr)?.text;
