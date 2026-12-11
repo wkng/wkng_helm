@@ -1,6 +1,6 @@
 // RPC contract between the Foreman page (app.tsx) and the server. The app imports only its type.
 import { defineRpcContract } from "@get-bb/plugin-sdk";
-import { draft, grillSkill } from "./drafts.ts";
+import { draft, grillSkill, grillingEntry } from "./drafts.ts";
 import { z } from "zod";
 import { searchHit, specDetail, specSummary, ticketDetail } from "./board.ts";
 import { ticketCode } from "./code.ts";
@@ -152,6 +152,17 @@ export const rpcContract = defineRpcContract({
   /** Start a Claude Code thread that grills a new idea; the thread header then walks it to a spec and tickets. */
   newIdea: {
     input: z.object({ project: projectId, idea: z.string().trim().min(1).max(4000), skill: grillSkill }).strict(),
+    output: z.object({ threadId: z.string() }),
+  },
+  /** The grilling behind a spec made from New idea: its thread's questions and answers; null for any other spec. */
+  grillingLog: {
+    input: z.object({ project: projectId, spec: itemId }).strict(),
+    output: z.object({ threadId: z.string(), entries: z.array(grillingEntry) }).nullable(),
+    tags: draftsTag,
+  },
+  /** Start a Claude Code thread that grills an existing spec again. */
+  grillAgain: {
+    input: z.object({ project: projectId, spec: itemId }).strict(),
     output: z.object({ threadId: z.string() }),
   },
   /** The idea a thread is grilling, or null for any other thread. */

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { deriveStatus, isDone, matchesSearch, pullsByIssue } from "./board.ts";
+import { deriveStatus, isDone, matchesSearch, pullsByIssue, specSections, staleTickets, storiesOf } from "./board.ts";
 
 const open = { state: "open" as const, labels: [] as string[], blockedBy: 0, pr: null };
 const pr = (state: "open" | "merged" | "closed") => ({ number: 9, state, url: "u" });
@@ -48,4 +48,59 @@ test("search matches a number exactly, with or without #, and title words in any
   assert.equal(matchesSearch(t, "picker drafts"), false);
   assert.equal(matchesSearch({ id: "02", title: "Second" }, "2"), true, "local ticket numbers are zero-padded");
   assert.equal(matchesSearch({ id: "feat", title: "Feature" }, "  "), false);
+});
+
+test("a ticket's Story line names the user stories it delivers; no line, no stories", () => {
+  assert.deepEqual(storiesOf("## What to build\n\nStory: 3\n"), [3]);
+  assert.deepEqual(storiesOf("**Story:** 2, 4"), [2, 4]);
+  assert.deepEqual(storiesOf("Parent: #18\n\nNothing else"), []);
+  assert.deepEqual(storiesOf("This story: 3 is prose mid-line"), []);
+});
+
+test("tickets made before the spec body's last edit, and not finished, may be stale", () => {
+  const t = (createdAt: string, status: "ready" | "merged" = "ready") => ({ createdAt, status });
+  const tickets = [t("2026-12-01T10:00:00Z"), t("2026-12-02T10:00:00Z"), t("2026-12-01T09:00:00Z", "merged"), t("2026-12-05T10:00:00Z")];
+  assert.equal(staleTickets("2026-12-03T00:00:00Z", tickets), 2, "the merged one is already built; the newest came after the edit");
+  assert.equal(staleTickets("2026-11-30T00:00:00Z", tickets), 0, "edited before any ticket was made");
+  assert.equal(staleTickets(null, tickets), 0, "never edited");
+});
+
+test("a /to-spec body splits into its sections, user stories numbered as written", () => {
+  const body = [
+    "## Problem Statement",
+    "",
+    "Reviewing means three places.",
+    "",
+    "## Solution",
+    "One view.",
+    "",
+    "## User Stories",
+    "",
+    "1. As the owner, I see every spec.",
+    "2. As the owner, I review code",
+    "   without leaving bb.",
+    "",
+    "## Implementation Decisions",
+    "- zod",
+    "",
+    "## Out of Scope",
+    "Merging.",
+  ].join("\n");
+  assert.deepEqual(specSections(body), {
+    problem: "Reviewing means three places.",
+    solution: "One view.",
+    stories: [
+      { n: 1, text: "As the owner, I see every spec." },
+      { n: 2, text: "As the owner, I review code without leaving bb." },
+    ],
+    outOfScope: "Merging.",
+  });
+});
+
+test("bulleted stories number from 1; a body without the sections gives null", () => {
+  assert.deepEqual(specSections("## User stories\n- First\n- Second")?.stories, [
+    { n: 1, text: "First" },
+    { n: 2, text: "Second" },
+  ]);
+  assert.equal(specSections("Just a note about the idea."), null);
 });

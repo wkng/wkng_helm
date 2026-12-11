@@ -46,6 +46,10 @@ export const ticketRow = z.object({
   pr: pullRequest.nullable(),
   /** ISO time the ticket closed; null when open or the tracker doesn't record it. */
   closedAt: z.string().nullable(),
+  /** ISO time the ticket was made; null when the tracker doesn't record it. */
+  createdAt: z.string().nullable(),
+  /** The spec's user stories it delivers (see storiesOf). */
+  stories: z.array(z.number()),
 });
 export type TicketRow = z.infer<typeof ticketRow>;
 
@@ -76,6 +80,59 @@ export function matchesSearch(item: { id: string; title: string }, query: string
   return q.split(/\s+/).every((w) => title.includes(w));
 }
 
+/** The spec's user stories a ticket delivers, from its `Story: N` line (`/to-tickets` writes it); none without one. */
+export function storiesOf(body: string): number[] {
+  const line = /^\s*\**Story:?\**:?\s*(.+)$/im.exec(body)?.[1] ?? "";
+  return [...line.matchAll(/\b\d{1,3}\b/g)].map((m) => Number(m[0]));
+}
+
+/** Unfinished tickets made before the spec body was last edited: they may build what the spec no longer says. */
+export function staleTickets(editedAt: string | null, tickets: readonly { createdAt: string | null; status: TicketStatus }[]): number {
+  if (editedAt === null) return 0;
+  const edited = Date.parse(editedAt);
+  const finished: TicketStatus[] = ["merged", "done", "closed"];
+  return tickets.filter((t) => t.createdAt !== null && Date.parse(t.createdAt) < edited && !finished.includes(t.status)).length;
+}
+
+export type UserStory = { n: number; text: string };
+/** The parts of a spec the Spec tab shows; each is null when the spec has no such section. */
+export type SpecSections = { problem: string | null; solution: string | null; stories: UserStory[]; outOfScope: string | null };
+
+/** A `/to-spec` body by its `##` sections (design B2), or null when it has none of the four. */
+export function specSections(body: string): SpecSections | null {
+  const sections = new Map<string, string>();
+  let name: string | null = null;
+  let lines: string[] = [];
+  const flush = () => name !== null && sections.set(name, lines.join("\n").trim());
+  for (const line of body.split(/\r?\n/)) {
+    const heading = /^#{1,3}\s+(.+?)\s*#*\s*$/.exec(line)?.[1];
+    if (heading !== undefined) {
+      flush();
+      name = heading.toLowerCase();
+      lines = [];
+    } else lines.push(line);
+  }
+  flush();
+  const find = (re: RegExp) => [...sections].find(([k]) => re.test(k))?.[1] || null;
+  const problem = find(/^problem/);
+  const solution = find(/^solution/);
+  const storyText = find(/^user stor/);
+  const outOfScope = find(/^out of scope/);
+  if (problem === null && solution === null && storyText === null && outOfScope === null) return null;
+  return { problem, solution, stories: storyText ? listItems(storyText) : [], outOfScope };
+}
+
+/** Items of a markdown list, numbered as written or from 1; indented lines continue the item above. */
+function listItems(text: string): UserStory[] {
+  const items: UserStory[] = [];
+  for (const line of text.split("\n")) {
+    const item = /^\s{0,3}(?:(\d+)[.)]|[-*+])\s+(.*)$/.exec(line);
+    if (item) items.push({ n: item[1] ? Number(item[1]) : items.length + 1, text: item[2].trim() });
+    else if (line.trim() && items.length) items[items.length - 1].text += ` ${line.trim()}`;
+  }
+  return items;
+}
+
 /** Where the item lives: a GitHub link, or a path inside the project for a local tracker. */
 const location = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("github"), url: z.string() }),
@@ -89,6 +146,8 @@ export const specDetail = z.object({
   title: z.string(),
   state,
   body: z.string(),
+  /** ISO time the body was last edited; null when never edited or the tracker doesn't record it. */
+  editedAt: z.string().nullable(),
   location,
   tickets: z.array(ticketRow),
 });
@@ -147,6 +206,7 @@ type RawIssue = {
   issue_dependencies_summary?: { blocked_by?: number };
   sub_issues_summary?: { total?: number; completed?: number };
   closed_at: string | null;
+  created_at: string;
 };
 
 type RawPull = { number: number; state: "open" | "closed"; merged_at: string | null; html_url: string; body: string | null };
@@ -215,6 +275,24 @@ export function createGitHubBoard(repo: string, token: string, signal: AbortSign
     return (await res.json()) as T;
   }
 
+  // REST has no time for the last body edit; GraphQL's lastEditedAt is it (title changes don't count).
+  async function bodyEditedAt(n: number): Promise<string | null> {
+    const [owner, name] = repo.split("/");
+    const res = await fetch(`${API}/graphql`, {
+      method: "POST",
+      signal,
+      headers: { authorization: `Bearer ${token}`, "content-type": "application/json", "user-agent": "bb-plugin-wkng-foreman" },
+      body: JSON.stringify({
+        query: "query($owner: String!, $name: String!, $n: Int!) { repository(owner: $owner, name: $name) { issue(number: $n) { lastEditedAt } } }",
+        variables: { owner, name, n },
+      }),
+    });
+    if (!res.ok) throw new Error(`GitHub GraphQL lastEditedAt of #${n} failed: ${res.status} ${(await res.text()).slice(0, 300)}`);
+    const out = (await res.json()) as { data?: { repository?: { issue?: { lastEditedAt: string | null } | null } | null }; errors?: { message: string }[] };
+    if (out.errors?.length) throw new Error(`GitHub GraphQL lastEditedAt of #${n} failed: ${out.errors[0].message.slice(0, 300)}`);
+    return out.data?.repository?.issue?.lastEditedAt ?? null;
+  }
+
   // shortcut: newest 100 PRs only; a ticket whose PR is older shows no PR. Page through when that happens.
   const pulls = async () => pullsByIssue(await get<RawPull[]>("/pulls?state=all&sort=updated&direction=desc&per_page=100"));
 
@@ -234,6 +312,8 @@ export function createGitHubBoard(repo: string, token: string, signal: AbortSign
       waitsOn: [],
       pr,
       closedAt: raw.closed_at,
+      createdAt: raw.created_at,
+      stories: storiesOf(raw.body ?? ""),
     };
   }
 
@@ -314,13 +394,14 @@ export function createGitHubBoard(repo: string, token: string, signal: AbortSign
 
     async getSpec(id) {
       const n = asNumber(id);
-      const [raw, children, prs] = await Promise.all([get<RawIssue>(`/issues/${n}`), subIssues(n), pulls()]);
+      const [raw, children, prs, editedAt] = await Promise.all([get<RawIssue>(`/issues/${n}`), subIssues(n), pulls(), bodyEditedAt(n)]);
       return {
         id,
         label: `spec #${raw.number}`,
         title: raw.title,
         state: raw.state,
         body: raw.body ?? "",
+        editedAt,
         location: { kind: "github", url: raw.html_url },
         tickets: await withWaitsOn(children.map((t) => toRow(t, prs))),
       };

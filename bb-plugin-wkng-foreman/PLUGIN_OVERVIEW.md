@@ -23,6 +23,10 @@ Turns GitHub issues you label `afk` into reviewed pull requests, while you are a
   it `Status: resolved` (and that commit's PR), which may cover sibling tickets.
   Lines selected in a diff go to a Chat pane with Add to chat: quoted into a new
   thread in the project, or into the composer of one of the project's threads.
+  A spec's Spec tab shows its Problem, Solution, User stories (each with chips for the tickets whose
+  `Story: N` line names it) and Out of scope, warns when the spec was edited after unfinished tickets
+  were made, and offers Grill again (a new `/grill-me` thread on the spec) and Edit on GitHub; its
+  Grilling log tab shows the New idea thread's questions and answers.
   For GitHub trackers, Implement queues ready tickets; the Run tab follows a run and
   the Review tab shows its review rounds, with Retry (and notes) for a failed one.
 - **New idea** in the Foreman sidebar starts a Claude Code thread in the project checkout that

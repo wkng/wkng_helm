@@ -1,6 +1,6 @@
 // The local markdown tracker: `<dir>/<slug>/spec.md` is a spec and `<dir>/<slug>/issues/NN-*.md` its
 // tickets, each with a `Status:` line and a `Blocked by:` line (mattpocock/skills' local issue tracker).
-import { countTickets, matchesSearch, type Board, type SearchHit, type SpecDetail, type TicketRef, type TicketRow, type TicketStatus } from "./board.ts";
+import { countTickets, matchesSearch, storiesOf, type Board, type SearchHit, type SpecDetail, type TicketRef, type TicketRow, type TicketStatus } from "./board.ts";
 
 /** Files of one project, by path relative to the project folder. */
 export type ProjectFiles = {
@@ -114,6 +114,8 @@ export function createLocalBoard(files: ProjectFiles, dir: string): Board {
     waitsOn: openBlockers(t, all).map(pad),
     pr: null,
     closedAt: null,
+    createdAt: null,
+    stories: storiesOf(t.doc.body),
   });
 
   const toRef = (slug: string) => (t: Ticket): TicketRef => ({
@@ -169,6 +171,7 @@ export function createLocalBoard(files: ProjectFiles, dir: string): Board {
         title: s.specDoc?.title ?? s.slug,
         state: s.state,
         body: s.specDoc?.body ?? "",
+        editedAt: null,
         location: local(s.specDoc ? s.specPath : `${dir}/${s.slug}`),
         tickets: s.tickets.map((t) => toRow(t, s.tickets)),
       };
