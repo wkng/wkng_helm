@@ -1,5 +1,5 @@
 // Minimal GitHub REST client for the foreman. Deliberately has no merge call.
-import type { Candidate, ForemanDeps, Issue } from "./foreman.ts";
+import type { Candidate, GitHubClient, Issue } from "./foreman.ts";
 
 const API = "https://api.github.com";
 const TRUSTED = ["OWNER", "MEMBER", "COLLABORATOR"];
@@ -24,7 +24,7 @@ export function createGitHub(
   repo: string,
   token: string,
   signal: AbortSignal,
-): ForemanDeps["github"] {
+): GitHubClient {
   async function call<T>(method: string, path: string, body?: unknown): Promise<T> {
     const res = await fetch(`${API}/repos/${repo}${path}`, {
       method,

@@ -7,6 +7,11 @@ export type Run = PluginRpcResult<(typeof rpcContract)["runs"]>[number];
 /** Queued or running, and not cut off by a plugin reload. */
 export const isActive = (r: Run | null | undefined) => !!r && r.phase !== "done" && !r.interrupted;
 
+/** A spec's runs by board ticket id: `spec` null for a GitHub tracker (runs keyed by issue), else the markdown spec's slug. */
+export function runsOnSpec(runs: readonly Run[], spec: string | null): Map<string, Run> {
+  return new Map(runs.filter((r) => r.spec === spec).map((r) => [r.ticket, r]));
+}
+
 /** "6m", "45s", "2h": how long since `iso`. */
 export function elapsed(iso: string, now = Date.now()): string {
   const s = Math.max(0, Math.floor((now - Date.parse(iso)) / 1000));
@@ -77,7 +82,9 @@ export function reviewSummary(
   maxRounds: number,
   pr: { number: number; state: "open" | "merged" | "closed" } | null,
 ): { tone: "fail" | "pass" | "quiet"; title: string; detail?: string } | null {
-  if (r.interrupted) return { tone: "quiet", title: "The run stopped when the plugin reloaded. Its in-progress label may still be on the issue." };
+  // A GitHub run labels its issue (in-progress, needs-human); a markdown run leaves its ticket alone.
+  const github = r.spec === null;
+  if (r.interrupted) return { tone: "quiet", title: `The run stopped when the plugin reloaded.${github ? " Its in-progress label may still be on the issue." : ""}` };
   const o = r.outcome;
   if (!o) return null;
   if (o.kind === "pass") {
@@ -90,7 +97,7 @@ export function reviewSummary(
   return {
     tone: "fail",
     title: all ? `Failed review in ${maxRounds === 2 ? "both" : "all"} rounds` : `The run stopped: ${o.reason}`,
-    detail: "Nothing was pushed. The issue is labelled needs-human.",
+    detail: github ? "Nothing was pushed. The issue is labelled needs-human." : "Nothing was pushed.",
   };
 }
 

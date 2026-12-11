@@ -1,13 +1,16 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { applyEvent, applyImplementerEvents, queuedRecord, type RunEvent } from "../run-record.ts";
-import { elapsed, liveCommand, reviewSummary, runNote, runSteps, type Run } from "./run.ts";
+import { elapsed, liveCommand, reviewSummary, runNote, runSteps, runsOnSpec, type Run } from "./run.ts";
 
 const T0 = Date.parse("2026-12-10T10:00:00Z");
 const at = (min: number) => new Date(T0 + min * 60_000).toISOString();
 
-function run(events: [number, RunEvent][], interrupted = false): Run {
-  const r = events.reduce((rec, [min, e]) => applyEvent(rec, e, at(min)), queuedRecord("proj_a", 25, null, at(0)));
+const GITHUB = { ticket: "25", spec: null };
+const MARKDOWN = { ticket: "09", spec: "billing" };
+
+function run(events: [number, RunEvent][], interrupted = false, t: { ticket: string; spec: string | null } = GITHUB): Run {
+  const r = events.reduce((rec, [min, e]) => applyEvent(rec, e, at(min)), queuedRecord("proj_a", t, null, at(0)));
   return { ...r, interrupted };
 }
 
@@ -106,4 +109,26 @@ test("the live line names the running command and, for tests, how many passed so
   const ls = { ...applyImplementerEvents(started, [ev(1, "item/started", { item: { type: "commandExecution", id: "c2", command: "ls" } })]), interrupted: false };
   assert.equal(liveCommand(ls), "running ls");
   assert.equal(liveCommand(started), null);
+});
+
+test("a markdown run's summary says nothing about labels: the foreman writes nothing to the ticket", () => {
+  const failed = run(
+    [
+      [0, { type: "started" }],
+      [1, { type: "done", outcome: { kind: "fail", reason: "thread impl ended in status error" } }],
+    ],
+    false,
+    MARKDOWN,
+  );
+  assert.equal(reviewSummary(failed, 2, null)?.detail, "Nothing was pushed.");
+  const lost = run([[0, { type: "started" }]], true, MARKDOWN);
+  assert.doesNotMatch(reviewSummary(lost, 2, null)?.title ?? "", /label/);
+});
+
+test("a spec's runs: GitHub issues by number, markdown tickets only within their own spec", () => {
+  const all = [run([], false, GITHUB), run([], false, MARKDOWN), run([], false, { ticket: "09", spec: "search" })];
+  assert.deepEqual([...runsOnSpec(all, null).keys()], ["25"]);
+  const billing = runsOnSpec(all, "billing");
+  assert.deepEqual([...billing.keys()], ["09"]);
+  assert.equal(billing.get("09")?.spec, "billing");
 });

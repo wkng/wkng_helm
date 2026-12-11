@@ -1,8 +1,10 @@
-Turns GitHub issues you label `afk` into reviewed pull requests, while you are away.
+Turns ready tickets into reviewed pull requests, while you are away. Ready on GitHub: labelled `afk`,
+nothing open blocking it. Ready in markdown: `Status: ready-for-agent`, no open blockers (no `afk`);
+its PR goes to the tracker's code repository, and merging it resolves the ticket.
 
 ## What you get
 
-- `bb wkng-foreman plan | run | status | stop | version`.
+- `bb wkng-foreman plan | run | status | stop | version` (GitHub `afk` issues only).
 - For each eligible issue (at most 3 at once, the rest queued): a fresh Claude Code thread implements
   it test-first in its own worktree (from `origin/main`, which the foreman fetches with its
   own token first, so local unpushed commits never reach a PR), a fresh Claude Code thread reviews it (up to 2
@@ -35,7 +37,11 @@ Turns GitHub issues you label `afk` into reviewed pull requests, while you are a
   read-only checklist with how many are done, links to its spec (and story), the tickets it blocks and
   waits on, and its history from the GitHub timeline (gate labels, PR opened, closed), with Implement,
   Grill this ticket (a new `/grill-me` thread on the ticket) and Edit on GitHub.
-  For GitHub trackers, Implement queues ready tickets; the Run tab follows a run live (the implementer's latest steps, the command it is running, files touched) and records its last test command's passed count and result, read from the output, and
+  Implement queues ready tickets through the same implement → review → PR run. A markdown
+  ticket's implementer commits the change with the ticket's `Status: resolved` and its PR names the
+  ticket file; the foreman writes nothing to the checkout, and the page reads the ticket's run
+  (running, failed) and that PR (to review, merged; closed unmerged makes it ready again).
+  The Run tab follows a run live (the implementer's latest steps, the command it is running, files touched) and records its last test command's passed count and result, read from the output, and
   the Review tab shows its review rounds (verdict, files, time, reason) under a banner saying how it ended; a failed one
   offers notes for Retry with notes, and Take over in thread opens the implementer thread.
 - **New idea** in the Foreman sidebar starts a Claude Code thread in the project checkout that

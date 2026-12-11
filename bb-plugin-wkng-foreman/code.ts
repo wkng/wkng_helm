@@ -114,6 +114,13 @@ export function createCodeReader(repo: string, token: string, signal: AbortSigna
   }
 
   return {
+    /** The PR's state and size, in one request. */
+    async pullState(n: number) {
+      const p = await get<RawPull & { changed_files: number; additions: number; deletions: number }>(`/pulls/${n}`);
+      const { number, url, state } = toPr(p);
+      return { pr: { number, url, state }, size: { files: p.changed_files, additions: p.additions, deletions: p.deletions } };
+    },
+
     async pullRequest(number: number) {
       const [pull, { files, truncated }] = await Promise.all([
         get<RawPull>(`/pulls/${number}`),

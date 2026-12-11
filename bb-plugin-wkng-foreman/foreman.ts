@@ -1,7 +1,7 @@
-// The foreman loop: pure control flow over injected GitHub, agent-thread and git
-// operations, so every rule here is enforced by code and covered by tests.
+// The foreman loop: pure control flow over injected tracker, pull-request, agent-thread and
+// git operations, so every rule here is enforced by code and covered by tests.
 import { commitNudgePrompt, fixPrompt, implementerPrompt, reviewerPrompt } from "./prompts.ts";
-import type { LookLine, RunEvent } from "./run-record.ts";
+import { runLabel, type LookLine, type RunEvent, type RunTicket } from "./run-record.ts";
 
 export const MAX_ISSUES_CAP = 3;
 export const MAX_REVIEW_ROUNDS = 2;
@@ -16,26 +16,93 @@ export type Issue = {
   comments: string[];
 };
 
+/** A ticket as an agent reads it: a GitHub issue, or a markdown file in the project's local tracker. */
+export type Ticket = ({ kind: "github" } & Issue) | MarkdownTicket;
+export type MarkdownTicket = {
+  kind: "markdown";
+  spec: string;
+  /** `NN`, the board's id. */
+  ticket: string;
+  title: string;
+  /** The whole file, Status line included. */
+  text: string;
+  /** Paths from the project root. */
+  path: string;
+  specPath: string;
+  /** The spec's `spec.md` as the checkout has it (it may not be pushed); null when the spec has none. */
+  specText: string | null;
+};
+
+export const ticketRun = (t: Ticket): RunTicket =>
+  t.kind === "github" ? { ticket: String(t.number), spec: null } : { ticket: t.ticket, spec: t.spec };
+
 export type Candidate = { number: number; title: string; labels: string[] };
 
 export type Workspace = { path: string; branch: string };
 
-export type ForemanDeps = {
-  github: {
-    /** Open issues labelled `afk`, oldest first, pull requests excluded. */
-    listAfkIssues(): Promise<Candidate[]>;
-    openBlockerCount(issue: number): Promise<number>;
-    openSubIssueCount(issue: number): Promise<number>;
-    getIssue(issue: number): Promise<Issue>;
-    addLabel(issue: number, label: string): Promise<void>;
-    removeLabel(issue: number, label: string): Promise<void>;
-    comment(issue: number, body: string): Promise<void>;
-    /** Returns the PR number. */
-    openPullRequest(args: { head: string; title: string; body: string }): Promise<number>;
+/** The GitHub calls the foreman makes. Deliberately no merge. */
+export type GitHubClient = AfkQueue & {
+  getIssue(issue: number): Promise<Issue>;
+  addLabel(issue: number, label: string): Promise<void>;
+  removeLabel(issue: number, label: string): Promise<void>;
+  comment(issue: number, body: string): Promise<void>;
+  openPullRequest: PullRequests["openPullRequest"];
+};
+
+/** The nightly and CLI runs' source of GitHub issues. */
+export type AfkQueue = {
+  /** Open issues labelled `afk`, oldest first, pull requests excluded. */
+  listAfkIssues(): Promise<Candidate[]>;
+  openBlockerCount(issue: number): Promise<number>;
+  openSubIssueCount(issue: number): Promise<number>;
+};
+
+/** Where tickets live: their text, and what a run tells the tracker as it goes. */
+export type Tracker = {
+  getTicket(t: RunTicket): Promise<Ticket>;
+  started(t: RunTicket): Promise<void>;
+  /** `report`: why it failed, written for a human. */
+  failed(t: RunTicket, report: string): Promise<void>;
+  passed(t: RunTicket): Promise<void>;
+  stopped(t: RunTicket): Promise<void>;
+};
+
+export type PullRequests = {
+  /** Returns the PR number. */
+  openPullRequest(args: { head: string; title: string; body: string }): Promise<number>;
+};
+
+/** GitHub issues carry a run's state as labels: in-progress while it runs, needs-human and a comment when it fails. */
+export function githubTracker(github: GitHubClient): Tracker {
+  const n = (t: RunTicket) => Number(t.ticket);
+  return {
+    getTicket: async (t) => ({ kind: "github", ...(await github.getIssue(n(t))) }),
+    started: (t) => github.addLabel(n(t), "in-progress"),
+    async failed(t, report) {
+      await github.comment(n(t), report);
+      await github.addLabel(n(t), "needs-human");
+      await github.removeLabel(n(t), "in-progress");
+    },
+    async passed(t) {
+      await github.removeLabel(n(t), "in-progress");
+      await github.removeLabel(n(t), "afk"); // the PR is the next step; a human re-adds afk to retry
+    },
+    stopped: (t) => github.removeLabel(n(t), "in-progress"),
   };
+}
+
+/** Markdown tickets live in the user's checkout, which the foreman never writes: the run record is the run's state. */
+export function markdownTracker(getTicket: (t: RunTicket) => Promise<MarkdownTicket>): Tracker {
+  const nothing = async () => {};
+  return { getTicket, started: nothing, failed: nothing, passed: nothing, stopped: nothing };
+}
+
+export type ForemanDeps = {
+  tracker: Tracker;
+  pulls: PullRequests;
   agents: {
-    spawnImplementer(issue: Issue, prompt: string): Promise<string>;
-    spawnReviewer(issue: Issue, baseBranch: string, round: number, prompt: string): Promise<string>;
+    spawnImplementer(ticket: Ticket, prompt: string): Promise<string>;
+    spawnReviewer(ticket: Ticket, baseBranch: string, round: number, prompt: string): Promise<string>;
     /** Resolves when the thread is idle; throws on timeout, error, or abort. */
     waitIdle(threadId: string, timeoutMs: number): Promise<void>;
     send(threadId: string, text: string): Promise<void>;
@@ -54,7 +121,7 @@ export type ForemanDeps = {
   };
   log(line: string): void;
   /** Each step of a ticket's run, for the Foreman page's Run and Review tabs. */
-  record(issue: number, event: RunEvent): void;
+  record(ticket: RunTicket, event: RunEvent): void;
 };
 
 export type ForemanConfig = {
@@ -65,10 +132,10 @@ export type ForemanConfig = {
   reviewerTimeoutMs: number;
 };
 
-export type IssueResult =
-  | { issue: number; outcome: "pass"; pr: number; rounds: number }
-  | { issue: number; outcome: "fail"; reason: string; rounds: number }
-  | { issue: number; outcome: "stopped"; rounds: number };
+export type RunResult =
+  | { id: RunTicket; outcome: "pass"; pr: number; rounds: number }
+  | { id: RunTicket; outcome: "fail"; reason: string; rounds: number }
+  | { id: RunTicket; outcome: "stopped"; rounds: number };
 
 export type Verdict = { pass: boolean; findings: string; look: LookLine[] };
 
@@ -93,26 +160,27 @@ export function parseVerdict(output: string): Verdict {
   return { pass: match[1]!.toUpperCase() === "PASS", findings, look };
 }
 
-export function formatResult(r: IssueResult): string {
+export function formatResult(r: RunResult): string {
   const reviews = `${r.rounds} review${r.rounds === 1 ? "" : "s"}`;
-  if (r.outcome === "pass") return `#${r.issue} PASS → PR #${r.pr} (${reviews})`;
-  if (r.outcome === "stopped") return `#${r.issue} STOPPED (${reviews})`;
-  return `#${r.issue} FAIL → needs-human: ${r.reason}`;
+  const label = runLabel(r.id);
+  if (r.outcome === "pass") return `${label} PASS → PR #${r.pr} (${reviews})`;
+  if (r.outcome === "stopped") return `${label} STOPPED (${reviews})`;
+  return `${label} FAIL: ${r.reason}`;
 }
 
 export async function selectIssues(
-  deps: ForemanDeps,
+  github: AfkQueue,
   max: number,
   only?: number,
 ): Promise<Candidate[]> {
   const cap = Math.max(0, Math.min(max, MAX_ISSUES_CAP));
   const picked: Candidate[] = [];
-  for (const c of await deps.github.listAfkIssues()) {
+  for (const c of await github.listAfkIssues()) {
     if (picked.length >= cap) break;
     if (only !== undefined && c.number !== only) continue;
     if (c.labels.some((l) => SKIP_LABELS.includes(l))) continue;
-    if ((await deps.github.openBlockerCount(c.number)) > 0) continue;
-    if ((await deps.github.openSubIssueCount(c.number)) > 0) continue;
+    if ((await github.openBlockerCount(c.number)) > 0) continue;
+    if ((await github.openSubIssueCount(c.number)) > 0) continue;
     picked.push(c);
   }
   return picked;
@@ -123,14 +191,14 @@ class IssueFailure extends Error {}
 export async function runIssue(
   deps: ForemanDeps,
   cfg: ForemanConfig,
-  candidate: Candidate,
+  id: RunTicket,
   signal: AbortSignal,
   /** A human's notes for a retry, passed to the implementer. */
   notes?: string,
-): Promise<IssueResult> {
-  const result = await runIssueSteps(deps, cfg, candidate, signal, notes);
+): Promise<RunResult> {
+  const result = await runIssueSteps(deps, cfg, id, signal, notes);
   deps.record(
-    result.issue,
+    id,
     {
       type: "done",
       outcome: result.outcome === "pass" ? { kind: "pass", pr: result.pr } : result.outcome === "fail" ? { kind: "fail", reason: result.reason } : { kind: "stopped" },
@@ -142,23 +210,23 @@ export async function runIssue(
 async function runIssueSteps(
   deps: ForemanDeps,
   cfg: ForemanConfig,
-  candidate: Candidate,
+  n: RunTicket,
   signal: AbortSignal,
   notes: string | undefined,
-): Promise<IssueResult> {
-  const n = candidate.number;
-  const { github, agents, git } = deps;
+): Promise<RunResult> {
+  const { tracker, agents, git } = deps;
+  const label = runLabel(n);
   let rounds = 0;
   let implId: string | undefined;
   let revId: string | undefined;
 
   deps.record(n, { type: "started" });
-  await github.addLabel(n, "in-progress");
+  await tracker.started(n);
   try {
-    const issue = await github.getIssue(n);
-    implId = await agents.spawnImplementer(issue, implementerPrompt(issue, notes));
+    const ticket = await tracker.getTicket(n);
+    implId = await agents.spawnImplementer(ticket, implementerPrompt(ticket, notes));
     deps.record(n, { type: "implementer", threadId: implId });
-    deps.log(`#${n} implementer ${implId} started`);
+    deps.log(`${label} implementer ${implId} started`);
     await agents.waitIdle(implId, cfg.implementerTimeoutMs);
     const ws = await agents.workspace(implId);
     deps.record(n, { type: "worktree", branch: ws.branch });
@@ -169,13 +237,13 @@ async function runIssueSteps(
       rounds = round;
       const implHead = await git.head(ws.path);
       revId = await agents.spawnReviewer(
-        issue,
+        ticket,
         ws.branch,
         round,
-        reviewerPrompt(issue, ws.branch, round, MAX_REVIEW_ROUNDS),
+        reviewerPrompt(ticket, ws.branch, round, MAX_REVIEW_ROUNDS),
       );
       deps.record(n, { type: "review-started", round, threadId: revId, files: (await git.changedFiles(ws.path, cfg.baseRef)).length });
-      deps.log(`#${n} reviewer ${revId} round ${round}`);
+      deps.log(`${label} reviewer ${revId} round ${round}`);
       let verdict: Verdict;
       try {
         await agents.waitIdle(revId, cfg.reviewerTimeoutMs);
@@ -200,15 +268,14 @@ async function runIssueSteps(
         }
         await git.push(ws.path, implHead, ws.branch);
         const implSummary = await agents.output(implId);
-        const pr = await github.openPullRequest({
+        const pr = await deps.pulls.openPullRequest({
           head: ws.branch,
-          title: issue.title,
-          body: prBody(n, implSummary, verdict.findings, round),
+          title: ticket.title,
+          body: prBody(ticket, implSummary, verdict.findings, round),
         });
-        await github.removeLabel(n, "in-progress");
-        await github.removeLabel(n, "afk"); // the PR is the next step; a human re-adds afk to retry
+        await tracker.passed(n);
         await agents.archive(implId);
-        return { issue: n, outcome: "pass", pr, rounds };
+        return { id: n, outcome: "pass", pr, rounds };
       }
 
       findings = verdict.findings;
@@ -222,15 +289,13 @@ async function runIssueSteps(
   } catch (error) {
     if (signal.aborted) {
       for (const id of [revId, implId]) if (id) await agents.stop(id).catch(() => {});
-      await github.removeLabel(n, "in-progress");
-      return { issue: n, outcome: "stopped", rounds };
+      await tracker.stopped(n);
+      return { id: n, outcome: "stopped", rounds };
     }
     const message = error instanceof Error ? error.message : String(error);
     const [reason] = message.split("\n");
-    await github.comment(n, failComment(message, rounds, implId));
-    await github.addLabel(n, "needs-human");
-    await github.removeLabel(n, "in-progress");
-    return { issue: n, outcome: "fail", reason, rounds };
+    await tracker.failed(n, failComment(message, rounds, implId));
+    return { id: n, outcome: "fail", reason, rounds };
   }
 
   async function ensureCommitted(threadId: string, ws: Workspace): Promise<void> {
@@ -251,9 +316,10 @@ async function runIssueSteps(
   }
 }
 
-function prBody(n: number, implSummary: string, findings: string, rounds: number): string {
+/** A GitHub issue's PR closes it; a markdown ticket's commit closes it by setting `Status: resolved`. */
+function prBody(ticket: Ticket, implSummary: string, findings: string, rounds: number): string {
   return [
-    `Closes #${n}`,
+    ticket.kind === "github" ? `Closes #${ticket.number}` : `Implements \`${ticket.path}\` (${ticket.spec}/${ticket.ticket}); its commit sets the ticket \`Status: resolved\`.`,
     "",
     "## Implementer summary",
     "",
@@ -285,17 +351,18 @@ function failComment(message: string, rounds: number, implId: string | undefined
 
 export async function runForeman(
   deps: ForemanDeps,
+  github: AfkQueue,
   cfg: ForemanConfig,
   signal: AbortSignal,
   only?: number,
-): Promise<IssueResult[]> {
-  const picked = await selectIssues(deps, cfg.maxIssues, only);
+): Promise<RunResult[]> {
+  const picked = await selectIssues(github, cfg.maxIssues, only);
   if (!picked.length) {
     deps.log("no eligible afk issues");
     return [];
   }
   deps.log(`selected ${picked.map((c) => `#${c.number}`).join(", ")}`);
-  const results = await Promise.all(picked.map((c) => runIssue(deps, cfg, c, signal)));
+  const results = await Promise.all(picked.map((c) => runIssue(deps, cfg, { ticket: String(c.number), spec: null }, signal)));
   for (const r of results) deps.log(formatResult(r));
   return results;
 }

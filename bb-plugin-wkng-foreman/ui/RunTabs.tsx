@@ -21,7 +21,8 @@ export function useRun(input: Key) {
   return experimental_useRpcQuery({ contract: rpcContract, method: "run", input });
 }
 
-export function RunTab({ input, canImplement }: { input: Key; canImplement: boolean }) {
+/** `tracker`: where the ticket lives, which decides what makes it ready. */
+export function RunTab({ input, canImplement, tracker }: { input: Key; canImplement: boolean; tracker: "github" | "local" }) {
   const { data, error, isLoading } = useRun(input);
   const navigate = useBbNavigate();
   const stop = experimental_useRpcMutation({ contract: rpcContract, method: "stopRun" });
@@ -31,7 +32,7 @@ export function RunTab({ input, canImplement }: { input: Key; canImplement: bool
   if (!data || !r) {
     return (
       <Shell footer={canImplement ? <ImplementButton input={input} /> : null}>
-        <p className="text-[13px] text-muted-foreground">The foreman hasn't run this ticket.{canImplement ? "" : " It runs tickets that are ready: labelled afk with nothing open blocking them."}</p>
+        <p className="text-[13px] text-muted-foreground">The foreman hasn't run this ticket.{canImplement ? "" : ` It runs tickets that are ready: ${tracker === "github" ? "labelled afk" : "status ready-for-agent"} with nothing open blocking them.`}</p>
       </Shell>
     );
   }
