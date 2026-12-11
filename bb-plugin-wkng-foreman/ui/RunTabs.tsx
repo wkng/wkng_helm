@@ -197,6 +197,9 @@ export function ImplementButton({ input, className }: { input: Key; className?: 
         disabled={implement.isPending}
         className={className}
       >
+        <svg width="12" height="12" viewBox="0 0 12 12" aria-hidden className="shrink-0">
+          <path d="M3.5 2.4v7.2a.6.6 0 0 0 .9.5l5.6-3.6a.6.6 0 0 0 0-1L4.4 1.9a.6.6 0 0 0-.9.5z" fill="currentColor" />
+        </svg>
         Implement
       </Button>
       {implement.error && <span className="self-center text-xs text-destructive">{implement.error.message}</span>}

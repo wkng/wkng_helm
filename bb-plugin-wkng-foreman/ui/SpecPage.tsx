@@ -92,6 +92,7 @@ function Spec({ route }: { route: Route & { project: string; spec: string } }) {
         tab={panelTab}
         onTab={setPanelTab}
         onOpen={(ref) => go({ ...route, spec: ref.spec ?? route.spec, ticket: ref.id })}
+        onOpenSpec={(spec) => (spec === route.spec ? setTab("spec") : go({ ...route, spec, ticket: null }))}
         onClose={() => go({ ...route, ticket: null })}
       />
     );

@@ -86,6 +86,7 @@ test("local board: a resolved blocker frees a ticket, an open or missing one hol
   );
   const second = await board.getTicket("feat", "02");
   assert.deepEqual(second.blocking.map((r) => r.id), ["03"]);
+  assert.deepEqual(second.history, [], "markdown files have no timeline");
   assert.deepEqual(second.location, {
     kind: "local",
     path: ".scratch/feat/issues/02-second.md",

@@ -106,6 +106,17 @@ export type SpecSections = { problem: string | null; solution: string | null; st
 
 /** A `/to-spec` body by its `##` sections (design B2), or null when it has none of the four. */
 export function specSections(body: string): SpecSections | null {
+  const find = sectionFinder(body);
+  const problem = find(/^problem/);
+  const solution = find(/^solution/);
+  const storyText = find(/^user stor/);
+  const outOfScope = find(/^out of scope/);
+  if (problem === null && solution === null && storyText === null && outOfScope === null) return null;
+  return { problem, solution, stories: storyText ? listItems(storyText) : [], outOfScope };
+}
+
+/** Looks up a markdown body's `#`–`###` sections by a pattern on the lowercased heading; empty sections read as null. */
+function sectionFinder(body: string): (heading: RegExp) => string | null {
   const sections = new Map<string, string>();
   let name: string | null = null;
   let lines: string[] = [];
@@ -119,13 +130,72 @@ export function specSections(body: string): SpecSections | null {
     } else lines.push(line);
   }
   flush();
-  const find = (re: RegExp) => [...sections].find(([k]) => re.test(k))?.[1] || null;
-  const problem = find(/^problem/);
-  const solution = find(/^solution/);
-  const storyText = find(/^user stor/);
-  const outOfScope = find(/^out of scope/);
-  if (problem === null && solution === null && storyText === null && outOfScope === null) return null;
-  return { problem, solution, stories: storyText ? listItems(storyText) : [], outOfScope };
+  return (re) => [...sections].find(([k]) => re.test(k))?.[1] || null;
+}
+
+export type Criterion = { text: string; done: boolean };
+/** The parts of a ticket the Details tab shows (design B3). */
+export type TicketSections = { whatToBuild: string | null; criteria: Criterion[] };
+
+/** A `/to-tickets` body's What to build and the checklist under its Acceptance criteria heading, or null when it has neither section. */
+export function ticketSections(body: string): TicketSections | null {
+  const find = sectionFinder(body);
+  const whatToBuild = find(/^what to build/);
+  const accept = find(/^acceptance criteria/);
+  if (whatToBuild === null && accept === null) return null;
+  const criteria: Criterion[] = [];
+  for (const line of (accept ?? "").split("\n")) {
+    const item = /^\s{0,3}[-*+]\s+\[([ xX])\]\s+(.*)$/.exec(line);
+    if (item) criteria.push({ text: item[2].trim(), done: item[1] !== " " });
+    else if (/^\s+\S/.test(line) && criteria.length) criteria[criteria.length - 1].text += ` ${line.trim()}`; // indented: continues the item
+  }
+  return { whatToBuild, criteria };
+}
+
+/** One line of a ticket's history (design B3). `detail` is the label, the spec ("#14") or the PR ("#23"); `by` is a login, "you", or null. */
+export const historyEntry = z.object({
+  kind: z.enum(["created", "labelled", "pr", "closed"]),
+  at: z.string(),
+  by: z.string().nullable(),
+  detail: z.string().nullable(),
+});
+export type HistoryEntry = z.infer<typeof historyEntry>;
+
+/** The labels whose adding is history: the foreman's gates. */
+const HISTORY_LABELS = ["afk", "needs-human", "in-progress", "blocked"];
+
+/** A GitHub issue timeline event, as far as history reads it. */
+export type TimelineEvent = {
+  event: string;
+  created_at?: string;
+  actor?: { login: string } | null;
+  label?: { name: string };
+  source?: { issue?: { number: number; pull_request?: unknown; repository?: { full_name: string } } };
+};
+
+/**
+ * History from the issue's timeline: gate labels added, PRs opened that close it, closing, and its creation (from `spec`); newest first.
+ * A PR counts when it is in `repo` and in `closingPulls` (see closedIssues), as the Links PR row does; a PR that only mentions the ticket doesn't.
+ */
+export function ticketHistory(
+  timeline: readonly TimelineEvent[],
+  t: { createdAt: string; spec: string | null; viewer: string; repo: string; closingPulls: ReadonlySet<number> },
+): HistoryEntry[] {
+  const by = (e: TimelineEvent) => (e.actor ? (e.actor.login === t.viewer ? "you" : e.actor.login) : null);
+  const out: HistoryEntry[] = [{ kind: "created", at: t.createdAt, by: null, detail: t.spec }];
+  const isClosingPull = (i: NonNullable<TimelineEvent["source"]>["issue"]): i is NonNullable<typeof i> =>
+    i?.pull_request !== undefined && i.repository?.full_name === t.repo && t.closingPulls.has(i.number);
+  const prs = new Set<number>();
+  for (const e of timeline) {
+    if (!e.created_at) continue;
+    if (e.event === "labeled" && e.label && HISTORY_LABELS.includes(e.label.name)) out.push({ kind: "labelled", at: e.created_at, by: by(e), detail: e.label.name });
+    else if (e.event === "closed") out.push({ kind: "closed", at: e.created_at, by: by(e), detail: null });
+    else if (e.event === "cross-referenced" && isClosingPull(e.source?.issue) && !prs.has(e.source.issue.number)) {
+      prs.add(e.source.issue.number);
+      out.push({ kind: "pr", at: e.created_at, by: by(e), detail: `#${e.source.issue.number}` });
+    }
+  }
+  return out.sort((a, b) => Date.parse(b.at) - Date.parse(a.at));
 }
 
 /** Items of a markdown list, numbered as written or from 1; indented lines continue the item above. */
@@ -173,6 +243,8 @@ export const ticketDetail = z.object({
   parent: z.object({ id: z.string(), title: z.string() }).nullable(),
   blockedBy: z.array(ticketRef),
   blocking: z.array(ticketRef),
+  /** Newest first; always empty for markdown trackers. */
+  history: z.array(historyEntry),
 });
 export type TicketDetail = z.infer<typeof ticketDetail>;
 
@@ -238,6 +310,9 @@ export function deriveStatus(t: {
 
 const CLOSING = /\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\s+#(\d+)\b/gi;
 
+/** The issues a PR body closes with a closing keyword ("Closes #23"). */
+export const closedIssues = (body: string | null) => [...(body ?? "").matchAll(CLOSING)].map((m) => Number(m[1]));
+
 /** Issue number → the PR that closes it. An open PR beats a merged one, which beats a closed one. */
 export function pullsByIssue(pulls: readonly RawPull[]): Map<number, PullRequest> {
   const rank = { open: 0, merged: 1, closed: 2 } as const;
@@ -248,8 +323,7 @@ export function pullsByIssue(pulls: readonly RawPull[]): Map<number, PullRequest
       state: p.state === "open" ? "open" : p.merged_at ? "merged" : "closed",
       url: p.html_url,
     };
-    for (const m of (p.body ?? "").matchAll(CLOSING)) {
-      const n = Number(m[1]);
+    for (const n of closedIssues(p.body)) {
       const seen = out.get(n);
       if (!seen || rank[pr.state] < rank[seen.state]) out.set(n, pr);
     }
@@ -262,7 +336,8 @@ const asNumber = (id: string) => {
   return Number(id);
 };
 
-export function createGitHubBoard(repo: string, token: string, signal: AbortSignal): Board {
+/** `viewer` is the gh login the token belongs to; history says "you" for it. */
+export function createGitHubBoard(repo: string, token: string, signal: AbortSignal, viewer: string): Board {
   /** `path` under the repo; `api` for an API path outside it (search). */
   const get = <T>(path: string) => api<T>(`/repos/${repo}${path}`);
   async function api<T>(path: string): Promise<T> {
@@ -301,7 +376,8 @@ export function createGitHubBoard(repo: string, token: string, signal: AbortSign
   }
 
   // shortcut: newest 100 PRs only; a ticket whose PR is older shows no PR. Page through when that happens.
-  const pulls = async () => pullsByIssue(await get<RawPull[]>("/pulls?state=all&sort=updated&direction=desc&per_page=100"));
+  const rawPulls = () => get<RawPull[]>("/pulls?state=all&sort=updated&direction=desc&per_page=100");
+  const pulls = async () => pullsByIssue(await rawPulls());
 
   // shortcut: 100 sub-issues per spec; paginate if a spec ever has more.
   const subIssues = (n: number) => get<RawIssue[]>(`/issues/${n}/sub_issues?per_page=100`);
@@ -428,14 +504,17 @@ export function createGitHubBoard(repo: string, token: string, signal: AbortSign
 
     async getTicket(_spec, id) {
       const n = asNumber(id);
-      const [raw, prs, blockedBy, blocking, parent] = await Promise.all([
+      // shortcut: the first 100 timeline events; a ticket with more loses its latest history. Page through when that happens.
+      const [raw, allPulls, blockedBy, blocking, parent, timeline] = await Promise.all([
         get<RawIssue>(`/issues/${n}`),
-        pulls(),
+        rawPulls(),
         get<RawIssue[]>(`/issues/${n}/dependencies/blocked_by?per_page=100`),
         get<RawIssue[]>(`/issues/${n}/dependencies/blocking?per_page=100`),
         parentOf(n),
+        get<TimelineEvent[]>(`/issues/${n}/timeline?per_page=100`),
       ]);
-      const row = toRow(raw, prs);
+      const row = toRow(raw, pullsByIssue(allPulls));
+      const closingPulls = new Set(allPulls.filter((p) => closedIssues(p.body).includes(n)).map((p) => p.number));
       return {
         id: row.id,
         label: row.label,
@@ -450,6 +529,7 @@ export function createGitHubBoard(repo: string, token: string, signal: AbortSign
         parent: parent ? { id: String(parent.number), title: parent.title } : null,
         blockedBy: await toRefs(blockedBy),
         blocking: await toRefs(blocking),
+        history: ticketHistory(timeline, { createdAt: raw.created_at, spec: parent ? `#${parent.number}` : null, viewer, repo, closingPulls }),
       };
     },
   };

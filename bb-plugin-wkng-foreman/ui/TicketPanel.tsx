@@ -1,11 +1,20 @@
-import { Markdown, UrlLink, experimental_FileLink as FileLink, experimental_useRpcQuery, type PluginRpcResult } from "@get-bb/plugin-sdk/app";
+import {
+  Markdown,
+  UrlLink,
+  experimental_FileLink as FileLink,
+  experimental_useRpcMutation,
+  experimental_useRpcQuery,
+  useBbNavigate,
+  type PluginRpcResult,
+} from "@get-bb/plugin-sdk/app";
 import type { ReactNode } from "react";
 import { cn } from "@/lib/utils";
+import { storiesOf, ticketSections, type Criterion } from "../board";
 import { rpcContract } from "../rpc";
 import { CodeView } from "./CodeView";
 import { ImplementButton, ReviewTab, RunTab } from "./RunTabs";
-import { statusText } from "./status";
-import { Chip, CloseGlyph, SectionLabel, Tabs, buttonClass } from "./ui";
+import { ago, statusText } from "./status";
+import { Button, Card, Chip, CloseGlyph, RegrillGlyph, SectionLabel, StatusIcon, Tabs, buttonClass } from "./ui";
 
 // Layout and type follow the Paper designs "B3 · Ticket details" and "B4 · Code review", in bb's own colours.
 
@@ -20,6 +29,7 @@ export function TicketPanel({
   tab: chosen,
   onTab,
   onOpen,
+  onOpenSpec,
   onClose,
 }: {
   input: Key;
@@ -27,6 +37,7 @@ export function TicketPanel({
   tab: PanelTab;
   onTab: (tab: PanelTab) => void;
   onOpen: (ref: Ref) => void;
+  onOpenSpec: (spec: string) => void;
   onClose: () => void;
 }) {
   const { data, error, isLoading } = experimental_useRpcQuery({ contract: rpcContract, method: "ticket", input });
@@ -36,7 +47,7 @@ export function TicketPanel({
   const { data: code } = experimental_useRpcQuery({ contract: rpcContract, method: "code", input, enabled: tab === "code" });
   const label = data?.label ?? input.ticket;
   const status = data ? statusText({ ...data, waitsOn: data.blockedBy.filter((b) => b.state === "open").map((b) => b.label) }) : null;
-  const chips = data && status ? [status, ...data.labels.filter((l) => l !== status && l !== data.note)] : [];
+  const labels = data && status ? data.labels.filter((l) => l !== status && l !== data.note) : [];
   const pr = code?.source?.pr ?? data?.pr ?? null;
 
   return (
@@ -62,8 +73,15 @@ export function TicketPanel({
             )}
           </span>
           <span className="flex-1" />
-          {chips.map((c) => (
-            <Chip key={c}>{c}</Chip>
+          {data && status && (
+            <Chip icon={<StatusIcon status={data.status} className="size-3" />} className="first-letter:uppercase">
+              {status}
+            </Chip>
+          )}
+          {labels.map((l) => (
+            <Chip key={l} className="font-mono text-[11px] font-normal">
+              {l}
+            </Chip>
           ))}
           <button onClick={onClose} aria-label="Close ticket" className="rounded-md p-0.5 text-muted-foreground hover:bg-accent hover:text-foreground">
             <CloseGlyph />
@@ -94,75 +112,212 @@ export function TicketPanel({
         ) : tab === "run" ? (
           <RunTab input={input} canImplement={data.status === "ready" && data.location.kind === "github"} />
         ) : (
-          <Details data={data} input={input} onOpen={onOpen} />
+          <Details data={data} input={input} onOpen={onOpen} onOpenSpec={onOpenSpec} />
         ))}
     </aside>
   );
 }
 
-function Details({ data, input, onOpen }: { data: Detail; input: Key; onOpen: (ref: Ref) => void }) {
+const prose =
+  "text-sm leading-5.75 text-foreground/75 [&_h1]:text-[11px] [&_h1]:font-semibold [&_h1]:tracking-[0.06em] [&_h1]:text-muted-foreground [&_h1]:uppercase [&_h2]:text-[11px] [&_h2]:font-semibold [&_h2]:tracking-[0.06em] [&_h2]:text-muted-foreground [&_h2]:uppercase [&_h3]:text-[11px] [&_h3]:font-semibold [&_h3]:tracking-[0.06em] [&_h3]:text-muted-foreground [&_h3]:uppercase";
+
+function Details({ data, input, onOpen, onOpenSpec }: { data: Detail; input: Key; onOpen: (ref: Ref) => void; onOpenSpec: (spec: string) => void }) {
+  const navigate = useBbNavigate();
+  const grill = experimental_useRpcMutation({ contract: rpcContract, method: "grillTicket" });
+  const sections = ticketSections(data.body);
+  const stories = storiesOf(data.body);
   return (
     <>
-      <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto px-5 py-4">
-        {data.body.trim() ? (
-          // The tickets' own "## What to build" / "## Acceptance criteria" headings read as the design's section labels.
-          <Markdown
-            content={data.body}
-            className="text-[13px] leading-5 text-foreground/80 [&_h1]:text-[11px] [&_h1]:font-semibold [&_h1]:tracking-[0.06em] [&_h1]:text-muted-foreground [&_h1]:uppercase [&_h2]:text-[11px] [&_h2]:font-semibold [&_h2]:tracking-[0.06em] [&_h2]:text-muted-foreground [&_h2]:uppercase [&_h3]:text-[11px] [&_h3]:font-semibold [&_h3]:tracking-[0.06em] [&_h3]:text-muted-foreground [&_h3]:uppercase"
-          />
+      <div className="flex min-h-0 flex-1 flex-col gap-7 overflow-y-auto px-5 py-5">
+        {sections === null ? (
+          data.body.trim() ? (
+            <Markdown content={data.body} className={prose} />
+          ) : (
+            <p className="text-[13px] text-muted-foreground">No description.</p>
+          )
         ) : (
-          <p className="text-[13px] text-muted-foreground">No description.</p>
+          <>
+            {sections.whatToBuild && (
+              <section className="flex flex-col gap-2.5">
+                <SectionLabel>What to build</SectionLabel>
+                <Markdown content={sections.whatToBuild} className={prose} />
+              </section>
+            )}
+            {sections.criteria.length > 0 && <Criteria criteria={sections.criteria} />}
+          </>
         )}
-        <section className="flex flex-col gap-1.5">
+        <section className="flex flex-col gap-2.5">
           <SectionLabel>Links</SectionLabel>
-          {data.parent && <Link label="Spec">{data.parent.title}</Link>}
-          <Link label="Blocks">
-            <Refs refs={data.blocking} onOpen={onOpen} />
-          </Link>
-          <Link label="Waits on">
-            <Refs refs={data.blockedBy} onOpen={onOpen} />
-          </Link>
-          {data.pr && (
-            <Link label="PR">
-              <UrlLink href={data.pr.url} className="hover:underline">
-                #{data.pr.number} · {data.pr.state}
-              </UrlLink>
+          <Card label="Links">
+            {data.parent && (
+              <Link label="Spec">
+                <button onClick={() => onOpenSpec(data.parent!.id)} className="flex min-w-0 flex-1 items-center gap-3 text-left hover:underline">
+                  <span className="min-w-0 flex-1 truncate text-[13px] text-foreground/85">
+                    {data.location.kind === "github" && <span className="font-mono text-[11.5px] text-muted-foreground">#{data.parent.id} </span>}
+                    {data.parent.title}
+                    {stories.length > 0 && ` · ${stories.length === 1 ? "story" : "stories"} ${stories.join(", ")}`}
+                  </span>
+                  <ChevronRight />
+                </button>
+              </Link>
+            )}
+            <Link label="Blocks" divider={data.parent !== null}>
+              <Refs refs={data.blocking} onOpen={onOpen} />
             </Link>
-          )}
+            <Link label="Waits on" divider>
+              <Refs refs={data.blockedBy} onOpen={onOpen} />
+            </Link>
+            {data.pr && (
+              <Link label="PR" divider>
+                <UrlLink href={data.pr.url} className="text-[13px] text-foreground/85 hover:underline">
+                  #{data.pr.number} · {data.pr.state}
+                </UrlLink>
+              </Link>
+            )}
+          </Card>
         </section>
+        {data.history.length > 0 && <History entries={data.history} />}
       </div>
-      <div className="flex flex-wrap gap-2 border-t border-border px-5 py-3.5">
+      <div className="flex flex-wrap items-center gap-2 border-t border-border px-5 py-4">
         {data.status === "ready" && data.location.kind === "github" && <ImplementButton input={input} />}
-        <LocationButton location={data.location} />
+        <Button
+          variant="secondary"
+          disabled={grill.isPending}
+          onClick={() =>
+            grill
+              .mutate(input)
+              .then(({ threadId }) => navigate.toThread(threadId))
+              .catch(() => undefined)
+          }
+        >
+          <RegrillGlyph />
+          Grill this ticket
+        </Button>
+        <span className="flex-1" />
+        <LocationButton location={data.location} className="border-transparent bg-transparent px-2.5 text-muted-foreground shadow-none [box-shadow:none]" />
+        {grill.error && (
+          <p role="alert" className="w-full text-xs text-destructive">
+            {grill.error.message}
+          </p>
+        )}
       </div>
     </>
   );
 }
 
-function Link({ label, children }: { label: string; children: ReactNode }) {
+/** The ticket's acceptance criteria as a read-only checklist, with how many are ticked. */
+function Criteria({ criteria }: { criteria: Criterion[] }) {
   return (
-    <div className="flex gap-2 text-[13px] leading-4">
-      <span className="w-17.5 shrink-0 text-muted-foreground">{label}</span>
-      <span className="min-w-0 text-foreground/80">{children}</span>
+    <section className="flex flex-col gap-2.5">
+      <div className="flex items-center justify-between">
+        <SectionLabel>Acceptance criteria</SectionLabel>
+        <span className="text-[11.5px] leading-3.5 text-muted-foreground">
+          {criteria.filter((c) => c.done).length} of {criteria.length}
+        </span>
+      </div>
+      <Card label="Acceptance criteria">
+        <ul>
+          {criteria.map((c, i) => (
+            <li key={i} className={cn("flex min-h-10.5 items-center gap-3 px-3.5 py-2.5", i > 0 && "border-t border-border-hairline")}>
+              <span
+                role="img"
+                aria-label={c.done ? "done" : "not done"}
+                className={cn(
+                  "flex size-3.75 shrink-0 items-center justify-center rounded-[4px] border-[1.5px]",
+                  c.done ? "border-success bg-success text-background" : "border-subtle-foreground",
+                )}
+              >
+                {c.done && (
+                  <svg width="9" height="9" viewBox="0 0 10 10" aria-hidden>
+                    <path d="M2 5.2l2 2 4-4.4" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
+                  </svg>
+                )}
+              </span>
+              <span className={cn("min-w-0 text-[13.5px] leading-4", c.done ? "text-muted-foreground" : "text-foreground/85")}>{c.text}</span>
+            </li>
+          ))}
+        </ul>
+      </Card>
+    </section>
+  );
+}
+
+/** Timeline events, newest first; the newest has the filled dot. */
+function History({ entries }: { entries: Detail["history"] }) {
+  const by = (e: Detail["history"][number]) => (e.by ? ` by ${e.by}` : "");
+  const text = (e: Detail["history"][number]): ReactNode => {
+    switch (e.kind) {
+      case "created":
+        return e.detail ? `Created from spec ${e.detail}` : "Created";
+      case "labelled":
+        return (
+          <>
+            Labelled <span className="font-mono text-[11.5px] text-foreground/90">{e.detail}</span>
+            {by(e)}
+          </>
+        );
+      case "pr":
+        return `PR ${e.detail} opened${by(e)}`;
+      case "closed":
+        return `Closed${by(e)}`;
+    }
+  };
+  return (
+    <section className="flex flex-col gap-3">
+      <SectionLabel>History</SectionLabel>
+      <ol className="flex flex-col gap-3 pl-1">
+        {entries.map((e, i) => (
+          <li key={i} className="flex items-center gap-3">
+            <span
+              aria-hidden
+              className={cn("size-1.75 shrink-0 rounded-[4px]", i === 0 ? "bg-[var(--foreman-accent,var(--foreground))]" : "border-[1.5px] border-subtle-foreground")}
+            />
+            <span className={cn("min-w-0 flex-1 text-[12.5px] leading-4", i === 0 ? "text-foreground/80" : "text-muted-foreground")}>{text(e)}</span>
+            <time dateTime={e.at} title={e.at} className="shrink-0 text-xs leading-4 text-subtle-foreground">
+              {ago(e.at)}
+            </time>
+          </li>
+        ))}
+      </ol>
+    </section>
+  );
+}
+
+function Link({ label, divider, children }: { label: string; divider?: boolean; children: ReactNode }) {
+  return (
+    <div className={cn("flex min-h-10.5 items-center gap-3 px-3.5 py-2", divider && "border-t border-border-hairline")}>
+      <span className="w-18 shrink-0 text-[12.5px] leading-4 text-muted-foreground">{label}</span>
+      <span className="flex min-w-0 flex-1 items-center">{children}</span>
     </div>
   );
 }
 
+/** Each ticket as a chip that opens it; a lone one also shows its title. */
 function Refs({ refs, onOpen }: { refs: Ref[]; onOpen: (ref: Ref) => void }) {
-  if (refs.length === 0) return <span className="text-muted-foreground">nothing</span>;
+  if (refs.length === 0) return <span className="text-[13px] text-subtle-foreground">Nothing</span>;
   return (
-    <span className="flex flex-wrap gap-x-2">
+    <span className="flex min-w-0 flex-wrap items-center gap-2">
       {refs.map((r) => (
         <button
           key={r.id}
           onClick={() => onOpen(r)}
           title={r.title}
-          className={cn("font-mono text-xs hover:underline", r.state === "closed" && "text-muted-foreground line-through")}
+          className="flex shrink-0 items-center gap-1.5 rounded-[7px] border border-dashed border-border py-0.75 pr-2 pl-1.5 font-mono text-[11px] leading-3.5 text-muted-foreground hover:bg-accent"
         >
-          {r.label}
+          <StatusIcon status={r.state === "closed" ? "closed" : "waiting"} className="size-3" />
+          <span className={cn(r.state === "closed" && "line-through")}>{r.label}</span>
         </button>
       ))}
+      {refs.length === 1 && <span className="min-w-0 truncate text-[12.5px] text-muted-foreground">{refs[0].title}</span>}
     </span>
+  );
+}
+
+function ChevronRight() {
+  return (
+    <svg width="11" height="11" viewBox="0 0 12 12" aria-hidden className="shrink-0 text-muted-foreground">
+      <path d="M4.5 2.5L8 6l-3.5 3.5" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" />
+    </svg>
   );
 }
 
