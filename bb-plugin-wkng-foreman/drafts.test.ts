@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { afterIdle, startDraft, writeSpec, makeTickets } from "./drafts.ts";
+import { afterIdle, makeTickets, openDrafts, startDraft, writeSpec, type Draft } from "./drafts.ts";
 
 const at = "2026-12-10T10:00:00.000Z";
 const fresh = () => startDraft({ threadId: "thr_a", project: "proj_a", idea: "Nightly runs skip weekends" }, at);
@@ -37,4 +37,15 @@ test("the prompts name the skill and the line to end with", () => {
 test("the steps keep the skills' own check-ins", () => {
   assert.match(writeSpec(fresh()).prompt, /check/i);
   assert.match(makeTickets({ ...fresh(), stage: "spec", spec: 21 }).prompt, /check/i);
+});
+
+test("the Drafts tab lists the project's ideas that haven't reached tickets, newest first", () => {
+  const d = (threadId: string, project: string, stage: Draft["stage"], createdAt: string): Draft => ({ ...fresh(), threadId, project, stage, createdAt });
+  const all = [
+    d("thr_old", "proj_a", "grilling", "2026-12-01T00:00:00.000Z"),
+    d("thr_done", "proj_a", "tickets", "2026-12-02T00:00:00.000Z"),
+    d("thr_other", "proj_b", "grilling", "2026-12-03T00:00:00.000Z"),
+    d("thr_new", "proj_a", "writing-spec", "2026-12-04T00:00:00.000Z"),
+  ];
+  assert.deepEqual(openDrafts(all, "proj_a").map((x) => x.threadId), ["thr_new", "thr_old"]);
 });

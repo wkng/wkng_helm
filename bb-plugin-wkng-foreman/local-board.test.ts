@@ -98,3 +98,18 @@ test("local board refuses specs and tickets that are not in the listing", async 
   await assert.rejects(board.getSpec(".."), /no spec/);
   await assert.rejects(board.getTicket("feat", "07"), /no ticket/);
 });
+
+test("local board search finds specs and tickets by title or number, each ticket naming its spec", async () => {
+  const board = createLocalBoard(fakeFiles(project), ".scratch");
+  assert.deepEqual(await board.search("second"), [
+    { kind: "ticket", id: "02", label: "02", title: "Second", spec: { id: "feat", title: "Feature" } },
+  ]);
+  assert.deepEqual(
+    (await board.search("1")).map((h) => [h.kind, h.id, h.spec?.id]),
+    [
+      ["ticket", "01", "feat"],
+      ["ticket", "01", "done"],
+    ],
+  );
+  assert.deepEqual(await board.search("feature"), [{ kind: "spec", id: "feat", label: ".scratch/feat", title: "Feature", spec: null }]);
+});

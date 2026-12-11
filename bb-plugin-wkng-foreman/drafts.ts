@@ -55,3 +55,7 @@ export function afterIdle(d: Draft, text: string): Draft {
   }
   return d;
 }
+
+/** The project's ideas still on their way to tickets, newest first: the sidebar's Drafts tab. */
+export const openDrafts = (drafts: readonly Draft[], project: string): Draft[] =>
+  drafts.filter((d) => d.project === project && d.stage !== "tickets").sort((a, b) => b.createdAt.localeCompare(a.createdAt));

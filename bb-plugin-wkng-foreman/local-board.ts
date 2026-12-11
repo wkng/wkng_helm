@@ -1,6 +1,6 @@
 // The local markdown tracker: `<dir>/<slug>/spec.md` is a spec and `<dir>/<slug>/issues/NN-*.md` its
 // tickets, each with a `Status:` line and a `Blocked by:` line (mattpocock/skills' local issue tracker).
-import { countTickets, type Board, type SpecDetail, type TicketRef, type TicketRow, type TicketStatus } from "./board.ts";
+import { countTickets, matchesSearch, type Board, type SearchHit, type SpecDetail, type TicketRef, type TicketRow, type TicketStatus } from "./board.ts";
 
 /** Files of one project, by path relative to the project folder. */
 export type ProjectFiles = {
@@ -145,6 +145,19 @@ export function createLocalBoard(files: ProjectFiles, dir: string): Board {
           completed: rows.filter((t) => isClosed(t.status)).length,
           ...(s.state === "open" ? countTickets(rows) : countTickets([])),
         };
+      });
+    },
+
+    async search(query) {
+      const specs = await Promise.all([...(await layout())].map(([slug, entry]) => loadSpec(slug, entry)));
+      return specs.flatMap((s): SearchHit[] => {
+        const title = s.specDoc?.title ?? s.slug;
+        const spec: SearchHit[] = matchesSearch({ id: s.slug, title }, query) ? [{ kind: "spec", id: s.slug, label: `${dir}/${s.slug}`, title, spec: null }] : [];
+        const tickets = s.tickets
+          .map((t) => toRow(t, s.tickets))
+          .filter((r) => matchesSearch(r, query))
+          .map((r): SearchHit => ({ kind: "ticket", id: r.id, label: r.label, title: r.title, spec: { id: s.slug, title } }));
+        return [...spec, ...tickets];
       });
     },
 

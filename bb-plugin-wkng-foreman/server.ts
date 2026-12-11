@@ -19,8 +19,8 @@ import { parseGhAccounts, type GhAccount } from "./gh-accounts.ts";
 import { createGitHub } from "./github.ts";
 import { createLocalBoard, type ProjectFiles } from "./local-board.ts";
 import { createCodeReader, resolvedSiblings, type TicketCode } from "./code.ts";
-import { afterIdle, draft, makeTickets, startDraft, writeSpec, type Draft } from "./drafts.ts";
-import { boardTag, draftTag, ghAccountsTag, rpcContract, runsTag, trackerConfig, trackersTag, viewedTag, type TrackerConfig } from "./rpc.ts";
+import { afterIdle, draft, makeTickets, openDrafts, startDraft, writeSpec, type Draft } from "./drafts.ts";
+import { boardTag, draftTag, draftsTag, ghAccountsTag, rpcContract, runsTag, trackerConfig, trackersTag, viewedTag, type TrackerConfig } from "./rpc.ts";
 import { applyEvent, queuedRecord, runRecord, type RunRecord } from "./run-record.ts";
 import { PROVIDER, skillThread, type Skill } from "./skill-thread.ts";
 import { versionLine } from "./version.ts";
@@ -449,7 +449,7 @@ export default async function plugin(bb: BbPluginApi) {
   }
   async function saveDraft(d: Draft) {
     await bb.storage.kv.set(draftKey(d.threadId), d);
-    bb.rpc.experimental_invalidate(draftTag(d));
+    bb.rpc.experimental_invalidate([...draftTag(d), ...draftsTag(d)]);
   }
 
   bb.events.on("thread.idle", async ({ thread, lastAssistantText }) => {
@@ -477,6 +477,12 @@ export default async function plugin(bb: BbPluginApi) {
     },
     async draft({ threadId }) {
       return readDraft(threadId);
+    },
+    async drafts({ project }) {
+      // shortcut: reads every draft record on each call; index by project if drafts pile up into the hundreds.
+      const keys = await bb.storage.kv.list(draftKey(""));
+      const all = await Promise.all(keys.map(async (key) => draft.parse(await bb.storage.kv.get<unknown>(key))));
+      return openDrafts(all, project);
     },
     async advanceDraft({ threadId }) {
       const d = await readDraft(threadId);
@@ -525,6 +531,9 @@ export default async function plugin(bb: BbPluginApi) {
     async specs({ project }) {
       const { kind, source, read } = await boardFor(project);
       return { kind, source, specs: await read.listSpecs() };
+    },
+    async search({ project, query }) {
+      return (await boardFor(project)).read.search(query);
     },
     async spec({ project, spec }) {
       return (await boardFor(project)).read.getSpec(spec);
