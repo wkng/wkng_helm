@@ -19,6 +19,19 @@ export const runOutcome = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("stopped") }),
 ]);
 
+/** What the implementer is doing now (design B6 "Latest from the implementer"), folded from its thread's events. */
+export const implementerLatest = z.object({
+  /** The last thread event folded in. */
+  seq: z.number(),
+  /** Finished step lines, oldest first, at most LATEST_LINES. */
+  done: z.array(z.string()),
+  /** The agent message being streamed, its tail at most MESSAGE_CHARS long. */
+  message: z.object({ itemId: z.string(), text: z.string() }).nullable(),
+  /** The commands running now, oldest first (an agent may run several at once); `tail` is one's unfinished last output line. */
+  commands: z.array(z.object({ itemId: z.string(), text: z.string(), test: z.boolean(), passed: z.number(), failed: z.number(), tail: z.string() })).default([]),
+});
+export type ImplementerLatest = z.infer<typeof implementerLatest>;
+
 export const runRecord = z.object({
   project: z.string(),
   issue: z.number(),
@@ -34,12 +47,18 @@ export const runRecord = z.object({
   fixingSince: z.string().nullable(),
   rounds: z.array(runRound),
   outcome: runOutcome.nullable(),
+  /** The origin/main commit the implementer's worktree started from. */
+  baseCommit: z.string().nullable().default(null),
+  latest: implementerLatest.nullable().default(null),
+  /** How the implementer's last test command ended. */
+  tests: z.enum(["passed", "failed"]).nullable().default(null),
 });
 export type RunRecord = z.infer<typeof runRecord>;
 
 export type RunEvent =
   | { type: "started" }
   | { type: "implementer"; threadId: string }
+  | { type: "base"; commit: string }
   | { type: "worktree"; branch: string }
   | { type: "review-started"; round: number; threadId: string; files: number }
   | { type: "review"; round: number; pass: boolean; findings: string }
@@ -61,6 +80,9 @@ export function queuedRecord(project: string, issue: number, notes: string | nul
     fixingSince: null,
     rounds: [],
     outcome: null,
+    baseCommit: null,
+    latest: null,
+    tests: null,
   };
 }
 
@@ -70,6 +92,8 @@ export function applyEvent(r: RunRecord, e: RunEvent, now: string): RunRecord {
       return { ...r, startedAt: now, phase: "implementing" };
     case "implementer":
       return { ...r, implementer: { threadId: e.threadId, startedAt: now } };
+    case "base":
+      return { ...r, baseCommit: e.commit };
     case "worktree":
       return { ...r, branch: e.branch };
     case "review-started":
@@ -91,4 +115,113 @@ export function applyEvent(r: RunRecord, e: RunEvent, now: string): RunRecord {
     case "done":
       return { ...r, phase: "done", finishedAt: now, fixingSince: null, outcome: e.outcome };
   }
+}
+
+const LATEST_LINES = 4;
+const MESSAGE_CHARS = 2000;
+const COMMAND_CHARS = 120;
+/** shortcut: recognises common JS, Python, Go and Rust test runners by name; widen when a project's tests aren't counted. */
+const TEST_COMMAND = /\b(npm|pnpm|yarn|bun)\s+(run\s+)?test\b|\bnode\s+--test\b|\b(vitest|jest|mocha|pytest)\b|\b(go|cargo)\s+test\b/;
+/** One passed test in a runner's output: node --test and mocha (✔), vitest and jest (✓ √), TAP (ok N), pytest (PASSED). */
+const PASSED_LINE = /^\s*(✔|✓|√|ok \d+\b)|\bPASSED\b/;
+/** One failed test: node --test (✖), jest and vitest (✗ ×), TAP (not ok N), pytest (FAILED). */
+const FAILED_LINE = /^\s*(✖|✗|×|not ok \d+\b)|\bFAILED\b/;
+/** A pipe (not `||`): the command's exit code is then the last program's, not the test runner's. */
+const PIPED = /(^|[^|])\|(?!\|)/;
+
+/** A thread event as `bb.sdk.threads.events.list` returns it; only the types below are read. */
+export type ThreadEventLike = { seq: number; type: string; data: unknown };
+export const IMPLEMENTER_EVENT_TYPES = ["item/agentMessage/delta", "item/started", "item/commandExecution/outputDelta", "item/completed"] as const;
+
+const messageDelta = z.object({ itemId: z.string(), delta: z.string() });
+const outputDelta = z.object({ itemId: z.string(), delta: z.string(), reset: z.boolean().optional() });
+const commandItem = z.object({
+  item: z.object({ type: z.literal("commandExecution"), id: z.string(), command: z.string(), exitCode: z.number().optional(), aggregatedOutput: z.string().optional() }),
+});
+
+const splitLines = (text: string) => text.split("\n").map((l) => l.trim()).filter(Boolean);
+const keepLast = (lines: string[]) => lines.slice(-LATEST_LINES);
+const countPassed = (lines: string[]) => lines.filter((l) => PASSED_LINE.test(l)).length;
+const countFailed = (lines: string[]) => lines.filter((l) => FAILED_LINE.test(l)).length;
+
+/** The last number before `word` in a runner's summary: node's "ℹ pass 98", vitest's "Tests  97 passed (98)", jest's "97 passed, 98 total", pytest's "5 passed in 0.1s". */
+function summaryCount(output: string, word: "pass" | "fail"): number | null {
+  const node = [...output.matchAll(new RegExp(`^\\s*[ℹ#] ${word} (\\d+)\\s*$`, "gm"))].at(-1);
+  const other = [...output.matchAll(new RegExp(`\\b(\\d+) ${word}ed\\b`, "g"))].at(-1);
+  const m = node ?? other;
+  return m ? Number(m[1]) : null;
+}
+
+/**
+ * How a finished test command went: its summary line's counts, else its pass and fail lines.
+ * The exit code is the runner's only without a pipe; a piped run is judged by its output alone.
+ */
+export function testOutcome(command: string, output: string, exitCode: number): TestOutcome {
+  const lines = output.split("\n");
+  return judge(command, summaryCount(output, "pass") ?? countPassed(lines), summaryCount(output, "fail") ?? countFailed(lines), exitCode);
+}
+
+type TestOutcome = { passed: number; result: "passed" | "failed" | null };
+function judge(command: string, passed: number, failed: number, exitCode: number): TestOutcome {
+  if (failed > 0) return { passed, result: "failed" };
+  if (!PIPED.test(command)) return { passed, result: exitCode === 0 ? "passed" : "failed" };
+  return { passed, result: passed > 0 ? "passed" : null };
+}
+
+/** The summary's lines, oldest first: finished steps, then the message being written. */
+export function latestLines(l: ImplementerLatest | null): string[] {
+  if (!l) return [];
+  return keepLast([...l.done, ...splitLines(l.message?.text ?? "")]);
+}
+
+/** Close the streamed message: its lines join the finished ones. */
+function settle(l: ImplementerLatest): ImplementerLatest {
+  return l.message ? { ...l, done: latestLines(l), message: null } : l;
+}
+
+/** Fold the implementer thread's new events (in seq order) into the run's rolling summary and test result. */
+export function applyImplementerEvents(r: RunRecord, events: ThreadEventLike[]): RunRecord {
+  let l: ImplementerLatest = r.latest ?? { seq: 0, done: [], message: null, commands: [] };
+  let tests = r.tests;
+  for (const e of events) {
+    if (e.seq <= l.seq) continue;
+    l = { ...l, seq: e.seq };
+    if (e.type === "item/agentMessage/delta") {
+      const d = messageDelta.safeParse(e.data);
+      if (!d.success) continue;
+      const base = l.message?.itemId === d.data.itemId ? l : settle(l);
+      l = { ...base, message: { itemId: d.data.itemId, text: ((base.message?.text ?? "") + d.data.delta).slice(-MESSAGE_CHARS) } };
+    } else if (e.type === "item/started") {
+      const c = commandItem.safeParse(e.data);
+      if (!c.success) continue;
+      const { id, command } = c.data.item;
+      const text = command.split("\n")[0]!.slice(0, COMMAND_CHARS);
+      const base = settle(l);
+      l = { ...base, commands: [...base.commands.filter((x) => x.itemId !== id), { itemId: id, text, test: TEST_COMMAND.test(command), passed: 0, failed: 0, tail: "" }] };
+    } else if (e.type === "item/commandExecution/outputDelta") {
+      const d = outputDelta.safeParse(e.data);
+      const cmd = d.success ? l.commands.find((x) => x.itemId === d.data.itemId) : undefined;
+      if (!d.success || !cmd || !cmd.test) continue;
+      const base = d.data.reset ? { ...cmd, passed: 0, failed: 0, tail: "" } : cmd;
+      const lines = (base.tail + d.data.delta).split("\n");
+      const tail = lines.pop()!.slice(-MESSAGE_CHARS);
+      const next = { ...base, passed: base.passed + countPassed(lines), failed: base.failed + countFailed(lines), tail };
+      l = { ...l, commands: l.commands.map((x) => (x.itemId === cmd.itemId ? next : x)) };
+    } else if (e.type === "item/completed") {
+      const c = commandItem.safeParse(e.data);
+      const cmd = c.success ? l.commands.find((x) => x.itemId === c.data.item.id) : undefined;
+      if (!c.success || !cmd) continue;
+      l = { ...l, commands: l.commands.filter((x) => x !== cmd) };
+      const code = c.data.item.exitCode;
+      if (!cmd.test || code === undefined) continue; // interrupted: it never finished
+      // Claude Code streams no output and sends it all here; a provider that streamed it may send none.
+      const all = c.data.item.aggregatedOutput;
+      const { passed, result } =
+        all === undefined ? judge(c.data.item.command, cmd.passed + countPassed([cmd.tail]), cmd.failed + countFailed([cmd.tail]), code) : testOutcome(c.data.item.command, all, code);
+      tests = result;
+      const line = result === null ? `? ${cmd.text} · no result in its output` : `${result === "passed" ? "✓" : "✗"} ${cmd.text} · ${passed} passed`;
+      l = { ...l, done: keepLast([...l.done, line]) };
+    }
+  }
+  return { ...r, latest: l, tests };
 }

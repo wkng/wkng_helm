@@ -127,7 +127,8 @@ export const rpcContract = defineRpcContract({
     input: ticketInput,
     output: z.object({
       record: runView.nullable(),
-      live: z.object({ latest: z.array(z.string()), files: z.array(fileStat) }).nullable(),
+      /** While the implementer works: the files it has touched so far. What it's doing is on `record.latest`. */
+      live: z.object({ files: z.array(fileStat) }).nullable(),
       implementerReasoning: z.string(),
       reviewerReasoning: z.string(),
     }),

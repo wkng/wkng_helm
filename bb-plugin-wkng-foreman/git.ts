@@ -95,8 +95,9 @@ function authEnv(token: string): Record<string, string> {
  * Like push, the token is only used from a server-owned bare repo: the checkout's config is
  * shared with agent worktrees, so a key like `url.x.insteadOf` there could redirect it. The
  * checkout then fetches from that bare repo with no token, and the result is checked.
+ * Returns the commit it now points at.
  */
-export async function fetchBranch(repoPath: string, remoteUrl: string, token: string, branch: string): Promise<void> {
+export async function fetchBranch(repoPath: string, remoteUrl: string, token: string, branch: string): Promise<string> {
   if (!/^[\w][\w./-]*$/.test(branch) || branch.includes("..")) throw new Error("fetch: unexpected branch name");
   const objects = join((await git(repoPath, ["rev-parse", "--path-format=absolute", "--git-common-dir"])).trim(), "objects");
   const bare = await mkdtemp(join(tmpdir(), "foreman-fetch-"));
@@ -109,6 +110,7 @@ export async function fetchBranch(repoPath: string, remoteUrl: string, token: st
     await git(repoPath, ["fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "--no-recurse-submodules", bare, `+refs/heads/fetched:${ref}`]);
     const now = (await git(repoPath, ["rev-parse", "--verify", `${ref}^{commit}`])).trim();
     if (now !== tip) throw new Error(`fetch: ${ref} is ${now}, expected ${tip}`);
+    return tip;
   } finally {
     await rm(bare, { recursive: true, force: true });
   }

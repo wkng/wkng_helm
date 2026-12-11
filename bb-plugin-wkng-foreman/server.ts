@@ -21,13 +21,13 @@ import { createLocalBoard, type ProjectFiles } from "./local-board.ts";
 import { createCodeReader, resolvedSiblings, type TicketCode } from "./code.ts";
 import { afterIdle, draft, draftForSpec, grillingLog, makeTickets, openDrafts, startDraft, writeSpec, type Draft } from "./drafts.ts";
 import { boardTag, draftTag, draftsTag, ghAccountsTag, rpcContract, runsTag, slotsTag, trackerConfig, trackersTag, viewedTag, type TrackerConfig } from "./rpc.ts";
-import { applyEvent, queuedRecord, runRecord, type RunRecord } from "./run-record.ts";
+import { IMPLEMENTER_EVENT_TYPES, applyEvent, applyImplementerEvents, queuedRecord, runRecord, type RunRecord } from "./run-record.ts";
+import { serial } from "./serial.ts";
 import { PROVIDER, skillThread, type Skill } from "./skill-thread.ts";
 import { versionLine } from "./version.ts";
 
 const REASONING = ["low", "medium", "high", "xhigh", "max"];
 const LOG_LIMIT = 500;
-const LATEST_LINES = 6;
 
 
 const run = promisify(execFile);
@@ -268,7 +268,8 @@ export default async function plugin(bb: BbPluginApi) {
           // A default base is local main when it is ahead of origin, and a pass would push those commits.
           // The full ref skips bb's host fetch, which the host's git login may not be allowed to make,
           // so the foreman fetches with its own token first.
-          await fetchBranch((await defaultSource()).path, remoteUrl, target.githubToken, BASE_BRANCH);
+          const commit = await fetchBranch((await defaultSource()).path, remoteUrl, target.githubToken, BASE_BRANCH);
+          record(issue.number, { type: "base", commit });
           return spawn(`foreman #${issue.number}: ${issue.title}`.slice(0, 80), prompt, s.implementerModel, s.implementerReasoning, `refs/remotes/${BASE_REF}`);
         },
         spawnReviewer: async (issue, branch, round, prompt) => {
@@ -350,11 +351,34 @@ export default async function plugin(bb: BbPluginApi) {
     return raw === undefined || raw === null ? null : runRecord.parse(raw);
   }
 
-  async function saveRecord(r: RunRecord) {
+  async function writeRecord(r: RunRecord) {
     records.set(jobKey(r.project, r.issue), r);
     await bb.storage.kv.set(recordKey(r.project, r.issue), r);
+  }
+
+  async function saveRecord(r: RunRecord) {
+    await writeRecord(r);
     bb.rpc.experimental_invalidate(runsTag({ project: r.project }));
   }
+
+  // The Run tab's live updates invalidate a project's runs at most once a second.
+  const invalidateTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  const lastInvalidated = new Map<string, number>();
+  function invalidateRunsSoon(project: string) {
+    if (invalidateTimers.has(project)) return;
+    const wait = Math.max(0, (lastInvalidated.get(project) ?? 0) + 1000 - Date.now());
+    invalidateTimers.set(
+      project,
+      setTimeout(() => {
+        invalidateTimers.delete(project);
+        lastInvalidated.set(project, Date.now());
+        bb.rpc.experimental_invalidate(runsTag({ project }));
+      }, wait),
+    );
+  }
+
+  /** Each active run's record changes, one at a time and in order, so it is never written out of order. */
+  const recordQueues = new Map<string, ReturnType<typeof serial>>();
 
   const view = (r: RunRecord) => {
     const k = jobKey(r.project, r.issue);
@@ -382,14 +406,14 @@ export default async function plugin(bb: BbPluginApi) {
     const controller = new AbortController();
     active.set(k, controller);
     bb.rpc.experimental_invalidate([slotsTag]);
-    // Events arrive in order; each waits for the save before it, so the record is never written out of order.
-    let saving = Promise.resolve();
+    const changes = serial((error) => log(`#${job.issue} could not save its run record: ${error instanceof Error ? error.message : String(error)}`));
+    recordQueues.set(k, changes);
     const record: ForemanDeps["record"] = (issue, event) => {
-      saving = saving.then(async () => {
+      changes.run(async () => {
         const current = (await readRecord(job.project, issue)) ?? queuedRecord(job.project, issue, job.notes, new Date().toISOString());
         await saveRecord(applyEvent(current, event, new Date().toISOString()));
         if (event.type === "started" || event.type === "done") bb.rpc.experimental_invalidate(boardTag({ project: job.project }));
-      }).catch((error: unknown) => log(`#${issue} could not save its run record: ${error instanceof Error ? error.message : String(error)}`));
+      });
     };
     const deps = buildDeps(job, controller.signal, record);
     void runIssue(
@@ -405,7 +429,9 @@ export default async function plugin(bb: BbPluginApi) {
         record(job.issue, { type: "done", outcome: { kind: "fail", reason: error instanceof Error ? error.message.split("\n")[0]! : String(error) } });
       })
       .finally(async () => {
-        await saving;
+        // No new change can queue once it's gone; then wait for those queued, so none writes after the run ends.
+        recordQueues.delete(k);
+        await changes.drained();
         active.delete(k);
         bb.rpc.experimental_invalidate([slotsTag]);
         pump();
@@ -424,9 +450,40 @@ export default async function plugin(bb: BbPluginApi) {
     active.get(k)?.abort();
   }
 
-  // shortcut: re-reads every 10 s while a run works, since the page has no push for a thread's progress; subscribe to thread events if bb exposes them to plugins.
+  // Follow each working implementer's thread: bb announces new events at most once a second per
+  // thread; the new ones are folded into the run's rolling summary and the Run tab re-reads.
+  bb.events.on("experimental_thread.events", ({ thread, sequence }) => {
+    const threadId = String(thread.id);
+    const k = [...active.keys()].find((key) => records.get(key)?.implementer?.threadId === threadId);
+    const changes = k && recordQueues.get(k);
+    if (!k || !changes) return;
+    const [project, issue] = [k.slice(0, k.lastIndexOf(":")), Number(k.slice(k.lastIndexOf(":") + 1))];
+    changes.run(async () => {
+      let r = await readRecord(project, issue);
+      if (!r || r.implementer?.threadId !== threadId || (r.latest?.seq ?? 0) >= sequence) return;
+      const signal = AbortSignal.timeout(20_000);
+      try {
+        // Page until an empty page: the server may cap `limit`, so a short page doesn't mean the end.
+        for (;;) {
+          const rows = await bb.sdk.threads.events.list({ threadId, afterSeq: String(r.latest?.seq ?? 0), order: "asc", limit: "500", types: IMPLEMENTER_EVENT_TYPES, signal });
+          if (rows.length === 0) break;
+          r = applyImplementerEvents(r, rows);
+        }
+      } catch (error) {
+        log(`#${issue} could not read its implementer's events: ${error instanceof Error ? error.message : String(error)}`);
+        return;
+      }
+      // Every matching event up to `sequence` has been read; the others needn't be listed again.
+      if (r.latest && r.latest.seq < sequence) r = { ...r, latest: { ...r.latest, seq: sequence } };
+      await writeRecord(r);
+      invalidateRunsSoon(project);
+    });
+  });
+
+  // The page works out "implementing · 6m" and "review round 1 · 2m" when it renders, and a quiet
+  // implementer or a review sends no events, so the runs are re-read every 10 s while any is active.
   const refresh = setInterval(() => {
-    for (const project of new Set([...active.keys()].map((k) => k.split(":")[0]!))) bb.rpc.experimental_invalidate(runsTag({ project }));
+    for (const project of new Set([...active.keys()].map((k) => k.slice(0, k.lastIndexOf(":"))))) invalidateRunsSoon(project);
   }, 10_000);
 
   /** The tracker a page action works through; the foreman runs GitHub issues only. */
@@ -609,11 +666,7 @@ export default async function plugin(bb: BbPluginApi) {
       if (!r) return { ...base, record: null, live: null };
       const working = (r.phase === "implementing" || r.phase === "fixing") && r.implementer && active.has(jobKey(project, r.issue));
       if (!working || !r.implementer) return { ...base, record: view(r), live: null };
-      const signal = AbortSignal.timeout(20_000);
-      const threadId = r.implementer.threadId;
-      const [output, files] = await Promise.all([bb.sdk.threads.output({ threadId, signal }), touchedFiles(threadId, signal)]);
-      const latest = (output.output ?? "").split("\n").map((l) => l.trimEnd()).filter(Boolean).slice(-LATEST_LINES);
-      return { ...base, record: view(r), live: { latest, files } };
+      return { ...base, record: view(r), live: { files: await touchedFiles(r.implementer.threadId, AbortSignal.timeout(20_000)) } };
     },
     async implement({ project, spec, tickets }) {
       const target = await githubTarget(project);
@@ -763,6 +816,7 @@ export default async function plugin(bb: BbPluginApi) {
 
   bb.onDispose(() => {
     clearInterval(refresh);
+    for (const t of invalidateTimers.values()) clearTimeout(t);
     for (const c of active.values()) c.abort();
   });
 
