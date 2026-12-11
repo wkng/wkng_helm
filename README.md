@@ -5,6 +5,7 @@ wkng's [BB](https://getbb.app) plugins, in one repository. Every plugin lives un
 | Plugin | Directory | What it does |
 | --- | --- | --- |
 | Combined Diff | [`plugins/combined-diff`](plugins/combined-diff) | One scrolling diff of every changed file, with a resizable folder tree, beside each thread. |
+| Wkng Pulse | [`plugins/wkng-pulse`](plugins/wkng-pulse) | Shows context, token usage, reported cost and provider limits above the composer. |
 | Wkng Ting | [`plugins/wkng-ting`](plugins/wkng-ting) | Turns ready tickets into reviewed pull requests with Claude Code threads. |
 
 ## Install
