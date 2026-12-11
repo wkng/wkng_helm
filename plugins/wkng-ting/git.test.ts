@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import assert from "node:assert/strict";
 import test from "node:test";
-import { createGit, fetchBranch, isAllowedConfigKey } from "./git.ts";
+import { createGit, fetchBranch, githubRepository, isAllowedConfigKey, originUrl } from "./git.ts";
 
 const env = { ...process.env, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null" };
 const sh = (cwd: string, ...args: string[]) => execFileSync("git", args, { cwd, env }).toString().trim();
@@ -76,4 +76,18 @@ test("fetchBranch moves origin/<branch> to the remote's tip and returns it", asy
   const tip = await fetchBranch(dir, remote, "unused", "main");
   assert.equal(sh(dir, "rev-parse", "refs/remotes/origin/main"), sh(remote, "rev-parse", "HEAD"));
   assert.equal(tip, sh(remote, "rev-parse", "HEAD"));
+});
+
+test("githubRepository reads owner/name from HTTPS and SSH remotes, and nothing from other hosts", () => {
+  assert.equal(githubRepository("https://github.com/wkng/wkng_helm.git"), "wkng/wkng_helm");
+  assert.equal(githubRepository("https://github.com/wkng/wkng_helm"), "wkng/wkng_helm");
+  assert.equal(githubRepository("git@github.com:K3-Cloud/cloud_ctrl.git"), "K3-Cloud/cloud_ctrl");
+  assert.equal(githubRepository("https://gitlab.com/a/b.git"), null);
+});
+
+test("originUrl is the checkout's origin, or null without one", async () => {
+  const dir = repo();
+  assert.equal(await originUrl(dir), null);
+  sh(dir, "remote", "add", "origin", "https://github.com/wkng/wkng_helm.git");
+  assert.equal(await originUrl(dir), "https://github.com/wkng/wkng_helm.git");
 });
