@@ -5,7 +5,7 @@ import { z } from "zod";
 import { searchHit, specDetail, specSummary, ticketDetail } from "./board.ts";
 import { ticketCode } from "./code.ts";
 import { ghAccount } from "./gh-accounts.ts";
-import { runRecord } from "./run-record.ts";
+import { runRecordShape } from "./run-record.ts";
 
 const relativeDir = z
   .string()
@@ -40,8 +40,11 @@ export const draftsTag = (input: { project: string }) => [`drafts:${input.projec
 export const runsTag = (input: { project: string }) => [`runs:${input.project}`];
 export const slotsTag = "slots";
 
-/** A ticket's run; `interrupted` when it never finished because the plugin reloaded. */
-export const runView = runRecord.extend({ interrupted: z.boolean() });
+/**
+ * A ticket's run; `interrupted` when it never finished because the plugin reloaded. A GitHub run has
+ * `spec: null` and `ticket` the issue number; a markdown run has both the spec slug and `NN`.
+ */
+export const runView = runRecordShape.extend({ interrupted: z.boolean() });
 const fileStat = z.object({ path: z.string(), additions: z.number(), deletions: z.number() });
 
 export const rpcContract = defineRpcContract({
@@ -110,7 +113,7 @@ export const rpcContract = defineRpcContract({
     output: z.record(z.string(), z.string()),
     tags: (input) => [viewedTag(input)],
   },
-  /** Every run the foreman has recorded for the project's tickets (GitHub trackers only). */
+  /** Every run the foreman has recorded for the project's tickets. */
   runs: {
     input: z.object({ project: projectId }).strict(),
     output: z.array(runView),
@@ -134,12 +137,12 @@ export const rpcContract = defineRpcContract({
     }),
     tags: runsTag,
   },
-  /** Queue ready tickets for the foreman; it runs at most 3 at once. */
+  /** Queue ready tickets for the foreman; it runs at most 3 at once. A markdown tracker needs its `code` repository. */
   implement: {
     input: z.object({ project: projectId, spec: itemId, tickets: z.array(itemId).min(1).max(50) }).strict(),
     output: z.object({ queued: z.number() }),
   },
-  /** Run a failed ticket again with the human's notes; clears needs-human. */
+  /** Run a failed ticket again with the human's notes; on GitHub, clears needs-human. */
   retry: {
     input: ticketInput.extend({ notes: z.string().max(4000) }).strict(),
     output: z.null(),

@@ -12,7 +12,8 @@ import { cn } from "@/lib/utils";
 import { storiesOf, ticketSections, type Criterion } from "../board";
 import { rpcContract } from "../rpc";
 import { CodeView } from "./CodeView";
-import { ImplementButton, ReviewTab, RunTab } from "./RunTabs";
+import { isActive } from "./run";
+import { ImplementButton, ReviewTab, RunTab, useRun } from "./RunTabs";
 import { ago, statusText } from "./status";
 import { Button, Card, Chip, CloseGlyph, RegrillGlyph, SectionLabel, StatusIcon, Tabs, buttonClass } from "./ui";
 
@@ -26,7 +27,7 @@ type Key = { project: string; spec: string; ticket: string };
 export function TicketPanel({
   input,
   specLabel,
-  tab: chosen,
+  tab,
   onTab,
   onOpen,
   onOpenSpec,
@@ -41,8 +42,9 @@ export function TicketPanel({
   onClose: () => void;
 }) {
   const { data, error, isLoading } = experimental_useRpcQuery({ contract: rpcContract, method: "ticket", input });
-  // Markdown tickets have no runs, so a Review or Run tab chosen on a GitHub ticket shows Details here.
-  const tab: PanelTab = data?.location.kind === "local" && (chosen === "review" || chosen === "run") ? "details" : chosen;
+  // Same input as the Run and Review tabs' read; a GitHub issue reads ready while its run is queued.
+  const { data: runData } = useRun(input);
+  const run = runData?.record ?? null;
   // Same input as CodeView's read, so this shares its cache rather than asking twice.
   const { data: code } = experimental_useRpcQuery({ contract: rpcContract, method: "code", input, enabled: tab === "code" });
   const label = data?.label ?? input.ticket;
@@ -96,8 +98,8 @@ export function TicketPanel({
           tabs={[
             ["details", "Details"],
             ["code", "Code"],
-            // The foreman runs GitHub issues only, so markdown tickets have no runs to show.
-            ...(data?.location.kind === "local" ? [] : ([["review", "Review"], ["run", "Run"]] as const)),
+            ["review", "Review"],
+            ["run", "Run"],
           ]}
         />
       </div>
@@ -106,13 +108,13 @@ export function TicketPanel({
       {error && <p className="px-5 py-4 text-sm text-destructive">{error.message}</p>}
       {data &&
         (tab === "code" ? (
-          <CodeView input={input} runs={data.location.kind === "github"} />
+          <CodeView input={input} />
         ) : tab === "review" ? (
           <ReviewTab input={input} pr={data.pr} canRetry={data.status === "failed"} onClose={onClose} />
         ) : tab === "run" ? (
-          <RunTab input={input} canImplement={data.status === "ready" && data.location.kind === "github"} />
+          <RunTab input={input} canImplement={data.status === "ready"} tracker={data.location.kind} />
         ) : (
-          <Details data={data} input={input} onOpen={onOpen} onOpenSpec={onOpenSpec} />
+          <Details data={data} input={input} canImplement={data.status === "ready" && !isActive(run)} onOpen={onOpen} onOpenSpec={onOpenSpec} />
         ))}
     </aside>
   );
@@ -121,7 +123,19 @@ export function TicketPanel({
 const prose =
   "text-sm leading-5.75 text-foreground/75 [&_h1]:text-[11px] [&_h1]:font-semibold [&_h1]:tracking-[0.06em] [&_h1]:text-muted-foreground [&_h1]:uppercase [&_h2]:text-[11px] [&_h2]:font-semibold [&_h2]:tracking-[0.06em] [&_h2]:text-muted-foreground [&_h2]:uppercase [&_h3]:text-[11px] [&_h3]:font-semibold [&_h3]:tracking-[0.06em] [&_h3]:text-muted-foreground [&_h3]:uppercase";
 
-function Details({ data, input, onOpen, onOpenSpec }: { data: Detail; input: Key; onOpen: (ref: Ref) => void; onOpenSpec: (spec: string) => void }) {
+function Details({
+  data,
+  input,
+  canImplement,
+  onOpen,
+  onOpenSpec,
+}: {
+  data: Detail;
+  input: Key;
+  canImplement: boolean;
+  onOpen: (ref: Ref) => void;
+  onOpenSpec: (spec: string) => void;
+}) {
   const navigate = useBbNavigate();
   const grill = experimental_useRpcMutation({ contract: rpcContract, method: "grillTicket" });
   const sections = ticketSections(data.body);
@@ -179,7 +193,7 @@ function Details({ data, input, onOpen, onOpenSpec }: { data: Detail; input: Key
         {data.history.length > 0 && <History entries={data.history} />}
       </div>
       <div className="flex flex-wrap items-center gap-2 border-t border-border px-5 py-4">
-        {data.status === "ready" && data.location.kind === "github" && <ImplementButton input={input} />}
+        {canImplement && <ImplementButton input={input} />}
         <Button
           variant="secondary"
           disabled={grill.isPending}

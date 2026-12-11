@@ -38,9 +38,21 @@ export const implementerLatest = z.object({
 });
 export type ImplementerLatest = z.infer<typeof implementerLatest>;
 
-export const runRecord = z.object({
+/** Which ticket a run is for: a GitHub issue's number (spec null), or a markdown ticket's `NN` within its spec's slug. */
+export type RunTicket = { ticket: string; spec: string | null };
+
+/** The ticket's part of a run's job and storage keys: `28` for a GitHub issue, `<spec>/<NN>` for a markdown ticket. */
+export const runKey = (t: RunTicket) => (t.spec === null ? t.ticket : `${t.spec}/${t.ticket}`);
+
+/** How a run names its ticket in titles and logs: `#28`, or `<spec>/<NN>`. */
+export const runLabel = (t: RunTicket) => (t.spec === null ? `#${t.ticket}` : runKey(t));
+
+export const runRecordShape = z.object({
   project: z.string(),
-  issue: z.number(),
+  /** The board's ticket id: "28" for a GitHub issue, "09" for a markdown ticket. */
+  ticket: z.string(),
+  /** The markdown ticket's spec slug; null for a GitHub issue. */
+  spec: z.string().nullable(),
   queuedAt: z.string(),
   startedAt: z.string().nullable(),
   finishedAt: z.string().nullable(),
@@ -59,7 +71,14 @@ export const runRecord = z.object({
   /** How the implementer's last test command ended. */
   tests: z.enum(["passed", "failed"]).nullable().default(null),
 });
-export type RunRecord = z.infer<typeof runRecord>;
+export type RunRecord = z.infer<typeof runRecordShape>;
+
+/** A saved run. Legacy GitHub records: `{issue: number}` in place of `ticket` and `spec`. */
+export const runRecord = z.preprocess((raw) => {
+  if (typeof raw !== "object" || raw === null || !("issue" in raw) || "ticket" in raw) return raw;
+  const { issue, ...rest } = raw as { issue: unknown };
+  return { ...rest, ticket: typeof issue === "number" ? String(issue) : issue, spec: null };
+}, runRecordShape);
 
 export type RunEvent =
   | { type: "started" }
@@ -72,10 +91,11 @@ export type RunEvent =
   | { type: "pushing" }
   | { type: "done"; outcome: z.infer<typeof runOutcome> };
 
-export function queuedRecord(project: string, issue: number, notes: string | null, now: string): RunRecord {
+export function queuedRecord(project: string, t: RunTicket, notes: string | null, now: string): RunRecord {
   return {
     project,
-    issue,
+    ticket: t.ticket,
+    spec: t.spec,
     queuedAt: now,
     startedAt: null,
     finishedAt: null,

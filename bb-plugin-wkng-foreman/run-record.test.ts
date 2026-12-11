@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import { applyEvent, applyImplementerEvents, latestLines, queuedRecord, runRecord, type RunEvent } from "./run-record.ts";
+import { applyEvent, applyImplementerEvents, latestLines, queuedRecord, runKey, runRecord, type RunEvent } from "./run-record.ts";
+
+const gh3 = { ticket: "3", spec: null };
 
 test("a failed-then-passed run records both rounds and the PR", () => {
   const events: RunEvent[] = [
@@ -16,7 +18,7 @@ test("a failed-then-passed run records both rounds and the PR", () => {
     { type: "pushing" },
     { type: "done", outcome: { kind: "pass", pr: 7 } },
   ];
-  const r = events.reduce((rec, e, i) => applyEvent(rec, e, `t${i}`), queuedRecord("proj_a", 3, null, "q"));
+  const r = events.reduce((rec, e, i) => applyEvent(rec, e, `t${i}`), queuedRecord("proj_a", gh3, null, "q"));
   assert.equal(r.phase, "done");
   assert.equal(r.startedAt, "t0");
   assert.deepEqual(r.implementer, { threadId: "impl", startedAt: "t1" });
@@ -34,7 +36,7 @@ test("a failed-then-passed run records both rounds and the PR", () => {
 });
 
 test("fixing is the phase between a failed round and the next review", () => {
-  let r = queuedRecord("proj_a", 3, "Don't poll.", "q");
+  let r = queuedRecord("proj_a", gh3, "Don't poll.", "q");
   r = applyEvent(r, { type: "review-started", round: 1, threadId: "r1", files: 1 }, "a");
   r = applyEvent(r, { type: "fixing" }, "b");
   assert.equal(r.phase, "fixing");
@@ -52,7 +54,7 @@ const cmdDone = (seq: number, id: string, command: string, exitCode: number) => 
   data: { item: { type: "commandExecution", id, command, exitCode, status: exitCode === 0 ? "completed" : "failed" } },
 });
 
-const implementing = () => applyEvent(queuedRecord("proj_a", 3, null, "q"), { type: "started" }, "a");
+const implementing = () => applyEvent(queuedRecord("proj_a", gh3, null, "q"), { type: "started" }, "a");
 
 test("the rolling summary keeps the implementer's recent message lines, streamed across deltas", () => {
   let r = applyImplementerEvents(implementing(), [msg(1, "m1", "red: progress bar "), msg(2, "m1", "counts merged tickets\ngreen: ")]);
@@ -97,6 +99,21 @@ test("the last test command's exit code is the run's final test result, and its 
 
 test("the worktree's base commit is recorded", () => {
   assert.equal(applyEvent(implementing(), { type: "base", commit: "a3f9c21aa" }, "b").baseCommit, "a3f9c21aa");
+});
+
+test("a GitHub record saved with its issue number parses as that ticket, with no spec", () => {
+  const { ticket: _t, spec: _s, ...rest } = implementing();
+  const r = runRecord.parse({ ...rest, issue: 28 });
+  assert.deepEqual([r.ticket, r.spec], ["28", null]);
+  assert.equal("issue" in r, false);
+});
+
+test("a markdown ticket's run is keyed by its spec and ticket; a GitHub one by its issue number alone", () => {
+  const md = queuedRecord("proj_a", { ticket: "09", spec: "bulk-export" }, null, "q");
+  assert.deepEqual([md.ticket, md.spec], ["09", "bulk-export"]);
+  assert.deepEqual(runRecord.parse(md), md);
+  assert.equal(runKey(md), "bulk-export/09");
+  assert.equal(runKey({ ticket: "28", spec: null }), "28");
 });
 
 test("records saved before the summary existed still parse", () => {

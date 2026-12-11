@@ -28,21 +28,21 @@ type Key = { project: string; spec: string; ticket: string };
 
 /**
  * The ticket's code: the reviewer's Where to look, its changed files grouped on the left (flagged first),
- * one file's diff on the right. `runs`: the ticket is a GitHub issue, so the foreman may have reviewed it.
+ * one file's diff on the right. Where to look comes from the foreman's last review of the ticket, if it ran it.
  */
-export function CodeView({ input, runs }: { input: Key; runs: boolean }) {
+export function CodeView({ input }: { input: Key }) {
   const { data, error, isLoading } = experimental_useRpcQuery({ contract: rpcContract, method: "code", input });
   if (isLoading) return <p className="px-6 py-4 text-sm text-muted-foreground">Loading code…</p>;
   if (error) return <p className="px-6 py-4 text-sm text-destructive">{error.message}</p>;
   if (!data) return null;
   if (!data.source) return <p className="px-6 py-4 text-sm text-muted-foreground">{data.reason}</p>;
-  return <Review code={data} input={input} runs={runs} />;
+  return <Review code={data} input={input} />;
 }
 
-function Review({ code, input, runs }: { code: Code; input: Key; runs: boolean }) {
+function Review({ code, input }: { code: Code; input: Key }) {
   const navigate = useBbNavigate();
   const { data: marks } = experimental_useRpcQuery({ contract: rpcContract, method: "viewed", input });
-  const { data: run } = experimental_useRpcQuery({ contract: rpcContract, method: "run", input, enabled: runs });
+  const { data: run } = experimental_useRpcQuery({ contract: rpcContract, method: "run", input });
   const record = run?.record ?? null;
   // Where to look comes from the latest finished review round.
   const look: Look = [...(record?.rounds ?? [])].reverse().find((r) => r.finishedAt !== null)?.look ?? [];
