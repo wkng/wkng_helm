@@ -1,5 +1,5 @@
-import { experimental_useRpcMutation, experimental_useRpcQuery, useBbNavigate, type PluginNavPanelProps } from "@get-bb/plugin-sdk/app";
-import { useState, type ReactNode } from "react";
+import { experimental_useRpcMutation, experimental_useRpcQuery, useBbNavigate, type PluginNavPanelProps, type PluginRpcResult } from "@get-bb/plugin-sdk/app";
+import { useEffect, useState, type ReactNode } from "react";
 import { cn } from "@/lib/utils";
 import { rpcContract } from "../rpc";
 import { PANEL_PATH, parseRoute, routePath, type Route } from "./route";
@@ -25,20 +25,52 @@ function Empty({ children }: { children: ReactNode }) {
   return <div className="flex h-full items-center justify-center p-6 text-sm text-muted-foreground">{children}</div>;
 }
 
+type Project = PluginRpcResult<(typeof rpcContract)["projects"]>[number];
+
+/** Project settings (design B11), opened from the sidebar's settings button. Esc goes back when there is somewhere to go. */
+function SettingsPage({ project, onDone }: { project: Project; onDone?: () => void }) {
+  useEffect(() => {
+    if (!onDone) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape" && !e.defaultPrevented) onDone();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [onDone]);
+  return (
+    <div className="h-full overflow-y-auto">
+      <div className="mx-auto flex w-full max-w-[640px] flex-col gap-6 px-6 pt-9 pb-12">
+        <header className="flex items-end justify-between gap-4">
+          <div className="flex min-w-0 flex-col gap-1.5">
+            <p className="text-[10.5px] leading-3.5 font-semibold tracking-[0.09em] text-muted-foreground uppercase">Project settings</p>
+            <h1 className="truncate text-xl leading-6 font-semibold tracking-[-0.028em]">{project.name}</h1>
+          </div>
+          {onDone && (
+            <button onClick={onDone} className="flex shrink-0 items-center gap-1.5 rounded-sm px-2.5 py-1.5 text-xs text-muted-foreground hover:bg-accent hover:text-foreground">
+              Back to specs
+              <kbd className="rounded-[5px] border border-[var(--foreman-control-border,var(--border))] px-1.25 py-px font-mono text-[10px] leading-3 text-subtle-foreground">esc</kbd>
+            </button>
+          )}
+        </header>
+        <TrackerForm project={project} onDone={onDone} />
+      </div>
+    </div>
+  );
+}
+
 function ProjectPage({ route }: { route: Route & { project: string } }) {
-  const [editing, setEditing] = useState(false);
+  const navigate = useBbNavigate();
   const { data: projects, error } = experimental_useRpcQuery({ contract: rpcContract, method: "projects", input: null });
   if (error) return <Empty>{error.message}</Empty>;
   if (!projects) return <Empty>Loading…</Empty>;
   const project = projects.find((p) => p.id === route.project);
   if (!project) return <Empty>That project no longer exists.</Empty>;
+  const toSpecs = () => navigate.toPluginPanel(PANEL_PATH, { subPath: routePath({ project: project.id, spec: null, ticket: null }) });
+  const toSettings = () => navigate.toPluginPanel(PANEL_PATH, { subPath: routePath({ project: project.id, spec: null, ticket: null, settings: true }) });
 
-  if (!project.tracker || editing) {
-    return (
-      <div className="mx-auto w-full max-w-xl p-6">
-        <TrackerForm project={project} onDone={project.tracker ? () => setEditing(false) : undefined} />
-      </div>
-    );
+  // With no tracker yet there are no specs to go back to: settings is the page until one is saved.
+  if (!project.tracker || route.settings) {
+    return <SettingsPage project={project} onDone={project.tracker ? toSpecs : undefined} />;
   }
   if (route.spec === null) {
     const t = project.tracker;
@@ -49,7 +81,7 @@ function ProjectPage({ route }: { route: Route & { project: string } }) {
           Tickets come from{" "}
           <span className="font-mono text-foreground">{t.kind === "github" ? `${t.repository} (as ${t.githubUser})` : t.directory}</span>
           {t.kind === "github" && t.nightly && ", run nightly at 02:00"}.{" "}
-          <button onClick={() => setEditing(true)} className="text-foreground underline underline-offset-2">
+          <button onClick={toSettings} className="text-foreground underline underline-offset-2">
             Change
           </button>
         </p>

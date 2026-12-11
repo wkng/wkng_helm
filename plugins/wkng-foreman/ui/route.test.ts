@@ -12,8 +12,10 @@ test("parseRoute reads project, spec and ticket and rejects anything else", () =
   assert.deepEqual(parseRoute("proj_abc/14/%E0"), { project: "proj_abc", spec: "14", ticket: null });
   assert.deepEqual(parseRoute("proj_abc/../x"), { ...none, project: "proj_abc" });
   assert.deepEqual(parseRoute("14/28"), none);
+  assert.deepEqual(parseRoute("proj_abc/~settings"), { ...none, project: "proj_abc", settings: true });
+  assert.deepEqual(parseRoute("proj_abc/~settings/28"), { ...none, project: "proj_abc" });
 });
 
 test("routePath round-trips", () => {
-  for (const p of ["", "proj_abc", "proj_abc/14", "proj_abc/domain-agents/01"]) assert.equal(routePath(parseRoute(p)), p);
+  for (const p of ["", "proj_abc", "proj_abc/14", "proj_abc/domain-agents/01", "proj_abc/~settings"]) assert.equal(routePath(parseRoute(p)), p);
 });
