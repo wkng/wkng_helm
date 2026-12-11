@@ -11,7 +11,7 @@ function ticket(id: string, status: Ticket["status"], extra: Partial<Ticket> = {
 }
 
 function run(issue: number, events: RunEvent[], interrupted = false): Run {
-  return { ...events.reduce((r, e) => applyEvent(r, e, T0), queuedRecord("proj_a", issue, null, T0)), interrupted };
+  return { ...events.reduce((r, e) => applyEvent(r, e, T0), queuedRecord("proj_a", { ticket: String(issue), spec: null }, null, T0)), interrupted };
 }
 
 test("Implement remaining takes every ready ticket the foreman isn't already running or queueing", () => {
@@ -56,3 +56,4 @@ test("no size to show without a PR size or a reviewed run", () => {
   assert.equal(changeNote(ticket("17", "review", { pr: { number: 23, state: "open", url: "u" } }), undefined), null);
   assert.equal(changeNote(ticket("28", "ready"), undefined), null);
 });
+

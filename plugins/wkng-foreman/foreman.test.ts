@@ -1,6 +1,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
+  githubTracker,
+  markdownTracker,
   parseVerdict,
   runForeman,
   runIssue,
@@ -8,7 +10,10 @@ import {
   type Candidate,
   type ForemanConfig,
   type ForemanDeps,
+  type GitHubClient,
+  type MarkdownTicket,
 } from "./foreman.ts";
+import { runLabel, type RunTicket } from "./run-record.ts";
 import { isTrusted } from "./github.ts";
 
 const cfg: ForemanConfig = {
@@ -29,20 +34,20 @@ type FakeOpts = {
   changedFiles?: string[];
   cleanAfterNudges?: number;
   onWait?: (threadId: string) => void;
+  /** Run markdown tickets: this one, read from the project's tracker. */
+  markdown?: MarkdownTicket;
 };
 
 function fake(opts: FakeOpts = {}) {
   const calls: string[] = [];
   const events: string[] = [];
   const prompts: string[] = [];
+  const prs: { head: string; title: string; body: string }[] = [];
   const verdicts = [...(opts.verdicts ?? ["VERDICT: PASS"])];
   let spawned = 0;
   let nudges = 0;
   const reviewerIds = new Set<string>();
-  const deps: ForemanDeps = {
-    log: () => {},
-    record: (n, e) => void events.push(`#${n} ${e.type}${"round" in e ? ` ${e.round}` : ""}${e.type === "done" ? ` ${e.outcome.kind}` : ""}`),
-    github: {
+  const github: GitHubClient = {
       listAfkIssues: async () => opts.candidates ?? [{ number: 1, title: "One", labels: ["afk"] }],
       openBlockerCount: async (n) => opts.blockers?.[n] ?? 0,
       openSubIssueCount: async (n) => opts.subIssues?.[n] ?? 0,
@@ -50,20 +55,28 @@ function fake(opts: FakeOpts = {}) {
       addLabel: async (n, l) => void calls.push(`label+ #${n} ${l}`),
       removeLabel: async (n, l) => void calls.push(`label- #${n} ${l}`),
       comment: async (n) => void calls.push(`comment #${n}`),
-      openPullRequest: async ({ head }) => {
-        calls.push(`pr ${head}`);
+      openPullRequest: async (pr) => {
+        calls.push(`pr ${pr.head}`);
+        prs.push(pr);
         return 99;
       },
-    },
+  };
+  const md = opts.markdown;
+  const deps: ForemanDeps = {
+    log: () => {},
+    record: (t, e) => void events.push(`${runLabel(t)} ${e.type}${"round" in e ? ` ${e.round}` : ""}${e.type === "done" ? ` ${e.outcome.kind}` : ""}`),
+    tracker: md ? markdownTracker(async () => md) : githubTracker(github),
+    pulls: { openPullRequest: github.openPullRequest },
     agents: {
-      spawnImplementer: async (issue, prompt) => {
+      spawnImplementer: async (ticket, prompt) => {
         prompts.push(prompt);
-        calls.push(`spawn impl #${issue.number}`);
-        return `impl-${issue.number}-${++spawned}`;
+        calls.push(`spawn impl ${ticket.title}`);
+        return `impl-${++spawned}`;
       },
-      spawnReviewer: async (issue, base, round) => {
-        calls.push(`spawn review #${issue.number} r${round} from ${base}`);
-        const id = `rev-${issue.number}-${++spawned}`;
+      spawnReviewer: async (ticket, base, round, prompt) => {
+        prompts.push(prompt);
+        calls.push(`spawn review r${round} from ${base}`);
+        const id = `rev-${++spawned}`;
         reviewerIds.add(id);
         return id;
       },
@@ -89,10 +102,10 @@ function fake(opts: FakeOpts = {}) {
       push: async (_path, _commit, branch) => void calls.push(`push ${branch}`),
     },
   };
-  return { deps, calls, events, prompts };
+  return { deps, github, calls, events, prompts, prs };
 }
 
-const one: Candidate = { number: 1, title: "One", labels: ["afk"] };
+const one: RunTicket = { ticket: "1", spec: null };
 const live = () => new AbortController().signal;
 
 test("parseVerdict reads the last line, tolerating markdown bold", () => {
@@ -143,24 +156,26 @@ test("selectIssues skips claimed, blocked and parent issues and never exceeds 3"
     { number: 8, title: "", labels: ["afk"] },
     { number: 9, title: "", labels: ["afk"] },
   ];
-  const { deps } = fake({ candidates, blockers: { 4: 1 }, subIssues: { 5: 2 } });
-  const picked = await selectIssues(deps, 10);
+  const { github } = fake({ candidates, blockers: { 4: 1 }, subIssues: { 5: 2 } });
+  const picked = await selectIssues(github, 10);
   assert.deepEqual(picked.map((c) => c.number), [6, 7, 8]);
-  assert.deepEqual((await selectIssues(deps, 10, 7)).map((c) => c.number), [7]);
-  assert.deepEqual(await selectIssues(deps, 10, 4), []);
+  assert.deepEqual((await selectIssues(github, 10, 7)).map((c) => c.number), [7]);
+  assert.deepEqual(await selectIssues(github, 10, 4), []);
 });
 
 test("pass on first review: pushes the branch, opens a PR, never merges", async () => {
-  const { deps, calls } = fake();
+  const { deps, calls, prs } = fake();
   const result = await runIssue(deps, cfg, one, live());
-  assert.deepEqual(result, { issue: 1, outcome: "pass", pr: 99, rounds: 1 });
+  assert.deepEqual(result, { id: one, outcome: "pass", pr: 99, rounds: 1 });
+  assert.equal(prs[0]?.title, "Issue 1");
+  assert.match(prs[0]!.body, /^Closes #1$/m);
   assert.ok(calls.includes("push bb/feature"));
   assert.ok(calls.includes("pr bb/feature"));
   assert.ok(calls.includes("label+ #1 in-progress"));
   assert.ok(calls.includes("label- #1 in-progress"));
   assert.ok(calls.includes("label- #1 afk"), "a PR exists, so the next run must not pick the issue again");
   assert.ok(!calls.some((c) => c.includes("needs-human")));
-  assert.ok(calls.includes("spawn review #1 r1 from bb/feature"));
+  assert.ok(calls.includes("spawn review r1 from bb/feature"));
 });
 
 test("fail then pass: findings go to the same implementer, each review is a fresh thread", async () => {
@@ -170,7 +185,7 @@ test("fail then pass: findings go to the same implementer, each review is a fres
   assert.equal(result.rounds, 2);
   assert.equal(calls.filter((c) => c.startsWith("spawn impl")).length, 1);
   assert.equal(calls.filter((c) => c.startsWith("spawn review")).length, 2);
-  assert.ok(calls.includes("send impl-1-1"));
+  assert.ok(calls.includes("send impl-1"));
 });
 
 test("fail twice: labels needs-human, comments, and never pushes", async () => {
@@ -226,7 +241,7 @@ test("stop: aborting mid-run stops threads and releases the issue without needs-
   });
   const result = await runIssue(deps, cfg, one, controller.signal);
   assert.equal(result.outcome, "stopped");
-  assert.ok(calls.includes("stop impl-1-1"));
+  assert.ok(calls.includes("stop impl-1"));
   assert.ok(calls.includes("label- #1 in-progress"));
   assert.ok(!calls.some((c) => c.includes("needs-human")));
 });
@@ -234,7 +249,7 @@ test("stop: aborting mid-run stops threads and releases the issue without needs-
 test("runForeman handles at most 3 issues", async () => {
   const candidates = [1, 2, 3, 4, 5].map((n) => ({ number: n, title: "", labels: ["afk"] }));
   const { deps, calls } = fake({ candidates, verdicts: Array(5).fill("VERDICT: PASS") });
-  const results = await runForeman(deps, { ...cfg, maxIssues: 99 }, live());
+  const results = await runForeman(deps, fake({ candidates }).github, { ...cfg, maxIssues: 99 }, live());
   assert.equal(results.length, 3);
   assert.equal(calls.filter((c) => c.startsWith("spawn impl")).length, 3);
 });
@@ -266,4 +281,54 @@ test("a failed run ends in a fail outcome; a retry's notes reach the implementer
   await runIssue(deps, cfg, one, live(), "Reuse the 60s refresh. Don't poll.");
   assert.equal(events.at(-1), "#1 done fail");
   assert.match(prompts[0]!, /Reuse the 60s refresh\. Don't poll\./);
+});
+
+const mdTicket: MarkdownTicket = {
+  kind: "markdown",
+  spec: "bulk-export",
+  ticket: "09",
+  title: "Export as CSV",
+  text: "# 09: Export as CSV\n\nStatus: ready-for-agent\n\n## What to build\n\nA CSV button.",
+  path: ".scratch/bulk-export/issues/09-export-csv.md",
+  specPath: ".scratch/bulk-export/spec.md",
+  specText: "# Bulk export\n\n## Problem\n\nUsers copy rows by hand.",
+};
+const md: RunTicket = { ticket: "09", spec: "bulk-export" };
+const trackerWrites = (calls: string[]) => calls.filter((c) => c.startsWith("label") || c.startsWith("comment"));
+
+test("a markdown ticket that passes opens a PR titled by the ticket, naming its file, closing no issue, and writes nothing to a tracker", async () => {
+  const { deps, calls, prs, events } = fake({ markdown: mdTicket });
+  const result = await runIssue(deps, cfg, md, live());
+  assert.deepEqual(result, { id: md, outcome: "pass", pr: 99, rounds: 1 });
+  assert.deepEqual(trackerWrites(calls), []);
+  assert.equal(prs[0]?.title, "Export as CSV");
+  assert.ok(prs[0]!.body.includes(".scratch/bulk-export/issues/09-export-csv.md"));
+  assert.doesNotMatch(prs[0]!.body, /Closes #/);
+  assert.equal(events[0], "bulk-export/09 started");
+  assert.equal(events.at(-1), "bulk-export/09 done pass");
+});
+
+test("a markdown ticket that fails or is stopped writes nothing to a tracker; the run record is its state", async () => {
+  const failed = fake({ markdown: mdTicket, verdicts: ["VERDICT: FAIL", "VERDICT: FAIL"] });
+  assert.equal((await runIssue(failed.deps, cfg, md, live())).outcome, "fail");
+  assert.deepEqual(trackerWrites(failed.calls), []);
+  assert.equal(failed.events.at(-1), "bulk-export/09 done fail");
+
+  const controller = new AbortController();
+  const stopped = fake({ markdown: mdTicket, onWait: () => { controller.abort(); throw new Error("aborted"); } });
+  assert.equal((await runIssue(stopped.deps, cfg, md, controller.signal)).outcome, "stopped");
+  assert.deepEqual(trackerWrites(stopped.calls), []);
+});
+
+test("a markdown ticket's implementer gets its whole file, its spec's path and text, and closes it by committing Status: resolved", async () => {
+  const { deps, prompts } = fake({ markdown: mdTicket });
+  await runIssue(deps, cfg, md, live());
+  const [impl, review] = prompts;
+  assert.ok(impl!.includes(mdTicket.text));
+  assert.ok(impl!.includes(mdTicket.specPath));
+  assert.ok(impl!.includes(mdTicket.specText!), "the spec may not be pushed, so its text is inlined");
+  assert.match(impl!, /`Status:` line of `\.scratch\/bulk-export\/issues\/09-export-csv\.md` to `resolved`/);
+  assert.match(impl!, /references bulk-export\/09/);
+  assert.doesNotMatch(impl!, /#\d/);
+  assert.ok(review!.includes(mdTicket.text));
 });

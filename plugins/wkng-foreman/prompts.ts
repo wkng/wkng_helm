@@ -1,4 +1,30 @@
-import type { Issue } from "./foreman.ts";
+import type { Issue, Ticket } from "./foreman.ts";
+
+function ticketBlock(ticket: Ticket): string {
+  if (ticket.kind === "github") return issueBlock(ticket);
+  return [
+    `Ticket ${ticket.spec}/${ticket.ticket}: ${ticket.title}`,
+    `File: \`${ticket.path}\`. Its spec: \`${ticket.specPath}\`.`,
+    "",
+    ticket.text.trim(),
+    ...(ticket.specText === null
+      ? []
+      : ["", "The spec, as the project's checkout has it (it may not be in this worktree yet):", "", "<spec>", ticket.specText.trim(), "</spec>"]),
+  ].join("\n");
+}
+
+/** What the agent is working on, as the prompt's opening names it. */
+const what = (ticket: Ticket) => (ticket.kind === "github" ? "one GitHub issue" : "one ticket from this project's markdown tracker");
+
+/** How the implementer's commit names and closes the ticket. */
+function commitStep(ticket: Ticket): string {
+  if (ticket.kind === "github") return `4. Commit to the current branch with a message that references #${ticket.number}.
+   Leave the working tree clean.`;
+  return `4. Commit to the current branch with a message that references ${ticket.spec}/${ticket.ticket}.
+   In that commit, also set the \`Status:\` line of \`${ticket.path}\` to \`resolved\`: that is how
+   this tracker closes a ticket. If the file is not in this worktree yet, add it as shown above
+   with that Status. Leave the working tree clean.`;
+}
 
 function issueBlock(issue: Issue): string {
   const comments = issue.comments.length
@@ -13,7 +39,7 @@ function issueBlock(issue: Issue): string {
   ].join("\n");
 }
 
-export function implementerPrompt(issue: Issue, notes?: string): string {
+export function implementerPrompt(ticket: Ticket, notes?: string): string {
   const retry = notes?.trim()
     ? `
 An earlier attempt failed review. A human read the review and left these notes for
@@ -24,11 +50,11 @@ ${notes.trim()}
 </notes>
 `
     : "";
-  return `You are implementing one GitHub issue in this worktree. You are unattended: nobody
+  return `You are implementing ${what(ticket)} in this worktree. You are unattended: nobody
 will answer questions, so make reasonable decisions and record them in your summary.
 
 <issue>
-${issueBlock(issue)}
+${ticketBlock(ticket)}
 </issue>
 ${retry}
 Do this:
@@ -36,8 +62,7 @@ Do this:
 1. Read \`AGENTS.md\` and the docs it points to for the area you touch.
 2. Implement the issue test-first with the \`/tdd\` skill.
 3. Run the checks in \`AGENTS.md\` (\`## Checks\`) for every package you changed. All must pass.
-4. Commit to the current branch with a message that references #${issue.number}.
-   Leave the working tree clean.
+${commitStep(ticket)}
 
 Rules:
 
@@ -51,17 +76,17 @@ Finish with a short summary: what changed, tests added, checks run and their res
 and any decision you made without asking.`;
 }
 
-export function reviewerPrompt(issue: Issue, branch: string, round: number, maxRounds: number): string {
+export function reviewerPrompt(ticket: Ticket, branch: string, round: number, maxRounds: number): string {
   return `You are reviewing one change. You must NOT change, create, delete, stage or commit
 any file, and must not push or call \`gh\`. Read and run checks only.
 
 This worktree starts at the implementer's branch \`${branch}\`. Review round ${round} of ${maxRounds}.
 
-The issue it implements:
+The ${ticket.kind === "github" ? "issue" : "ticket"} it implements:
 
 <issue>
-${issueBlock(issue)}
-</issue>
+${ticketBlock(ticket)}
+</issue>${ticket.kind === "markdown" ? `\n\nThe change is expected to set \`${ticket.path}\` to \`Status: resolved\`; that is how this tracker closes a ticket.` : ""}
 
 Do this:
 

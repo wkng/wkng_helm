@@ -7,7 +7,7 @@ import { ago, changeNote, groupTickets, implementable, isQuiet, statusText, stat
 import { TicketPanel, type PanelTab } from "./TicketPanel";
 import { GrillingLogTab, SpecTab } from "./SpecDetails";
 import { TrackerForm } from "./TrackerForm";
-import { isActive, runNote, type Run } from "./run";
+import { isActive, runNote, runsOnSpec, type Run } from "./run";
 import { Button, Card, CardHeader, Chevron, ForemanRoot, ProgressBar, Row, StatusIcon, Tabs, accentText, type Segment } from "./ui";
 
 // Layout and type follow the Paper designs "B1 · Spec tickets" and "B2 · Spec details" (Buildable); the Spec and Grilling log tabs are in SpecDetails.
@@ -72,16 +72,16 @@ function Spec({ route }: { route: Route & { project: string; spec: string } }) {
     go({ ...route, ticket });
   };
   const doneWord = list?.kind === "local" ? "resolved" : "merged";
-  // The foreman runs GitHub issues only; markdown tickets get no run actions.
-  const canRun = list?.kind === "github";
-  const { data: runList } = experimental_useRpcQuery({ contract: rpcContract, method: "runs", input: { project: route.project }, enabled: canRun });
-  const runs = new Map((runList ?? []).map((r) => [String(r.issue), r]));
+  const { data: runList } = experimental_useRpcQuery({ contract: rpcContract, method: "runs", input: { project: route.project } });
+  // GitHub runs are keyed by issue number alone; a markdown ticket's `NN` only within its spec.
+  const runs = list ? runsOnSpec(runList ?? [], list.kind === "github" ? null : route.spec) : new Map<string, Run>();
+  const tickets = data?.tickets ?? [];
   const implement = experimental_useRpcMutation({ contract: rpcContract, method: "implement" });
-  const runIt = (tickets: string[]) => implement.mutate({ project: route.project, spec: route.spec, tickets }).catch(() => undefined);
-  const remaining = canRun ? implementable(data?.tickets ?? [], runs) : [];
-  // Slots are the foreman's, shared by every project; markdown trackers have no runs to slot.
-  const { data: slots } = experimental_useRpcQuery({ contract: rpcContract, method: "slots", input: null, enabled: canRun });
-  const actions: RowActions = { runs, canRun, onImplement: (id) => runIt([id]) };
+  const runIt = (ids: string[]) => implement.mutate({ project: route.project, spec: route.spec, tickets: ids }).catch(() => undefined);
+  const remaining = implementable(tickets, runs);
+  // Slots are the foreman's, shared by every project.
+  const { data: slots } = experimental_useRpcQuery({ contract: rpcContract, method: "slots", input: null });
+  const actions: RowActions = { runs, onImplement: (id) => runIt([id]) };
 
   const panel =
     route.ticket === null ? null : (
@@ -143,11 +143,11 @@ function Spec({ route }: { route: Route & { project: string; spec: string } }) {
                 ["tickets", `Tickets ${data.tickets.length}`],
                 ["spec", "Spec"],
                 // Drafts publish GitHub specs only, so markdown trackers have no grilling log.
-                ...(canRun ? ([["grilling", "Grilling log"]] as const) : []),
+                ...(list?.kind === "github" ? ([["grilling", "Grilling log"]] as const) : []),
               ]}
             />
 
-            {tab === "tickets" && <Tickets tickets={data.tickets} doneWord={doneWord} selected={route.ticket} onOpen={open} actions={actions} slots={slots ?? null} />}
+            {tab === "tickets" && <Tickets tickets={tickets} doneWord={doneWord} selected={route.ticket} onOpen={open} actions={actions} slots={slots ?? null} />}
             {tab === "spec" && <SpecTab spec={data} source={list?.source ?? null} input={{ project: route.project, spec: route.spec }} onOpenTicket={(id) => open(id, "details")} />}
             {tab === "grilling" && <GrillingLogTab input={{ project: route.project, spec: route.spec }} />}
           </>
@@ -162,9 +162,9 @@ function Spec({ route }: { route: Route & { project: string; spec: string } }) {
 type Legend = Segment & { label: string; text: string };
 
 /** What the rows need to show and start foreman runs. */
-type RowActions = { runs: Map<string, Run>; canRun: boolean; onImplement: (id: string) => void };
+type RowActions = { runs: Map<string, Run>; onImplement: (id: string) => void };
 
-/** The foreman's run slots in use, of its limit; null for markdown trackers. */
+/** The foreman's run slots in use, of its limit; null until loaded. */
 type Slots = { used: number; max: number } | null;
 
 function Tickets({
@@ -287,7 +287,7 @@ function TicketRows({
             <Button variant="primary" size="sm" onClick={() => onOpen(t.id, "code")}>
               Review PR #{t.pr.number}
             </Button>
-          ) : actions.canRun && t.status === "ready" && !isActive(run) ? (
+          ) : t.status === "ready" && !isActive(run) ? (
             <Button variant="secondary" size="sm" onClick={() => actions.onImplement(t.id)} className="pr-2.75 pl-2.25">
               <PlayGlyph />
               Implement
