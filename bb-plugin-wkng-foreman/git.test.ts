@@ -66,13 +66,14 @@ test("push rejects a non-hash commit", async () => {
   await assert.rejects(git().push(repo(), "HEAD", "b"), /not a full hash/);
 });
 
-test("fetchBranch moves origin/<branch> to the remote's tip", async () => {
+test("fetchBranch moves origin/<branch> to the remote's tip and returns it", async () => {
   const remote = repo();
   const dir = mkdtempSync(join(tmpdir(), "foreman-clone-"));
   sh(dir, "clone", "-q", remote, ".");
   writeFileSync(join(remote, "new.txt"), "x\n");
   sh(remote, "add", ".");
   sh(remote, "commit", "-q", "-m", "newer");
-  await fetchBranch(dir, remote, "unused", "main");
+  const tip = await fetchBranch(dir, remote, "unused", "main");
   assert.equal(sh(dir, "rev-parse", "refs/remotes/origin/main"), sh(remote, "rev-parse", "HEAD"));
+  assert.equal(tip, sh(remote, "rev-parse", "HEAD"));
 });

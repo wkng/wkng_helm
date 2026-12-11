@@ -60,7 +60,7 @@ export function runSteps(
   const implAside = r.phase === "fixing" && r.fixingSince ? `fixing · ${elapsed(r.fixingSince, now)}` : r.implementer && implementing && !over ? elapsed(r.implementer.startedAt, now) : null;
   const reviewAside = last ? `round ${last.round} of ${maxRounds}` : `up to ${maxRounds} rounds`;
   return [
-    { label: "Worktree from origin/main", state: worktree, aside: r.branch },
+    { label: "Worktree from main", state: worktree, aside: r.baseCommit?.slice(0, 7) ?? null },
     { label: `Implementer · /tdd · ${reasoning.implementer}`, state: implementer, aside: implAside },
     { label: `Reviewer · ${reasoning.reviewer} · read only`, state: reviewer, aside: reviewAside },
     { label: "Push branch and open PR", state: push, aside: r.outcome?.kind === "pass" ? `PR #${r.outcome.pr}` : null },
@@ -90,4 +90,11 @@ export function reviewSummary(
       ? `The reviewer failed it in ${maxRounds === 2 ? "both" : "all"} rounds. Nothing was pushed. The issue is labelled needs-human.`
       : `The run stopped: ${o.reason}. Nothing was pushed. The issue is labelled needs-human.`,
   };
+}
+
+/** The Latest section's live last line (design B6): "running npm test · 14 passed so far", or null between commands. */
+export function liveCommand(r: Run): string | null {
+  const c = r.latest?.command;
+  if (!c) return null;
+  return c.test ? `running ${c.text} · ${c.passed} passed so far` : `running ${c.text}`;
 }

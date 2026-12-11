@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { applyEvent, queuedRecord, type RunEvent } from "../run-record.ts";
-import { elapsed, reviewSummary, runNote, runSteps, type Run } from "./run.ts";
+import { applyEvent, applyImplementerEvents, queuedRecord, type RunEvent } from "../run-record.ts";
+import { elapsed, liveCommand, reviewSummary, runNote, runSteps, type Run } from "./run.ts";
 
 const T0 = Date.parse("2026-12-10T10:00:00Z");
 const at = (min: number) => new Date(T0 + min * 60_000).toISOString();
@@ -33,11 +33,12 @@ test("a run in review round 1 notes the round and its time", () => {
   const r = run([
     [0, { type: "started" }],
     [0, { type: "implementer", threadId: "impl" }],
+    [0, { type: "base", commit: "a3f9c21d0e" }],
     [8, { type: "worktree", branch: "bb/x" }],
     [8, { type: "review-started", round: 1, threadId: "r1", files: 3 }],
   ]);
   assert.equal(runNote(r, T0 + 10 * 60_000), "review round 1 · 2m");
-  assert.deepEqual(states(r, 10), ["done bb/x", "done", "active round 1 of 2", "todo"]);
+  assert.deepEqual(states(r, 10), ["done a3f9c21", "done", "active round 1 of 2", "todo"]);
 });
 
 test("failing both rounds reads as design B5; the steps show where it failed", () => {
@@ -91,4 +92,16 @@ test("a passed run's summary follows the PR's current state", () => {
   assert.equal(text({ number: 10, state: "merged" }), "The reviewer passed it in round 1. PR #10 was merged.");
   assert.equal(text({ number: 10, state: "closed" }), "The reviewer passed it in round 1. PR #10 was closed without merging.");
   assert.equal(text({ number: 11, state: "open" }), "The reviewer passed it in round 1. PR #10 was opened.");
+});
+
+test("the live line names the running command and, for tests, how many passed so far", () => {
+  const started = run([[0, { type: "started" }]]);
+  const ev = (seq: number, type: string, data: unknown) => ({ seq, type, data });
+  let r: Run = { ...applyImplementerEvents(started, [ev(1, "item/started", { item: { type: "commandExecution", id: "c1", command: "npm test" } })]), interrupted: false };
+  assert.equal(liveCommand(r), "running npm test · 0 passed so far");
+  r = { ...applyImplementerEvents(r, [ev(2, "item/commandExecution/outputDelta", { itemId: "c1", delta: "✔ a\n".repeat(14) })]), interrupted: false };
+  assert.equal(liveCommand(r), "running npm test · 14 passed so far");
+  const ls = { ...applyImplementerEvents(started, [ev(1, "item/started", { item: { type: "commandExecution", id: "c2", command: "ls" } })]), interrupted: false };
+  assert.equal(liveCommand(ls), "running ls");
+  assert.equal(liveCommand(started), null);
 });

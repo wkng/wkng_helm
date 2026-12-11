@@ -3,7 +3,8 @@ import { useState, type ReactNode } from "react";
 import { cn } from "@/lib/utils";
 import type { PullRequest } from "../board";
 import { rpcContract } from "../rpc";
-import { elapsed, isActive, reviewSummary, runSteps, type Run, type StepState } from "./run";
+import { latestLines } from "../run-record";
+import { elapsed, isActive, liveCommand, reviewSummary, runSteps, type Run, type StepState } from "./run";
 import { Button, Card, SectionLabel, accentText } from "./ui";
 
 // The ticket panel's Run and Review tabs, laid out as the Paper designs "B6 · Running
@@ -41,11 +42,18 @@ export function RunTab({ input, canImplement }: { input: Key; canImplement: bool
         <>
           {r.implementer && (
             <Button variant="primary" onClick={() => navigate.toThread(r.implementer!.threadId)}>
+              <svg width="13" height="13" viewBox="0 0 16 16" aria-hidden className="shrink-0">
+                <path d="M2.5 4.5a2 2 0 0 1 2-2h7a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2H7l-3 2.5v-2.5h0a1.5 1.5 0 0 1-1.5-1.5z" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinejoin="round" />
+              </svg>
               Open implementer thread
             </Button>
           )}
+          <span className="flex-1" />
           {isActive(r) && (
             <Button variant="secondary" onClick={() => stop.mutate(input).catch(() => undefined)} disabled={stop.isPending}>
+              <svg width="11" height="11" viewBox="0 0 12 12" aria-hidden className="shrink-0 text-destructive">
+                <rect x="2.5" y="2.5" width="7" height="7" rx="1.5" fill="currentColor" />
+              </svg>
               {r.phase === "queued" ? "Remove from queue" : "Stop run"}
             </Button>
           )}
@@ -54,52 +62,91 @@ export function RunTab({ input, canImplement }: { input: Key; canImplement: bool
       }
       error={stop.error?.message}
     >
-      <div className="flex flex-col">
-        {steps.map((s) => (
-          <div key={s.label} className="flex items-center gap-2.5 py-1.75">
+      <Card label="Run steps">
+        {steps.map((s, i) => (
+          <div
+            key={s.label}
+            aria-current={s.state === "active" ? "step" : undefined}
+            className={cn(
+              "flex h-11.5 shrink-0 items-center gap-3 px-4",
+              i > 0 && "border-t border-border-hairline",
+              s.state === "active" && "bg-[var(--foreman-accent-surface,var(--accent))] shadow-[inset_2px_0_0_var(--foreman-accent,var(--foreground))]",
+            )}
+          >
             <StepIcon state={s.state} />
-            <span className={cn("flex-none text-[13px] leading-4", s.state === "active" ? "font-medium text-foreground" : s.state === "todo" ? "text-muted-foreground" : "text-foreground/80")}>
+            <span className={cn("min-w-0 flex-1 truncate text-[13.5px] leading-4", s.state === "active" ? "font-medium text-foreground" : s.state === "todo" ? "text-muted-foreground" : "text-foreground/80")}>
               {s.label}
             </span>
             {s.aside && (
-              <span title={s.aside} className={cn("ml-auto min-w-0 truncate text-[11px] text-muted-foreground", s.label.startsWith("Worktree") && "font-mono")}>
+              <span title={s.aside} className={cn("shrink-0 text-xs leading-3.5", s.state === "active" ? cn("font-medium", accentText) : "text-muted-foreground", i === 0 && "font-mono")}>
                 {s.aside}
               </span>
             )}
           </div>
         ))}
-      </div>
+      </Card>
       {r.interrupted && <p className="text-[13px] text-muted-foreground">{reviewSummary(r, MAX_ROUNDS, null)?.text}</p>}
-      {data.live && <Live live={data.live} />}
+      {data.live && <Live run={r} live={data.live} />}
     </Shell>
   );
 }
 
-function Live({ live }: { live: NonNullable<RunData["live"]> }) {
+function Live({ run, live }: { run: Run; live: NonNullable<RunData["live"]> }) {
+  const lines = latestLines(run.latest);
+  const command = liveCommand(run);
   return (
     <>
-      <section className="flex flex-col gap-1.5">
-        <SectionLabel>Latest from the implementer</SectionLabel>
-        <Card className="gap-1.25 bg-background px-3 py-2.5">
-          {live.latest.length === 0 ? (
-            <span className="font-mono text-[11px] leading-4 text-muted-foreground">Nothing yet.</span>
-          ) : (
-            live.latest.map((line, i) => (
-              <span key={i} className={cn("font-mono text-[11px] leading-4 break-words", i === live.latest.length - 1 ? "text-foreground" : "text-muted-foreground")}>
-                {line}
-              </span>
-            ))
-          )}
-        </Card>
-      </section>
-      <section className="flex flex-col gap-1.5">
-        <SectionLabel>Files touched so far · {live.files.length}</SectionLabel>
-        {live.files.map((f) => (
-          <span key={f.path} className="font-mono text-xs leading-4 text-foreground/80">
-            {f.path} {f.additions > 0 && <span className="text-success">+{f.additions}</span>} {f.deletions > 0 && <span className="text-destructive">−{f.deletions}</span>}
+      <section className="flex flex-col gap-2.5">
+        <div className="flex items-center justify-between">
+          <SectionLabel>Latest from the implementer</SectionLabel>
+          <span className="flex items-center gap-1.5 text-[11.5px] leading-3.5 text-muted-foreground">
+            <span className="size-1.5 shrink-0 rounded-full bg-[var(--foreman-accent,var(--foreground))]" aria-hidden />
+            Live
           </span>
-        ))}
+        </div>
+        <div aria-live="polite" className="flex flex-col gap-1.75 rounded-lg border border-border bg-background px-4 py-3.5 shadow-[inset_0_1px_3px_#00000080]">
+          {lines.length === 0 && !command && <span className="font-mono text-xs leading-4 text-muted-foreground">Nothing yet.</span>}
+          {lines.map((line, i) => (
+            <span key={i} className="font-mono text-xs leading-4 break-words text-muted-foreground">
+              <StepMark line={line} />
+            </span>
+          ))}
+          {command && <span className="font-mono text-xs leading-4 break-words text-foreground">› {command}</span>}
+        </div>
       </section>
+      <section className="flex flex-col gap-2.5">
+        <SectionLabel>Files touched so far · {live.files.length}</SectionLabel>
+        {live.files.length > 0 && (
+          <Card label="Files touched so far">
+            {live.files.map((f, i) => {
+              const cut = f.path.lastIndexOf("/") + 1;
+              return (
+                <div key={f.path} className={cn("flex h-9.5 shrink-0 items-center gap-2.5 px-3.5", i > 0 && "border-t border-border-hairline")}>
+                  <span title={f.path} className="min-w-0 flex-1 truncate font-mono text-xs leading-4 text-foreground/90">
+                    <span className="text-muted-foreground">{f.path.slice(0, cut)}</span>
+                    {f.path.slice(cut)}
+                  </span>
+                  <span className="shrink-0 font-mono text-[11.5px] leading-3.5">
+                    {f.additions > 0 && <span className="text-success">+{f.additions}</span>} {f.deletions > 0 && <span className="text-destructive">−{f.deletions}</span>}
+                  </span>
+                </div>
+              );
+            })}
+          </Card>
+        )}
+      </section>
+    </>
+  );
+}
+
+/** A finished test command's "✓ …" / "✗ …" line, with its mark in green or red. */
+function StepMark({ line }: { line: string }) {
+  const mark = line[0];
+  if (mark !== "✓" && mark !== "✗") return <>{line}</>;
+  return (
+    <>
+      <span className={mark === "✓" ? "text-success" : "text-destructive"}>{mark}</span>
+      {line.slice(1)}
     </>
   );
 }

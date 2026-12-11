@@ -31,7 +31,7 @@ Turns GitHub issues you label `afk` into reviewed pull requests, while you are a
   read-only checklist with how many are done, links to its spec (and story), the tickets it blocks and
   waits on, and its history from the GitHub timeline (gate labels, PR opened, closed), with Implement,
   Grill this ticket (a new `/grill-me` thread on the ticket) and Edit on GitHub.
-  For GitHub trackers, Implement queues ready tickets; the Run tab follows a run and
+  For GitHub trackers, Implement queues ready tickets; the Run tab follows a run live (the implementer's latest steps, the command it is running with tests passed so far, files touched) and records its last test result, and
   the Review tab shows its review rounds, with Retry (and notes) for a failed one.
 - **New idea** in the Foreman sidebar starts a Claude Code thread in the project checkout that
   grills the idea (`/grill-me`, or `/mattpocock-skills:grill-with-docs` with "with docs", which also
