@@ -19,8 +19,8 @@ import { parseGhAccounts, type GhAccount } from "./gh-accounts.ts";
 import { createGitHub } from "./github.ts";
 import { createLocalBoard, type ProjectFiles } from "./local-board.ts";
 import { createCodeReader, resolvedSiblings, type TicketCode } from "./code.ts";
-import { afterIdle, draft, makeTickets, openDrafts, startDraft, writeSpec, type Draft } from "./drafts.ts";
-import { boardTag, draftTag, draftsTag, ghAccountsTag, rpcContract, runsTag, trackerConfig, trackersTag, viewedTag, type TrackerConfig } from "./rpc.ts";
+import { afterIdle, draft, draftForSpec, makeTickets, openDrafts, startDraft, writeSpec, type Draft } from "./drafts.ts";
+import { boardTag, draftTag, draftsTag, ghAccountsTag, rpcContract, runsTag, slotsTag, trackerConfig, trackersTag, viewedTag, type TrackerConfig } from "./rpc.ts";
 import { applyEvent, queuedRecord, runRecord, type RunRecord } from "./run-record.ts";
 import { PROVIDER, skillThread, type Skill } from "./skill-thread.ts";
 import { versionLine } from "./version.ts";
@@ -381,6 +381,7 @@ export default async function plugin(bb: BbPluginApi) {
     const k = jobKey(job.project, job.issue);
     const controller = new AbortController();
     active.set(k, controller);
+    bb.rpc.experimental_invalidate([slotsTag]);
     // Events arrive in order; each waits for the save before it, so the record is never written out of order.
     let saving = Promise.resolve();
     const record: ForemanDeps["record"] = (issue, event) => {
@@ -406,6 +407,7 @@ export default async function plugin(bb: BbPluginApi) {
       .finally(async () => {
         await saving;
         active.delete(k);
+        bb.rpc.experimental_invalidate([slotsTag]);
         pump();
       });
   }
@@ -452,6 +454,12 @@ export default async function plugin(bb: BbPluginApi) {
     bb.rpc.experimental_invalidate([...draftTag(d), ...draftsTag(d)]);
   }
 
+  // shortcut: reads every draft record on each call; index by project if drafts pile up into the hundreds.
+  async function allDrafts(): Promise<Draft[]> {
+    const keys = await bb.storage.kv.list(draftKey(""));
+    return Promise.all(keys.map(async (key) => draft.parse(await bb.storage.kv.get<unknown>(key))));
+  }
+
   bb.events.on("thread.idle", async ({ thread, lastAssistantText }) => {
     const d = await readDraft(String(thread.id));
     if (!d) return;
@@ -479,10 +487,10 @@ export default async function plugin(bb: BbPluginApi) {
       return readDraft(threadId);
     },
     async drafts({ project }) {
-      // shortcut: reads every draft record on each call; index by project if drafts pile up into the hundreds.
-      const keys = await bb.storage.kv.list(draftKey(""));
-      const all = await Promise.all(keys.map(async (key) => draft.parse(await bb.storage.kv.get<unknown>(key))));
-      return openDrafts(all, project);
+      return openDrafts(await allDrafts(), project);
+    },
+    async specDraft({ project, spec }) {
+      return draftForSpec(await allDrafts(), project, spec);
     },
     async advanceDraft({ threadId }) {
       const d = await readDraft(threadId);
@@ -556,6 +564,9 @@ export default async function plugin(bb: BbPluginApi) {
       await bb.storage.kv.set(viewedTag(key), marks);
       bb.rpc.experimental_invalidate([viewedTag(key)]);
       return null;
+    },
+    async slots() {
+      return { used: active.size, max: MAX_ISSUES_CAP };
     },
     async runs({ project }) {
       const keys = await bb.storage.kv.list(`run:${project}:`);

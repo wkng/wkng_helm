@@ -3,11 +3,10 @@ import { useState, type ReactNode } from "react";
 import { cn } from "@/lib/utils";
 import { rpcContract } from "../rpc";
 import { PANEL_PATH, parseRoute, routePath, type Route } from "./route";
-import { ago, groupTickets, isQuiet, statusText, statusTone, type Group, type Status, type Ticket } from "./status";
+import { ago, changeNote, groupTickets, implementable, isQuiet, statusText, statusTone, type Group, type Status, type Ticket } from "./status";
 import { LocationButton, TicketPanel, type PanelTab } from "./TicketPanel";
 import { TrackerForm } from "./TrackerForm";
-import { runNote, type Run } from "./run";
-import { isActive } from "./RunTabs";
+import { isActive, runNote, type Run } from "./run";
 import { Button, Card, CardHeader, Chevron, ForemanRoot, ProgressBar, Row, SectionLabel, StatusIcon, Tabs, accentText, type Segment } from "./ui";
 
 // Layout and type follow the Paper designs "B1 · Spec tickets" and "B2 · Spec details" (Buildable).
@@ -63,7 +62,7 @@ function ProjectPage({ route }: { route: Route & { project: string } }) {
 
 function Spec({ route }: { route: Route & { project: string; spec: string } }) {
   const navigate = useBbNavigate();
-  const [tab, setTab] = useState<"tickets" | "spec">("tickets");
+  const [tab, setTab] = useState<"tickets" | "spec" | "grilling">("tickets");
   // Kept here so moving between tickets stays on the same panel tab.
   const [panelTab, setPanelTab] = useState<PanelTab>("details");
   const { data, error, isLoading } = experimental_useRpcQuery({ contract: rpcContract, method: "spec", input: { project: route.project, spec: route.spec } });
@@ -80,7 +79,9 @@ function Spec({ route }: { route: Route & { project: string; spec: string } }) {
   const runs = new Map((runList ?? []).map((r) => [String(r.issue), r]));
   const implement = experimental_useRpcMutation({ contract: rpcContract, method: "implement" });
   const runIt = (tickets: string[]) => implement.mutate({ project: route.project, spec: route.spec, tickets }).catch(() => undefined);
-  const remaining = canRun ? (data?.tickets ?? []).filter((t) => t.status === "ready" && !isActive(runs.get(t.id))).map((t) => t.id) : [];
+  const remaining = canRun ? implementable(data?.tickets ?? [], runs) : [];
+  // Slots are the foreman's, shared by every project; markdown trackers have no runs to slot.
+  const { data: slots } = experimental_useRpcQuery({ contract: rpcContract, method: "slots", input: null, enabled: canRun });
   const actions: RowActions = { runs, canRun, onImplement: (id) => runIt([id]) };
 
   const panel =
@@ -114,16 +115,18 @@ function Spec({ route }: { route: Route & { project: string; spec: string } }) {
                   {data.title}
                 </h1>
               </div>
-              {tab === "tickets" &&
-                (remaining.length > 0 ? (
-                  <Button variant="primary" onClick={() => runIt(remaining)} disabled={implement.isPending}>
-                    Implement remaining {remaining.length}
-                  </Button>
-                ) : (
+              <div className="flex shrink-0 items-center gap-2">
+                {tab !== "spec" && (
                   <Button variant="secondary" onClick={() => setTab("spec")}>
                     Read spec
                   </Button>
-                ))}
+                )}
+                {remaining.length > 0 && (
+                  <Button variant="primary" onClick={() => runIt(remaining)} disabled={implement.isPending}>
+                    Implement remaining {remaining.length}
+                  </Button>
+                )}
+              </div>
             </header>
 
             {implement.error && (
@@ -139,14 +142,14 @@ function Spec({ route }: { route: Route & { project: string; spec: string } }) {
               tabs={[
                 ["tickets", `Tickets ${data.tickets.length}`],
                 ["spec", "Spec"],
+                // Drafts publish GitHub specs only, so markdown trackers have no grilling log.
+                ...(canRun ? ([["grilling", "Grilling log"]] as const) : []),
               ]}
             />
 
-            {tab === "tickets" ? (
-              <Tickets tickets={data.tickets} doneWord={doneWord} selected={route.ticket} onOpen={open} actions={actions} />
-            ) : (
-              <SpecText spec={data} source={list?.source ?? null} />
-            )}
+            {tab === "tickets" && <Tickets tickets={data.tickets} doneWord={doneWord} selected={route.ticket} onOpen={open} actions={actions} slots={slots ?? null} />}
+            {tab === "spec" && <SpecText spec={data} source={list?.source ?? null} />}
+            {tab === "grilling" && <GrillingLog project={route.project} spec={route.spec} />}
           </>
         )}
       </div>
@@ -182,11 +185,36 @@ function SpecText({ spec, source }: { spec: SpecData; source: string | null }) {
   );
 }
 
+/** Where the spec's idea was grilled: the New idea thread that published it. */
+function GrillingLog({ project, spec }: { project: string; spec: string }) {
+  const navigate = useBbNavigate();
+  const { data: d, error, isLoading } = experimental_useRpcQuery({ contract: rpcContract, method: "specDraft", input: { project, spec } });
+  if (error) return <p className="text-sm text-destructive">{error.message}</p>;
+  if (isLoading) return <p className="text-sm text-muted-foreground">Loading…</p>;
+  if (!d) return <p className="text-sm text-muted-foreground">This spec wasn't grilled from New idea in Foreman, so there is no grilling log.</p>;
+  return (
+    <div className="flex max-w-170 flex-col gap-3.5">
+      <div className="flex flex-col gap-1">
+        <SectionLabel>Idea · {ago(d.createdAt)}</SectionLabel>
+        <p className="text-sm leading-5.5 whitespace-pre-wrap text-foreground/80">{d.idea}</p>
+      </div>
+      <div>
+        <Button variant="secondary" onClick={() => navigate.toThread(d.threadId)}>
+          Open grilling thread
+        </Button>
+      </div>
+    </div>
+  );
+}
+
 /** A progress segment with its legend. */
 type Legend = Segment & { label: string; text: string };
 
 /** What the rows need to show and start foreman runs. */
 type RowActions = { runs: Map<string, Run>; canRun: boolean; onImplement: (id: string) => void };
+
+/** The foreman's run slots in use, of its limit; null for markdown trackers. */
+type Slots = { used: number; max: number } | null;
 
 function Tickets({
   tickets,
@@ -194,21 +222,23 @@ function Tickets({
   selected,
   onOpen,
   actions,
+  slots,
 }: {
   tickets: Ticket[];
   doneWord: string;
   selected: string | null;
   onOpen: (id: string, as: PanelTab) => void;
   actions: RowActions;
+  slots: Slots;
 }) {
   if (tickets.length === 0) return <p className="text-sm text-muted-foreground">No tickets yet.</p>;
   const n = (...s: Status[]) => tickets.filter((t) => s.includes(t.status)).length;
+  const slotText = slots ? `${slots.used} / ${slots.max} slots` : null;
   const segments: Legend[] = [
     { key: "done", n: n("merged", "done"), label: doneWord, className: "bg-success", text: "text-success" },
     { key: "closed", n: n("closed"), label: "closed", className: "bg-muted-foreground/45", text: "text-muted-foreground" },
-    { key: "needs-you", n: n("review", "triage"), label: "need you", className: "bg-warning", text: "text-warning" },
-    { key: "failed", n: n("failed"), label: "failed", className: "bg-destructive", text: "text-destructive" },
-    { key: "running", n: n("running"), label: "running", className: "bg-[var(--foreman-accent,var(--muted-foreground))]", text: accentText },
+    { key: "needs-you", n: n("review", "failed", "triage"), label: "need you", className: "bg-warning", text: "text-warning" },
+    { key: "running", n: n("running"), label: slotText ? `running (${slotText})` : "running", className: "bg-[var(--foreman-accent,var(--muted-foreground))]", text: accentText },
     { key: "ready", n: n("ready"), label: "ready", className: "bg-muted-foreground/45", text: "text-muted-foreground" },
     { key: "human", n: n("human"), label: "for a human", className: "bg-muted-foreground/45", text: "text-muted-foreground" },
     { key: "waiting", n: n("waiting", "todo"), label: "waiting", className: "bg-muted", text: "text-subtle-foreground" },
@@ -234,7 +264,7 @@ function Tickets({
             <Card key={g.id} label={g.title} tone={g.id === "running" ? "accent" : "default"}>
               <CardHeader tone={g.id === "needs-you" ? "text-warning" : g.id === "running" ? accentText : "text-muted-foreground"}>
                 {g.title}
-                {g.id === "next" ? "" : ` · ${g.tickets.length}`}
+                {g.id === "next" ? "" : g.id === "running" && slotText ? ` · ${slotText}` : ` · ${g.tickets.length}`}
               </CardHeader>
               <TicketRows group={g} selected={selected} onOpen={onOpen} actions={actions} />
             </Card>
@@ -299,6 +329,23 @@ function TicketRows({
         const note = run ? runNote(run) : null;
         // Opening a running ticket shows its run; a failed one, its review (designs B6, B5).
         const view: PanelTab = t.status === "failed" ? "review" : t.status === "running" || isActive(run) ? "run" : "details";
+        const size = changeNote(t, run);
+        // Actions sit in one fixed-width lane, so the notes before them line up down the card.
+        const action =
+          t.status === "review" && t.pr ? (
+            <Button variant="primary" size="sm" onClick={() => onOpen(t.id, "code")}>
+              Review PR #{t.pr.number}
+            </Button>
+          ) : actions.canRun && t.status === "ready" && !isActive(run) ? (
+            <Button variant="secondary" size="sm" onClick={() => actions.onImplement(t.id)} className="pr-2.75 pl-2.25">
+              <PlayGlyph />
+              Implement
+            </Button>
+          ) : t.status === "failed" || t.status === "triage" ? (
+            <Button variant="secondary" size="sm" onClick={() => onOpen(t.id, view)}>
+              Open
+            </Button>
+          ) : null;
         return (
           <li key={t.id}>
             <Row
@@ -311,23 +358,14 @@ function TicketRows({
               onOpen={() => onOpen(t.id, view)}
               trailing={
                 <>
-                  <span className={cn("shrink-0 text-[11px] leading-3.5", note ? "text-muted-foreground" : statusTone[t.status])}>{note ?? statusText(t)}</span>
-                  {t.status === "review" && t.pr && (
-                    <Button variant="primary" size="sm" onClick={() => onOpen(t.id, "code")}>
-                      Review PR #{t.pr.number}
-                    </Button>
-                  )}
-                  {actions.canRun && t.status === "ready" && !isActive(run) && (
-                    <Button variant="secondary" size="sm" onClick={() => actions.onImplement(t.id)} className="pr-2.75 pl-2.25">
-                      <PlayGlyph />
-                      Implement
-                    </Button>
-                  )}
-                  {(t.status === "failed" || t.status === "triage") && (
-                    <Button variant="secondary" size="sm" onClick={() => onOpen(t.id, view)}>
-                      Open
-                    </Button>
-                  )}
+                  <span className="min-w-0 shrink truncate text-right text-[11px] leading-3.5">
+                    {size && (size.tooBig || t.status === "review") ? (
+                      <Size size={size} />
+                    ) : (
+                      <span className={note ? "text-muted-foreground" : statusTone[t.status]}>{note ?? statusText(t)}</span>
+                    )}
+                  </span>
+                  <span className="flex w-31 shrink-0 justify-end">{action}</span>
                 </>
               }
             />
@@ -335,6 +373,19 @@ function TicketRows({
         );
       })}
     </ul>
+  );
+}
+
+/** "9 files +142 −18", or "106 files · too big, split?" (design B1). */
+function Size({ size }: { size: NonNullable<ReturnType<typeof changeNote>> }) {
+  const files = `${size.files} ${size.files === 1 ? "file" : "files"}`;
+  if (size.tooBig) return <span className="text-warning">{files} · too big, split?</span>;
+  return (
+    <span className="font-mono whitespace-pre text-muted-foreground">
+      {files}
+      {size.additions !== null && <span className="text-success"> +{size.additions}</span>}
+      {size.deletions !== null && <span className="text-destructive"> −{size.deletions}</span>}
+    </span>
   );
 }
 

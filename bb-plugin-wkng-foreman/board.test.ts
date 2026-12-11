@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { deriveStatus, isDone, matchesSearch, pullsByIssue } from "./board.ts";
+import { createGitHubBoard, deriveStatus, isDone, matchesSearch, pullsByIssue } from "./board.ts";
 
 const open = { state: "open" as const, labels: [] as string[], blockedBy: 0, pr: null };
 const pr = (state: "open" | "merged" | "closed") => ({ number: 9, state, url: "u" });
@@ -48,4 +48,36 @@ test("search matches a number exactly, with or without #, and title words in any
   assert.equal(matchesSearch(t, "picker drafts"), false);
   assert.equal(matchesSearch({ id: "02", title: "Second" }, "2"), true, "local ticket numbers are zero-padded");
   assert.equal(matchesSearch({ id: "feat", title: "Feature" }, "  "), false);
+});
+
+test("a spec's tickets with an open PR carry its size from GitHub; others don't", async (t) => {
+  const issue = (number: number, extra: object = {}) => ({ number, title: `T${number}`, state: "open", labels: [], body: "", html_url: `i${number}`, closed_at: null, ...extra });
+  const routes: Record<string, unknown> = {
+    "/repos/o/r/issues/14": issue(14),
+    "/repos/o/r/issues/14/sub_issues?per_page=100": [issue(17), issue(18, { state: "closed" })],
+    "/repos/o/r/pulls?state=all&sort=updated&direction=desc&per_page=100": [
+      { number: 23, state: "open", merged_at: null, html_url: "p23", body: "Closes #17" },
+      { number: 22, state: "closed", merged_at: "2026-12-01", html_url: "p22", body: "Closes #18" },
+    ],
+    "/repos/o/r/pulls/23": { number: 23, changed_files: 9, additions: 142, deletions: 18 },
+  };
+  const asked: string[] = [];
+  t.mock.method(globalThis, "fetch", async (url: string) => {
+    const path = url.replace("https://api.github.com", "");
+    asked.push(path);
+    return path in routes ? new Response(JSON.stringify(routes[path])) : new Response("missing", { status: 404 });
+  });
+  const spec = await createGitHubBoard("o/r", "tok", AbortSignal.timeout(5000)).getSpec("14");
+  assert.deepEqual(
+    spec.tickets.map((r) => [r.id, r.status, r.prSize]),
+    [
+      ["17", "review", { files: 9, additions: 142, deletions: 18 }],
+      ["18", "merged", null],
+    ],
+  );
+  assert.equal(asked.includes("/repos/o/r/pulls/22"), false, "merged PRs need no size");
+});
+
+test("a blocked-labelled afk ticket waits: the foreman refuses to run it, so it isn't ready", () => {
+  assert.equal(deriveStatus({ ...open, labels: ["afk", "blocked"] }), "waiting");
 });

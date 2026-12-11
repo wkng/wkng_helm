@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { afterIdle, makeTickets, openDrafts, startDraft, writeSpec, type Draft } from "./drafts.ts";
+import { afterIdle, draftForSpec, makeTickets, openDrafts, startDraft, writeSpec, type Draft } from "./drafts.ts";
 
 const at = "2026-12-10T10:00:00.000Z";
 const fresh = () => startDraft({ threadId: "thr_a", project: "proj_a", idea: "Nightly runs skip weekends" }, at);
@@ -48,4 +48,12 @@ test("the Drafts tab lists the project's ideas that haven't reached tickets, new
     d("thr_new", "proj_a", "writing-spec", "2026-12-04T00:00:00.000Z"),
   ];
   assert.deepEqual(openDrafts(all, "proj_a").map((x) => x.threadId), ["thr_new", "thr_old"]);
+});
+
+test("a spec's grilling log is the draft whose thread published it in that project", () => {
+  const d = (threadId: string, project: string, spec: number | null) => ({ ...startDraft({ threadId, project, idea: "x" }, at), spec });
+  const all = [d("t1", "proj_a", 13), d("t2", "proj_b", 14), d("t3", "proj_a", 14), d("t4", "proj_a", null)];
+  assert.equal(draftForSpec(all, "proj_a", "14")?.threadId, "t3");
+  assert.equal(draftForSpec(all, "proj_a", "15"), null);
+  assert.equal(draftForSpec(all, "proj_a", "auth-flow"), null, "local specs aren't published by a draft");
 });

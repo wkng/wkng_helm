@@ -1,5 +1,6 @@
 import type { PluginRpcResult } from "@get-bb/plugin-sdk/app";
 import type { rpcContract } from "../rpc";
+import { isActive, type Run } from "./run.ts";
 
 export type Ticket = PluginRpcResult<(typeof rpcContract)["spec"]>["tickets"][number];
 export type Status = Ticket["status"];
@@ -75,4 +76,25 @@ export function ago(iso: string, now = Date.now()): string {
   ];
   const [size, unit] = units.find(([size]) => s >= size)!;
   return `${Math.floor(s / size)}${unit} ago`;
+}
+
+/** Ready tickets the foreman isn't running or queueing yet: what "Implement remaining N" queues. */
+export function implementable(tickets: readonly Ticket[], runs: ReadonlyMap<string, Run>): string[] {
+  return tickets.filter((t) => t.status === "ready" && !isActive(runs.get(t.id))).map((t) => t.id);
+}
+
+/** Past this many files a change asks to be split (design B1: "106 files · too big, split?"). */
+export const TOO_MANY_FILES = 50;
+
+export type ChangeNote = { files: number; additions: number | null; deletions: number | null; tooBig: boolean };
+
+/** How big a Needs-you ticket's change is: its open PR's size, or for a failed run the files its last review saw. */
+export function changeNote(t: Pick<Ticket, "status" | "prSize">, run: Run | undefined): ChangeNote | null {
+  const note = (files: number, additions: number | null, deletions: number | null) => ({ files, additions, deletions, tooBig: files > TOO_MANY_FILES });
+  if (t.status === "review") return t.prSize ? note(t.prSize.files, t.prSize.additions, t.prSize.deletions) : null;
+  if (t.status === "failed") {
+    const last = run?.rounds.at(-1);
+    return last ? note(last.files, null, null) : null;
+  }
+  return null;
 }
