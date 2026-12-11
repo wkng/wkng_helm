@@ -1,0 +1,334 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import {
+  githubTracker,
+  markdownTracker,
+  parseVerdict,
+  runTing,
+  runIssue,
+  selectIssues,
+  type Candidate,
+  type TingConfig,
+  type TingDeps,
+  type GitHubClient,
+  type MarkdownTicket,
+} from "./ting.ts";
+import { runLabel, type RunTicket } from "./run-record.ts";
+import { isTrusted } from "./github.ts";
+
+const cfg: TingConfig = {
+  maxIssues: 3,
+  baseRef: "origin/main",
+  implementerTimeoutMs: 1,
+  fixTimeoutMs: 1,
+  reviewerTimeoutMs: 1,
+};
+
+type FakeOpts = {
+  candidates?: Candidate[];
+  blockers?: Record<number, number>;
+  subIssues?: Record<number, number>;
+  verdicts?: string[];
+  branch?: string;
+  reviewerDirty?: boolean;
+  changedFiles?: string[];
+  cleanAfterNudges?: number;
+  onWait?: (threadId: string) => void;
+  /** Run markdown tickets: this one, read from the project's tracker. */
+  markdown?: MarkdownTicket;
+};
+
+function fake(opts: FakeOpts = {}) {
+  const calls: string[] = [];
+  const events: string[] = [];
+  const prompts: string[] = [];
+  const prs: { head: string; title: string; body: string }[] = [];
+  const verdicts = [...(opts.verdicts ?? ["VERDICT: PASS"])];
+  let spawned = 0;
+  let nudges = 0;
+  const reviewerIds = new Set<string>();
+  const github: GitHubClient = {
+      listAfkIssues: async () => opts.candidates ?? [{ number: 1, title: "One", labels: ["afk"] }],
+      openBlockerCount: async (n) => opts.blockers?.[n] ?? 0,
+      openSubIssueCount: async (n) => opts.subIssues?.[n] ?? 0,
+      getIssue: async (n) => ({ number: n, title: `Issue ${n}`, body: "body", comments: [] }),
+      addLabel: async (n, l) => void calls.push(`label+ #${n} ${l}`),
+      removeLabel: async (n, l) => void calls.push(`label- #${n} ${l}`),
+      comment: async (n) => void calls.push(`comment #${n}`),
+      openPullRequest: async (pr) => {
+        calls.push(`pr ${pr.head}`);
+        prs.push(pr);
+        return 99;
+      },
+  };
+  const md = opts.markdown;
+  const deps: TingDeps = {
+    log: () => {},
+    record: (t, e) => void events.push(`${runLabel(t)} ${e.type}${"round" in e ? ` ${e.round}` : ""}${e.type === "done" ? ` ${e.outcome.kind}` : ""}`),
+    tracker: md ? markdownTracker(async () => md) : githubTracker(github),
+    pulls: { openPullRequest: github.openPullRequest },
+    agents: {
+      spawnImplementer: async (ticket, prompt) => {
+        prompts.push(prompt);
+        calls.push(`spawn impl ${ticket.title}`);
+        return `impl-${++spawned}`;
+      },
+      spawnReviewer: async (ticket, base, round, prompt) => {
+        prompts.push(prompt);
+        calls.push(`spawn review r${round} from ${base}`);
+        const id = `rev-${++spawned}`;
+        reviewerIds.add(id);
+        return id;
+      },
+      waitIdle: async (id) => opts.onWait?.(id),
+      send: async (id, text) => {
+        if (text.startsWith("Your working tree")) nudges++;
+        calls.push(`send ${id}`);
+      },
+      output: async (id) => (reviewerIds.has(id) ? (verdicts.shift() ?? "VERDICT: FAIL") : "summary"),
+      workspace: async (id) =>
+        reviewerIds.has(id)
+          ? { path: `/wt/${id}`, branch: `rev-branch-${id}` }
+          : { path: `/wt/${id}`, branch: opts.branch ?? "bb/feature" },
+      archive: async (id) => void calls.push(`archive ${id}`),
+      stop: async (id) => void calls.push(`stop ${id}`),
+    },
+    git: {
+      isClean: async (path) =>
+        path.includes("rev-") ? !opts.reviewerDirty : nudges >= (opts.cleanAfterNudges ?? 0),
+      head: async () => "abc123",
+      commitsAhead: async () => 1,
+      changedFiles: async () => opts.changedFiles ?? ["src/a.ts"],
+      push: async (_path, _commit, branch) => void calls.push(`push ${branch}`),
+    },
+  };
+  return { deps, github, calls, events, prompts, prs };
+}
+
+const one: RunTicket = { ticket: "1", spec: null };
+const live = () => new AbortController().signal;
+
+test("parseVerdict reads the last line, tolerating markdown bold", () => {
+  assert.equal(parseVerdict("1. bug\nVERDICT: PASS").pass, true);
+  assert.equal(parseVerdict("1. bug\n**VERDICT: FAIL**\n").pass, false);
+  assert.equal(parseVerdict("1. bug\nVERDICT: FAIL").findings, "1. bug");
+  const missing = parseVerdict("looks good to me");
+  assert.equal(missing.pass, false);
+  assert.match(missing.findings, /no verdict/);
+});
+
+test("parseVerdict reads the reviewer's Where to look lines beside the verdict, apart from the findings", () => {
+  const out = [
+    "1. tickets.ts:42 drops the blocked state.",
+    "",
+    "**WHERE TO LOOK:**",
+    "- `bb-plugin-wkng-ting/tickets.ts:42` — New ticket state shape. Every view reads it.",
+    "2. git.ts:118 - Diff now paged by file.",
+    "server.ts:301 – Path must stay inside the worktree.",
+    "not a location line",
+    "VERDICT: FAIL",
+  ].join("\n");
+  const v = parseVerdict(out);
+  assert.equal(v.findings, "1. tickets.ts:42 drops the blocked state.");
+  assert.deepEqual(v.look, [
+    { path: "bb-plugin-wkng-ting/tickets.ts", line: 42, note: "New ticket state shape. Every view reads it." },
+    { path: "git.ts", line: 118, note: "Diff now paged by file." },
+    { path: "server.ts", line: 301, note: "Path must stay inside the worktree." },
+  ]);
+});
+
+test("parseVerdict keeps at most 5 Where to look lines, and none without the heading", () => {
+  const lines = Array.from({ length: 7 }, (_, i) => `a.ts:${i + 1} — note ${i + 1}`);
+  assert.equal(parseVerdict(["Where to look:", ...lines, "VERDICT: PASS"].join("\n")).look.length, 5);
+  assert.deepEqual(parseVerdict("1. a.ts:3 — bug\nVERDICT: PASS").look, []);
+  assert.deepEqual(parseVerdict("no verdict here").look, []);
+});
+
+test("selectIssues skips claimed, blocked and parent issues and never exceeds 3", async () => {
+  const candidates: Candidate[] = [
+    { number: 1, title: "", labels: ["afk", "in-progress"] },
+    { number: 2, title: "", labels: ["afk", "needs-human"] },
+    { number: 3, title: "", labels: ["afk", "blocked"] },
+    { number: 4, title: "", labels: ["afk"] },
+    { number: 5, title: "", labels: ["afk"] },
+    { number: 6, title: "", labels: ["afk"] },
+    { number: 7, title: "", labels: ["afk"] },
+    { number: 8, title: "", labels: ["afk"] },
+    { number: 9, title: "", labels: ["afk"] },
+  ];
+  const { github } = fake({ candidates, blockers: { 4: 1 }, subIssues: { 5: 2 } });
+  const picked = await selectIssues(github, 10);
+  assert.deepEqual(picked.map((c) => c.number), [6, 7, 8]);
+  assert.deepEqual((await selectIssues(github, 10, 7)).map((c) => c.number), [7]);
+  assert.deepEqual(await selectIssues(github, 10, 4), []);
+});
+
+test("pass on first review: pushes the branch, opens a PR, never merges", async () => {
+  const { deps, calls, prs } = fake();
+  const result = await runIssue(deps, cfg, one, live());
+  assert.deepEqual(result, { id: one, outcome: "pass", pr: 99, rounds: 1 });
+  assert.equal(prs[0]?.title, "Issue 1");
+  assert.match(prs[0]!.body, /^Closes #1$/m);
+  assert.ok(calls.includes("push bb/feature"));
+  assert.ok(calls.includes("pr bb/feature"));
+  assert.ok(calls.includes("label+ #1 in-progress"));
+  assert.ok(calls.includes("label- #1 in-progress"));
+  assert.ok(calls.includes("label- #1 afk"), "a PR exists, so the next run must not pick the issue again");
+  assert.ok(!calls.some((c) => c.includes("needs-human")));
+  assert.ok(calls.includes("spawn review r1 from bb/feature"));
+});
+
+test("fail then pass: findings go to the same implementer, each review is a fresh thread", async () => {
+  const { deps, calls } = fake({ verdicts: ["1. broken\nVERDICT: FAIL", "VERDICT: PASS"] });
+  const result = await runIssue(deps, cfg, one, live());
+  assert.equal(result.outcome, "pass");
+  assert.equal(result.rounds, 2);
+  assert.equal(calls.filter((c) => c.startsWith("spawn impl")).length, 1);
+  assert.equal(calls.filter((c) => c.startsWith("spawn review")).length, 2);
+  assert.ok(calls.includes("send impl-1"));
+});
+
+test("fail twice: labels needs-human, comments, and never pushes", async () => {
+  const { deps, calls } = fake({ verdicts: ["VERDICT: FAIL", "VERDICT: FAIL"] });
+  const result = await runIssue(deps, cfg, one, live());
+  assert.equal(result.outcome, "fail");
+  assert.equal(result.rounds, 2);
+  assert.equal(calls.filter((c) => c.startsWith("spawn review")).length, 2);
+  assert.ok(calls.includes("label+ #1 needs-human"));
+  assert.ok(calls.includes("comment #1"));
+  assert.ok(!calls.some((c) => c.startsWith("push") || c.startsWith("pr ")));
+});
+
+test("a reviewer that changes files has its PASS discarded", async () => {
+  const { deps, calls } = fake({ reviewerDirty: true, verdicts: ["VERDICT: PASS", "VERDICT: PASS"] });
+  const result = await runIssue(deps, cfg, one, live());
+  assert.equal(result.outcome, "fail");
+  assert.ok(!calls.some((c) => c.startsWith("push")));
+});
+
+test("never pushes main even when the review passes", async () => {
+  const { deps, calls } = fake({ branch: "main" });
+  const result = await runIssue(deps, cfg, one, live());
+  assert.equal(result.outcome, "fail");
+  assert.ok(!calls.some((c) => c.startsWith("push")));
+});
+
+test("changes under infra/ or Terraform state fail before any review", async () => {
+  for (const file of ["infra/main.tf", "envs/prod/terraform.tfstate"]) {
+    const { deps, calls } = fake({ changedFiles: ["src/a.ts", file] });
+    const result = await runIssue(deps, cfg, one, live());
+    assert.equal(result.outcome, "fail");
+    assert.ok(!calls.some((c) => c.startsWith("spawn review")));
+  }
+});
+
+test("uncommitted work gets one nudge, then fails", async () => {
+  const fixed = fake({ cleanAfterNudges: 1 });
+  assert.equal((await runIssue(fixed.deps, cfg, one, live())).outcome, "pass");
+  const stuck = fake({ cleanAfterNudges: 5 });
+  const result = await runIssue(stuck.deps, cfg, one, live());
+  assert.equal(result.outcome, "fail");
+  assert.match(result.outcome === "fail" ? result.reason : "", /no clean commits/);
+});
+
+test("stop: aborting mid-run stops threads and releases the issue without needs-human", async () => {
+  const controller = new AbortController();
+  const { deps, calls } = fake({
+    onWait: () => {
+      controller.abort();
+      throw new Error("aborted");
+    },
+  });
+  const result = await runIssue(deps, cfg, one, controller.signal);
+  assert.equal(result.outcome, "stopped");
+  assert.ok(calls.includes("stop impl-1"));
+  assert.ok(calls.includes("label- #1 in-progress"));
+  assert.ok(!calls.some((c) => c.includes("needs-human")));
+});
+
+test("runTing handles at most 3 issues", async () => {
+  const candidates = [1, 2, 3, 4, 5].map((n) => ({ number: n, title: "", labels: ["afk"] }));
+  const { deps, calls } = fake({ candidates, verdicts: Array(5).fill("VERDICT: PASS") });
+  const results = await runTing(deps, fake({ candidates }).github, { ...cfg, maxIssues: 99 }, live());
+  assert.equal(results.length, 3);
+  assert.equal(calls.filter((c) => c.startsWith("spawn impl")).length, 3);
+});
+
+test("only collaborators' issue text is trusted", () => {
+  for (const a of ["OWNER", "MEMBER", "COLLABORATOR"]) assert.equal(isTrusted(a), true);
+  for (const a of ["CONTRIBUTOR", "FIRST_TIMER", "NONE", undefined]) assert.equal(isTrusted(a), false);
+});
+
+test("a run reports its steps in order, ending in its outcome", async () => {
+  const { deps, events } = fake({ verdicts: ["1. broken\nVERDICT: FAIL", "VERDICT: PASS"] });
+  await runIssue(deps, cfg, one, live());
+  assert.deepEqual(events, [
+    "#1 started",
+    "#1 implementer",
+    "#1 worktree",
+    "#1 review-started 1",
+    "#1 review 1",
+    "#1 fixing",
+    "#1 review-started 2",
+    "#1 review 2",
+    "#1 pushing",
+    "#1 done pass",
+  ]);
+});
+
+test("a failed run ends in a fail outcome; a retry's notes reach the implementer", async () => {
+  const { deps, events, prompts } = fake({ verdicts: ["VERDICT: FAIL", "VERDICT: FAIL"] });
+  await runIssue(deps, cfg, one, live(), "Reuse the 60s refresh. Don't poll.");
+  assert.equal(events.at(-1), "#1 done fail");
+  assert.match(prompts[0]!, /Reuse the 60s refresh\. Don't poll\./);
+});
+
+const mdTicket: MarkdownTicket = {
+  kind: "markdown",
+  spec: "bulk-export",
+  ticket: "09",
+  title: "Export as CSV",
+  text: "# 09: Export as CSV\n\nStatus: ready-for-agent\n\n## What to build\n\nA CSV button.",
+  path: ".scratch/bulk-export/issues/09-export-csv.md",
+  specPath: ".scratch/bulk-export/spec.md",
+  specText: "# Bulk export\n\n## Problem\n\nUsers copy rows by hand.",
+};
+const md: RunTicket = { ticket: "09", spec: "bulk-export" };
+const trackerWrites = (calls: string[]) => calls.filter((c) => c.startsWith("label") || c.startsWith("comment"));
+
+test("a markdown ticket that passes opens a PR titled by the ticket, naming its file, closing no issue, and writes nothing to a tracker", async () => {
+  const { deps, calls, prs, events } = fake({ markdown: mdTicket });
+  const result = await runIssue(deps, cfg, md, live());
+  assert.deepEqual(result, { id: md, outcome: "pass", pr: 99, rounds: 1 });
+  assert.deepEqual(trackerWrites(calls), []);
+  assert.equal(prs[0]?.title, "Export as CSV");
+  assert.ok(prs[0]!.body.includes(".scratch/bulk-export/issues/09-export-csv.md"));
+  assert.doesNotMatch(prs[0]!.body, /Closes #/);
+  assert.equal(events[0], "bulk-export/09 started");
+  assert.equal(events.at(-1), "bulk-export/09 done pass");
+});
+
+test("a markdown ticket that fails or is stopped writes nothing to a tracker; the run record is its state", async () => {
+  const failed = fake({ markdown: mdTicket, verdicts: ["VERDICT: FAIL", "VERDICT: FAIL"] });
+  assert.equal((await runIssue(failed.deps, cfg, md, live())).outcome, "fail");
+  assert.deepEqual(trackerWrites(failed.calls), []);
+  assert.equal(failed.events.at(-1), "bulk-export/09 done fail");
+
+  const controller = new AbortController();
+  const stopped = fake({ markdown: mdTicket, onWait: () => { controller.abort(); throw new Error("aborted"); } });
+  assert.equal((await runIssue(stopped.deps, cfg, md, controller.signal)).outcome, "stopped");
+  assert.deepEqual(trackerWrites(stopped.calls), []);
+});
+
+test("a markdown ticket's implementer gets its whole file, its spec's path and text, and closes it by committing Status: resolved", async () => {
+  const { deps, prompts } = fake({ markdown: mdTicket });
+  await runIssue(deps, cfg, md, live());
+  const [impl, review] = prompts;
+  assert.ok(impl!.includes(mdTicket.text));
+  assert.ok(impl!.includes(mdTicket.specPath));
+  assert.ok(impl!.includes(mdTicket.specText!), "the spec may not be pushed, so its text is inlined");
+  assert.match(impl!, /`Status:` line of `\.scratch\/bulk-export\/issues\/09-export-csv\.md` to `resolved`/);
+  assert.match(impl!, /references bulk-export\/09/);
+  assert.doesNotMatch(impl!, /#\d/);
+  assert.ok(review!.includes(mdTicket.text));
+});

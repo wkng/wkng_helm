@@ -1,0 +1,425 @@
+import { experimental_useRpcMutation, experimental_useRpcQuery, useBbNavigate, type PluginNavPanelProps, type PluginRpcResult } from "@get-bb/plugin-sdk/app";
+import { useEffect, useId, useState } from "react";
+import { cn } from "@/lib/utils";
+import { isDone } from "../board";
+import { rpcContract } from "../rpc";
+import { lastProject } from "./last-project";
+import { PANEL_PATH, parseRoute, routePath } from "./route";
+import { TingRoot, ProgressBar, SearchGlyph, accentText } from "./ui";
+
+type Spec = PluginRpcResult<(typeof rpcContract)["specs"]>["specs"][number];
+
+// Layout and type follow the Paper design "B1 · Spec tickets · Buildable".
+export function SpecSidebar({ subPath }: PluginNavPanelProps) {
+  const navigate = useBbNavigate();
+  const route = parseRoute(subPath);
+  const selectId = useId();
+  const { data: projects, error } = experimental_useRpcQuery({ contract: rpcContract, method: "projects", input: null });
+  const project = projects?.find((p) => p.id === route.project);
+
+  // Opened with no project picked: start in the project the user was just working in.
+  useEffect(() => {
+    if (route.project || !projects) return;
+    const last = lastProject();
+    if (last && projects.some((p) => p.id === last)) {
+      navigate.toPluginPanel(PANEL_PATH, { subPath: routePath({ project: last, spec: null, ticket: null }), replace: true });
+    }
+  }, [route.project, projects, navigate]);
+
+  return (
+    <TingRoot className="flex h-full flex-col gap-3.5 bg-sidebar px-3 py-4 text-sidebar-foreground">
+      <div className="flex items-center gap-1.5">
+      <div className="relative flex min-w-0 flex-1 items-center gap-2 rounded-md border border-border bg-popover py-2 pr-2.5 pl-3 focus-within:border-ring">
+        <span aria-hidden className="flex size-4 shrink-0 items-center justify-center rounded-[4px] bg-[var(--ting-accent-strong,var(--muted))]">
+          <span className="size-1.5 rounded-xs bg-[var(--ting-on-accent,var(--foreground))]" />
+        </span>
+        <label htmlFor={selectId} className="sr-only">
+          Project
+        </label>
+        <select
+          id={selectId}
+          value={route.project ?? ""}
+          onChange={(e) =>
+            navigate.toPluginPanel(PANEL_PATH, { subPath: routePath({ project: e.target.value || null, spec: null, ticket: null }) })
+          }
+          className="min-w-0 flex-1 appearance-none bg-transparent pr-4 text-[13px] leading-4 font-medium outline-none"
+        >
+          <option value="" disabled>
+            {projects ? "Pick a project" : "Loading projects…"}
+          </option>
+          {projects?.map((p) => (
+            <option key={p.id} value={p.id}>
+              {p.name}
+            </option>
+          ))}
+        </select>
+        <svg width="12" height="12" viewBox="0 0 12 12" aria-hidden className="pointer-events-none absolute right-2.5 shrink-0 text-muted-foreground">
+          <path d="M3.5 4.75L6 7.25l2.5-2.5" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" />
+        </svg>
+      </div>
+      {project && (
+        <button
+          type="button"
+          aria-label="Project settings"
+          aria-pressed={route.settings === true}
+          title="Project settings"
+          onClick={() =>
+            navigate.toPluginPanel(PANEL_PATH, { subPath: routePath({ project: project.id, spec: null, ticket: null, settings: route.settings ? undefined : true }) })
+          }
+          className={cn(
+            "flex size-8.5 shrink-0 items-center justify-center rounded-md border border-border bg-popover text-muted-foreground [box-shadow:var(--ting-control-shadow,none)] hover:text-foreground",
+            route.settings &&
+              "border-[var(--ting-accent-border,var(--input))] bg-[var(--ting-accent-surface,var(--accent))] text-[var(--ting-accent,var(--foreground))] hover:text-[var(--ting-accent,var(--foreground))]",
+          )}
+        >
+          <SlidersGlyph />
+        </button>
+      )}
+      </div>
+      {error && <p className="px-3 text-xs text-destructive">{error.message}</p>}
+      {project?.tracker && <SpecList key={project.id} project={project.id} selected={route.spec} />}
+      {project?.tracker && <NewIdea key={`idea-${project.id}`} project={project.id} />}
+    </TingRoot>
+  );
+}
+
+/** Start a thread that grills an idea (design B10); its header row then turns it into a spec and tickets. */
+function NewIdea({ project }: { project: string }) {
+  const navigate = useBbNavigate();
+  const [idea, setIdea] = useState("");
+  const [withDocs, setWithDocs] = useState(false);
+  const inputId = useId();
+  const start = experimental_useRpcMutation({ contract: rpcContract, method: "newIdea" });
+  const ready = idea.trim() !== "" && !start.isPending;
+  const submit = async () => {
+    const { threadId } = await start.mutate({ project, idea: idea.trim(), skill: withDocs ? "grill-with-docs" : "grill-me" });
+    setIdea("");
+    navigate.toThread(threadId);
+  };
+  const send = () => {
+    if (ready) submit().catch(() => undefined); // the failure shows from start.error
+  };
+  return (
+    <form
+      onSubmit={(e) => {
+        e.preventDefault();
+        send();
+      }}
+      className="mt-auto flex shrink-0 flex-col gap-2"
+    >
+      <label htmlFor={inputId} className="px-0.5 text-[10.5px] leading-3.5 font-semibold tracking-[0.09em] text-muted-foreground uppercase">
+        New idea
+      </label>
+      <div className="flex flex-col rounded-[12px] border border-border bg-popover [box-shadow:var(--ting-card-shadow,none)] focus-within:border-[var(--ting-accent-border,var(--ring))] focus-within:[box-shadow:0_0_0_3px_#ab9ff214,var(--ting-card-shadow,none)]">
+        <textarea
+          id={inputId}
+          value={idea}
+          onChange={(e) => setIdea(e.target.value)}
+          onKeyDown={(e) => {
+            // Enter sends; Shift+Enter adds a line. Skip while an IME is composing.
+            if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
+              e.preventDefault();
+              send();
+            }
+          }}
+          placeholder="What should we build?"
+          readOnly={start.isPending}
+          maxLength={4000}
+          rows={2}
+          className={cn(
+            "max-h-[88px] min-h-[52px] resize-none bg-transparent px-3 pt-2.75 pb-1.5 text-[13px] leading-[19px] outline-none [field-sizing:content] placeholder:text-subtle-foreground",
+            start.isPending && "text-muted-foreground",
+          )}
+        />
+        <div className="flex items-center gap-1.5 py-1.5 pr-1.5 pl-2">
+          <button
+            type="button"
+            aria-pressed={withDocs}
+            title="Grill with the glossary and ADRs"
+            onClick={() => setWithDocs(!withDocs)}
+            className={cn(
+              "flex h-6 shrink-0 items-center gap-1.25 rounded-[7px] border pr-2 pl-1.5 text-[11.5px] leading-3.5 font-medium",
+              withDocs
+                ? "border-[var(--ting-accent-border,var(--input))] bg-[var(--ting-accent-surface,var(--accent))] text-[var(--ting-accent,var(--foreground))]"
+                : "border-[var(--ting-control-border,var(--border))] bg-[var(--ting-control,transparent)] text-foreground/70 hover:text-foreground",
+            )}
+          >
+            {withDocs ? <TickGlyph /> : <DocGlyph />}
+            Docs
+          </button>
+          <span className="flex-1" />
+          <button
+            type="submit"
+            disabled={!ready}
+            className={cn(
+              "flex h-6.5 shrink-0 items-center gap-1.5 rounded-sm pr-2.25 pl-2 text-xs leading-4 font-semibold",
+              ready
+                ? "bg-primary text-primary-foreground [box-shadow:var(--ting-primary-shadow,none)] hover:bg-primary/90"
+                : "border border-[var(--ting-control-border,var(--border))] bg-[var(--ting-control,transparent)] text-muted-foreground",
+            )}
+          >
+            {start.isPending ? (
+              <>
+                <SpinnerGlyph />
+                Starting…
+              </>
+            ) : (
+              <>
+                Grill
+                <kbd aria-hidden className={cn("font-mono text-[10px] font-normal", ready ? "text-primary-foreground/50" : "text-subtle-foreground")}>
+                  ↵
+                </kbd>
+              </>
+            )}
+          </button>
+        </div>
+      </div>
+      {start.error && (
+        <p role="alert" className="rounded-[9px] border border-destructive/20 bg-destructive/7 px-2.5 py-2 text-[11.5px] leading-4 text-destructive">
+          Couldn't start the thread: {start.error.message}
+        </p>
+      )}
+    </form>
+  );
+}
+
+function SlidersGlyph() {
+  return (
+    <svg width="15" height="15" viewBox="0 0 16 16" aria-hidden className="shrink-0">
+      <g fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round">
+        <path d="M2.5 4.5h6M11.5 4.5h2M2.5 11.5h2M7.5 11.5h6" />
+        <circle cx="10" cy="4.5" r="1.6" />
+        <circle cx="6" cy="11.5" r="1.6" />
+      </g>
+    </svg>
+  );
+}
+
+function DocGlyph() {
+  return (
+    <svg width="12" height="12" viewBox="0 0 16 16" aria-hidden className="shrink-0">
+      <g fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round">
+        <path d="M3 2.75h7.5L13 5.25v8H3z" />
+        <path d="M5.5 8h5M5.5 10.5h3.5" />
+      </g>
+    </svg>
+  );
+}
+
+function TickGlyph() {
+  return (
+    <svg width="12" height="12" viewBox="0 0 16 16" aria-hidden className="shrink-0">
+      <path d="M3.5 8.5l3 3 6-7" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
+    </svg>
+  );
+}
+
+function SpinnerGlyph() {
+  return (
+    <svg width="12" height="12" viewBox="0 0 16 16" aria-hidden className={cn("shrink-0 animate-spin motion-reduce:animate-none", accentText)}>
+      <circle cx="8" cy="8" r="5.5" fill="none" stroke="currentColor" strokeOpacity="0.2" strokeWidth="1.6" />
+      <path d="M8 2.5a5.5 5.5 0 0 1 5.5 5.5" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" />
+    </svg>
+  );
+}
+
+type Tab = "active" | "drafts" | "done";
+
+function SpecList({ project, selected }: { project: string; selected: string | null }) {
+  const navigate = useBbNavigate();
+  const [tab, setTab] = useState<Tab>("active");
+  const [query, setQuery] = useState("");
+  const q = useDebounced(query.trim(), 250);
+  const { data, error, isLoading } = experimental_useRpcQuery({ contract: rpcContract, method: "specs", input: { project } });
+  const drafts = experimental_useRpcQuery({ contract: rpcContract, method: "drafts", input: { project } });
+  const specs = data?.specs ?? [];
+  const byTab = { active: specs.filter((s) => !isDone(s)), done: specs.filter(isDone) };
+  const counts: Record<Tab, number | undefined> = {
+    active: data && byTab.active.length,
+    drafts: drafts.data?.length,
+    done: data && byTab.done.length,
+  };
+  // GitHub counts every closed sub-issue as completed, merged or not.
+  const doneWord = data?.kind === "local" ? "resolved" : "done";
+  const open = (spec: string, ticket: string | null) => navigate.toPluginPanel(PANEL_PATH, { subPath: routePath({ project, spec, ticket }) });
+
+  return (
+    <>
+      <label className="flex items-center gap-2 rounded-md border border-border bg-popover py-2 pr-2.5 pl-3 [box-shadow:var(--ting-control-shadow,none)] focus-within:border-ring">
+        <SearchGlyph />
+        <span className="sr-only">Search specs and tickets</span>
+        <input
+          type="search"
+          value={query}
+          onChange={(e) => setQuery(e.target.value)}
+          placeholder="Search specs and tickets"
+          maxLength={200}
+          className="min-w-0 flex-1 bg-transparent text-[12.5px] leading-4 outline-none placeholder:text-muted-foreground"
+        />
+      </label>
+
+      {q ? (
+        <SearchResults project={project} query={q} selected={selected} onOpen={open} />
+      ) : (
+        <>
+          <div role="tablist" aria-label="Specs" className="flex gap-0.5 rounded-md border border-border bg-popover p-[3px]">
+            {(["active", "drafts", "done"] as const).map((t) => (
+              <button
+                key={t}
+                role="tab"
+                aria-selected={tab === t}
+                onClick={() => setTab(t)}
+                className={cn(
+                  "flex-1 basis-0 rounded-[7px] py-[5px] text-xs leading-4 text-muted-foreground",
+                  tab === t &&
+                    "bg-[var(--ting-control-active,var(--accent))] font-medium text-foreground [box-shadow:var(--ting-control-shadow,none)]",
+                )}
+              >
+                {{ active: "Active", drafts: "Drafts", done: "Done" }[t]} {counts[t] ?? ""}
+              </button>
+            ))}
+          </div>
+
+          {tab === "drafts" ? (
+            <DraftList drafts={drafts.data} error={drafts.error} />
+          ) : (
+            <>
+              {isLoading && <p className="px-3 text-xs text-muted-foreground">Loading specs…</p>}
+              {error && <p className="px-3 text-xs text-destructive">{error.message}</p>}
+              {data && byTab[tab].length === 0 && (
+                <p className="px-3 text-xs text-muted-foreground">{tab === "active" ? `No open specs in ${data.source}.` : "No finished specs."}</p>
+              )}
+              <nav aria-label="Specs" className="-mx-0.5 flex min-h-0 flex-col gap-1 overflow-y-auto px-0.5">
+                {byTab[tab].map((s) => (
+                  <SpecRow key={s.id} spec={s} doneWord={doneWord} current={selected === s.id} onOpen={() => open(s.id, null)} />
+                ))}
+              </nav>
+            </>
+          )}
+        </>
+      )}
+    </>
+  );
+}
+
+function useDebounced<T>(value: T, ms: number): T {
+  const [settled, setSettled] = useState(value);
+  useEffect(() => {
+    const t = setTimeout(() => setSettled(value), ms);
+    return () => clearTimeout(t);
+  }, [value, ms]);
+  return settled;
+}
+
+const rowClass = (current: boolean) =>
+  cn(
+    "flex flex-col gap-2 rounded-md px-3 py-[11px] text-left hover:bg-accent/60",
+    current && "bg-accent [box-shadow:inset_0_0_0_1px_var(--input),var(--ting-control-shadow,none)]",
+  );
+
+/** Specs and tickets from the tracker; a ticket opens under its spec. */
+function SearchResults({
+  project,
+  query,
+  selected,
+  onOpen,
+}: {
+  project: string;
+  query: string;
+  selected: string | null;
+  onOpen: (spec: string, ticket: string | null) => void;
+}) {
+  const { data, error, isLoading } = experimental_useRpcQuery({ contract: rpcContract, method: "search", input: { project, query } });
+  return (
+    <>
+      {isLoading && <p className="px-3 text-xs text-muted-foreground">Searching…</p>}
+      {error && <p className="px-3 text-xs text-destructive">{error.message}</p>}
+      {data?.length === 0 && <p className="px-3 text-xs text-muted-foreground">Nothing matches “{query}”.</p>}
+      <nav aria-label="Search results" className="-mx-0.5 flex min-h-0 flex-col gap-1 overflow-y-auto px-0.5">
+        {data?.map((hit) => (
+          <button
+            key={`${hit.kind}:${hit.spec?.id ?? ""}:${hit.id}`}
+            onClick={() => (hit.spec ? onOpen(hit.spec.id, hit.id) : onOpen(hit.id, null))}
+            className={rowClass(hit.kind === "spec" && selected === hit.id)}
+          >
+            <span className="flex items-baseline gap-2">
+              <span className="shrink-0 font-mono text-[11px] text-muted-foreground">{hit.kind === "spec" ? "spec" : hit.label}</span>
+              <span className="truncate text-[13px] font-medium">{hit.title}</span>
+            </span>
+            {hit.spec && <span className="truncate text-[11px] text-muted-foreground">in {hit.spec.title}</span>}
+          </button>
+        ))}
+      </nav>
+    </>
+  );
+}
+
+type DraftItem = PluginRpcResult<(typeof rpcContract)["drafts"]>[number];
+const stageText = (d: DraftItem) =>
+  d.stage === "grilling" ? "grilling" : d.stage === "spec" ? "writing spec" : d.stage === "tickets" ? (d.running ? "making tickets" : "spec written") : "tickets";
+
+/** New idea threads that haven't reached tickets; each opens its thread. */
+function DraftList({ drafts, error }: { drafts: DraftItem[] | undefined; error: Error | null }) {
+  const navigate = useBbNavigate();
+  return (
+    <>
+      {error && <p className="px-3 text-xs text-destructive">{error.message}</p>}
+      {drafts?.length === 0 && <p className="px-3 text-xs text-muted-foreground">No ideas being grilled. Start one with New idea.</p>}
+      <nav aria-label="Drafts" className="-mx-0.5 flex min-h-0 flex-col gap-1 overflow-y-auto px-0.5">
+        {drafts?.map((d) => (
+          <button key={d.threadId} onClick={() => navigate.toThread(d.threadId)} className={rowClass(false)}>
+            <span className="flex items-baseline justify-between gap-2">
+              <span className="truncate text-[13px] font-medium">{d.idea}</span>
+              <span className={cn("shrink-0 text-[11px]", accentText)}>{stageText(d)}</span>
+            </span>
+            <span className="text-[11px] text-muted-foreground">
+              {d.spec === null ? "Idea" : `Spec #${d.spec}`} · started {new Date(d.createdAt).toLocaleDateString()}
+            </span>
+          </button>
+        ))}
+      </nav>
+    </>
+  );
+}
+
+function SpecRow({ spec: s, doneWord, current, onOpen }: { spec: Spec; doneWord: string; current: boolean; onOpen: () => void }) {
+  const flag =
+    s.needsYou > 0
+      ? { text: `${s.needsYou} need you`, tone: "text-warning" }
+      : s.failed > 0
+        ? { text: `${s.failed} failed`, tone: "text-destructive" }
+        : s.total === 0
+          ? { text: "no tickets", tone: "text-muted-foreground" }
+          : s.running > 0
+            ? { text: "running", tone: accentText }
+            : s.ready > 0
+              ? { text: "ready", tone: "text-muted-foreground" }
+              : null;
+  return (
+    <button
+      aria-current={current ? "page" : undefined}
+      onClick={onOpen}
+      className={rowClass(current)}
+    >
+      <span className="flex items-baseline justify-between gap-2">
+        <span className={cn("truncate text-[13px]", current ? "font-semibold" : "font-medium")}>{s.title}</span>
+        {flag && <span className={cn("shrink-0 text-[11px]", flag.tone)}>{flag.text}</span>}
+      </span>
+      <ProgressBar
+        total={s.total}
+        className="h-0.75 gap-0 overflow-hidden rounded-xs [&>span]:rounded-none"
+        segments={[
+          { key: "done", n: s.completed, className: "bg-success" },
+          { key: "running", n: s.running, className: "bg-[var(--ting-accent,var(--muted-foreground))]" },
+          { key: "needs-you", n: s.needsYou, className: "bg-warning" },
+          { key: "failed", n: s.failed, className: "bg-destructive" },
+        ]}
+      />
+      <span className="text-[11px] text-muted-foreground">
+        {s.total === 0
+          ? "Spec written · make tickets"
+          : `${s.completed} / ${s.total} ${doneWord}${s.running ? ` · ${s.running} running` : ""}`}
+      </span>
+    </button>
+  );
+}

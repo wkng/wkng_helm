@@ -5,20 +5,20 @@ wkng's [BB](https://getbb.app) plugins, in one repository. Every plugin lives un
 | Plugin | Directory | What it does |
 | --- | --- | --- |
 | Combined Diff | [`plugins/combined-diff`](plugins/combined-diff) | One scrolling diff of every changed file, with a resizable folder tree, beside each thread. |
-| Wkng Ting | [`plugins/wkng-foreman`](plugins/wkng-foreman) | Turns ready tickets into reviewed pull requests with Claude Code threads. |
+| Wkng Ting | [`plugins/wkng-ting`](plugins/wkng-ting) | Turns ready tickets into reviewed pull requests with Claude Code threads. |
 
 ## Install
 
 From a local checkout:
 
 ```sh
-bb plugin install path:$PWD --plugin wkng-foreman
+bb plugin install path:$PWD --plugin wkng-ting
 ```
 
 From GitHub:
 
 ```sh
-bb plugin install git:https://github.com/wkng/wkng_helm.git --plugin wkng-foreman
+bb plugin install git:https://github.com/wkng/wkng_helm.git --plugin wkng-ting
 ```
 
 This Mac's setup is in [SETUP.md](SETUP.md).

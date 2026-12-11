@@ -1,14 +1,14 @@
 # Setup
 
 How this repo's agent workflow is set up on this Mac: bb runs Claude Code threads,
-and the **Ting** plugin (`wkng-foreman`) turns GitHub issues labelled `afk` into reviewed PRs.
+and the **Ting** plugin (`wkng-ting`) turns GitHub issues labelled `afk` into reviewed PRs.
 
 ## What is installed
 
 | What | Where |
 | --- | --- |
 | bb 0.51 (desktop app) | `/Applications/bb.app`; data, database and logs in `~/.bb` |
-| `wkng-foreman` plugin | installed from `plugins/wkng-foreman/` (a local path, so a rebuild plus `bb plugin reload wkng-foreman` picks up changes) |
+| `wkng-ting` plugin | installed from `plugins/wkng-ting/` (a local path, so a rebuild plus `bb plugin reload wkng-ting` picks up changes) |
 | `combined-diff` plugin | installed from `plugins/combined-diff/` |
 | Matt Pocock's skills | `.claude/skills/` and `.agents/skills/`, pinned in `skills-lock.json` |
 | Git hooks | `.githooks/`, enabled with `git config core.hooksPath .githooks`: `pre-commit` refuses `infra/` and Terraform state, `pre-push` refuses `main` and `master` |
@@ -22,7 +22,7 @@ in `bb settings show`).
 - **Each project's tracker** (GitHub repo, gh account, nightly on or off): the
   Ting page → pick the project → **Change**. Stored in the plugin's kv storage in `~/.bb/bb.db`.
 - **Shared Ting settings** (max issues per run, implementer and reviewer model
-  and reasoning): Settings → Wkng Ting, or `bb plugin config wkng-foreman`.
+  and reasoning): Settings → Wkng Ting, or `bb plugin config wkng-ting`.
 - **The active gh account** for gh and git over HTTPS on this Mac: Settings → Wkng
   Ting → GitHub accounts, or `gh auth switch --user <account>`.
 - **Labels and issue conventions**: [docs/agents/triage-labels.md](docs/agents/triage-labels.md)
@@ -34,19 +34,19 @@ in `bb settings show`).
 - **From the Ting page:** **Implement** on a ready ticket, or **Implement remaining N**
   on a spec. The ticket's Run and Review tabs follow it; **Stop run** stops it.
 - **From the CLI:**
-  - `bb wkng-foreman plan [--project <proj_id>]` lists what a run would pick.
-  - `bb wkng-foreman run [--project <proj_id> [--issue <n>]]` queues issues.
-  - `bb wkng-foreman status` shows what's running and queued.
-  - `bb wkng-foreman stop` stops every run and clears the queue.
+  - `bb wkng-ting plan [--project <proj_id>]` lists what a run would pick.
+  - `bb wkng-ting run [--project <proj_id> [--issue <n>]]` queues issues.
+  - `bb wkng-ting status` shows what's running and queued.
+  - `bb wkng-ting stop` stops every run and clears the queue.
 
 The commands and rules are documented in
-[the plugin's skill](plugins/wkng-foreman/skills/wkng-foreman/SKILL.md) and
-[PLUGIN_OVERVIEW.md](plugins/wkng-foreman/PLUGIN_OVERVIEW.md).
+[the plugin's skill](plugins/wkng-ting/skills/wkng-ting/SKILL.md) and
+[PLUGIN_OVERVIEW.md](plugins/wkng-ting/PLUGIN_OVERVIEW.md).
 
 ## Disable it
 
 - **Nightly run:** untick **Run nightly at 02:00** in the project's tracker form. It is off by default.
-- **The whole plugin:** `bb plugin disable wkng-foreman` (`bb plugin enable wkng-foreman` turns it back on).
+- **The whole plugin:** `bb plugin disable wkng-ting` (`bb plugin enable wkng-ting` turns it back on).
 - **One issue:** remove its `afk` label.
 
 ## Known limitations
@@ -57,7 +57,7 @@ The commands and rules are documented in
   run on that same Mac.
 - **Run progress refresh:** the Run tab refreshes every 10 s, not live.
 - **Worktrees after a run:** bb removes a finished run's worktree a few minutes after the
-  thread is archived. Local `bb/foreman-*` branches with unpushed commits stay, and need
+  thread is archived. Local `bb/ting-*` branches with unpushed commits stay, and need
   `git branch -D` to remove.
 - **Drafting specs and tickets** (Paper screens B7 and B8) is not built. Write specs and
   tickets in a chat thread with the `grill-me`, `to-spec` and `to-tickets` skills.
