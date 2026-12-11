@@ -55,6 +55,11 @@ test("a ticket's Story line names the user stories it delivers; no line, no stor
   assert.deepEqual(storiesOf("**Story:** 2, 4"), [2, 4]);
   assert.deepEqual(storiesOf("Parent: #18\n\nNothing else"), []);
   assert.deepEqual(storiesOf("This story: 3 is prose mid-line"), []);
+  assert.deepEqual(storiesOf("Storybook 7 upgrade"), [], "another word that starts with Story");
+  assert.deepEqual(storiesOf("Story points: 5"), [], "no colon right after Story");
+  assert.deepEqual(storiesOf("Story 3"), [], "no colon");
+  assert.deepEqual(storiesOf("Story: 3 (see #45)"), [3], "only the number list after the colon");
+  assert.deepEqual(storiesOf("Stories: 1, 2"), [], "the line is Story: N");
 });
 
 test("tickets made before the spec body's last edit, and not finished, may be stale", () => {

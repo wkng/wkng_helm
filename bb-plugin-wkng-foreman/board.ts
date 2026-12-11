@@ -82,8 +82,8 @@ export function matchesSearch(item: { id: string; title: string }, query: string
 
 /** The spec's user stories a ticket delivers, from its `Story: N` line (`/to-tickets` writes it); none without one. */
 export function storiesOf(body: string): number[] {
-  const line = /^\s*\**Story:?\**:?\s*(.+)$/im.exec(body)?.[1] ?? "";
-  return [...line.matchAll(/\b\d{1,3}\b/g)].map((m) => Number(m[0]));
+  const list = /^\s*\**Story\b\**:\**[ \t]*(\d{1,3}(?:[ \t]*,[ \t]*\d{1,3})*)\b/im.exec(body)?.[1] ?? "";
+  return list ? list.split(",").map((n) => Number(n.trim())) : [];
 }
 
 /** Unfinished tickets made before the spec body was last edited: they may build what the spec no longer says. */
