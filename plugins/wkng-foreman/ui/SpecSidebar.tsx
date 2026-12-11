@@ -28,7 +28,8 @@ export function SpecSidebar({ subPath }: PluginNavPanelProps) {
 
   return (
     <ForemanRoot className="flex h-full flex-col gap-3.5 bg-sidebar px-3 py-4 text-sidebar-foreground">
-      <div className="relative flex items-center gap-2 rounded-md border border-border bg-popover py-2 pr-2.5 pl-3 focus-within:border-ring">
+      <div className="flex items-center gap-1.5">
+      <div className="relative flex min-w-0 flex-1 items-center gap-2 rounded-md border border-border bg-popover py-2 pr-2.5 pl-3 focus-within:border-ring">
         <span aria-hidden className="flex size-4 shrink-0 items-center justify-center rounded-[4px] bg-[var(--foreman-accent-strong,var(--muted))]">
           <span className="size-1.5 rounded-xs bg-[var(--foreman-on-accent,var(--foreground))]" />
         </span>
@@ -56,6 +57,25 @@ export function SpecSidebar({ subPath }: PluginNavPanelProps) {
           <path d="M3.5 4.75L6 7.25l2.5-2.5" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" />
         </svg>
       </div>
+      {project && (
+        <button
+          type="button"
+          aria-label="Project settings"
+          aria-pressed={route.settings === true}
+          title="Project settings"
+          onClick={() =>
+            navigate.toPluginPanel(PANEL_PATH, { subPath: routePath({ project: project.id, spec: null, ticket: null, settings: route.settings ? undefined : true }) })
+          }
+          className={cn(
+            "flex size-8.5 shrink-0 items-center justify-center rounded-md border border-border bg-popover text-muted-foreground [box-shadow:var(--foreman-control-shadow,none)] hover:text-foreground",
+            route.settings &&
+              "border-[var(--foreman-accent-border,var(--input))] bg-[var(--foreman-accent-surface,var(--accent))] text-[var(--foreman-accent,var(--foreground))] hover:text-[var(--foreman-accent,var(--foreground))]",
+          )}
+        >
+          <SlidersGlyph />
+        </button>
+      )}
+      </div>
       {error && <p className="px-3 text-xs text-destructive">{error.message}</p>}
       {project?.tracker && <SpecList key={project.id} project={project.id} selected={route.spec} />}
       {project?.tracker && <NewIdea key={`idea-${project.id}`} project={project.id} />}
@@ -63,42 +83,143 @@ export function SpecSidebar({ subPath }: PluginNavPanelProps) {
   );
 }
 
-/** Start a thread that grills an idea; its header row then turns it into a spec and tickets. */
+/** Start a thread that grills an idea (design B10); its header row then turns it into a spec and tickets. */
 function NewIdea({ project }: { project: string }) {
   const navigate = useBbNavigate();
   const [idea, setIdea] = useState("");
   const [withDocs, setWithDocs] = useState(false);
+  const inputId = useId();
   const start = experimental_useRpcMutation({ contract: rpcContract, method: "newIdea" });
+  const ready = idea.trim() !== "" && !start.isPending;
   const submit = async () => {
     const { threadId } = await start.mutate({ project, idea: idea.trim(), skill: withDocs ? "grill-with-docs" : "grill-me" });
     setIdea("");
     navigate.toThread(threadId);
   };
+  const send = () => {
+    if (ready) submit().catch(() => undefined); // the failure shows from start.error
+  };
   return (
     <form
       onSubmit={(e) => {
         e.preventDefault();
-        if (idea.trim()) submit().catch(() => undefined);
+        send();
       }}
-      className="mt-auto flex flex-col gap-1"
+      className="mt-auto flex shrink-0 flex-col gap-2"
     >
-      <label className="flex items-center gap-2 rounded-lg border border-border px-2.5 py-1.5 focus-within:border-ring">
-        <span className="sr-only">New idea</span>
-        <input
+      <label htmlFor={inputId} className="px-0.5 text-[10.5px] leading-3.5 font-semibold tracking-[0.09em] text-muted-foreground uppercase">
+        New idea
+      </label>
+      <div className="flex flex-col rounded-[12px] border border-border bg-popover [box-shadow:var(--foreman-card-shadow,none)] focus-within:border-[var(--foreman-accent-border,var(--ring))] focus-within:[box-shadow:0_0_0_3px_#ab9ff214,var(--foreman-card-shadow,none)]">
+        <textarea
+          id={inputId}
           value={idea}
           onChange={(e) => setIdea(e.target.value)}
-          placeholder="New idea… (Enter to grill it)"
-          disabled={start.isPending}
+          onKeyDown={(e) => {
+            // Enter sends; Shift+Enter adds a line. Skip while an IME is composing.
+            if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
+              e.preventDefault();
+              send();
+            }
+          }}
+          placeholder="What should we build?"
+          readOnly={start.isPending}
           maxLength={4000}
-          className="min-w-0 flex-1 bg-transparent text-[13px] outline-none placeholder:text-muted-foreground"
+          rows={2}
+          className={cn(
+            "max-h-[88px] min-h-[52px] resize-none bg-transparent px-3 pt-2.75 pb-1.5 text-[13px] leading-[19px] outline-none [field-sizing:content] placeholder:text-subtle-foreground",
+            start.isPending && "text-muted-foreground",
+          )}
         />
-      </label>
-      <label className="flex items-center gap-1.5 px-1 text-[11px] text-muted-foreground">
-        <input type="checkbox" checked={withDocs} onChange={(e) => setWithDocs(e.target.checked)} />
-        with docs (glossary, ADRs)
-      </label>
-      {start.error && <p className="px-2 text-xs text-destructive">{start.error.message}</p>}
+        <div className="flex items-center gap-1.5 py-1.5 pr-1.5 pl-2">
+          <button
+            type="button"
+            aria-pressed={withDocs}
+            title="Grill with the glossary and ADRs"
+            onClick={() => setWithDocs(!withDocs)}
+            className={cn(
+              "flex h-6 shrink-0 items-center gap-1.25 rounded-[7px] border pr-2 pl-1.5 text-[11.5px] leading-3.5 font-medium",
+              withDocs
+                ? "border-[var(--foreman-accent-border,var(--input))] bg-[var(--foreman-accent-surface,var(--accent))] text-[var(--foreman-accent,var(--foreground))]"
+                : "border-[var(--foreman-control-border,var(--border))] bg-[var(--foreman-control,transparent)] text-foreground/70 hover:text-foreground",
+            )}
+          >
+            {withDocs ? <TickGlyph /> : <DocGlyph />}
+            Docs
+          </button>
+          <span className="flex-1" />
+          <button
+            type="submit"
+            disabled={!ready}
+            className={cn(
+              "flex h-6.5 shrink-0 items-center gap-1.5 rounded-sm pr-2.25 pl-2 text-xs leading-4 font-semibold",
+              ready
+                ? "bg-primary text-primary-foreground [box-shadow:var(--foreman-primary-shadow,none)] hover:bg-primary/90"
+                : "border border-[var(--foreman-control-border,var(--border))] bg-[var(--foreman-control,transparent)] text-muted-foreground",
+            )}
+          >
+            {start.isPending ? (
+              <>
+                <SpinnerGlyph />
+                Starting…
+              </>
+            ) : (
+              <>
+                Grill
+                <kbd aria-hidden className={cn("font-mono text-[10px] font-normal", ready ? "text-primary-foreground/50" : "text-subtle-foreground")}>
+                  ↵
+                </kbd>
+              </>
+            )}
+          </button>
+        </div>
+      </div>
+      {start.error && (
+        <p role="alert" className="rounded-[9px] border border-destructive/20 bg-destructive/7 px-2.5 py-2 text-[11.5px] leading-4 text-destructive">
+          Couldn't start the thread: {start.error.message}
+        </p>
+      )}
     </form>
+  );
+}
+
+function SlidersGlyph() {
+  return (
+    <svg width="15" height="15" viewBox="0 0 16 16" aria-hidden className="shrink-0">
+      <g fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round">
+        <path d="M2.5 4.5h6M11.5 4.5h2M2.5 11.5h2M7.5 11.5h6" />
+        <circle cx="10" cy="4.5" r="1.6" />
+        <circle cx="6" cy="11.5" r="1.6" />
+      </g>
+    </svg>
+  );
+}
+
+function DocGlyph() {
+  return (
+    <svg width="12" height="12" viewBox="0 0 16 16" aria-hidden className="shrink-0">
+      <g fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round">
+        <path d="M3 2.75h7.5L13 5.25v8H3z" />
+        <path d="M5.5 8h5M5.5 10.5h3.5" />
+      </g>
+    </svg>
+  );
+}
+
+function TickGlyph() {
+  return (
+    <svg width="12" height="12" viewBox="0 0 16 16" aria-hidden className="shrink-0">
+      <path d="M3.5 8.5l3 3 6-7" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
+    </svg>
+  );
+}
+
+function SpinnerGlyph() {
+  return (
+    <svg width="12" height="12" viewBox="0 0 16 16" aria-hidden className={cn("shrink-0 animate-spin motion-reduce:animate-none", accentText)}>
+      <circle cx="8" cy="8" r="5.5" fill="none" stroke="currentColor" strokeOpacity="0.2" strokeWidth="1.6" />
+      <path d="M8 2.5a5.5 5.5 0 0 1 5.5 5.5" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" />
+    </svg>
   );
 }
 
