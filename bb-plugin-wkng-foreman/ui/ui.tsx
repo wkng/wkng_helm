@@ -12,9 +12,14 @@ export function SectionLabel({ className, children }: { className?: string; chil
   return <div className={cn("text-[11px] leading-3.5 font-semibold tracking-[0.06em] text-muted-foreground uppercase", className)}>{children}</div>;
 }
 
-/** Outlined chip beside a ticket's title: its status and labels. */
-export function Chip({ children }: { children: ReactNode }) {
-  return <span className="rounded-sm border border-border px-1.75 py-px text-[11px] leading-3.5 text-muted-foreground">{children}</span>;
+/** Chip beside a ticket's title (design B3): its status or a label; `className` styles the text. */
+export function Chip({ icon, className, children }: { icon?: ReactNode; className?: string; children: ReactNode }) {
+  return (
+    <span className="flex shrink-0 items-center gap-1.5 rounded-[7px] border border-[var(--foreman-control-border,var(--border))] bg-[var(--foreman-control,transparent)] py-0.75 pr-2.25 pl-1.75 text-foreground/80">
+      {icon}
+      <span className={cn("inline-block text-[11.5px] leading-3.5 font-medium", className)}>{children}</span>
+    </span>
+  );
 }
 
 /** Underlined tab row. */
@@ -48,6 +53,18 @@ export function Tabs<T extends string>({
         </button>
       ))}
     </div>
+  );
+}
+
+/** Grill again / Grill this ticket (designs B2, B3). */
+export function RegrillGlyph() {
+  return (
+    <svg width="13" height="13" viewBox="0 0 16 16" aria-hidden className="shrink-0 text-muted-foreground">
+      <g fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
+        <path d="M2.5 8a5.5 5.5 0 0 1 9.6-3.7M13.5 8a5.5 5.5 0 0 1-9.6 3.7" />
+        <path d="M12.5 1.8v2.8H9.7M3.5 14.2v-2.8h2.8" />
+      </g>
+    </svg>
   );
 }
 

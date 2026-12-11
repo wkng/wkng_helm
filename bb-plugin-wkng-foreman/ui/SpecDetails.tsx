@@ -6,7 +6,7 @@ import { specSections, staleTickets, type UserStory } from "../board";
 import { rpcContract } from "../rpc";
 import { ago, isQuiet, statusText, type Ticket } from "./status";
 import { LocationButton } from "./TicketPanel";
-import { Button, Card, SectionLabel, StatusIcon } from "./ui";
+import { Button, Card, RegrillGlyph, SectionLabel, StatusIcon } from "./ui";
 
 type SpecData = PluginRpcResult<(typeof rpcContract)["spec"]>;
 type Key = { project: string; spec: string };
@@ -209,17 +209,6 @@ function WarningGlyph() {
       <path d="M8 2.2l6.2 11a.8.8 0 0 1-.7 1.2H2.5a.8.8 0 0 1-.7-1.2z" fill="currentColor" fillOpacity="0.14" stroke="currentColor" strokeWidth="1.4" strokeLinejoin="round" />
       <path d="M8 6.5v3" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
       <circle cx="8" cy="11.6" r="0.85" fill="currentColor" />
-    </svg>
-  );
-}
-
-function RegrillGlyph() {
-  return (
-    <svg width="13" height="13" viewBox="0 0 16 16" aria-hidden className="shrink-0 text-muted-foreground">
-      <g fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
-        <path d="M2.5 8a5.5 5.5 0 0 1 9.6-3.7M13.5 8a5.5 5.5 0 0 1-9.6 3.7" />
-        <path d="M12.5 1.8v2.8H9.7M3.5 14.2v-2.8h2.8" />
-      </g>
     </svg>
   );
 }

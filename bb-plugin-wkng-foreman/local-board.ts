@@ -202,6 +202,7 @@ export function createLocalBoard(files: ProjectFiles, dir: string): Board {
           return o ? toRef(s.slug)(o) : { id: pad(b), label: pad(b), title: "not in this spec", state: "open" as const, spec: s.slug };
         }),
         blocking: s.tickets.filter((o) => o.blockedBy.includes(t.n)).map(toRef(s.slug)),
+        history: [],
       };
     },
   };

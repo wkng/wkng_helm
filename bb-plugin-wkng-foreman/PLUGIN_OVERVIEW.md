@@ -27,6 +27,10 @@ Turns GitHub issues you label `afk` into reviewed pull requests, while you are a
   `Story: N` line names it) and Out of scope, warns when the spec was edited after unfinished tickets
   were made, and offers Grill again (a new `/grill-me` thread on the spec) and Edit on GitHub; its
   Grilling log tab shows the New idea thread's questions and answers.
+  A ticket's Details tab shows its status and labels, What to build, its acceptance criteria as a
+  read-only checklist with how many are done, links to its spec (and story), the tickets it blocks and
+  waits on, and its history from the GitHub timeline (gate labels, PR opened, closed), with Implement,
+  Grill this ticket (a new `/grill-me` thread on the ticket) and Edit on GitHub.
   For GitHub trackers, Implement queues ready tickets; the Run tab follows a run and
   the Review tab shows its review rounds, with Retry (and notes) for a failed one.
 - **New idea** in the Foreman sidebar starts a Claude Code thread in the project checkout that

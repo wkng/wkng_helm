@@ -13,7 +13,7 @@ import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { z } from "zod";
 import { MAX_ISSUES_CAP, formatResult, runIssue, selectIssues, type ForemanDeps } from "./foreman.ts";
-import { createGitHubBoard, type Board } from "./board.ts";
+import { createGitHubBoard, type Board, type TicketDetail } from "./board.ts";
 import { createGit, fetchBranch } from "./git.ts";
 import { parseGhAccounts, type GhAccount } from "./gh-accounts.ts";
 import { createGitHub } from "./github.ts";
@@ -167,7 +167,7 @@ export default async function plugin(bb: BbPluginApi) {
   ): Promise<{ kind: TrackerConfig["kind"]; source: string; read: Board }> {
     const tracker = await requireTracker(projectId);
     if (tracker.kind === "github") {
-      return { kind: "github", source: tracker.repository, read: createGitHubBoard(tracker.repository, await ghToken(tracker.githubUser), signal) };
+      return { kind: "github", source: tracker.repository, read: createGitHubBoard(tracker.repository, await ghToken(tracker.githubUser), signal, tracker.githubUser) };
     }
     const folder = await projectFolder(projectId, signal);
     return { kind: "local", source: tracker.directory, read: createLocalBoard(projectFiles(folder, signal), tracker.directory) };
@@ -480,6 +480,10 @@ export default async function plugin(bb: BbPluginApi) {
     if (next !== d) await saveDraft(next);
   });
 
+  /** Where a skill thread finds a spec or ticket: its GitHub issue, or its markdown file. */
+  const whereIs = (item: { label: string; location: TicketDetail["location"] }) =>
+    item.location.kind === "github" ? `GitHub issue ${item.label.replace(/^spec /, "")} (${item.location.url})` : `the file ${item.location.path}`;
+
   /** Start a Claude Code thread in the project's default checkout that runs `skill` on `argument`. */
   async function startSkillThread(p: { project: string; skill: Skill; argument: string; title: string }): Promise<string> {
     const project = await bb.sdk.projects.get({ projectId: p.project });
@@ -509,8 +513,12 @@ export default async function plugin(bb: BbPluginApi) {
     },
     async grillAgain({ project, spec }) {
       const s = await (await boardFor(project)).read.getSpec(spec);
-      const where = s.location.kind === "github" ? `GitHub issue ${s.label.replace(/^spec /, "")} (${s.location.url})` : `the file ${s.location.path}`;
-      const threadId = await startSkillThread({ project, skill: "grill-me", argument: `the spec "${s.title}" in ${where}`, title: `Grill again: ${s.title.slice(0, 60)}` });
+      const threadId = await startSkillThread({ project, skill: "grill-me", argument: `the spec "${s.title}" in ${whereIs(s)}`, title: `Grill again: ${s.title.slice(0, 60)}` });
+      return { threadId };
+    },
+    async grillTicket({ project, spec, ticket }) {
+      const t = await (await boardFor(project)).read.getTicket(spec, ticket);
+      const threadId = await startSkillThread({ project, skill: "grill-me", argument: `the ticket "${t.title}" in ${whereIs(t)}`, title: `Grill: ${t.title.slice(0, 60)}` });
       return { threadId };
     },
     async advanceDraft({ threadId }) {
@@ -609,7 +617,7 @@ export default async function plugin(bb: BbPluginApi) {
     },
     async implement({ project, spec, tickets }) {
       const target = await githubTarget(project);
-      const board = createGitHubBoard(target.repository, target.githubToken, AbortSignal.timeout(60_000));
+      const board = createGitHubBoard(target.repository, target.githubToken, AbortSignal.timeout(60_000), target.githubUser);
       const ready = [];
       for (const id of tickets) {
         const t = await board.getTicket(spec, id);
@@ -623,7 +631,7 @@ export default async function plugin(bb: BbPluginApi) {
     async retry({ project, spec, ticket, notes }) {
       const target = await githubTarget(project);
       const signal = AbortSignal.timeout(60_000);
-      const t = await createGitHubBoard(target.repository, target.githubToken, signal).getTicket(spec, ticket);
+      const t = await createGitHubBoard(target.repository, target.githubToken, signal, target.githubUser).getTicket(spec, ticket);
       if (t.status !== "failed") throw new experimental_PluginRpcRefusal({ code: "invalid", message: `${t.label} is ${t.status}; only a failed ticket can be retried` });
       const issue = issueNumber(ticket);
       if (isBusy(project, issue)) throw new experimental_PluginRpcRefusal({ code: "conflict", message: `${t.label} is already queued or running` });

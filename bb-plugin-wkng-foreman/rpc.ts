@@ -172,6 +172,11 @@ export const rpcContract = defineRpcContract({
     input: z.object({ project: projectId, spec: itemId }).strict(),
     output: z.object({ threadId: z.string() }),
   },
+  /** Start a Claude Code thread that grills one ticket. */
+  grillTicket: {
+    input: ticketInput,
+    output: z.object({ threadId: z.string() }),
+  },
   /** The idea a thread is grilling, or null for any other thread. */
   draft: {
     input: z.object({ threadId: z.string().min(1).max(100) }).strict(),
