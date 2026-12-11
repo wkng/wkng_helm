@@ -38,6 +38,7 @@ export const viewedTag = (input: { project: string; spec: string; ticket: string
 export const draftTag = (input: { threadId: string }) => [`draft:${input.threadId}`];
 export const draftsTag = (input: { project: string }) => [`drafts:${input.project}`];
 export const runsTag = (input: { project: string }) => [`runs:${input.project}`];
+export const slotsTag = "slots";
 
 /** A ticket's run; `interrupted` when it never finished because the plugin reloaded. */
 export const runView = runRecord.extend({ interrupted: z.boolean() });
@@ -115,6 +116,12 @@ export const rpcContract = defineRpcContract({
     output: z.array(runView),
     tags: runsTag,
   },
+  /** The foreman's run slots, across every project: how many runs hold one now, of at most `max`. */
+  slots: {
+    input: z.null(),
+    output: z.object({ used: z.number(), max: z.number() }),
+    tags: () => [slotsTag],
+  },
   /** One ticket's run, with what its implementer is doing now while it works. */
   run: {
     input: ticketInput,
@@ -157,7 +164,7 @@ export const rpcContract = defineRpcContract({
   /** The grilling behind a spec made from New idea: its thread's questions and answers; null for any other spec. */
   grillingLog: {
     input: z.object({ project: projectId, spec: itemId }).strict(),
-    output: z.object({ threadId: z.string(), entries: z.array(grillingEntry) }).nullable(),
+    output: z.object({ threadId: z.string(), idea: z.string(), createdAt: z.string(), entries: z.array(grillingEntry) }).nullable(),
     tags: draftsTag,
   },
   /** Start a Claude Code thread that grills an existing spec again. */

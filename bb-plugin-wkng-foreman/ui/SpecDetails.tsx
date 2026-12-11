@@ -6,7 +6,7 @@ import { specSections, staleTickets, type UserStory } from "../board";
 import { rpcContract } from "../rpc";
 import { ago, isQuiet, statusText, type Ticket } from "./status";
 import { LocationButton } from "./TicketPanel";
-import { Button, Card, StatusIcon } from "./ui";
+import { Button, Card, SectionLabel, StatusIcon } from "./ui";
 
 type SpecData = PluginRpcResult<(typeof rpcContract)["spec"]>;
 type Key = { project: string; spec: string };
@@ -166,6 +166,10 @@ export function GrillingLogTab({ input }: { input: Key }) {
   if (!data) return <p className="text-sm text-muted-foreground">No grilling log: this spec wasn't made from New idea.</p>;
   return (
     <div className="flex max-w-165 flex-col gap-4 pt-2">
+      <div className="flex flex-col gap-1">
+        <SectionLabel>Idea · {ago(data.createdAt)}</SectionLabel>
+        <p className="text-sm leading-5.5 whitespace-pre-wrap text-foreground/80">{data.idea}</p>
+      </div>
       <p className="text-xs text-muted-foreground">
         {data.entries.length} {data.entries.length === 1 ? "question" : "questions"} ·{" "}
         <button onClick={() => navigate.toThread(data.threadId)} className="text-foreground/80 underline underline-offset-2">

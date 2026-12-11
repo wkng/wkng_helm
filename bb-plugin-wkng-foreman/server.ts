@@ -19,8 +19,8 @@ import { parseGhAccounts, type GhAccount } from "./gh-accounts.ts";
 import { createGitHub } from "./github.ts";
 import { createLocalBoard, type ProjectFiles } from "./local-board.ts";
 import { createCodeReader, resolvedSiblings, type TicketCode } from "./code.ts";
-import { afterIdle, draft, grillingLog, makeTickets, openDrafts, startDraft, writeSpec, type Draft } from "./drafts.ts";
-import { boardTag, draftTag, draftsTag, ghAccountsTag, rpcContract, runsTag, trackerConfig, trackersTag, viewedTag, type TrackerConfig } from "./rpc.ts";
+import { afterIdle, draft, draftForSpec, grillingLog, makeTickets, openDrafts, startDraft, writeSpec, type Draft } from "./drafts.ts";
+import { boardTag, draftTag, draftsTag, ghAccountsTag, rpcContract, runsTag, slotsTag, trackerConfig, trackersTag, viewedTag, type TrackerConfig } from "./rpc.ts";
 import { applyEvent, queuedRecord, runRecord, type RunRecord } from "./run-record.ts";
 import { PROVIDER, skillThread, type Skill } from "./skill-thread.ts";
 import { versionLine } from "./version.ts";
@@ -381,6 +381,7 @@ export default async function plugin(bb: BbPluginApi) {
     const k = jobKey(job.project, job.issue);
     const controller = new AbortController();
     active.set(k, controller);
+    bb.rpc.experimental_invalidate([slotsTag]);
     // Events arrive in order; each waits for the save before it, so the record is never written out of order.
     let saving = Promise.resolve();
     const record: ForemanDeps["record"] = (issue, event) => {
@@ -406,6 +407,7 @@ export default async function plugin(bb: BbPluginApi) {
       .finally(async () => {
         await saving;
         active.delete(k);
+        bb.rpc.experimental_invalidate([slotsTag]);
         pump();
       });
   }
@@ -501,9 +503,9 @@ export default async function plugin(bb: BbPluginApi) {
       return openDrafts(await allDrafts(), project);
     },
     async grillingLog({ project, spec }) {
-      const d = (await allDrafts()).find((x) => x.project === project && x.spec !== null && String(x.spec) === spec);
+      const d = draftForSpec(await allDrafts(), project, spec);
       if (!d) return null;
-      return { threadId: d.threadId, entries: grillingLog(await conversation(d.threadId, AbortSignal.timeout(30_000))) };
+      return { threadId: d.threadId, idea: d.idea, createdAt: d.createdAt, entries: grillingLog(await conversation(d.threadId, AbortSignal.timeout(30_000))) };
     },
     async grillAgain({ project, spec }) {
       const s = await (await boardFor(project)).read.getSpec(spec);
@@ -583,6 +585,9 @@ export default async function plugin(bb: BbPluginApi) {
       await bb.storage.kv.set(viewedTag(key), marks);
       bb.rpc.experimental_invalidate([viewedTag(key)]);
       return null;
+    },
+    async slots() {
+      return { used: active.size, max: MAX_ISSUES_CAP };
     },
     async runs({ project }) {
       const keys = await bb.storage.kv.list(`run:${project}:`);

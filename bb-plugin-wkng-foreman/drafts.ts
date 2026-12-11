@@ -60,6 +60,10 @@ export function afterIdle(d: Draft, text: string): Draft {
 export const openDrafts = (drafts: readonly Draft[], project: string): Draft[] =>
   drafts.filter((d) => d.project === project && d.stage !== "tickets").sort((a, b) => b.createdAt.localeCompare(a.createdAt));
 
+/** The draft whose thread grilled and published GitHub spec `spec`: its Grilling log. */
+export const draftForSpec = (drafts: readonly Draft[], project: string, spec: string): Draft | null =>
+  drafts.find((d) => d.project === project && d.spec !== null && String(d.spec) === spec) ?? null;
+
 export const grillingEntry = z.object({ question: z.string(), answer: z.string().nullable() });
 export type GrillingEntry = z.infer<typeof grillingEntry>;
 
