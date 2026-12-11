@@ -56,6 +56,7 @@ test("failing both rounds reads as design B5; the steps show where it failed", (
   assert.deepEqual(reviewSummary(r, 2, null), {
     tone: "fail",
     title: "Failed review in both rounds",
+    detail: "Nothing was pushed. The issue is labelled needs-human.",
   });
   assert.deepEqual(states(r, 20), ["done", "done", "failed round 2 of 2", "todo"]);
 });
@@ -76,6 +77,7 @@ test("a run that fails before any review says why", () => {
   assert.deepEqual(reviewSummary(r, 2, null), {
     tone: "fail",
     title: "The run stopped: thread impl ended in status error",
+    detail: "Nothing was pushed. The issue is labelled needs-human.",
   });
 });
 

@@ -78,6 +78,9 @@ const dark: Record<string, string> = {
   "--foreman-control-shadow": "inset 0 1px 0 #ffffff0a",
   "--foreman-card-shadow": "inset 0 1px 0 #ffffff08, 0 1px 2px #00000066",
   "--foreman-accent-card-shadow": "inset 0 1px 0 #ab9ff20f, 0 1px 2px #00000066",
+  // A sunken text field (B5 retry notes), and the same with its purple focus ring.
+  "--foreman-field-shadow": "inset 0 1px 2px #00000066",
+  "--foreman-field-focus-shadow": "inset 0 1px 2px #00000066, 0 0 0 3px #ab9ff214",
   // The stage row sits on Paper's on-primary black (B9).
   "--foreman-stage-row": paper.onPrimary,
 };

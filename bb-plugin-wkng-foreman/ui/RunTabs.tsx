@@ -5,7 +5,7 @@ import type { PullRequest } from "../board";
 import { rpcContract } from "../rpc";
 import { latestLines } from "../run-record";
 import { elapsed, isActive, liveCommand, reviewSummary, runSteps, type Run, type StepState } from "./run";
-import { Button, Card, SectionLabel, accentText } from "./ui";
+import { Button, Card, RegrillGlyph, RingGlyph, SectionLabel, accentText } from "./ui";
 
 // The ticket panel's Run and Review tabs, laid out as the Paper designs "B6 · Running
 // ticket" and "B5 · Failed review", in bb's own colours.
@@ -178,12 +178,7 @@ export function ReviewTab({ input, pr, canRetry, onClose }: { input: Key; pr: Pu
               }
               disabled={retry.isPending}
             >
-              <svg width="13" height="13" viewBox="0 0 16 16" aria-hidden className="shrink-0 text-[var(--foreman-accent-strong,currentColor)]">
-                <g fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round">
-                  <path d="M2.5 8a5.5 5.5 0 0 1 9.6-3.7M13.5 8a5.5 5.5 0 0 1-9.6 3.7" />
-                  <path d="M12.5 1.8v2.8H9.7M3.5 14.2v-2.8h2.8" />
-                </g>
-              </svg>
+              <RegrillGlyph className="text-[var(--foreman-accent-strong,currentColor)]" />
               Retry with notes
             </Button>
           )}
@@ -196,9 +191,9 @@ export function ReviewTab({ input, pr, canRetry, onClose }: { input: Key; pr: Pu
             </Button>
           )}
           <span className="flex-1" />
-          <button type="button" onClick={onClose} className="rounded-md px-2.5 py-2 text-[13px] leading-4 font-medium text-foreground/70 hover:bg-accent hover:text-foreground">
+          <Button variant="ghost" onClick={onClose}>
             Close
-          </button>
+          </Button>
         </>
       }
       error={retry.error?.message}
@@ -206,16 +201,10 @@ export function ReviewTab({ input, pr, canRetry, onClose }: { input: Key; pr: Pu
       {summary &&
         (summary.tone === "fail" ? (
           <div role="status" className="flex gap-3 rounded-lg border border-destructive/22 bg-destructive/7 px-4 py-3.5">
-            <svg width="18" height="18" viewBox="0 0 16 16" aria-hidden className="shrink-0 text-destructive">
-              <circle cx="8" cy="8" r="6.25" fill="currentColor" fillOpacity="0.14" stroke="currentColor" strokeWidth="1.3" />
-              <path d="M8 4.75v3.75" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
-              <circle cx="8" cy="11" r="0.9" fill="currentColor" />
-            </svg>
+            <RingGlyph mark="alert" className="size-4.5 text-destructive" />
             <div className="flex min-w-0 flex-col gap-0.75">
               <p className="text-[13.5px] leading-4 font-semibold text-destructive">{summary.title}</p>
-              <p className="text-[13px] leading-4.75 text-foreground/65">
-                Nothing was pushed. The issue is labelled <span className="font-mono text-xs text-foreground/80">needs&#8209;human</span>.
-              </p>
+              {summary.detail && <p className="text-[13px] leading-4.75 text-foreground/65">{summary.detail}</p>}
             </div>
           </div>
         ) : (
@@ -229,7 +218,7 @@ export function ReviewTab({ input, pr, canRetry, onClose }: { input: Key; pr: Pu
           <Card label="Reviewer rounds">
             {r.rounds.map((round, i) => (
               <div key={round.round} className={cn("flex gap-3 px-4 py-3.5", i > 0 && "border-t border-border-hairline")}>
-                <span className="shrink-0 pt-px">
+                <span aria-hidden className="shrink-0 pt-px">
                   <VerdictIcon pass={round.pass} />
                 </span>
                 <div className="flex min-w-0 flex-1 flex-col gap-1.25">
@@ -264,7 +253,7 @@ export function ReviewTab({ input, pr, canRetry, onClose }: { input: Key; pr: Pu
             maxLength={4000}
             rows={3}
             placeholder="e.g. Reuse the 60s refresh from the spec list. Don't poll."
-            className="min-h-24 rounded-lg border border-input bg-background px-3.5 py-3 text-[13.5px] leading-5.25 shadow-[inset_0_1px_2px_#00000066] placeholder:text-subtle-foreground focus-visible:shadow-[inset_0_1px_2px_#00000066,0_0_0_3px_color-mix(in_oklab,var(--foreman-accent,var(--ring))_8%,transparent)] focus-visible:outline-none"
+            className="min-h-24 rounded-lg border border-input bg-background px-3.5 py-3 text-[13.5px] leading-5.25 [box-shadow:var(--foreman-field-shadow,none)] placeholder:text-subtle-foreground focus-visible:[box-shadow:var(--foreman-field-focus-shadow,0_0_0_1px_var(--ring))] focus-visible:outline-none"
           />
         </label>
       )}
@@ -297,15 +286,10 @@ function Verdict({ pass }: { pass: boolean | null }) {
   return <span className={cn("text-[11.5px] leading-3.5 font-medium", pass ? "text-success" : "text-destructive")}>{pass ? "Pass" : "Fail"}</span>;
 }
 
-/** A review round's 16px mark: a cross for fail, a tick for pass, a spinner while it runs. */
+/** A review round's 16px mark: a cross for fail, a tick for pass, a spinner while it runs. Decorative: the verdict is written beside it. */
 function VerdictIcon({ pass }: { pass: boolean | null }) {
   if (pass === null) return <StepIcon state="active" />;
-  return (
-    <svg width="16" height="16" viewBox="0 0 16 16" role="img" aria-label={pass ? "pass" : "fail"} className={cn("shrink-0", pass ? "text-success" : "text-destructive")}>
-      <circle cx="8" cy="8" r="6.25" fill="currentColor" fillOpacity="0.14" stroke="currentColor" strokeWidth="1.4" />
-      <path d={pass ? "M5.3 8.2l1.8 1.8 3.6-3.8" : "M5.9 5.9l4.2 4.2M10.1 5.9l-4.2 4.2"} fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
-    </svg>
-  );
+  return <RingGlyph mark={pass ? "tick" : "cross"} className={pass ? "text-success" : "text-destructive"} />;
 }
 
 function StepIcon({ state }: { state: StepState }) {
