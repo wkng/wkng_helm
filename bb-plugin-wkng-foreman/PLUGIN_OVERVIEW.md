@@ -13,7 +13,7 @@ Turns GitHub issues you label `afk` into reviewed pull requests, while you are a
   a button to make another active (`gh auth switch`, for the whole Mac).
 - A **Foreman** page: pick a bb project (it opens on the project you were last working in), then its specs in the
   sidebar under Active / Drafts (New idea threads not yet at tickets) / Done (every ticket merged or closed),
-  with a search over the tracker's specs and tickets by title or number, each spec's tickets grouped by what needs you, and a ticket's details,
+  with a search over the tracker's specs and tickets by title or number, each spec's tickets grouped by what needs you (a PR's size, or "too big, split?" past 50 files; running work against the foreman's 3 slots), a Grilling log tab opening the New idea thread that wrote the spec, and a ticket's details,
   blockers and PR beside them. Each project says once where its tickets live:
   GitHub issues (a spec is an issue with sub-issues) or markdown files in the
   project (`<folder>/<spec>/spec.md` and `issues/NN-*.md`, status from `Status:`).

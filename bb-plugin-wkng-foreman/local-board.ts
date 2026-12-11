@@ -113,6 +113,7 @@ export function createLocalBoard(files: ProjectFiles, dir: string): Board {
     blockedBy: openBlockers(t, all).length,
     waitsOn: openBlockers(t, all).map(pad),
     pr: null,
+    prSize: null,
     closedAt: null,
   });
 

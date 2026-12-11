@@ -4,6 +4,9 @@ import type { rpcContract } from "../rpc";
 
 export type Run = PluginRpcResult<(typeof rpcContract)["runs"]>[number];
 
+/** Queued or running, and not cut off by a plugin reload. */
+export const isActive = (r: Run | null | undefined) => !!r && r.phase !== "done" && !r.interrupted;
+
 /** "6m", "45s", "2h": how long since `iso`. */
 export function elapsed(iso: string, now = Date.now()): string {
   const s = Math.max(0, Math.floor((now - Date.parse(iso)) / 1000));

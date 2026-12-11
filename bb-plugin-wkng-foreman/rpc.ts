@@ -38,6 +38,7 @@ export const viewedTag = (input: { project: string; spec: string; ticket: string
 export const draftTag = (input: { threadId: string }) => [`draft:${input.threadId}`];
 export const draftsTag = (input: { project: string }) => [`drafts:${input.project}`];
 export const runsTag = (input: { project: string }) => [`runs:${input.project}`];
+export const slotsTag = "slots";
 
 /** A ticket's run; `interrupted` when it never finished because the plugin reloaded. */
 export const runView = runRecord.extend({ interrupted: z.boolean() });
@@ -115,6 +116,12 @@ export const rpcContract = defineRpcContract({
     output: z.array(runView),
     tags: runsTag,
   },
+  /** The foreman's run slots, across every project: how many runs hold one now, of at most `max`. */
+  slots: {
+    input: z.null(),
+    output: z.object({ used: z.number(), max: z.number() }),
+    tags: () => [slotsTag],
+  },
   /** One ticket's run, with what its implementer is doing now while it works. */
   run: {
     input: ticketInput,
@@ -164,6 +171,12 @@ export const rpcContract = defineRpcContract({
   drafts: {
     input: z.object({ project: projectId }).strict(),
     output: z.array(draft),
+    tags: draftsTag,
+  },
+  /** The draft whose thread grilled this spec (its Grilling log), or null when it wasn't grilled from Foreman. */
+  specDraft: {
+    input: z.object({ project: projectId, spec: itemId }).strict(),
+    output: draft.nullable(),
     tags: draftsTag,
   },
   /** Send the draft's next step (/to-spec, then /to-tickets) to its thread. */

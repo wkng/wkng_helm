@@ -3,7 +3,7 @@ import { useState, type ReactNode } from "react";
 import { cn } from "@/lib/utils";
 import type { PullRequest } from "../board";
 import { rpcContract } from "../rpc";
-import { elapsed, reviewSummary, runSteps, type Run, type StepState } from "./run";
+import { elapsed, isActive, reviewSummary, runSteps, type Run, type StepState } from "./run";
 import { Button, Card, SectionLabel, accentText } from "./ui";
 
 // The ticket panel's Run and Review tabs, laid out as the Paper designs "B6 · Running
@@ -15,7 +15,6 @@ type RunData = PluginRpcResult<(typeof rpcContract)["run"]>;
 // Mirrors foreman.ts MAX_REVIEW_ROUNDS; the page shows it, the server enforces it.
 const MAX_ROUNDS = 2;
 
-export const isActive = (r: Run | null | undefined) => !!r && r.phase !== "done" && !r.interrupted;
 
 export function useRun(input: Key) {
   return experimental_useRpcQuery({ contract: rpcContract, method: "run", input });

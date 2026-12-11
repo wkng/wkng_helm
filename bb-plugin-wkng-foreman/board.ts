@@ -27,6 +27,10 @@ const pullRequest = z.object({
 });
 export type PullRequest = z.infer<typeof pullRequest>;
 
+/** How big a PR's change is, as GitHub counts it. */
+const prSize = z.object({ files: z.number(), additions: z.number(), deletions: z.number() });
+export type PrSize = z.infer<typeof prSize>;
+
 const state = z.enum(["open", "closed"]);
 
 /** `id` goes in the URL; `label` is what the page prints ("#6" on GitHub, "01" in a local tracker). `spec` is null for a ticket outside any spec. */
@@ -44,6 +48,8 @@ export const ticketRow = z.object({
   /** Labels of the blockers still open ("#28", "02"). */
   waitsOn: z.array(z.string()),
   pr: pullRequest.nullable(),
+  /** The size of `pr` while it is open; null otherwise and for local trackers. */
+  prSize: prSize.nullable(),
   /** ISO time the ticket closed; null when open or the tracker doesn't record it. */
   closedAt: z.string().nullable(),
 });
@@ -233,6 +239,7 @@ export function createGitHubBoard(repo: string, token: string, signal: AbortSign
       blockedBy,
       waitsOn: [],
       pr,
+      prSize: null,
       closedAt: raw.closed_at,
     };
   }
@@ -244,6 +251,16 @@ export function createGitHubBoard(repo: string, token: string, signal: AbortSign
         if (r.blockedBy === 0 || r.status === "merged" || r.status === "closed") return r;
         const blockers = await get<RawIssue[]>(`/issues/${r.id}/dependencies/blocked_by?per_page=100`);
         return { ...r, waitsOn: blockers.filter((b) => b.state === "open").map((b) => `#${b.number}`) };
+      }),
+    );
+
+  // The list endpoint has no sizes; ask for each open PR (design B1: "9 files +142 −18").
+  const withSize = (rows: TicketRow[]) =>
+    Promise.all(
+      rows.map(async (r) => {
+        if (r.pr?.state !== "open") return r;
+        const p = await get<{ changed_files: number; additions: number; deletions: number }>(`/pulls/${r.pr.number}`);
+        return { ...r, prSize: { files: p.changed_files, additions: p.additions, deletions: p.deletions } };
       }),
     );
 
@@ -322,7 +339,7 @@ export function createGitHubBoard(repo: string, token: string, signal: AbortSign
         state: raw.state,
         body: raw.body ?? "",
         location: { kind: "github", url: raw.html_url },
-        tickets: await withWaitsOn(children.map((t) => toRow(t, prs))),
+        tickets: await withSize(await withWaitsOn(children.map((t) => toRow(t, prs)))),
       };
     },
 
