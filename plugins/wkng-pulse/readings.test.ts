@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { compact, dots, pressure, price, reset, shortLabel } from "./readings.ts";
+import { contextSources, type Snapshot, compact, dots, pressure, price, reset, shortLabel } from "./readings.ts";
 
 test("the lead dot advances through three rows and stays inside the meter", () => {
   assert.deepEqual([0, 0.1, 6, 8, 100, 110].map(n => dots(n, 27)), [0, 1, 5, 6, 81, 81]);
@@ -34,4 +34,37 @@ test("known session labels and explicit durations are abbreviated", () => {
   assert.equal(shortLabel("Current session", "codex"), "5h");
   assert.deepEqual(["5-hour window", "Weekly limit", "Current session", "7 days"].map(label => shortLabel(label)),
     ["5h", "7d", "Current session", "7d"]);
+});
+
+function category(label: string, tokens: number, kind: "used" | "deferred" = "used") {
+  return { id: label, label, tokens, kind, entries: [] };
+}
+
+const sample: Snapshot = {
+  usedTokens: 10000, estimated: true, capturedAt: "2026-12-11T00:00:00Z",
+  categories: [category("Skills", 600), category("MCP tools (deferred)", 945, "deferred")],
+};
+
+test("shares use snapshot consumption and keep deferred definitions separate", () => {
+  const [skills, mcp] = contextSources(sample);
+  assert.equal(skills.tokens, 600);
+  assert.equal(skills.percent, 6);
+  assert.equal(mcp.deferred, true);
+  assert.equal(mcp.tokens, null);
+  assert.equal(mcp.percent, null);
+});
+
+test("MCP totals combine loaded categories without adding deferred tools", () => {
+  const [, mcp] = contextSources({ ...sample, categories: [
+    ...sample.categories, category("MCP tools", 500), category("MCP resources", 250),
+  ] });
+  assert.equal(mcp.tokens, 750);
+  assert.equal(mcp.percent, 7.5);
+});
+
+test("distinguish absent data from reported zero and avoid undefined shares", () => {
+  const [skills, mcp] = contextSources({ ...sample, usedTokens: 0, categories: [category("MCP", 0)] });
+  assert.equal(skills.tokens, null);
+  assert.equal(mcp.tokens, 0);
+  assert.equal(mcp.percent, null);
 });
