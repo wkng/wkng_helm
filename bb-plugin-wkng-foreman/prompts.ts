@@ -75,8 +75,10 @@ Do this:
 5. Fail the change if it touches \`infra/\` or Terraform state.
 
 Output: a numbered list of findings, each with file:line, what is wrong, and why it
-matters. Only list problems that must be fixed before merge. Then, as the very last
-line, exactly one of:
+matters. Only list problems that must be fixed before merge. Then a line \`WHERE TO LOOK:\`
+followed by up to 5 lines, one per spot a human reviewer should read first, each exactly
+\`path/from/repo/root:line — one-line note\` (leave the lines out if nothing stands out).
+Then, as the very last line, exactly one of:
 
 VERDICT: PASS
 VERDICT: FAIL`;

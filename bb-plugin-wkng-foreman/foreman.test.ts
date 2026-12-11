@@ -104,6 +104,33 @@ test("parseVerdict reads the last line, tolerating markdown bold", () => {
   assert.match(missing.findings, /no verdict/);
 });
 
+test("parseVerdict reads the reviewer's Where to look lines beside the verdict, apart from the findings", () => {
+  const out = [
+    "1. tickets.ts:42 drops the blocked state.",
+    "",
+    "**WHERE TO LOOK:**",
+    "- `bb-plugin-wkng-foreman/tickets.ts:42` — New ticket state shape. Every view reads it.",
+    "2. git.ts:118 - Diff now paged by file.",
+    "server.ts:301 – Path must stay inside the worktree.",
+    "not a location line",
+    "VERDICT: FAIL",
+  ].join("\n");
+  const v = parseVerdict(out);
+  assert.equal(v.findings, "1. tickets.ts:42 drops the blocked state.");
+  assert.deepEqual(v.look, [
+    { path: "bb-plugin-wkng-foreman/tickets.ts", line: 42, note: "New ticket state shape. Every view reads it." },
+    { path: "git.ts", line: 118, note: "Diff now paged by file." },
+    { path: "server.ts", line: 301, note: "Path must stay inside the worktree." },
+  ]);
+});
+
+test("parseVerdict keeps at most 5 Where to look lines, and none without the heading", () => {
+  const lines = Array.from({ length: 7 }, (_, i) => `a.ts:${i + 1} — note ${i + 1}`);
+  assert.equal(parseVerdict(["Where to look:", ...lines, "VERDICT: PASS"].join("\n")).look.length, 5);
+  assert.deepEqual(parseVerdict("1. a.ts:3 — bug\nVERDICT: PASS").look, []);
+  assert.deepEqual(parseVerdict("no verdict here").look, []);
+});
+
 test("selectIssues skips claimed, blocked and parent issues and never exceeds 3", async () => {
   const candidates: Candidate[] = [
     { number: 1, title: "", labels: ["afk", "in-progress"] },

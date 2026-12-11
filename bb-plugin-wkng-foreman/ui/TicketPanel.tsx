@@ -106,7 +106,7 @@ export function TicketPanel({
       {error && <p className="px-5 py-4 text-sm text-destructive">{error.message}</p>}
       {data &&
         (tab === "code" ? (
-          <CodeView input={input} />
+          <CodeView input={input} runs={data.location.kind === "github"} />
         ) : tab === "review" ? (
           <ReviewTab input={input} pr={data.pr} canRetry={data.status === "failed"} onClose={onClose} />
         ) : tab === "run" ? (

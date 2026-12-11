@@ -1,7 +1,7 @@
 // The foreman loop: pure control flow over injected GitHub, agent-thread and git
 // operations, so every rule here is enforced by code and covered by tests.
 import { commitNudgePrompt, fixPrompt, implementerPrompt, reviewerPrompt } from "./prompts.ts";
-import type { RunEvent } from "./run-record.ts";
+import type { LookLine, RunEvent } from "./run-record.ts";
 
 export const MAX_ISSUES_CAP = 3;
 export const MAX_REVIEW_ROUNDS = 2;
@@ -70,13 +70,27 @@ export type IssueResult =
   | { issue: number; outcome: "fail"; reason: string; rounds: number }
   | { issue: number; outcome: "stopped"; rounds: number };
 
-export function parseVerdict(output: string): { pass: boolean; findings: string } {
+export type Verdict = { pass: boolean; findings: string; look: LookLine[] };
+
+const MAX_LOOK_LINES = 5;
+const LOOK_HEADING = /^[#*\s]*where to look[*:\s]*$/i;
+/** `path:line — note`, tolerating a list marker, backticks and an em, en or spaced hyphen dash. */
+const LOOK_LINE = /^\s*(?:[-*]|\d+[.)])?\s*`?([^\s`:]+):(\d+)`?\s*(?:[—–]|\s-)\s*(.+?)\s*$/;
+
+export function parseVerdict(output: string): Verdict {
   const lines = output.trimEnd().split("\n");
   const last = (lines.at(-1) ?? "").trim().replace(/\*/g, "");
   const match = /^VERDICT:\s*(PASS|FAIL)$/i.exec(last);
-  const findings = lines.slice(0, -1).join("\n").trim();
-  if (!match) return { pass: false, findings: `Reviewer gave no verdict line.\n\n${output.trim()}` };
-  return { pass: match[1].toUpperCase() === "PASS", findings };
+  if (!match) return { pass: false, findings: `Reviewer gave no verdict line.\n\n${output.trim()}`, look: [] };
+  const body = lines.slice(0, -1);
+  const heading = body.findIndex((l) => LOOK_HEADING.test(l));
+  const look = (heading < 0 ? [] : body.slice(heading + 1))
+    .map((l) => LOOK_LINE.exec(l))
+    .filter((m) => m !== null)
+    .slice(0, MAX_LOOK_LINES)
+    .map((m) => ({ path: m[1]!, line: Number(m[2]), note: m[3]! }));
+  const findings = (heading < 0 ? body : body.slice(0, heading)).join("\n").trim();
+  return { pass: match[1]!.toUpperCase() === "PASS", findings, look };
 }
 
 export function formatResult(r: IssueResult): string {
@@ -162,7 +176,7 @@ async function runIssueSteps(
       );
       deps.record(n, { type: "review-started", round, threadId: revId, files: (await git.changedFiles(ws.path, cfg.baseRef)).length });
       deps.log(`#${n} reviewer ${revId} round ${round}`);
-      let verdict: { pass: boolean; findings: string };
+      let verdict: Verdict;
       try {
         await agents.waitIdle(revId, cfg.reviewerTimeoutMs);
         const out = await agents.output(revId);
@@ -171,13 +185,13 @@ async function runIssueSteps(
           (await git.isClean(revWs.path)) && (await git.head(revWs.path)) === implHead;
         verdict = untouched
           ? parseVerdict(out)
-          : { pass: false, findings: "The reviewer modified files; its review was discarded." };
+          : { pass: false, findings: "The reviewer modified files; its review was discarded.", look: [] };
       } finally {
         await agents.archive(revId);
         revId = undefined;
       }
 
-      deps.record(n, { type: "review", round, pass: verdict.pass, findings: verdict.findings });
+      deps.record(n, { type: "review", round, pass: verdict.pass, findings: verdict.findings, look: verdict.look });
 
       if (verdict.pass) {
         deps.record(n, { type: "pushing" });

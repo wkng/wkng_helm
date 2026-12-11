@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { diffQuote, patchLines } from "./selection.ts";
+import { diffQuote, patchLines, rowOfLine } from "./selection.ts";
 
 const patch = ["@@ -1,3 +1,3 @@", " a", "-b", "+B", " c", "@@ -10,2 +10,3 @@", " x", "+y", " z", ""].join("\n");
 
@@ -27,4 +27,12 @@ test("diffQuote turns selected rows into a patch, one hunk header per hunk", () 
     diffQuote("f.ts", lines, 5, 3),
     ["diff --git a/f.ts b/f.ts", "--- a/f.ts", "+++ b/f.ts", "@@ -3,1 +3,1 @@", " c", "@@ -10,1 +10,2 @@", " x", "+y"].join("\n"),
   );
+});
+
+test("rowOfLine finds the diff row showing a line of the changed file, or null outside the hunks", () => {
+  const lines = patchLines("@@ -40,3 +40,4 @@\n a\n-b\n+c\n+d\n e\n@@ -90,1 +91,1 @@\n-x\n+y");
+  assert.equal(rowOfLine(lines, 40), 0);
+  assert.equal(rowOfLine(lines, 42), 3);
+  assert.equal(rowOfLine(lines, 91), 6);
+  assert.equal(rowOfLine(lines, 60), null);
 });

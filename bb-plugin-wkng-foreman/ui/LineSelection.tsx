@@ -87,6 +87,11 @@ export function useLineSelection(cardRef: RefObject<HTMLDivElement | null>, file
     anchor.current = row;
     setRows({ start: row, end: row });
   };
+  /** Choose rows from outside the diff (a Where to look line). */
+  const choose = (range: Rows) => {
+    anchor.current = null;
+    setRows(range);
+  };
   const clear = () => {
     setRows(null);
     document.getSelection()?.removeAllRanges();
@@ -97,7 +102,7 @@ export function useLineSelection(cardRef: RefObject<HTMLDivElement | null>, file
   const leavePlus = (to: EventTarget | null) => {
     if (!(to instanceof Node && cardRef.current?.contains(to))) setHover(null);
   };
-  return { rows, hover: anchor.current === null ? hover : null, pillAt: first, startAt, leavePlus, clear };
+  return { rows, hover: anchor.current === null ? hover : null, pillAt: first, startAt, choose, leavePlus, clear };
 }
 
 export function SelectionOverlay({

@@ -578,6 +578,17 @@ export default async function plugin(bb: BbPluginApi) {
       const threadId = await startSkillThread({ project, skill: "grill-me", argument: `the ticket "${t.title}" in ${whereIs(t)}`, title: `Grill: ${t.title.slice(0, 60)}` });
       return { threadId };
     },
+    async splitTicket({ project, spec, ticket }) {
+      const t = await (await boardFor(project)).read.getTicket(spec, ticket);
+      const where = t.parent ? ` Each new ticket belongs to the same spec (${t.parent.title}).` : "";
+      const threadId = await startSkillThread({
+        project,
+        skill: "to-tickets",
+        argument: `the ticket "${t.title}" in ${whereIs(t)}: split it into smaller tickets that together replace it.${where}`,
+        title: `Split: ${t.title.slice(0, 60)}`,
+      });
+      return { threadId };
+    },
     async advanceDraft({ threadId }) {
       const d = await readDraft(threadId);
       if (!d) throw new experimental_PluginRpcRefusal({ code: "not_found", message: "This thread is not grilling an idea" });

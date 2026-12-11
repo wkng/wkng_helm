@@ -2,6 +2,10 @@
 // from the events foreman.ts reports, saved per ticket so it outlives the run.
 import { z } from "zod";
 
+/** A line the reviewer points a human at (design B4 "Where to look"), as `path:line — note`. */
+export const lookLine = z.object({ path: z.string(), line: z.number(), note: z.string() });
+export type LookLine = z.infer<typeof lookLine>;
+
 export const runRound = z.object({
   round: z.number(),
   threadId: z.string(),
@@ -11,6 +15,8 @@ export const runRound = z.object({
   finishedAt: z.string().nullable(),
   pass: z.boolean().nullable(),
   findings: z.string().nullable(),
+  /** Where to look, from the reviewer; empty when it named no lines. */
+  look: z.array(lookLine).default([]),
 });
 
 export const runOutcome = z.discriminatedUnion("kind", [
@@ -61,7 +67,7 @@ export type RunEvent =
   | { type: "base"; commit: string }
   | { type: "worktree"; branch: string }
   | { type: "review-started"; round: number; threadId: string; files: number }
-  | { type: "review"; round: number; pass: boolean; findings: string }
+  | { type: "review"; round: number; pass: boolean; findings: string; look: LookLine[] }
   | { type: "fixing" }
   | { type: "pushing" }
   | { type: "done"; outcome: z.infer<typeof runOutcome> };
@@ -101,12 +107,12 @@ export function applyEvent(r: RunRecord, e: RunEvent, now: string): RunRecord {
         ...r,
         phase: "reviewing",
         fixingSince: null,
-        rounds: [...r.rounds, { round: e.round, threadId: e.threadId, startedAt: now, files: e.files, finishedAt: null, pass: null, findings: null }],
+        rounds: [...r.rounds, { round: e.round, threadId: e.threadId, startedAt: now, files: e.files, finishedAt: null, pass: null, findings: null, look: [] }],
       };
     case "review":
       return {
         ...r,
-        rounds: r.rounds.map((x) => (x.round === e.round ? { ...x, finishedAt: now, pass: e.pass, findings: e.findings } : x)),
+        rounds: r.rounds.map((x) => (x.round === e.round ? { ...x, finishedAt: now, pass: e.pass, findings: e.findings, look: e.look } : x)),
       };
     case "fixing":
       return { ...r, phase: "fixing", fixingSince: now };

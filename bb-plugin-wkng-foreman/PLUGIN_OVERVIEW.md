@@ -17,8 +17,12 @@ Turns GitHub issues you label `afk` into reviewed pull requests, while you are a
   blockers and PR beside them. Each project says once where its tickets live:
   GitHub issues (a spec is an issue with sub-issues) or markdown files in the
   project (`<folder>/<spec>/spec.md` and `issues/NN-*.md`, status from `Status:`).
-  A ticket's Code tab takes the page: its changed files as a folder tree under source,
-  tests and generated (hidden), each diff in bb's viewer, Viewed marks and j / k / v keys: the PR
+  A ticket's Code tab takes the page: the reviewer's Where to look (up to 5 `file:line — note`
+  lines from the last review round; each opens its file at that line), its changed files as a
+  folder tree under flagged (the files Where to look names), source, tests ("all pass" when the
+  run's last test command passed) and generated (hidden), each diff in bb's viewer, "1 of N flagged"
+  previous / next, Viewed marks and j / k / v keys, and Open PR, Open implementer thread and Split
+  ticket (a new `/to-tickets` thread on the ticket): the PR
   that closes a GitHub ticket, or for a markdown ticket the GitHub commit that set
   it `Status: resolved` (and that commit's PR), which may cover sibling tickets.
   Lines selected in a diff go to a Chat pane with Add to chat: quoted into a new

@@ -18,3 +18,7 @@ test("a skill thread runs the skill's command on the argument, in the project ch
 test("plugin skills are invoked by their namespaced command", () => {
   assert.equal(skillThread({ project: "proj_a", source, skill: "grill-with-docs", argument: "Skip weekends", title: "t" }).prompt, "/mattpocock-skills:grill-with-docs Skip weekends");
 });
+
+test("splitting a ticket runs /to-tickets on it", () => {
+  assert.equal(skillThread({ project: "proj_a", source, skill: "to-tickets", argument: "split #25", title: "t" }).prompt, "/to-tickets split #25");
+});
