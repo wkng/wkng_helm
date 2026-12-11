@@ -461,17 +461,29 @@ export default async function plugin(bb: BbPluginApi) {
       let r = await readRecord(project, issue);
       if (!r || r.implementer?.threadId !== threadId || (r.latest?.seq ?? 0) >= sequence) return;
       const signal = AbortSignal.timeout(20_000);
-      for (;;) {
-        const rows = await bb.sdk.threads.events.list({ threadId, afterSeq: String(r.latest?.seq ?? 0), order: "asc", limit: "500", types: IMPLEMENTER_EVENT_TYPES, signal });
-        r = applyImplementerEvents(r, rows);
-        if (rows.length < 500) break;
+      try {
+        // Page until an empty page: the server may cap `limit`, so a short page doesn't mean the end.
+        for (;;) {
+          const rows = await bb.sdk.threads.events.list({ threadId, afterSeq: String(r.latest?.seq ?? 0), order: "asc", limit: "500", types: IMPLEMENTER_EVENT_TYPES, signal });
+          if (rows.length === 0) break;
+          r = applyImplementerEvents(r, rows);
+        }
+      } catch (error) {
+        log(`#${issue} could not read its implementer's events: ${error instanceof Error ? error.message : String(error)}`);
+        return;
       }
-      // Events of other types up to `sequence` were skipped by the filter; don't list them again.
+      // Every matching event up to `sequence` has been read; the others needn't be listed again.
       if (r.latest && r.latest.seq < sequence) r = { ...r, latest: { ...r.latest, seq: sequence } };
       await writeRecord(r);
       invalidateRunsSoon(project);
     });
   });
+
+  // The page works out "implementing · 6m" and "review round 1 · 2m" when it renders, and a quiet
+  // implementer or a review sends no events, so the runs are re-read every 10 s while any is active.
+  const refresh = setInterval(() => {
+    for (const project of new Set([...active.keys()].map((k) => k.slice(0, k.lastIndexOf(":"))))) invalidateRunsSoon(project);
+  }, 10_000);
 
   /** The tracker a page action works through; the foreman runs GitHub issues only. */
   async function githubTarget(project: string): Promise<Target & { githubUser: string }> {
@@ -802,6 +814,7 @@ export default async function plugin(bb: BbPluginApi) {
   });
 
   bb.onDispose(() => {
+    clearInterval(refresh);
     for (const t of invalidateTimers.values()) clearTimeout(t);
     for (const c of active.values()) c.abort();
   });

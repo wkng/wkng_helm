@@ -98,7 +98,7 @@ test("the live line names the running command and, for tests, how many passed so
   const started = run([[0, { type: "started" }]]);
   const ev = (seq: number, type: string, data: unknown) => ({ seq, type, data });
   let r: Run = { ...applyImplementerEvents(started, [ev(1, "item/started", { item: { type: "commandExecution", id: "c1", command: "npm test" } })]), interrupted: false };
-  assert.equal(liveCommand(r), "running npm test · 0 passed so far");
+  assert.equal(liveCommand(r), "running npm test", "no count until output streams: Claude Code sends none while a command runs");
   r = { ...applyImplementerEvents(r, [ev(2, "item/commandExecution/outputDelta", { itemId: "c1", delta: "✔ a\n".repeat(14) })]), interrupted: false };
   assert.equal(liveCommand(r), "running npm test · 14 passed so far");
   const ls = { ...applyImplementerEvents(started, [ev(1, "item/started", { item: { type: "commandExecution", id: "c2", command: "ls" } })]), interrupted: false };

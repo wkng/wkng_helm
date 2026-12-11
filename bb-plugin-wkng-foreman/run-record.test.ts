@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { applyEvent, applyImplementerEvents, latestLines, queuedRecord, runRecord, type RunEvent } from "./run-record.ts";
 
@@ -68,7 +69,7 @@ test("events already folded in are skipped", () => {
 
 test("a running test command counts passed tests so far, split across output deltas", () => {
   let r = applyImplementerEvents(implementing(), [cmdStart(1, "c1", "npm test"), out(2, "c1", "✔ adds (1ms)\n✔ subtr"), out(3, "c1", "acts (2ms)\n✖ divides\nok 4 - multiplies\nnot ok 5 - rounds\n")]);
-  assert.deepEqual(r.latest?.command, { itemId: "c1", text: "npm test", test: true, passed: 3, tail: "" });
+  assert.deepEqual(r.latest?.command, { itemId: "c1", text: "npm test", test: true, passed: 3, failed: 2, tail: "" });
   r = applyImplementerEvents(r, [out(4, "c1", "✓ last\n")]);
   assert.equal(r.latest?.command?.passed, 4);
   assert.equal(r.tests, null);
@@ -76,7 +77,7 @@ test("a running test command counts passed tests so far, split across output del
 
 test("a command that isn't a test run counts nothing", () => {
   const r = applyImplementerEvents(implementing(), [cmdStart(1, "c1", "ls -la"), out(2, "c1", "ok 1 - not a test\n")]);
-  assert.deepEqual(r.latest?.command, { itemId: "c1", text: "ls -la", test: false, passed: 0, tail: "" });
+  assert.deepEqual(r.latest?.command, { itemId: "c1", text: "ls -la", test: false, passed: 0, failed: 0, tail: "" });
 });
 
 test("the last test command's exit code is the run's final test result, and its line stays in the summary", () => {
@@ -86,6 +87,8 @@ test("the last test command's exit code is the run's final test result, and its 
   assert.deepEqual(latestLines(r.latest), ["✗ npm test · 2 passed"]);
   r = applyImplementerEvents(r, [cmdStart(4, "c2", "npm run typecheck"), cmdDone(5, "c2", "npm run typecheck", 0)]);
   assert.equal(r.tests, "failed", "a non-test command leaves the result alone");
+  const streamedFail = applyImplementerEvents(implementing(), [cmdStart(1, "c1", "npm test | tail"), out(2, "c1", "✔ a\n✖ b\n"), out(3, "c1", "✔ c\n"), cmdDone(4, "c1", "npm test | tail", 0)]);
+  assert.equal(streamedFail.tests, "failed", "a streamed failure counts even when the output isn't sent again");
   r = applyImplementerEvents(r, [cmdStart(6, "c3", "node --test *.test.ts"), out(7, "c3", "✔ a\n✔ b\n✔ c\n"), cmdDone(8, "c3", "node --test *.test.ts", 0)]);
   assert.equal(r.tests, "passed");
   assert.deepEqual(latestLines(r.latest), ["✗ npm test · 2 passed", "✓ node --test *.test.ts · 3 passed"]);
@@ -99,4 +102,48 @@ test("records saved before the summary existed still parse", () => {
   const { latest: _l, tests: _t, baseCommit: _b, ...old } = implementing();
   const r = runRecord.parse(old);
   assert.deepEqual([r.latest, r.tests, r.baseCommit], [null, null, null]);
+});
+
+// The Claude Code provider streams no command output: a command's output arrives once, on item/completed.
+const realTestRun: { seq: number; type: string; data: unknown }[] = JSON.parse(readFileSync(new URL("./fixtures/claude-code-test-command.json", import.meta.url), "utf8"));
+
+test("a Claude Code test run (real events, no output deltas) is counted from its output on completion", () => {
+  const r = applyImplementerEvents(implementing(), realTestRun);
+  assert.equal(r.tests, "passed");
+  assert.match(latestLines(r.latest).at(-1)!, /^✓ .*npm test 2>&1 \| tail -30 · 98 passed$/);
+});
+
+const ran = (command: string, aggregatedOutput: string, exitCode: number) =>
+  applyImplementerEvents(implementing(), [
+    cmdStart(1, "c1", command),
+    { seq: 2, type: "item/completed", data: { item: { type: "commandExecution", id: "c1", command, status: "completed", aggregatedOutput, exitCode } } },
+  ]);
+
+test("a piped test run is judged by its output, not the pipe's exit code", () => {
+  const r = ran("npm test 2>&1 | tail -30", "✔ adds\n✖ divides\nℹ tests 2\nℹ pass 1\nℹ fail 1\n", 0);
+  assert.equal(r.tests, "failed");
+  assert.deepEqual(latestLines(r.latest), ["✗ npm test 2>&1 | tail -30 · 1 passed"]);
+});
+
+test("a piped test run whose output shows no result records no result", () => {
+  const r = ran("npm test 2>&1 | grep nothing", "", 0);
+  assert.equal(r.tests, null);
+  assert.deepEqual(latestLines(r.latest), ["? npm test 2>&1 | grep nothing · no result in its output"]);
+});
+
+test("an unpiped test run that exits non-zero failed, whatever its output says", () => {
+  assert.equal(ran("npm test", "ℹ pass 3\nℹ fail 0\n", 1).tests, "failed");
+  assert.equal(ran("npm test", "ℹ pass 3\nℹ fail 0\n", 0).tests, "passed");
+});
+
+test("common runners' summary lines give the passed and failed counts", () => {
+  const cases: [string, string, "passed" | "failed"][] = [
+    ["npx vitest run | tail -5", " Test Files  1 failed | 3 passed (4)\n      Tests  1 failed | 97 passed (98)\n", "failed"],
+    ["npx vitest run | tail -5", " Test Files  4 passed (4)\n      Tests  98 passed (98)\n", "passed"],
+    ["npx jest 2>&1 | tail", "Test Suites: 4 passed, 4 total\nTests:       97 passed, 97 total\n", "passed"],
+    ["pytest -q | tail -1", "==== 2 failed, 5 passed in 0.12s ====\n", "failed"],
+    ["node --test 2>&1 | tail", "ok 1 - adds\nnot ok 2 - divides\n", "failed"],
+  ];
+  for (const [command, output, result] of cases) assert.equal(ran(command, output, 0).tests, result, `${command}: ${output}`);
+  assert.match(latestLines(ran("npx vitest run | tail -5", " Test Files  4 passed (4)\n      Tests  98 passed (98)\n", 0).latest)[0]!, /· 98 passed$/);
 });

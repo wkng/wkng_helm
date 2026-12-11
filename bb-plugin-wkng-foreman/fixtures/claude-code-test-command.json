@@ -1,0 +1,54 @@
+[
+ {
+  "seq": 373,
+  "type": "item/started",
+  "data": {
+   "providerThreadId": "db42aa7e-ee09-4b29-82b8-60a13ff54118",
+   "item": {
+    "type": "commandExecution",
+    "id": "da95561372-i64",
+    "command": "npm_config_cache=\"$TMPDIR/npm-cache\" npm test 2>&1 | tail -30",
+    "cwd": "",
+    "status": "pending",
+    "approvalStatus": null,
+    "presentation": {
+     "label": {
+      "pending": "Running command",
+      "completed": "Ran command"
+     },
+     "icon": {
+      "glyph": "Terminal"
+     },
+     "title": "npm_config_cache=\"$TMPDIR/npm-cache\" npm test 2>&1 | tail -30"
+    }
+   }
+  }
+ },
+ {
+  "seq": 374,
+  "type": "item/completed",
+  "data": {
+   "providerThreadId": "db42aa7e-ee09-4b29-82b8-60a13ff54118",
+   "item": {
+    "type": "commandExecution",
+    "id": "da95561372-i64",
+    "command": "npm_config_cache=\"$TMPDIR/npm-cache\" npm test 2>&1 | tail -30",
+    "cwd": "",
+    "status": "completed",
+    "approvalStatus": null,
+    "aggregatedOutput": "✔ a run in review round 1 notes the round and its time (0.110084ms)\n✔ failing both rounds reads as design B5; the steps show where it failed (0.17175ms)\n✔ a run the plugin lost on reload says so and has no row note (0.0685ms)\n✔ a run that fails before any review says why (0.061ms)\n✔ a passed run's summary follows the PR's current state (0.084125ms)\n✔ the live line names the running command and, for tests, how many passed so far (1.817458ms)\n✔ patchLines numbers every hunk line on both sides (0.926875ms)\n✔ diffQuote turns selected rows into a patch, one hunk header per hunk (0.169375ms)\n✔ Implement remaining takes every ready ticket the foreman isn't already running or queueing (0.622167ms)\n✔ a PR to review shows its size; an oversized one asks to split (0.101459ms)\n✔ a failed run's change size comes from its last review round (0.069791ms)\n✔ no size to show without a PR size or a reviewed run (0.063958ms)\n✔ dark mode sets every Foreman variable the views read (5.510667ms)\n✔ in light mode the root sets no variables (0.072833ms)\n✔ compacts single-child folder chains onto one row (0.734375ms)\n✔ stops compacting at a folder that also holds files (0.083333ms)\n✔ sorts folders before files, numerically (0.137833ms)\n✔ collapsed folders hide their children and keep file counts (0.080541ms)\n✔ parentRowIndex finds the enclosing folder row (0.077375ms)\n✔ numbers each row among its siblings, skipping collapsed children (0.112917ms)\n✔ ancestorKeys names every folder above a file, not its siblings (0.085333ms)\n✔ version line names the plugin and the version from package.json (0.419125ms)\nℹ tests 98\nℹ suites 0\nℹ pass 98\nℹ fail 0\nℹ cancelled 0\nℹ skipped 0\nℹ todo 0\nℹ duration_ms 1339.141084",
+    "exitCode": 0,
+    "presentation": {
+     "label": {
+      "pending": "Running command",
+      "completed": "Ran command"
+     },
+     "icon": {
+      "glyph": "Terminal"
+     },
+     "title": "npm_config_cache=\"$TMPDIR/npm-cache\" npm test 2>&1 | tail -30"
+    }
+   }
+  }
+ }
+]

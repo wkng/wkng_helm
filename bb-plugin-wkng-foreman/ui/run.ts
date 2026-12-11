@@ -96,5 +96,5 @@ export function reviewSummary(
 export function liveCommand(r: Run): string | null {
   const c = r.latest?.command;
   if (!c) return null;
-  return c.test ? `running ${c.text} · ${c.passed} passed so far` : `running ${c.text}`;
+  return c.test && c.passed > 0 ? `running ${c.text} · ${c.passed} passed so far` : `running ${c.text}`;
 }
