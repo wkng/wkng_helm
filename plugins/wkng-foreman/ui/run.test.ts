@@ -111,7 +111,7 @@ test("the live line names the running command and, for tests, how many passed so
   assert.equal(liveCommand(started), null);
 });
 
-test("a markdown run's summary says nothing about labels: the foreman writes nothing to the ticket", () => {
+test("a markdown run's summary says nothing about labels: Ting writes nothing to the ticket", () => {
   const failed = run(
     [
       [0, { type: "started" }],

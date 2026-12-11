@@ -30,7 +30,7 @@ export function GithubAccounts() {
       </Card>
       {sw.error && <p className="text-xs text-destructive">{sw.error.message}</p>}
       <p className="text-xs text-muted-foreground">
-        Switching changes gh and git over HTTPS for the whole Mac, your terminal too. The foreman itself always uses each project's own account.
+        Switching changes gh and git over HTTPS for the whole Mac, your terminal too. Ting itself always uses each project's own account.
       </p>
     </div>
   );

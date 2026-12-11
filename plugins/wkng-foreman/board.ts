@@ -1,4 +1,4 @@
-// Read-only view of specs and their tickets for the Foreman page.
+// Read-only view of specs and their tickets for the Ting page.
 // Shared shapes for both trackers, and the GitHub tracker: a spec is an issue with sub-issues,
 // each sub-issue a ticket (see docs/agents/issue-tracker.md). The local tracker is local-board.ts.
 import { z } from "zod";
@@ -161,7 +161,7 @@ export const historyEntry = z.object({
 });
 export type HistoryEntry = z.infer<typeof historyEntry>;
 
-/** The labels whose adding is history: the foreman's gates. */
+/** The labels whose adding is history: Ting's gates. */
 const HISTORY_LABELS = ["afk", "needs-human", "in-progress", "blocked"];
 
 /** A GitHub issue timeline event, as far as history reads it. */
@@ -304,7 +304,7 @@ export function deriveStatus(t: {
   if (t.pr?.state === "open") return "review";
   if (t.labels.includes("needs-human")) return "failed";
   if (t.labels.includes("in-progress")) return "running";
-  // The foreman refuses `blocked` tickets (server implement), so they wait like ones with open blockers.
+  // Ting refuses `blocked` tickets (server implement), so they wait like ones with open blockers.
   if (t.blockedBy > 0 || t.labels.includes("blocked")) return "waiting";
   if (t.labels.includes("afk")) return "ready";
   return "todo";

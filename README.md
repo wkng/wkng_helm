@@ -5,7 +5,7 @@ wkng's [BB](https://getbb.app) plugins, in one repository. Every plugin lives un
 | Plugin | Directory | What it does |
 | --- | --- | --- |
 | Combined Diff | [`plugins/combined-diff`](plugins/combined-diff) | One scrolling diff of every changed file, with a resizable folder tree, beside each thread. |
-| Wkng Foreman | [`plugins/wkng-foreman`](plugins/wkng-foreman) | Turns ready tickets into reviewed pull requests with Claude Code threads. |
+| Wkng Ting | [`plugins/wkng-foreman`](plugins/wkng-foreman) | Turns ready tickets into reviewed pull requests with Claude Code threads. |
 
 ## Install
 

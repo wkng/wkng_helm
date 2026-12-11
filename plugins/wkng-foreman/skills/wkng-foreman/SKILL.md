@@ -1,11 +1,11 @@
 ---
 name: wkng-foreman
-description: Run or inspect the wkng-foreman, which turns open GitHub issues labelled `afk` into reviewed pull requests using fresh Claude Code threads. Use when the user asks to run the foreman, check its progress, stop it, or see which issues it would pick.
+description: Run or inspect Ting (the wkng-foreman plugin), which turns open GitHub issues labelled `afk` into reviewed pull requests using fresh Claude Code threads. Use when the user asks to run Ting, check its progress, stop it, or see which issues it would pick.
 ---
 
-# wkng-foreman
+# Ting (wkng-foreman)
 
-The foreman is plugin code, not an agent. For each eligible issue it starts one
+Ting is plugin code, not an agent. For each eligible issue it starts one
 fresh Claude Code implementer thread (own worktree, `/tdd`), then a fresh
 reviewer thread per review round (at most 2), and opens a PR or labels the
 issue `needs-human` with a comment. It never merges and never pushes `main`.
@@ -15,7 +15,7 @@ issue `needs-human` with a comment. It never merges and never pushes `main`.
 - `bb wkng-foreman plan [--project <proj_id>]` — list the issues a run would pick now,
   per project. Changes nothing.
 - `bb wkng-foreman run [--project <proj_id> [--issue <n>]]` — queue the eligible issues of
-  every project set up with GitHub issues on the Foreman page, or just one.
+  every project set up with GitHub issues on the Ting page, or just one.
   At most 3 run at once; the rest wait in the queue.
 - `bb wkng-foreman status` — running and queued issues, and the recent log.
 - `bb wkng-foreman stop` — stop every run and clear the queue: stops their threads,
@@ -23,7 +23,7 @@ issue `needs-human` with a comment. It never merges and never pushes `main`.
 
 Run `plan` before `run` when the user wants to know what will happen.
 
-The **Foreman** page in bb's navigation shows any bb project's specs and tickets.
+The **Ting** page in bb's navigation shows any bb project's specs and tickets.
 The first visit to a project asks where its tickets live: GitHub issues (repo and
 gh account) or a folder of markdown files such as `.scratch`. The page's "Change"
 link edits that later. A ticket's Code tab shows the PR that closes it; for a
@@ -46,4 +46,4 @@ no open blocking issues, no open sub-issues. Oldest first.
 
 `bb plugin config wkng-foreman` shows the shared ones: `maxIssues` (1–3) and
 implementer/reviewer model and reasoning. Each project's repo, gh account and nightly
-run are set on the Foreman page, not here.
+run are set on the Ting page, not here.

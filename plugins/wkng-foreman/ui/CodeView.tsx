@@ -28,7 +28,7 @@ type Key = { project: string; spec: string; ticket: string };
 
 /**
  * The ticket's code: the reviewer's Where to look, its changed files grouped on the left (flagged first),
- * one file's diff on the right. Where to look comes from the foreman's last review of the ticket, if it ran it.
+ * one file's diff on the right. Where to look comes from Ting's last review of the ticket, if it ran it.
  */
 export function CodeView({ input }: { input: Key }) {
   const { data, error, isLoading } = experimental_useRpcQuery({ contract: rpcContract, method: "code", input });

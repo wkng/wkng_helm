@@ -5,7 +5,7 @@ import { foremanThemeVars } from "./theme.ts";
 
 // Each --foreman-* variable a view reads falls back to bb's light look when unset,
 // so a variable dark mode forgets silently shows the light look in dark mode.
-test("dark mode sets every Foreman variable the views read", () => {
+test("dark mode sets every Ting variable the views read", () => {
   const dir = new URL(".", import.meta.url);
   const used = new Set(
     readdirSync(dir)

@@ -1,4 +1,4 @@
-// One ticket's foreman run as the Foreman page shows it (Run and Review tabs): built
+// One ticket's Ting run as the Ting page shows it (Run and Review tabs): built
 // from the events foreman.ts reports, saved per ticket so it outlives the run.
 import { z } from "zod";
 

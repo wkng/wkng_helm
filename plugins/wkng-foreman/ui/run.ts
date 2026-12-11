@@ -1,4 +1,4 @@
-// How a ticket's run reads on the Foreman page (designs B5 "Failed review", B6 "Running ticket").
+// How a ticket's run reads on the Ting page (designs B5 "Failed review", B6 "Running ticket").
 import type { PluginRpcResult } from "@get-bb/plugin-sdk/app";
 import type { rpcContract } from "../rpc";
 

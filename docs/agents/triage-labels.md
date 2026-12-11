@@ -18,7 +18,7 @@ Edit the "Label in our tracker" column to match whatever vocabulary you actually
 
 ## Manager labels
 
-Used by the wkng-foreman plugin. `ready-for-agent` means fully specified; only a human applies `afk`.
+Used by Ting (the wkng-foreman plugin). `ready-for-agent` means fully specified; only a human applies `afk`.
 
 | Label         | Meaning                                                        |
 | ------------- | -------------------------------------------------------------- |

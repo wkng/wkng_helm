@@ -110,7 +110,7 @@ export default async function plugin(bb: BbPluginApi) {
     },
   });
 
-  // The Foreman page: each bb project picks where its specs and tickets live (rpc.ts trackerConfig).
+  // The Ting page: each bb project picks where its specs and tickets live (rpc.ts trackerConfig).
   const trackerKey = (project: string) => `tracker:${project}`;
 
   async function savedTracker(project: string): Promise<TrackerConfig | null> {
@@ -137,7 +137,7 @@ export default async function plugin(bb: BbPluginApi) {
     return {
       async list(dir) {
         const res = await bb.sdk.files.list({ hostId: folder.hostId, path: inside(dir), limit: LIMIT, signal });
-        if (res.truncated) throw new Error(`${dir} has more than ${LIMIT} files; the Foreman page reads at most ${LIMIT}`);
+        if (res.truncated) throw new Error(`${dir} has more than ${LIMIT} files; the Ting page reads at most ${LIMIT}`);
         return res.files.map((f) => f.path);
       },
       async read(relativePath) {
@@ -198,7 +198,7 @@ export default async function plugin(bb: BbPluginApi) {
     if (ticket.location.kind !== "local") throw new Error("a local tracker returned a GitHub ticket");
     const code = createCodeReader(tracker.code.repository, await ghToken(tracker.code.githubUser), signal);
     const found = await code.resolvingCommit(ticket.location.path);
-    // Until its PR merges, a ticket the foreman passed shows that PR (see run-board.ts).
+    // Until its PR merges, a ticket Ting passed shows that PR (see run-board.ts).
     if (!found && ticket.status === "review" && ticket.pr) return { ...(await code.pullRequest(ticket.pr.number)), reason: null, alsoResolves: [] };
     if (!found) {
       return none(
@@ -298,14 +298,14 @@ export default async function plugin(bb: BbPluginApi) {
           const s = await settings.get();
           // A default base is local main when it is ahead of origin, and a pass would push those commits.
           // The full ref skips bb's host fetch, which the host's git login may not be allowed to make,
-          // so the foreman fetches with its own token first.
+          // so Ting fetches with its own token first.
           const commit = await fetchBranch((await defaultSource()).path, remoteUrl, target.githubToken, BASE_BRANCH);
           record(ticketRun(ticket), { type: "base", commit });
-          return spawn(`foreman ${runLabel(ticketRun(ticket))}: ${ticket.title}`.slice(0, 80), prompt, s.implementerModel, s.implementerReasoning, `refs/remotes/${BASE_REF}`);
+          return spawn(`Ting ${runLabel(ticketRun(ticket))}: ${ticket.title}`.slice(0, 80), prompt, s.implementerModel, s.implementerReasoning, `refs/remotes/${BASE_REF}`);
         },
         spawnReviewer: async (ticket, branch, round, prompt) => {
           const s = await settings.get();
-          return spawn(`foreman ${runLabel(ticketRun(ticket))} review ${round}`.slice(0, 80), prompt, s.reviewerModel, s.reviewerReasoning, branch);
+          return spawn(`Ting ${runLabel(ticketRun(ticket))} review ${round}`.slice(0, 80), prompt, s.reviewerModel, s.reviewerReasoning, branch);
         },
         async waitIdle(threadId, timeoutMs) {
           const result = await threads.wait({ threadId, status: "idle", timeoutMs, signal });
@@ -364,7 +364,7 @@ export default async function plugin(bb: BbPluginApi) {
   }
 
   // Runs: one per ticket, at most MAX_ISSUES_CAP at once, the rest queued in order. The
-  // Foreman page and the CLI share this queue. Each run's record is saved as it changes.
+  // Ting page and the CLI share this queue. Each run's record is saved as it changes.
   type Job = Target & RunTicket & { notes: string | null };
   const queue: Job[] = [];
   const active = new Map<string, { job: Job; controller: AbortController }>();
@@ -801,12 +801,12 @@ export default async function plugin(bb: BbPluginApi) {
   function log(line: string) {
     logLines.push(`${new Date().toISOString()} ${line}`);
     if (logLines.length > LOG_LIMIT) logLines.shift();
-    bb.log.info(`foreman: ${line}`);
+    bb.log.info(`Ting: ${line}`);
   }
 
   type GithubProject = { project: string; name: string; tracker: Extract<TrackerConfig, { kind: "github" }> };
 
-  /** Projects whose tickets are GitHub issues, set up on the Foreman page; just `only` when given. */
+  /** Projects whose tickets are GitHub issues, set up on the Ting page; just `only` when given. */
   async function githubProjects(only?: string): Promise<GithubProject[]> {
     const projects = await bb.sdk.projects.list({ signal: AbortSignal.timeout(30_000) });
     const found: GithubProject[] = [];
@@ -817,7 +817,7 @@ export default async function plugin(bb: BbPluginApi) {
     if (only && !found.length) {
       throw new PluginCliError(`${only} is not a bb project set up with GitHub issues`, {
         code: "not_configured",
-        hint: "Pick the project on the Foreman page and choose GitHub Issues",
+        hint: "Pick the project on the Ting page and choose GitHub Issues",
       });
     }
     return found;
@@ -848,7 +848,7 @@ export default async function plugin(bb: BbPluginApi) {
         run: cliCommand({
           summary: `Queue eligible afk issues of every project set up with GitHub issues, or one; at most ${MAX_ISSUES_CAP} run at once`,
           options: {
-            project: { type: "string", description: "Only this bb project (proj_…), with the repo and gh account saved on the Foreman page" },
+            project: { type: "string", description: "Only this bb project (proj_…), with the repo and gh account saved on the Ting page" },
             issue: { type: "integer", min: 1, max: 1_000_000, description: "Only this issue number, if it is eligible; needs --project" },
           },
           async run(input) {

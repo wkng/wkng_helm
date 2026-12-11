@@ -1,4 +1,4 @@
-export const PANEL_PATH = "foreman";
+export const PANEL_PATH = "ting";
 
 /** `settings`: the project's settings page instead of its specs. */
 export type Route = { project: string | null; spec: string | null; ticket: string | null; settings?: true };

@@ -66,7 +66,7 @@ ${commitStep(ticket)}
 
 Rules:
 
-- Do not push, open PRs, or call \`gh\`. The foreman does that.
+- Do not push, open PRs, or call \`gh\`. Ting does that.
 - Never commit to or check out \`main\`. Stay on the branch you were given.
 - Never touch \`infra/\` or Terraform state. If the issue needs that, stop and say so.
 - Never use \`--no-verify\`.

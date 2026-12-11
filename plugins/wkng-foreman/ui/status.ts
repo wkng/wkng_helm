@@ -78,7 +78,7 @@ export function ago(iso: string, now = Date.now()): string {
   return `${Math.floor(s / size)}${unit} ago`;
 }
 
-/** Ready tickets the foreman isn't running or queueing yet: what "Implement remaining N" queues. */
+/** Ready tickets Ting isn't running or queueing yet: what "Implement remaining N" queues. */
 export function implementable(tickets: readonly Ticket[], runs: ReadonlyMap<string, Run>): string[] {
   return tickets.filter((t) => t.status === "ready" && !isActive(runs.get(t.id))).map((t) => t.id);
 }

@@ -14,7 +14,7 @@ function run(issue: number, events: RunEvent[], interrupted = false): Run {
   return { ...events.reduce((r, e) => applyEvent(r, e, T0), queuedRecord("proj_a", { ticket: String(issue), spec: null }, null, T0)), interrupted };
 }
 
-test("Implement remaining takes every ready ticket the foreman isn't already running or queueing", () => {
+test("Implement remaining takes every ready ticket Ting isn't already running or queueing", () => {
   const tickets = [ticket("1", "ready"), ticket("2", "ready"), ticket("3", "waiting"), ticket("4", "running"), ticket("5", "ready"), ticket("6", "ready")];
   const runs = new Map<string, Run>([
     ["2", run(2, [])], // queued

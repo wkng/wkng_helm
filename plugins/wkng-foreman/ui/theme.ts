@@ -61,7 +61,7 @@ const dark: Record<string, string> = {
   // bb's rounded-md / rounded-sm are --radius less 2px / 4px: Paper's 10px buttons and 8px row buttons.
   "--radius": "12px",
   "--radius-xs": "2px",
-  // Foreman's own: card and control fills, and the purple of running work. Unset in light mode,
+  // Ting's own: card and control fills, and the purple of running work. Unset in light mode,
   // where ui.tsx falls back to bb's neutrals.
   "--foreman-card": paper.card,
   "--foreman-control": paper.control,

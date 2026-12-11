@@ -21,8 +21,8 @@
     "test": "node --test *.test.ts ui/*.test.ts"
   },
   "bb": {
-    "name": "Wkng Foreman [Experimental]",
-    "description": "Turns ready tickets (GitHub issues labelled afk, or markdown tickets ready-for-agent) into reviewed pull requests: one fresh Claude Code thread implements each ticket test-first, a fresh one reviews it, and the foreman opens the PR or hands the ticket to a human.",
+    "name": "Wkng Ting [Experimental]",
+    "description": "Turns ready tickets (GitHub issues labelled afk, or markdown tickets ready-for-agent) into reviewed pull requests: one fresh Claude Code thread implements each ticket test-first, a fresh one reviews it, and Ting opens the PR or hands the ticket to a human.",
     "branding": {
       "icon": "./assets/icon.svg"
     },

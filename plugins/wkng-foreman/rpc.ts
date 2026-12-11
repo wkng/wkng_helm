@@ -1,4 +1,4 @@
-// RPC contract between the Foreman page (app.tsx) and the server. The app imports only its type.
+// RPC contract between the Ting page (app.tsx) and the server. The app imports only its type.
 import { defineRpcContract } from "@get-bb/plugin-sdk";
 import { draft, grillSkill, grillingEntry } from "./drafts.ts";
 import { z } from "zod";
@@ -113,13 +113,13 @@ export const rpcContract = defineRpcContract({
     output: z.record(z.string(), z.string()),
     tags: (input) => [viewedTag(input)],
   },
-  /** Every run the foreman has recorded for the project's tickets. */
+  /** Every run Ting has recorded for the project's tickets. */
   runs: {
     input: z.object({ project: projectId }).strict(),
     output: z.array(runView),
     tags: runsTag,
   },
-  /** The foreman's run slots, across every project: how many runs hold one now, of at most `max`. */
+  /** Ting's run slots, across every project: how many runs hold one now, of at most `max`. */
   slots: {
     input: z.null(),
     output: z.object({ used: z.number(), max: z.number() }),
@@ -137,7 +137,7 @@ export const rpcContract = defineRpcContract({
     }),
     tags: runsTag,
   },
-  /** Queue ready tickets for the foreman; it runs at most 3 at once. A markdown tracker needs its `code` repository. */
+  /** Queue ready tickets for Ting; it runs at most 3 at once. A markdown tracker needs its `code` repository. */
   implement: {
     input: z.object({ project: projectId, spec: itemId, tickets: z.array(itemId).min(1).max(50) }).strict(),
     output: z.object({ queued: z.number() }),

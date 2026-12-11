@@ -1,4 +1,4 @@
-// The pieces every Foreman view is built from, sized as in the Paper "B · Spec-first" Buildable designs.
+// The pieces every Ting view is built from, sized as in the Paper "B · Spec-first" Buildable designs.
 // Colours are bb's semantic variables, which ForemanRoot sets to the Paper tokens in dark mode.
 // The --foreman-* variables exist only in dark mode; each use names its light-mode fallback.
 import { experimental_useCodeTheme } from "@get-bb/plugin-sdk/app";
@@ -94,7 +94,7 @@ export function CloseGlyph({ className }: { className?: string }) {
   );
 }
 
-/** Root of every Foreman surface: in dark mode it lays the Paper tokens over bb's colours. */
+/** Root of every Ting surface: in dark mode it lays the Paper tokens over bb's colours. */
 export function ForemanRoot({ className, children }: { className?: string; children: ReactNode }) {
   const { mode } = experimental_useCodeTheme();
   return (

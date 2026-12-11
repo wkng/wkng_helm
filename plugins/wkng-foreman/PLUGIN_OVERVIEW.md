@@ -6,16 +6,16 @@ its PR goes to the tracker's code repository, and merging it resolves the ticket
 
 - `bb wkng-foreman plan | run | status | stop | version` (GitHub `afk` issues only).
 - For each eligible issue (at most 3 at once, the rest queued): a fresh Claude Code thread implements
-  it test-first in its own worktree (from `origin/main`, which the foreman fetches with its
+  it test-first in its own worktree (from `origin/main`, which Ting fetches with its
   own token first, so local unpushed commits never reach a PR), a fresh Claude Code thread reviews it (up to 2
   rounds, findings go back to the implementer), then a PR that closes the issue, or a
   `needs-human` label with a comment explaining why.
 - An optional nightly run at 02:00, switched on per project.
 - In the plugin's settings, the gh accounts logged in on this Mac, with the active one marked and
   a button to make another active (`gh auth switch`, for the whole Mac).
-- A **Foreman** page: pick a bb project (it opens on the project you were last working in), then its specs in the
+- A **Ting** page: pick a bb project (it opens on the project you were last working in), then its specs in the
   sidebar under Active / Drafts (New idea threads not yet at tickets) / Done (every ticket merged or closed),
-  with a search over the tracker's specs and tickets by title or number, each spec's tickets grouped by what needs you (a PR's size, or "too big, split?" past 50 files; running work against the foreman's 3 slots), and a ticket's details,
+  with a search over the tracker's specs and tickets by title or number, each spec's tickets grouped by what needs you (a PR's size, or "too big, split?" past 50 files; running work against Ting's 3 slots), and a ticket's details,
   blockers and PR beside them. Each project says once where its tickets live:
   GitHub issues (a spec is an issue with sub-issues) or markdown files in the
   project (`<folder>/<spec>/spec.md` and `issues/NN-*.md`, status from `Status:`).
@@ -39,19 +39,19 @@ its PR goes to the tracker's code repository, and merging it resolves the ticket
   Grill this ticket (a new `/grill-me` thread on the ticket) and Edit on GitHub.
   Implement queues ready tickets through the same implement → review → PR run. A markdown
   ticket's implementer commits the change with the ticket's `Status: resolved` and its PR names the
-  ticket file; the foreman writes nothing to the checkout, and the page reads the ticket's run
+  ticket file; Ting writes nothing to the checkout, and the page reads the ticket's run
   (running, failed) and that PR (to review, merged; closed unmerged makes it ready again).
   The Run tab follows a run live (the implementer's latest steps, the command it is running, files touched) and records its last test command's passed count and result, read from the output, and
   the Review tab shows its review rounds (verdict, files, time, reason) under a banner saying how it ended; a failed one
   offers notes for Retry with notes, and Take over in thread opens the implementer thread.
-- **New idea** in the Foreman sidebar starts a Claude Code thread in the project checkout that
+- **New idea** in the Ting sidebar starts a Claude Code thread in the project checkout that
   grills the idea (`/grill-me`, or `/mattpocock-skills:grill-with-docs` with "with docs", which also
   writes the glossary and ADRs). Write spec under its header sends `/to-spec`.
 - A stage row under the header of any thread in a GitHub-tracked project where `/to-spec` (or `/to-tickets #<spec>`) is sent,
   spotted by a `message.dispatch` hook that never holds or changes a message: Spec → Tickets → Build,
   each running or done, with one next step: none while writing, Read spec and Make tickets
   (`/to-tickets #<spec>`) once the spec is published, then "N running · M of K merged" from the
-  board (re-read every 30 s; tickets closed without merging don't count) and Open in Foreman once tickets exist.
+  board (re-read every 30 s; tickets closed without merging don't count) and Open in Ting once tickets exist.
   A typed command's spec or tickets are the linked issue or the spec's sub-issues made since it was sent.
 
 ## Rules enforced in code
@@ -61,6 +61,6 @@ Terraform state. A reviewer that changes files has its verdict discarded.
 
 ## Setup
 
-Open the Foreman page, pick a project and choose GitHub Issues with its repo and gh
+Open the Ting page, pick a project and choose GitHub Issues with its repo and gh
 account. GitHub access uses your `gh` login for that account, read fresh each run;
 the token stays on the server and is never given to an agent.

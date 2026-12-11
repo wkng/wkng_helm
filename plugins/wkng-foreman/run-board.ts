@@ -1,4 +1,4 @@
-// A markdown tracker's board with the foreman's runs applied. The foreman writes nothing to a markdown
+// A markdown tracker's board with Ting's runs applied. Ting writes nothing to a markdown
 // ticket during a run, so its file reads ready while a run is queued, running, failed, or has a PR open;
 // every read of the board goes through here so the page, its counts and the server's checks agree.
 import { countTickets, type Board, type PrSize, type PullRequest, type TicketStatus } from "./board.ts";

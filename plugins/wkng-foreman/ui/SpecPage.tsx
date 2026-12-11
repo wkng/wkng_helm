@@ -111,7 +111,7 @@ function Spec({ route }: { route: Route & { project: string; spec: string } }) {
   const implement = experimental_useRpcMutation({ contract: rpcContract, method: "implement" });
   const runIt = (ids: string[]) => implement.mutate({ project: route.project, spec: route.spec, tickets: ids }).catch(() => undefined);
   const remaining = implementable(tickets, runs);
-  // Slots are the foreman's, shared by every project.
+  // Slots are Ting's, shared by every project.
   const { data: slots } = experimental_useRpcQuery({ contract: rpcContract, method: "slots", input: null });
   const actions: RowActions = { runs, onImplement: (id) => runIt([id]) };
 
@@ -193,10 +193,10 @@ function Spec({ route }: { route: Route & { project: string; spec: string } }) {
 /** A progress segment with its legend. */
 type Legend = Segment & { label: string; text: string };
 
-/** What the rows need to show and start foreman runs. */
+/** What the rows need to show and start Ting runs. */
 type RowActions = { runs: Map<string, Run>; onImplement: (id: string) => void };
 
-/** The foreman's run slots in use, of its limit; null until loaded. */
+/** Ting's run slots in use, of its limit; null until loaded. */
 type Slots = { used: number; max: number } | null;
 
 function Tickets({

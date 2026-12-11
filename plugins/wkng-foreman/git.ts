@@ -91,7 +91,7 @@ function authEnv(token: string): Record<string, string> {
 
 /**
  * Bring `refs/remotes/origin/<branch>` in the project's checkout up to date with the remote,
- * using the foreman's token: the host's own git login may not be allowed to read the repo.
+ * using Ting's token: the host's own git login may not be allowed to read the repo.
  * Like push, the token is only used from a server-owned bare repo: the checkout's config is
  * shared with agent worktrees, so a key like `url.x.insteadOf` there could redirect it. The
  * checkout then fetches from that bare repo with no token, and the result is checked.

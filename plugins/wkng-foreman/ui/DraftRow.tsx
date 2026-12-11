@@ -120,7 +120,7 @@ export function DraftRow({ threadId }: ExperimentalThreadHeaderRowProps) {
             </span>
           )}
           <Button variant="secondary" size="sm" onClick={openInForeman}>
-            Open in Foreman
+            Open in Ting
             <svg width="10" height="10" viewBox="0 0 12 12" aria-hidden className="shrink-0 text-muted-foreground">
               <path d="M4.5 2.5L8 6l-3.5 3.5" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
             </svg>
