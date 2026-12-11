@@ -1,6 +1,8 @@
 import { useEffect, useId, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { compact, dots, pressure, price, reset, shortLabel, type Context, type Limits, type Tokens } from "./readings";
 import { getMode, setMode, subscribe, visible, onToggle } from "./visibility";
+import { Sources, SnapshotDetails } from "./Sources";
+import type { Activity } from "./breakdown";
 import { styles } from "./styles";
 
 function Meter({ percent, columns, running = false }: {
@@ -16,7 +18,9 @@ function Meter({ percent, columns, running = false }: {
   </svg>;
 }
 
-function Group({ label, children, details }: { label: string; children: ReactNode; details: ReactNode }) {
+function Group({ label, children, details, onOpen }: {
+  label: string; children: ReactNode; details: ReactNode; onOpen?: () => void;
+}) {
   const id = useId();
   const card = useRef<HTMLDivElement>(null);
   const trigger = useRef<HTMLButtonElement>(null);
@@ -29,11 +33,13 @@ function Group({ label, children, details }: { label: string; children: ReactNod
     clearTimeout(timer.current);
     const el = card.current;
     if (!el || !trigger.current) return;
+    if (!el.matches(":popover-open")) onOpen?.();
     el.showPopover();
     const box = trigger.current.getBoundingClientRect();
     const x = box.left + (box.width - el.offsetWidth) / 2;
     el.style.left = Math.max(8, Math.min(x, innerWidth - el.offsetWidth - 8)) + "px";
-    el.style.top = Math.max(8, box.top - el.offsetHeight - 8) + "px";
+    el.style.bottom = innerHeight - box.top + 6 + "px";
+    el.style.maxHeight = Math.min(innerHeight * 0.8, box.top - 14) + "px";
   }
   useEffect(() => {
     window.addEventListener("resize", close);
@@ -44,12 +50,13 @@ function Group({ label, children, details }: { label: string; children: ReactNod
   }, []);
   return <div className="wp-group" onMouseEnter={show}
     onMouseLeave={() => { timer.current = setTimeout(close, 120); }}
-    onKeyDown={e => { if (e.key === "Escape") close(); }}>
-    <button type="button" ref={trigger} aria-describedby={id} onClick={show} onFocus={show} onBlur={close}>
+    onBlur={e => { if (!e.currentTarget.contains(e.relatedTarget)) close(); }}
+    onKeyDown={e => { if (e.key === "Escape") { trigger.current?.focus(); close(); } }}>
+    <button type="button" ref={trigger} aria-describedby={id} onClick={show} onFocus={show}>
       <span className="wp-label">{label}</span>
       <span className="wp-value">{children}</span>
     </button>
-    <div id={id} role="tooltip" popover="auto" ref={card} className="wp-card"
+    <div id={id} role="group" aria-label={label + " details"} popover="auto" ref={card} className="wp-card" data-wide={label === "Context" || label === "Usage"}
       onMouseEnter={() => clearTimeout(timer.current)}>{details}</div>
   </div>;
 }
@@ -58,8 +65,40 @@ function Row({ label, value }: { label: string; value?: string | number }) {
   return <div className="wp-row"><span>{label}</span><span>{value?.toLocaleString() ?? "—"}</span></div>;
 }
 
+function CompactAction({ onCompact }: Pick<Props, "onCompact">) {
+  const [pending, setPending] = useState(false);
+  const [message, setMessage] = useState("");
+  useEffect(() => {
+    if (!message) return;
+    const timer = setTimeout(() => setMessage(""), 6000);
+    return () => clearTimeout(timer);
+  }, [message]);
+
+  async function requestCompact() {
+    if (!onCompact || pending) return;
+    setPending(true);
+    setMessage("");
+    try {
+      const progress = await onCompact();
+      setMessage(progress === "complete" ? "Context compacted" : "Compaction requested");
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : "Could not compact context");
+    } finally {
+      setPending(false);
+    }
+  }
+
+  return <div className="wp-compact">
+    <span role="status">{pending ? "Requesting compaction…" : message ||
+      (onCompact ? "Summarize earlier messages" : "Available when the thread is idle")}</span>
+    <button type="button" aria-disabled={!onCompact || pending} onClick={requestCompact}>Compact</button>
+  </div>;
+}
+
 type Props = {
+  onCompact?: () => Promise<"complete" | "in-progress">;
   threadId: string;
+  loadActivity: (signal: AbortSignal) => Promise<Activity>;
   context?: Context | null;
   tokens?: Tokens;
   limits?: Limits;
@@ -68,8 +107,25 @@ type Props = {
   running: boolean;
 };
 
-export function Strip({ threadId, context, tokens, limits, providerId, model, running }: Props) {
+export function Strip({ threadId, onCompact, loadActivity, context, tokens, limits, providerId, model, running }: Props) {
   const provider = providerId === "codex" ? "OpenAI" : providerId === "claude-code" ? "Anthropic" : providerId;
+  const [activity, setActivity] = useState<Activity | "error">();
+  const request = useRef<AbortController | null>(null);
+  const lastRead = useRef(0);
+  useEffect(() => () => request.current?.abort(), []);
+  function refreshActivity() {
+    if (request.current || Date.now() - lastRead.current < 10000) return;
+    const controller = new AbortController();
+    request.current = controller;
+    loadActivity(controller.signal).then(result => {
+      if (!controller.signal.aborted) {
+        setActivity(result);
+        lastRead.current = Date.now();
+      }
+    }).catch(() => {
+      if (!controller.signal.aborted) setActivity("error");
+    }).finally(() => { request.current = null; });
+  }
   const [now, setNow] = useState(Date.now);
   useEffect(() => {
     const timer = setInterval(() => setNow(Date.now()), 15000);
@@ -109,6 +165,8 @@ export function Strip({ threadId, context, tokens, limits, providerId, model, ru
         <Row label="Used" value={context?.usedTokens} />
         <Row label="Capacity" value={context?.modelContextWindow} />
         {context && <Row label="Remaining" value={Math.max(0, context.modelContextWindow - context.usedTokens)} />}
+        <CompactAction onCompact={onCompact} />
+        <SnapshotDetails snapshot={context?.snapshot} />
       </>}>
         {context && percent !== null ? <span className="wp-reading" data-pressure={pressure(percent)}>
           <Meter percent={percent} columns={27} running={running} />
@@ -116,7 +174,7 @@ export function Strip({ threadId, context, tokens, limits, providerId, model, ru
           {Math.round(percent)}%
         </span> : "—"}
       </Group>
-      <Group label="Usage" details={<>
+      <Group label="Usage" onOpen={refreshActivity} details={<>
         <strong>Thread usage</strong>
         <Row label="Total tokens" value={tokens?.totalTokens} />
         <Row label="Input" value={tokens?.inputTokens} />
@@ -124,6 +182,7 @@ export function Strip({ threadId, context, tokens, limits, providerId, model, ru
         <Row label="Output" value={tokens?.outputTokens} />
         <Row label="Reasoning" value={tokens?.reasoningOutputTokens} />
         {cost && <Row label="Reported cost" value={cost} />}
+        <Sources activity={activity} />
       </>}>
         {tokens ? compact(tokens.totalTokens) : "—"}<span className="wp-unit"> tokens</span>
         {cost && <strong className="wp-cost">{cost}</strong>}

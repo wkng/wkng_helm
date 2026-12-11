@@ -1,4 +1,18 @@
+export type Snapshot = {
+  usedTokens: number;
+  capturedAt: string;
+  estimated: boolean;
+  categories: {
+    id: string;
+    label: string;
+    kind: "used" | "free" | "deferred" | "reserved";
+    tokens: number;
+    entries: { id: string; label: string; tokens: number }[];
+  }[];
+};
+
 export type Context = {
+  snapshot?: Snapshot;
   usedTokens: number;
   modelContextWindow: number;
   estimated: boolean;
@@ -63,4 +77,22 @@ export function shortLabel(label: string, providerId?: string) {
   if (/^weekly( limit)?$/i.test(label)) return "7d";
   return label.replace(/^(\d+)[ -]?(hours?|hrs?|days?)( window| limit)?$/i,
     (_, n, unit) => n + unit[0].toLowerCase());
+}
+
+// Use the snapshot denominator even if the live window has since changed.
+export function contextSources(snapshot: Snapshot) {
+  return ["Skills", "MCP"].map(label => {
+    const pattern = label === "Skills" ? /\bskills?\b/i : /\bmcp\b/i;
+    const categories = snapshot.categories.filter(c => pattern.test(c.label));
+    const used = categories.filter(c => c.kind === "used");
+    const tokens = used.reduce((sum, c) => sum + c.tokens, 0);
+    const percent = snapshot.usedTokens > 0 ? tokens * 100 / snapshot.usedTokens : null;
+    return {
+      label,
+      categories: used,
+      deferred: categories.some(c => c.kind === "deferred"),
+      tokens: used.length ? tokens : null,
+      percent: used.length ? percent : null,
+    };
+  });
 }

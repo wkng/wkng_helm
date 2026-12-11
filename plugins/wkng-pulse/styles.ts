@@ -74,7 +74,7 @@ export const styles = `
 .wp-group { min-width: 0 }
 .wp-group:last-child { margin-left: auto; text-align: right }
 .wp-group:last-child button { margin-left: auto }
-.wp-group button {
+.wp-group > button {
   all: unset;
   display: block;
   max-width: 100%;
@@ -82,11 +82,11 @@ export const styles = `
   border-radius: 4px;
   cursor: default;
 }
-.wp-group button:is(:hover,:focus-visible), .wp-group:has(:popover-open) button {
+.wp-group > button:is(:hover,:focus-visible), .wp-group:has(:popover-open) > button {
   background: #222;
   box-shadow: 0 0 0 5px #222;
 }
-.wp-group button:focus-visible { outline: 1px solid #ab9ff2 }
+.wp-group > button:focus-visible { outline: 1px solid #ab9ff2 }
 .wp-label {
   display: block;
   margin-bottom: 3px;
@@ -135,7 +135,40 @@ export const styles = `
   color: #b6b5ba;
   font: 11px/14px Menlo, monospace;
 }
-.wp-card:popover-open { display: grid; gap: 12px }
+.wp-card:popover-open { display: grid; gap: 12px; overscroll-behavior: contain }
+.wp-card[data-wide=true] { width: min(354px, 100vw - 16px) }
+.wp-compact {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  color: #aaa9ae;
+  font: 11px/15px Inter, system-ui, sans-serif;
+  overflow-wrap: anywhere;
+}
+.wp-compact button {
+  all: unset;
+  cursor: pointer;
+  border-radius: 6px;
+  padding: 5px 10px;
+  color: #d3caff;
+  background: #ab9ff21c;
+  font-weight: 500;
+}
+.wp-compact button[aria-disabled=true] { color: #aaa9ae; background: #282828; cursor: default }
+.wp-compact button[aria-disabled=false]:hover { background: #ab9ff235 }
+.wp-compact button:focus-visible { outline: 1px solid #ab9ff2 }
+.wp-sources { border-top: 1px solid #333; padding-top: 12px }
+.wp-sources p { margin: 6px 0; color: #aaa9ae; font: 11px/15px Inter, system-ui, sans-serif }
+.wp-source { display: flex; justify-content: space-between; gap: 10px; padding: 5px 0 }
+.wp-source > span:first-child { overflow-wrap: anywhere }
+.wp-source > span:last-child { white-space: nowrap; color: #c9bfff }
+.wp-sources summary { cursor: pointer; display: flex; align-items: center; gap: 5px; color: #eee }
+.wp-sources summary::before { content: "›"; color: #ab9ff2; font-size: 15px }
+.wp-sources details[open] > summary::before { transform: rotate(90deg) }
+.wp-sources summary .wp-source { flex: 1; min-width: 0 }
+.wp-sources details > .wp-source { margin-left: 12px; padding-left: 8px; border-left: 1px solid #414048 }
+.wp-sources summary:hover { background: #282828 }
 .wp-row { justify-content: space-between; gap: 10px }
 .wp-row span:first-child, .wp-card footer { font-family: Inter, system-ui, sans-serif; color: #aaa9ae }
 .wp-row span:last-child { overflow-wrap: anywhere; text-align: right }
