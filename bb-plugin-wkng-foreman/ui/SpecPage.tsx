@@ -1,6 +1,7 @@
 import { experimental_useRpcMutation, experimental_useRpcQuery, useBbNavigate, type PluginNavPanelProps } from "@get-bb/plugin-sdk/app";
 import { useState, type ReactNode } from "react";
 import { cn } from "@/lib/utils";
+import { canImplement } from "../board";
 import { rpcContract } from "../rpc";
 import { PANEL_PATH, parseRoute, routePath, type Route } from "./route";
 import { ago, changeNote, groupTickets, implementable, isQuiet, statusText, statusTone, type Group, type Status, type Ticket } from "./status";
@@ -287,7 +288,7 @@ function TicketRows({
             <Button variant="primary" size="sm" onClick={() => onOpen(t.id, "code")}>
               Review PR #{t.pr.number}
             </Button>
-          ) : actions.canRun && t.status === "ready" && !isActive(run) ? (
+          ) : actions.canRun && canImplement(t.status) && !isActive(run) ? (
             <Button variant="secondary" size="sm" onClick={() => actions.onImplement(t.id)} className="pr-2.75 pl-2.25">
               <PlayGlyph />
               Implement

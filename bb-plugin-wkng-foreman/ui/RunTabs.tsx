@@ -31,7 +31,7 @@ export function RunTab({ input, canImplement }: { input: Key; canImplement: bool
   if (!data || !r) {
     return (
       <Shell footer={canImplement ? <ImplementButton input={input} /> : null}>
-        <p className="text-[13px] text-muted-foreground">The foreman hasn't run this ticket.{canImplement ? "" : " It runs tickets that are ready: labelled afk with nothing open blocking them."}</p>
+        <p className="text-[13px] text-muted-foreground">The foreman hasn't run this ticket.{canImplement ? "" : " It runs open tickets with nothing open blocking them."}</p>
       </Shell>
     );
   }

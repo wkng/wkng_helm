@@ -13,7 +13,7 @@ import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { z } from "zod";
 import { MAX_ISSUES_CAP, formatResult, runIssue, selectIssues, type ForemanDeps } from "./foreman.ts";
-import { createGitHubBoard, type Board, type TicketDetail } from "./board.ts";
+import { canImplement, createGitHubBoard, type Board, type TicketDetail } from "./board.ts";
 import { createGit, fetchBranch } from "./git.ts";
 import { parseGhAccounts, type GhAccount } from "./gh-accounts.ts";
 import { createGitHub } from "./github.ts";
@@ -712,7 +712,7 @@ export default async function plugin(bb: BbPluginApi) {
       const ready = [];
       for (const id of tickets) {
         const t = await board.getTicket(spec, id);
-        if (t.status !== "ready") throw new experimental_PluginRpcRefusal({ code: "invalid", message: `${t.label} is ${t.status}, not ready` });
+        if (!canImplement(t.status)) throw new experimental_PluginRpcRefusal({ code: "invalid", message: `${t.label} is ${t.status}; only an open ticket with nothing blocking it can be implemented` });
         if (t.labels.includes("blocked")) throw new experimental_PluginRpcRefusal({ code: "invalid", message: `${t.label} is labelled blocked` });
         if (!isBusy(project, issueNumber(id))) ready.push(issueNumber(id));
       }

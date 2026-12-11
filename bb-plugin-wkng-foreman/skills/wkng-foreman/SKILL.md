@@ -29,7 +29,7 @@ gh account) or a folder of markdown files such as `.scratch`. The page's "Change
 link edits that later. A ticket's Code tab shows the PR that closes it; for a
 markdown tracker it needs the project's GitHub repo and gh account (also set in
 the tracker form) and finds the commit that set the ticket `Status: resolved`.
-For a GitHub tracker the page also starts work: **Implement** on a ready ticket (or
+For a GitHub tracker the page also starts work: **Implement** on an open, unblocked ticket, labelled `afk` or not (or
 "Implement remaining N" on a spec) queues it in the same queue as `run`, using that
 project's repo and gh account. A ticket's Run tab shows the steps, the implementer's
 latest output and the files it touched; its Review tab shows each review round and,

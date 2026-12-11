@@ -35,7 +35,7 @@ Turns GitHub issues you label `afk` into reviewed pull requests, while you are a
   read-only checklist with how many are done, links to its spec (and story), the tickets it blocks and
   waits on, and its history from the GitHub timeline (gate labels, PR opened, closed), with Implement,
   Grill this ticket (a new `/grill-me` thread on the ticket) and Edit on GitHub.
-  For GitHub trackers, Implement queues ready tickets; the Run tab follows a run live (the implementer's latest steps, the command it is running, files touched) and records its last test command's passed count and result, read from the output, and
+  For GitHub trackers, Implement queues any open, unblocked ticket, `afk` or not (the click is the approval; `run` and the nightly run still take `afk` issues only); the Run tab follows a run live (the implementer's latest steps, the command it is running, files touched) and records its last test command's passed count and result, read from the output, and
   the Review tab shows its review rounds (verdict, files, time, reason) under a banner saying how it ended; a failed one
   offers notes for Retry with notes, and Take over in thread opens the implementer thread.
 - **New idea** in the Foreman sidebar starts a Claude Code thread in the project checkout that

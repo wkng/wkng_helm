@@ -9,7 +9,7 @@ import {
 } from "@get-bb/plugin-sdk/app";
 import type { ReactNode } from "react";
 import { cn } from "@/lib/utils";
-import { storiesOf, ticketSections, type Criterion } from "../board";
+import { canImplement, storiesOf, ticketSections, type Criterion } from "../board";
 import { rpcContract } from "../rpc";
 import { CodeView } from "./CodeView";
 import { ImplementButton, ReviewTab, RunTab } from "./RunTabs";
@@ -110,7 +110,7 @@ export function TicketPanel({
         ) : tab === "review" ? (
           <ReviewTab input={input} pr={data.pr} canRetry={data.status === "failed"} onClose={onClose} />
         ) : tab === "run" ? (
-          <RunTab input={input} canImplement={data.status === "ready" && data.location.kind === "github"} />
+          <RunTab input={input} canImplement={canImplement(data.status) && data.location.kind === "github"} />
         ) : (
           <Details data={data} input={input} onOpen={onOpen} onOpenSpec={onOpenSpec} />
         ))}
@@ -179,7 +179,7 @@ function Details({ data, input, onOpen, onOpenSpec }: { data: Detail; input: Key
         {data.history.length > 0 && <History entries={data.history} />}
       </div>
       <div className="flex flex-wrap items-center gap-2 border-t border-border px-5 py-4">
-        {data.status === "ready" && data.location.kind === "github" && <ImplementButton input={input} />}
+        {canImplement(data.status) && data.location.kind === "github" && <ImplementButton input={input} />}
         <Button
           variant="secondary"
           disabled={grill.isPending}

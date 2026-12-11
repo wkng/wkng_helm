@@ -14,14 +14,14 @@ function run(issue: number, events: RunEvent[], interrupted = false): Run {
   return { ...events.reduce((r, e) => applyEvent(r, e, T0), queuedRecord("proj_a", issue, null, T0)), interrupted };
 }
 
-test("Implement remaining takes every ready ticket the foreman isn't already running or queueing", () => {
-  const tickets = [ticket("1", "ready"), ticket("2", "ready"), ticket("3", "waiting"), ticket("4", "running"), ticket("5", "ready"), ticket("6", "ready")];
+test("Implement remaining takes every ready or not-afk ticket the foreman isn't already running or queueing", () => {
+  const tickets = [ticket("1", "ready"), ticket("2", "ready"), ticket("3", "waiting"), ticket("4", "running"), ticket("5", "ready"), ticket("6", "ready"), ticket("7", "todo")];
   const runs = new Map<string, Run>([
     ["2", run(2, [])], // queued
     ["5", run(5, [{ type: "started" }, { type: "done", outcome: { kind: "stopped" } }])], // over: can go again
     ["6", run(6, [{ type: "started" }], true)], // interrupted by a reload
   ]);
-  assert.deepEqual(implementable(tickets, runs), ["1", "5", "6"]);
+  assert.deepEqual(implementable(tickets, runs), ["1", "5", "6", "7"]);
 });
 
 test("a PR to review shows its size; an oversized one asks to split", () => {

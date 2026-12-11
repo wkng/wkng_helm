@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { createGitHubBoard, deriveStatus, isDone, matchesSearch, pullsByIssue, specSections, staleTickets, storiesOf, ticketHistory, ticketSections } from "./board.ts";
+import { canImplement, createGitHubBoard, deriveStatus, isDone, matchesSearch, pullsByIssue, specSections, staleTickets, storiesOf, ticketHistory, ticketSections } from "./board.ts";
 
 const open = { state: "open" as const, labels: [] as string[], blockedBy: 0, pr: null };
 const pr = (state: "open" | "merged" | "closed") => ({ number: 9, state, url: "u" });
@@ -229,4 +229,11 @@ test("a GitHub ticket's history names only this repo's PRs that close it, not on
     { kind: "labelled", at: "2026-12-02T10:00:00Z", by: "you", detail: "afk" },
     { kind: "created", at: "2026-12-01T10:00:00Z", by: null, detail: "#14" },
   ]);
+});
+
+test("a ready ticket can be implemented with or without afk, nothing else can", () => {
+  assert.deepEqual(
+    (["ready", "todo", "waiting", "running", "review", "failed", "triage", "human", "merged", "done", "closed"] as const).filter(canImplement),
+    ["ready", "todo"],
+  );
 });

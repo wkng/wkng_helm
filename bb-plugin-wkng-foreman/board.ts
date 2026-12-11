@@ -293,6 +293,14 @@ type RawPull = { number: number; state: "open" | "closed"; merged_at: string | n
 
 const labelNames = (raw: RawIssue) => raw.labels.map((l) => (typeof l === "string" ? l : l.name));
 
+/**
+ * Whether Implement may start a ticket from the page: ready (afk) or not yet labelled afk.
+ * The click is the human's approval; unattended runs (CLI, nightly) still take afk issues only.
+ */
+export function canImplement(status: TicketStatus): boolean {
+  return status === "ready" || status === "todo";
+}
+
 /** Where a ticket stands. The first matching rule wins. */
 export function deriveStatus(t: {
   state: "open" | "closed";

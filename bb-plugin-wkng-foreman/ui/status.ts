@@ -1,5 +1,6 @@
 import type { PluginRpcResult } from "@get-bb/plugin-sdk/app";
 import type { rpcContract } from "../rpc";
+import { canImplement } from "../board.ts";
 import { isActive, type Run } from "./run.ts";
 
 export type Ticket = PluginRpcResult<(typeof rpcContract)["spec"]>["tickets"][number];
@@ -80,7 +81,7 @@ export function ago(iso: string, now = Date.now()): string {
 
 /** Ready tickets the foreman isn't running or queueing yet: what "Implement remaining N" queues. */
 export function implementable(tickets: readonly Ticket[], runs: ReadonlyMap<string, Run>): string[] {
-  return tickets.filter((t) => t.status === "ready" && !isActive(runs.get(t.id))).map((t) => t.id);
+  return tickets.filter((t) => canImplement(t.status) && !isActive(runs.get(t.id))).map((t) => t.id);
 }
 
 /** Past this many files a change asks to be split (design B1: "106 files · too big, split?"). */
