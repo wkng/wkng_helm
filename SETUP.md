@@ -8,8 +8,8 @@ and the **wkng-foreman** plugin turns GitHub issues labelled `afk` into reviewed
 | What | Where |
 | --- | --- |
 | bb 0.51 (desktop app) | `/Applications/bb.app`; data, database and logs in `~/.bb` |
-| `wkng-foreman` plugin | installed from `bb-plugin-wkng-foreman/` (a local path, so a rebuild plus `bb plugin reload wkng-foreman` picks up changes) |
-| `combined-diff` plugin | installed from `bb-plugin-combined-diff/` |
+| `wkng-foreman` plugin | installed from `plugins/wkng-foreman/` (a local path, so a rebuild plus `bb plugin reload wkng-foreman` picks up changes) |
+| `combined-diff` plugin | installed from `plugins/combined-diff/` |
 | Matt Pocock's skills | `.claude/skills/` and `.agents/skills/`, pinned in `skills-lock.json` |
 | Git hooks | `.githooks/`, enabled with `git config core.hooksPath .githooks`: `pre-commit` refuses `infra/` and Terraform state, `pre-push` refuses `main` and `master` |
 | `gh` | the GitHub logins the foreman reads tokens from (`gh auth token --user <account>`) |
@@ -40,8 +40,8 @@ in `bb settings show`).
   - `bb wkng-foreman stop` stops every run and clears the queue.
 
 The commands and rules are documented in
-[the plugin's skill](bb-plugin-wkng-foreman/skills/wkng-foreman/SKILL.md) and
-[PLUGIN_OVERVIEW.md](bb-plugin-wkng-foreman/PLUGIN_OVERVIEW.md).
+[the plugin's skill](plugins/wkng-foreman/skills/wkng-foreman/SKILL.md) and
+[PLUGIN_OVERVIEW.md](plugins/wkng-foreman/PLUGIN_OVERVIEW.md).
 
 ## Disable it
 
