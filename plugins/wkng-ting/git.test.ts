@@ -91,3 +91,11 @@ test("originUrl is the checkout's origin, or null without one", async () => {
   sh(dir, "remote", "add", "origin", "https://github.com/wkng/wkng_helm.git");
   assert.equal(await originUrl(dir), "https://github.com/wkng/wkng_helm.git");
 });
+
+test("originUrl reads a user's checkout whose config the worktree calls would refuse", async () => {
+  const dir = repo();
+  sh(dir, "remote", "add", "origin", "git@github.com:K3-Cloud/cloud_ctrl.git");
+  sh(dir, "config", "pull.rebase", "true");
+  sh(dir, "config", "branch.main.vscode-merge-base", "origin/main");
+  assert.equal(await originUrl(dir), "git@github.com:K3-Cloud/cloud_ctrl.git");
+});

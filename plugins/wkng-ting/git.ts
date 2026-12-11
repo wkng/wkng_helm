@@ -77,10 +77,14 @@ async function git(path: string, args: string[]): Promise<string> {
   return runGit(["-C", path, ...args]);
 }
 
-/** The checkout's `origin` URL, or null when it has no `origin`. */
+/**
+ * The checkout's `origin` URL, or null when it has no `origin`. Reading one config value runs no
+ * program (no hooks, filters or fsmonitor), so this skips the allowlist: a user's own checkout
+ * carries keys like `pull.rebase` that the worktree calls rightly refuse.
+ */
 export async function originUrl(repoPath: string): Promise<string | null> {
   try {
-    return (await git(repoPath, ["config", "--get", "remote.origin.url"])).trim() || null;
+    return (await runGit(["-C", repoPath, "config", "--get", "remote.origin.url"])).trim() || null;
   } catch (e) {
     if ((e as { code?: unknown }).code === 1) return null; // git config's "key not set"
     throw e;
