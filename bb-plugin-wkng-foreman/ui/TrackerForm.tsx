@@ -2,7 +2,7 @@ import { experimental_useRpcMutation, experimental_useRpcQuery, type PluginRpcRe
 import { useId, useState } from "react";
 import { cn } from "@/lib/utils";
 import { rpcContract } from "../rpc";
-import { Button } from "./ui";
+import { Button, Card } from "./ui";
 
 type Project = PluginRpcResult<(typeof rpcContract)["projects"]>[number];
 type Kind = "github" | "local";
@@ -52,13 +52,15 @@ export function TrackerForm({ project, onDone }: { project: Project; onDone?: ()
             ["local", "Markdown files in the project", "<folder>/<spec>/spec.md and <folder>/<spec>/issues/NN-*.md."],
           ] as const
         ).map(([value, label, hint]) => (
-          <label key={value} className={cn("flex cursor-pointer gap-3 rounded-lg border border-border p-3", kind === value && "bg-accent")}>
+          <Card key={value} className={cn(kind === value && "bg-accent")}>
+            <label className="flex cursor-pointer gap-3 p-3">
             <input type="radio" name="kind" value={value} checked={kind === value} onChange={() => setKind(value)} className="mt-1" />
             <span className="flex flex-col gap-0.5">
               <span className="text-sm font-medium">{label}</span>
               <span className="text-xs text-muted-foreground">{hint}</span>
             </span>
-          </label>
+            </label>
+          </Card>
         ))}
       </fieldset>
 

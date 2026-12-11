@@ -95,8 +95,8 @@ export function buttonClass({ variant, size = "md" }: ButtonLook, className?: st
     "inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap disabled:opacity-50",
     size === "md" ? "rounded-md px-3.5 py-2 text-[13px] leading-4" : "rounded-sm px-3 py-1 text-xs leading-4",
     variant === "primary"
-      ? "bg-primary font-medium text-primary-foreground shadow-[inset_0_1px_0_#ffffffb3,0_1px_2px_#00000080] hover:bg-primary/90"
-      : "border border-input bg-[var(--foreman-control,transparent)] text-foreground/90 shadow-[inset_0_1px_0_#ffffff0a] hover:bg-accent",
+      ? "bg-primary font-medium text-primary-foreground [box-shadow:var(--foreman-primary-shadow,none)] hover:bg-primary/90"
+      : "border border-[var(--foreman-control-border,var(--border))] bg-[var(--foreman-control,transparent)] [box-shadow:var(--foreman-control-shadow,none)] hover:bg-accent",
     className,
   );
 }
@@ -106,9 +106,9 @@ export function Button({ variant, size, className, type = "button", ...rest }: B
 }
 
 const cardTone = {
-  default: { card: "border-border bg-card shadow-[inset_0_1px_0_#ffffff08,0_1px_2px_#00000066]", divider: "border-border-hairline" },
+  default: { card: "border-border bg-[var(--foreman-card,transparent)] [box-shadow:var(--foreman-card-shadow,none)]", divider: "border-border-hairline" },
   accent: {
-    card: "border-[var(--foreman-accent-border,var(--border))] bg-[var(--foreman-accent-surface,var(--card))] shadow-[inset_0_1px_0_#ab9ff20f,0_1px_2px_#00000066]",
+    card: "border-[var(--foreman-accent-border,var(--border))] bg-[var(--foreman-accent-surface,transparent)] [box-shadow:var(--foreman-accent-card-shadow,none)]",
     divider: "border-[var(--foreman-accent-divider,var(--border-hairline))]",
   },
 } as const;

@@ -7,7 +7,7 @@ import {
   useSdk,
 } from "@get-bb/plugin-sdk/app";
 import { useEffect, useMemo } from "react";
-import { CloseGlyph, SectionLabel } from "./ui";
+import { Card, CloseGlyph, SectionLabel } from "./ui";
 
 // The chat beside the Code tab's diff. A plugin page has no thread, so bb's own
 // Add to chat has nowhere to go; this pane is that somewhere: a new thread in the
@@ -97,12 +97,12 @@ function NewThread({
           <p className="text-xs text-muted-foreground">Select lines in the diff and choose Add to chat to quote them here.</p>
         ) : (
           pending.map((quote, index) => (
-            <div key={index} className="flex items-start gap-2 rounded-md border border-border bg-muted/40 p-2">
+            <Card key={index} className="flex-row items-start gap-2 rounded-md bg-muted/40 p-2">
               <pre className="min-w-0 flex-1 overflow-x-auto font-mono text-[11px] whitespace-pre">{quote}</pre>
               <button aria-label="Remove quote" onClick={() => onRemovePending(index)} className="shrink-0 rounded-md p-0.5 hover:bg-accent">
                 <CloseGlyph />
               </button>
-            </div>
+            </Card>
           ))
         )}
       </div>

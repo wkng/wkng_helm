@@ -33,3 +33,8 @@ test("the prompts name the skill and the line to end with", () => {
   assert.match(writeSpec(fresh()).prompt, /^\/to-spec[\s\S]*SPEC: #<number>/);
   assert.match(makeTickets({ ...fresh(), stage: "spec", spec: 21 }).prompt, /^\/to-tickets #21[\s\S]*TICKETS: #<number>/);
 });
+
+test("the steps keep the skills' own check-ins", () => {
+  assert.match(writeSpec(fresh()).prompt, /check/i);
+  assert.match(makeTickets({ ...fresh(), stage: "spec", spec: 21 }).prompt, /check/i);
+});

@@ -27,7 +27,7 @@ export function DraftRow({ threadId }: ExperimentalThreadHeaderRowProps) {
   const active = d.stage === "writing-spec" ? 1 : d.stage === "writing-tickets" ? 2 : -1;
 
   return (
-    <ForemanRoot className="flex items-center gap-3.5 border-b border-border bg-background px-4 py-2">
+    <ForemanRoot className="flex items-center gap-3.5 border-b border-border bg-[var(--foreman-stage-row,color-mix(in_oklab,var(--muted)_40%,transparent))] px-4 py-2">
       {STAGES.map((s, i) => (
         <span
           key={s.label}

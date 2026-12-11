@@ -10,7 +10,7 @@ import { cn } from "@/lib/utils";
 import { rpcContract } from "../rpc";
 import { ChatPane, type ChatTarget } from "./ChatPane";
 import { FileTree } from "./FileTree";
-import { Button } from "./ui";
+import { Button, Card } from "./ui";
 import { dirOf, groupKey, nameOf, sectionTree } from "./files";
 import { SelectionOverlay, useLineSelection } from "./LineSelection";
 import { diffQuote, patchLines } from "./selection";
@@ -128,22 +128,24 @@ function Review({ code, input }: { code: Code; input: Key }) {
           {file === null ? (
             <p className="text-sm text-muted-foreground">No files changed.</p>
           ) : (
-            <div ref={diffRef} className="flex min-h-0 flex-col overflow-hidden rounded-lg border border-border">
-              <div className="flex items-center justify-between gap-3 border-b border-border bg-muted/40 px-2.5 py-1.75 font-mono text-[11px]">
-                <span className="min-w-0 truncate" title={file.path}>
-                  <span className="text-muted-foreground">{dirOf(file.path)}</span>
-                  {nameOf(file.path)}
-                </span>
-                <span className="shrink-0">
-                  <span className="text-success">+{file.additions}</span> <span className="text-destructive">−{file.deletions}</span>
-                </span>
+            <Card className="min-h-0">
+              <div ref={diffRef} className="flex min-h-0 flex-1 flex-col">
+                <div className="flex items-center justify-between gap-3 border-b border-border bg-muted/40 px-2.5 py-1.75 font-mono text-[11px]">
+                  <span className="min-w-0 truncate" title={file.path}>
+                    <span className="text-muted-foreground">{dirOf(file.path)}</span>
+                    {nameOf(file.path)}
+                  </span>
+                  <span className="shrink-0">
+                    <span className="text-success">+{file.additions}</span> <span className="text-destructive">−{file.deletions}</span>
+                  </span>
+                </div>
+                {file.patch === null ? (
+                  <p className="p-4 text-sm text-muted-foreground">GitHub leaves out this file's diff (binary or too large).</p>
+                ) : (
+                  <Diff key={file.path} patch={file.patch} path={file.path} />
+                )}
               </div>
-              {file.patch === null ? (
-                <p className="p-4 text-sm text-muted-foreground">GitHub leaves out this file's diff (binary or too large).</p>
-              ) : (
-                <Diff key={file.path} patch={file.patch} path={file.path} />
-              )}
-            </div>
+            </Card>
           )}
         </div>
         {chatOpen && (

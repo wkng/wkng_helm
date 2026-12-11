@@ -58,13 +58,22 @@ const dark: Record<string, string> = {
   // bb's rounded-md / rounded-sm are --radius less 2px / 4px: Paper's 10px buttons and 8px row buttons.
   "--radius": "12px",
   "--radius-xs": "2px",
-  // Foreman's own: a control's fill, and the purple of running work. Unset in light mode,
+  // Foreman's own: card and control fills, and the purple of running work. Unset in light mode,
   // where ui.tsx falls back to bb's neutrals.
+  "--foreman-card": paper.card,
   "--foreman-control": paper.control,
+  "--foreman-control-border": paper.borderStrong,
   "--foreman-accent": paper.accent,
   "--foreman-accent-surface": paper.accentSurface,
   "--foreman-accent-border": paper.accentBorder,
   "--foreman-accent-divider": paper.accentDivider,
+  // The designs' shadows are tuned for the dark surfaces; light mode keeps bb's flat look.
+  "--foreman-primary-shadow": "inset 0 1px 0 #ffffffb3, 0 1px 2px #00000080",
+  "--foreman-control-shadow": "inset 0 1px 0 #ffffff0a",
+  "--foreman-card-shadow": "inset 0 1px 0 #ffffff08, 0 1px 2px #00000066",
+  "--foreman-accent-card-shadow": "inset 0 1px 0 #ab9ff20f, 0 1px 2px #00000066",
+  // The stage row sits on Paper's on-primary black (B9).
+  "--foreman-stage-row": paper.onPrimary,
 };
 
 export function foremanThemeVars(mode: "dark" | "light"): Record<string, string> | undefined {

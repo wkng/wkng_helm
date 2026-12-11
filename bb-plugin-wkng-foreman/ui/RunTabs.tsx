@@ -81,7 +81,7 @@ function Live({ live }: { live: NonNullable<RunData["live"]> }) {
     <>
       <section className="flex flex-col gap-1.5">
         <SectionLabel>Latest from the implementer</SectionLabel>
-        <Card className="gap-1.25 px-3 py-2.5">
+        <Card className="gap-1.25 bg-background px-3 py-2.5">
           {live.latest.length === 0 ? (
             <span className="font-mono text-[11px] leading-4 text-muted-foreground">Nothing yet.</span>
           ) : (
