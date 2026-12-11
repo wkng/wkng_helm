@@ -2,6 +2,7 @@ import { experimental_useRpcMutation, experimental_useRpcQuery, type PluginRpcRe
 import { useId, useState } from "react";
 import { cn } from "@/lib/utils";
 import { rpcContract } from "../rpc";
+import { Button } from "./ui";
 
 type Project = PluginRpcResult<(typeof rpcContract)["projects"]>[number];
 type Kind = "github" | "local";
@@ -113,13 +114,13 @@ export function TrackerForm({ project, onDone }: { project: Project; onDone?: ()
         </p>
       )}
       <div className="flex gap-2">
-        <button type="submit" disabled={save.isPending} className="rounded-lg bg-primary px-3 py-1.5 text-sm font-medium text-primary-foreground hover:bg-primary/90 disabled:opacity-50">
+        <Button type="submit" variant="primary" disabled={save.isPending}>
           {save.isPending ? "Saving…" : "Save"}
-        </button>
+        </Button>
         {onDone && (
-          <button type="button" onClick={onDone} className="rounded-lg border border-border px-3 py-1.5 text-sm hover:bg-accent">
+          <Button variant="secondary" onClick={onDone}>
             Cancel
-          </button>
+          </Button>
         )}
       </div>
     </form>

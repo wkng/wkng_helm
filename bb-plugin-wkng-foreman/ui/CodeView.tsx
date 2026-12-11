@@ -10,6 +10,7 @@ import { cn } from "@/lib/utils";
 import { rpcContract } from "../rpc";
 import { ChatPane, type ChatTarget } from "./ChatPane";
 import { FileTree } from "./FileTree";
+import { Button } from "./ui";
 import { dirOf, groupKey, nameOf, sectionTree } from "./files";
 import { SelectionOverlay, useLineSelection } from "./LineSelection";
 import { diffQuote, patchLines } from "./selection";
@@ -114,14 +115,14 @@ function Review({ code, input }: { code: Code; input: Key }) {
             <span className="flex-1" />
             <span className="font-mono text-[11px] text-muted-foreground">j / k next file · v viewed</span>
             {!chatOpen && (
-              <button onClick={() => setChatOpen(true)} className="rounded-md border border-border px-2.5 py-1 text-xs hover:bg-accent">
+              <Button variant="secondary" size="sm" onClick={() => setChatOpen(true)}>
                 Chat
-              </button>
+              </Button>
             )}
             {file && (
-              <button onClick={() => void toggleViewed(file)} className="rounded-md border border-border px-2.5 py-1 text-xs hover:bg-accent">
+              <Button variant="secondary" size="sm" onClick={() => void toggleViewed(file)}>
                 {viewed.has(file.path) ? "Viewed ✓" : "Mark viewed"}
-              </button>
+              </Button>
             )}
           </div>
           {file === null ? (

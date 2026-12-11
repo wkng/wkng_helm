@@ -4,7 +4,7 @@ import { cn } from "@/lib/utils";
 import type { PullRequest } from "../board";
 import { rpcContract } from "../rpc";
 import { elapsed, reviewSummary, runSteps, type Run, type StepState } from "./run";
-import { SectionLabel, outlineButton, primaryButton } from "./ui";
+import { Button, Card, SectionLabel, accentText } from "./ui";
 
 // The ticket panel's Run and Review tabs, laid out as the Paper designs "B6 · Running
 // ticket" and "B5 · Failed review", in bb's own colours.
@@ -41,14 +41,14 @@ export function RunTab({ input, canImplement }: { input: Key; canImplement: bool
       footer={
         <>
           {r.implementer && (
-            <button onClick={() => navigate.toThread(r.implementer!.threadId)} className={primaryButton}>
+            <Button variant="primary" onClick={() => navigate.toThread(r.implementer!.threadId)}>
               Open implementer thread
-            </button>
+            </Button>
           )}
           {isActive(r) && (
-            <button onClick={() => stop.mutate(input).catch(() => undefined)} disabled={stop.isPending} className={outlineButton}>
+            <Button variant="secondary" onClick={() => stop.mutate(input).catch(() => undefined)} disabled={stop.isPending}>
               {r.phase === "queued" ? "Remove from queue" : "Stop run"}
-            </button>
+            </Button>
           )}
           {!isActive(r) && canImplement && <ImplementButton input={input} />}
         </>
@@ -81,7 +81,7 @@ function Live({ live }: { live: NonNullable<RunData["live"]> }) {
     <>
       <section className="flex flex-col gap-1.5">
         <SectionLabel>Latest from the implementer</SectionLabel>
-        <div className="flex flex-col gap-1.25 rounded-lg border border-border bg-background px-3 py-2.5">
+        <Card className="gap-1.25 px-3 py-2.5">
           {live.latest.length === 0 ? (
             <span className="font-mono text-[11px] leading-4 text-muted-foreground">Nothing yet.</span>
           ) : (
@@ -91,7 +91,7 @@ function Live({ live }: { live: NonNullable<RunData["live"]> }) {
               </span>
             ))
           )}
-        </div>
+        </Card>
       </section>
       <section className="flex flex-col gap-1.5">
         <SectionLabel>Files touched so far · {live.files.length}</SectionLabel>
@@ -120,7 +120,8 @@ export function ReviewTab({ input, pr, canRetry, onClose }: { input: Key; pr: Pu
       footer={
         <>
           {retryable && (
-            <button
+            <Button
+              variant="primary"
               onClick={() =>
                 retry
                   .mutate({ ...input, notes })
@@ -128,19 +129,18 @@ export function ReviewTab({ input, pr, canRetry, onClose }: { input: Key; pr: Pu
                   .catch(() => undefined)
               }
               disabled={retry.isPending}
-              className={primaryButton}
             >
               {notes.trim() ? "Retry with notes" : "Retry"}
-            </button>
+            </Button>
           )}
           {r?.implementer && (
-            <button onClick={() => navigate.toThread(r.implementer!.threadId)} className={outlineButton}>
+            <Button variant="secondary" onClick={() => navigate.toThread(r.implementer!.threadId)}>
               Take over in thread
-            </button>
+            </Button>
           )}
-          <button onClick={onClose} className={outlineButton}>
+          <Button variant="secondary" onClick={onClose}>
             Close
-          </button>
+          </Button>
         </>
       }
       error={retry.error?.message}
@@ -153,7 +153,7 @@ export function ReviewTab({ input, pr, canRetry, onClose }: { input: Key; pr: Pu
       ) : (
         <>
           {r.rounds.map((round) => (
-            <div key={round.round} className="flex flex-col gap-1.5 rounded-lg border border-border px-3.5 py-3">
+            <Card key={round.round} className="gap-1.5 px-3.5 py-3">
               <div className="flex items-center gap-2">
                 <span className="text-xs leading-4 font-semibold">Round {round.round}</span>
                 <Verdict pass={round.pass} />
@@ -167,7 +167,7 @@ export function ReviewTab({ input, pr, canRetry, onClose }: { input: Key; pr: Pu
               ) : (
                 round.pass !== null && <p className="text-[13px] text-muted-foreground">No findings.</p>
               )}
-            </div>
+            </Card>
           ))}
         </>
       )}
@@ -192,13 +192,14 @@ export function ImplementButton({ input, className }: { input: Key; className?: 
   const implement = experimental_useRpcMutation({ contract: rpcContract, method: "implement" });
   return (
     <>
-      <button
+      <Button
+        variant="primary"
         onClick={() => implement.mutate({ project: input.project, spec: input.spec, tickets: [input.ticket] }).catch(() => undefined)}
         disabled={implement.isPending}
-        className={cn(primaryButton, className)}
+        className={className}
       >
         Implement
-      </button>
+      </Button>
       {implement.error && <span className="self-center text-xs text-destructive">{implement.error.message}</span>}
     </>
   );
@@ -216,7 +217,7 @@ function Verdict({ pass }: { pass: boolean | null }) {
 function StepIcon({ state }: { state: StepState }) {
   if (state === "done") return <span className="size-3.5 shrink-0 rounded-full bg-success" aria-label="done" />;
   if (state === "failed") return <span className="size-3.5 shrink-0 rounded-full bg-destructive" aria-label="failed" />;
-  if (state === "active") return <span className="size-3.5 shrink-0 animate-spin rounded-full border-2 border-foreground/80 border-r-transparent" aria-label="working" />;
+  if (state === "active") return <span className={cn("size-3.5 shrink-0 animate-spin rounded-full border-2 border-current border-r-transparent", accentText)} aria-label="working" />;
   return <span className="size-3.5 shrink-0 rounded-full border-[1.5px] border-border" aria-label="to do" />;
 }
 

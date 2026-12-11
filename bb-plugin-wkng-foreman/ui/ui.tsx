@@ -1,6 +1,11 @@
-// Small pieces the Foreman views share, sized as in the Paper "B · Spec-first" designs.
-import type { ReactNode } from "react";
+// The pieces every Foreman view is built from, sized as in the Paper "B · Spec-first" Buildable designs.
+// Colours are bb's semantic variables, which ForemanRoot sets to the Paper tokens in dark mode.
+// The --foreman-* variables exist only in dark mode; each use names its light-mode fallback.
+import { experimental_useCodeTheme } from "@get-bb/plugin-sdk/app";
+import type { ButtonHTMLAttributes, ReactNode } from "react";
 import { cn } from "@/lib/utils";
+import type { Status } from "./status";
+import { foremanThemeVars } from "./theme";
 
 /** Uppercase section label: "WHAT TO BUILD", "LINKS", "SOURCE · 34". */
 export function SectionLabel({ className, children }: { className?: string; children: ReactNode }) {
@@ -72,5 +77,199 @@ export function CloseGlyph({ className }: { className?: string }) {
   );
 }
 
-export const outlineButton = "inline-flex items-center rounded-lg border border-border px-3 py-1.75 text-[13px] leading-4 hover:bg-accent disabled:opacity-50";
-export const primaryButton = "inline-flex items-center rounded-lg bg-primary px-3 py-1.75 text-[13px] leading-4 font-medium text-primary-foreground hover:bg-primary/90 disabled:opacity-50";
+/** Root of every Foreman surface: in dark mode it lays the Paper tokens over bb's colours. */
+export function ForemanRoot({ className, children }: { className?: string; children: ReactNode }) {
+  const { mode } = experimental_useCodeTheme();
+  return (
+    <div style={foremanThemeVars(mode)} className={className}>
+      {children}
+    </div>
+  );
+}
+
+type ButtonLook = { variant: "primary" | "secondary"; size?: "md" | "sm" };
+
+/** A button's classes, for links that look like buttons. */
+export function buttonClass({ variant, size = "md" }: ButtonLook, className?: string) {
+  return cn(
+    "inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap disabled:opacity-50",
+    size === "md" ? "rounded-md px-3.5 py-2 text-[13px] leading-4" : "rounded-sm px-3 py-1 text-xs leading-4",
+    variant === "primary"
+      ? "bg-primary font-medium text-primary-foreground shadow-[inset_0_1px_0_#ffffffb3,0_1px_2px_#00000080] hover:bg-primary/90"
+      : "border border-input bg-[var(--foreman-control,transparent)] text-foreground/90 shadow-[inset_0_1px_0_#ffffff0a] hover:bg-accent",
+    className,
+  );
+}
+
+export function Button({ variant, size, className, type = "button", ...rest }: ButtonLook & ButtonHTMLAttributes<HTMLButtonElement>) {
+  return <button type={type} className={buttonClass({ variant, size }, className)} {...rest} />;
+}
+
+const cardTone = {
+  default: { card: "border-border bg-card shadow-[inset_0_1px_0_#ffffff08,0_1px_2px_#00000066]", divider: "border-border-hairline" },
+  accent: {
+    card: "border-[var(--foreman-accent-border,var(--border))] bg-[var(--foreman-accent-surface,var(--card))] shadow-[inset_0_1px_0_#ab9ff20f,0_1px_2px_#00000066]",
+    divider: "border-[var(--foreman-accent-divider,var(--border-hairline))]",
+  },
+} as const;
+export type CardTone = keyof typeof cardTone;
+
+/** Text in the purple of running work (bb's muted text in light mode). */
+export const accentText = "text-[var(--foreman-accent,var(--muted-foreground))]";
+
+/** A rounded group of rows; the accent tone marks running work. */
+export function Card({ tone = "default", label, className, children }: { tone?: CardTone; label?: string; className?: string; children: ReactNode }) {
+  return (
+    <section aria-label={label} className={cn("flex flex-col overflow-clip rounded-lg border", cardTone[tone].card, className)}>
+      {children}
+    </section>
+  );
+}
+
+/** A card's uppercase heading, in the card's tone unless given one. */
+export function CardHeader({ tone = "text-muted-foreground", children }: { tone?: string; children: ReactNode }) {
+  return <h2 className={cn("px-4 pt-3.5 pb-2.5 text-[10.5px] leading-3.5 font-semibold tracking-[0.09em] uppercase", tone)}>{children}</h2>;
+}
+
+/**
+ * One row of a card: fixed icon, number, title and trailing slots, so columns line up across rows.
+ * With onOpen, icon, number and title open the row; trailing stays outside that button.
+ */
+export function Row({
+  tone = "default",
+  icon,
+  number,
+  title,
+  trailing,
+  quiet,
+  current,
+  onOpen,
+  className,
+}: {
+  tone?: CardTone;
+  icon: ReactNode;
+  number?: ReactNode;
+  title: ReactNode;
+  trailing?: ReactNode;
+  quiet?: boolean;
+  current?: boolean;
+  onOpen?: () => void;
+  className?: string;
+}) {
+  const body = (
+    <>
+      <span className="flex size-4 shrink-0 items-center justify-center">{icon}</span>
+      {number !== undefined && <span className={cn("w-9 shrink-0 truncate font-mono text-xs leading-4", quiet ? "text-subtle-foreground" : "text-muted-foreground")}>{number}</span>}
+      <span className={cn("min-w-0 flex-1 truncate text-[13px] leading-4", quiet ? "text-muted-foreground" : "text-foreground/90")}>{title}</span>
+    </>
+  );
+  return (
+    <div
+      className={cn(
+        "flex h-11.5 shrink-0 items-center gap-3 border-t pr-4",
+        cardTone[tone].divider,
+        current ? "bg-accent shadow-[inset_2px_0_0_var(--foreground)]" : onOpen && "hover:bg-accent/50",
+        className,
+      )}
+    >
+      {onOpen ? (
+        <button aria-current={current ? "true" : undefined} onClick={onOpen} className="flex h-full min-w-0 flex-1 items-center gap-3 pl-4 text-left">
+          {body}
+        </button>
+      ) : (
+        <span className="flex min-w-0 flex-1 items-center gap-3 pl-4">{body}</span>
+      )}
+      {trailing}
+    </div>
+  );
+}
+
+const ring = (stroke: string, extra?: Record<string, string>) => <circle cx="8" cy="8" r="6.25" fill="none" stroke={stroke} strokeWidth="1.4" {...extra} />;
+
+/** The 16px mark in front of a ticket, one per status (design B1 Buildable). */
+export function StatusIcon({ status, className }: { status: Status; className?: string }) {
+  const svg = (tone: string, children: ReactNode) => (
+    <svg width="16" height="16" viewBox="0 0 16 16" role="img" aria-label={status} className={cn("shrink-0", tone, className)}>
+      {children}
+    </svg>
+  );
+  const check = (tone: string, onFill: string) =>
+    svg(
+      tone,
+      <>
+        <circle cx="8" cy="8" r="7" fill="currentColor" />
+        <path d="M5 8.2l2 2 4-4.2" fill="none" stroke={onFill} strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
+      </>,
+    );
+  const alert = (tone: string) =>
+    svg(
+      tone,
+      <>
+        <circle cx="8" cy="8" r="6.25" fill="currentColor" fillOpacity="0.14" stroke="currentColor" strokeWidth="1.4" />
+        <path d="M8 4.75v3.75" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
+        <circle cx="8" cy="11" r="0.9" fill="currentColor" />
+      </>,
+    );
+  switch (status) {
+    case "merged":
+    case "done":
+      return check("text-success", "var(--background)");
+    case "closed":
+      return check("text-muted-foreground", "var(--background)");
+    case "review":
+      return svg(
+        "text-success",
+        <g fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round">
+          <circle cx="4.5" cy="3.5" r="1.75" />
+          <circle cx="4.5" cy="12.5" r="1.75" />
+          <circle cx="11.5" cy="12.5" r="1.75" />
+          <path d="M4.5 5.25v5.5M11.5 10.75V6.5a2 2 0 0 0-2-2H7.5M8.75 3l-1.5 1.5 1.5 1.5" />
+        </g>,
+      );
+    case "failed":
+      return alert("text-destructive");
+    case "triage":
+      return alert("text-warning");
+    case "running":
+      // shortcut: a fixed 40% wedge; the design fills it with the run's progress, add once runs report one.
+      return svg(
+        accentText,
+        <>
+          {ring("currentColor")}
+          <circle cx="8" cy="8" r="1.75" transform="rotate(-90 8 8)" fill="none" stroke="currentColor" strokeWidth="3.5" strokeDasharray="4.4 11" />
+        </>,
+      );
+    case "ready":
+      return svg("text-muted-foreground", ring("currentColor"));
+    case "human":
+      return svg(
+        "text-muted-foreground",
+        <>
+          {ring("currentColor")}
+          <circle cx="8" cy="6.5" r="1.6" fill="currentColor" />
+          <path d="M5.2 11.2a2.9 2.9 0 0 1 5.6 0" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
+        </>,
+      );
+    case "waiting":
+    case "todo":
+      return svg("text-subtle-foreground", ring("currentColor", { strokeLinecap: "round", strokeDasharray: "2.2 2.7" }));
+  }
+}
+
+export type Segment = { key: string; n: number; className: string };
+
+/** Segments sized by count; whatever `total` leaves over shows as track. */
+export function ProgressBar({ segments, total, className }: { segments: readonly Segment[]; total: number; className?: string }) {
+  // With no tickets yet the whole bar is track.
+  const rest = total ? total - segments.reduce((sum, s) => sum + s.n, 0) : 1;
+  return (
+    <span aria-hidden className={cn("flex h-1 shrink-0 gap-0.75", className)}>
+      {segments
+        .filter((s) => s.n > 0)
+        .map((s) => (
+          <span key={s.key} className={cn("basis-0 rounded-xs", s.className)} style={{ flexGrow: s.n }} />
+        ))}
+      {rest > 0 && <span className="basis-0 rounded-xs bg-muted" style={{ flexGrow: rest }} />}
+    </span>
+  );
+}

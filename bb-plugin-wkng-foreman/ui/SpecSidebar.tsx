@@ -4,12 +4,12 @@ import { cn } from "@/lib/utils";
 import { rpcContract } from "../rpc";
 import { lastProject } from "./last-project";
 import { PANEL_PATH, parseRoute, routePath } from "./route";
-import { SearchGlyph } from "./ui";
+import { ForemanRoot, ProgressBar, SearchGlyph, accentText } from "./ui";
 
 type Tab = "open" | "closed";
 type Spec = PluginRpcResult<(typeof rpcContract)["specs"]>["specs"][number];
 
-// Layout and type follow the Paper design "B1 · Spec-first", in bb's own colours.
+// Layout and type follow the Paper design "B1 · Spec tickets · Buildable".
 export function SpecSidebar({ subPath }: PluginNavPanelProps) {
   const navigate = useBbNavigate();
   const route = parseRoute(subPath);
@@ -27,7 +27,7 @@ export function SpecSidebar({ subPath }: PluginNavPanelProps) {
   }, [route.project, projects, navigate]);
 
   return (
-    <div className="flex h-full flex-col gap-2.5 px-2.5 py-3">
+    <ForemanRoot className="flex h-full flex-col gap-2.5 bg-sidebar px-2.5 py-3 text-sidebar-foreground">
       <label htmlFor={selectId} className="sr-only">
         Project
       </label>
@@ -51,7 +51,7 @@ export function SpecSidebar({ subPath }: PluginNavPanelProps) {
       {error && <p className="px-2 text-xs text-destructive">{error.message}</p>}
       {project?.tracker && <NewIdea key={`idea-${project.id}`} project={project.id} />}
       {project?.tracker && <SpecList key={project.id} project={project.id} selected={route.spec} />}
-    </div>
+    </ForemanRoot>
   );
 }
 
@@ -158,7 +158,6 @@ function SpecList({ project, selected }: { project: string; selected: string | n
 }
 
 function SpecRow({ spec: s, doneWord, current, onOpen }: { spec: Spec; doneWord: string; current: boolean; onOpen: () => void }) {
-  const pct = (n: number) => (s.total ? `${(n / s.total) * 100}%` : "0%");
   const flag =
     s.needsYou > 0
       ? { text: `${s.needsYou} need you`, tone: "text-warning" }
@@ -167,7 +166,7 @@ function SpecRow({ spec: s, doneWord, current, onOpen }: { spec: Spec; doneWord:
         : s.total === 0
           ? { text: "no tickets", tone: "text-muted-foreground" }
           : s.running > 0
-            ? { text: "running", tone: "text-muted-foreground" }
+            ? { text: "running", tone: accentText }
             : s.ready > 0
               ? { text: "ready", tone: "text-muted-foreground" }
               : null;
@@ -181,12 +180,16 @@ function SpecRow({ spec: s, doneWord, current, onOpen }: { spec: Spec; doneWord:
         <span className={cn("truncate text-[13px]", current ? "font-semibold" : "font-medium")}>{s.title}</span>
         {flag && <span className={cn("shrink-0 text-[11px]", flag.tone)}>{flag.text}</span>}
       </span>
-      <span className="flex h-1 shrink-0 overflow-hidden rounded-xs bg-muted" aria-hidden>
-        <span className="bg-success" style={{ width: pct(s.completed) }} />
-        <span className="bg-muted-foreground" style={{ width: pct(s.running) }} />
-        <span className="bg-warning" style={{ width: pct(s.needsYou) }} />
-        <span className="bg-destructive" style={{ width: pct(s.failed) }} />
-      </span>
+      <ProgressBar
+        total={s.total}
+        className="h-0.75 gap-0 overflow-hidden rounded-xs [&>span]:rounded-none"
+        segments={[
+          { key: "done", n: s.completed, className: "bg-success" },
+          { key: "running", n: s.running, className: "bg-[var(--foreman-accent,var(--muted-foreground))]" },
+          { key: "needs-you", n: s.needsYou, className: "bg-warning" },
+          { key: "failed", n: s.failed, className: "bg-destructive" },
+        ]}
+      />
       <span className="text-[11px] text-muted-foreground">
         {s.total === 0
           ? "Spec written · make tickets"

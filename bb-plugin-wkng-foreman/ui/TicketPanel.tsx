@@ -5,7 +5,7 @@ import { rpcContract } from "../rpc";
 import { CodeView } from "./CodeView";
 import { ImplementButton, ReviewTab, RunTab } from "./RunTabs";
 import { statusText } from "./status";
-import { Chip, CloseGlyph, SectionLabel, Tabs, outlineButton } from "./ui";
+import { Chip, CloseGlyph, SectionLabel, Tabs, buttonClass } from "./ui";
 
 // Layout and type follow the Paper designs "B3 · Ticket details" and "B4 · Code review", in bb's own colours.
 
@@ -170,13 +170,13 @@ function Refs({ refs, onOpen }: { refs: Ref[]; onOpen: (ref: Ref) => void }) {
 export function LocationButton({ location, className }: { location: Detail["location"]; className?: string }) {
   if (location.kind === "github") {
     return (
-      <UrlLink href={location.url} className={cn(outlineButton, className)}>
+      <UrlLink href={location.url} className={buttonClass({ variant: "secondary" }, className)}>
         Edit on GitHub
       </UrlLink>
     );
   }
   return (
-    <FileLink target={{ kind: "host", hostId: location.file.hostId, path: location.file.path }} title={location.path} className={cn(outlineButton, className)}>
+    <FileLink target={{ kind: "host", hostId: location.file.hostId, path: location.file.path }} title={location.path} className={buttonClass({ variant: "secondary" }, className)}>
       Open file
     </FileLink>
   );

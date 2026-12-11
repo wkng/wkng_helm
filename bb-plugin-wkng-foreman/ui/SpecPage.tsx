@@ -3,21 +3,24 @@ import { useState, type ReactNode } from "react";
 import { cn } from "@/lib/utils";
 import { rpcContract } from "../rpc";
 import { PANEL_PATH, parseRoute, routePath, type Route } from "./route";
-import { ago, groupTickets, isQuiet, statusDot, statusText, statusTone, type Group, type Status, type Ticket } from "./status";
+import { ago, groupTickets, isQuiet, statusText, statusTone, type Group, type Status, type Ticket } from "./status";
 import { LocationButton, TicketPanel, type PanelTab } from "./TicketPanel";
 import { TrackerForm } from "./TrackerForm";
 import { runNote, type Run } from "./run";
 import { isActive } from "./RunTabs";
-import { Chevron, SectionLabel, Tabs, outlineButton, primaryButton } from "./ui";
+import { Button, Card, CardHeader, Chevron, ForemanRoot, ProgressBar, Row, SectionLabel, StatusIcon, Tabs, accentText, type Segment } from "./ui";
 
-// Layout and type follow the Paper designs "B1 · Spec tickets" and "B2 · Spec details", in bb's own colours.
+// Layout and type follow the Paper designs "B1 · Spec tickets" and "B2 · Spec details" (Buildable).
 
 type SpecData = PluginRpcResult<(typeof rpcContract)["spec"]>;
 
 export function SpecPage({ subPath }: PluginNavPanelProps) {
   const route = parseRoute(subPath);
-  if (route.project === null) return <Empty>Pick a project on the left.</Empty>;
-  return <ProjectPage key={route.project} route={{ ...route, project: route.project }} />;
+  return (
+    <ForemanRoot className="h-full bg-background text-foreground">
+      {route.project === null ? <Empty>Pick a project on the left.</Empty> : <ProjectPage key={route.project} route={{ ...route, project: route.project }} />}
+    </ForemanRoot>
+  );
 }
 
 function Empty({ children }: { children: ReactNode }) {
@@ -113,13 +116,13 @@ function Spec({ route }: { route: Route & { project: string; spec: string } }) {
               </div>
               {tab === "tickets" &&
                 (remaining.length > 0 ? (
-                  <button onClick={() => runIt(remaining)} disabled={implement.isPending} className={cn(primaryButton, "shrink-0")}>
+                  <Button variant="primary" onClick={() => runIt(remaining)} disabled={implement.isPending}>
                     Implement remaining {remaining.length}
-                  </button>
+                  </Button>
                 ) : (
-                  <button onClick={() => setTab("spec")} className={cn(outlineButton, "shrink-0")}>
+                  <Button variant="secondary" onClick={() => setTab("spec")}>
                     Read spec
-                  </button>
+                  </Button>
                 ))}
             </header>
 
@@ -179,7 +182,8 @@ function SpecText({ spec, source }: { spec: SpecData; source: string | null }) {
   );
 }
 
-type Segment = { n: number; label: string; bar: string; text: string };
+/** A progress segment with its legend. */
+type Legend = Segment & { label: string; text: string };
 
 /** What the rows need to show and start foreman runs. */
 type RowActions = { runs: Map<string, Run>; canRun: boolean; onImplement: (id: string) => void };
@@ -199,45 +203,41 @@ function Tickets({
 }) {
   if (tickets.length === 0) return <p className="text-sm text-muted-foreground">No tickets yet.</p>;
   const n = (...s: Status[]) => tickets.filter((t) => s.includes(t.status)).length;
-  const segments: Segment[] = [
-    { n: n("merged", "done"), label: doneWord, bar: "bg-success", text: "text-success" },
-    { n: n("closed"), label: "closed", bar: "bg-muted-foreground/45", text: "text-muted-foreground" },
-    { n: n("review", "triage"), label: "need you", bar: "bg-warning", text: "text-warning" },
-    { n: n("failed"), label: "failed", bar: "bg-destructive", text: "text-destructive" },
-    { n: n("running"), label: "running", bar: "bg-muted-foreground", text: "text-muted-foreground" },
-    { n: n("ready"), label: "ready", bar: "bg-muted-foreground/45", text: "text-muted-foreground" },
-    { n: n("human"), label: "for a human", bar: "bg-muted-foreground/45", text: "text-muted-foreground" },
-    { n: n("waiting", "todo"), label: "waiting", bar: "bg-muted", text: "text-muted-foreground/70" },
+  const segments: Legend[] = [
+    { key: "done", n: n("merged", "done"), label: doneWord, className: "bg-success", text: "text-success" },
+    { key: "closed", n: n("closed"), label: "closed", className: "bg-muted-foreground/45", text: "text-muted-foreground" },
+    { key: "needs-you", n: n("review", "triage"), label: "need you", className: "bg-warning", text: "text-warning" },
+    { key: "failed", n: n("failed"), label: "failed", className: "bg-destructive", text: "text-destructive" },
+    { key: "running", n: n("running"), label: "running", className: "bg-[var(--foreman-accent,var(--muted-foreground))]", text: accentText },
+    { key: "ready", n: n("ready"), label: "ready", className: "bg-muted-foreground/45", text: "text-muted-foreground" },
+    { key: "human", n: n("human"), label: "for a human", className: "bg-muted-foreground/45", text: "text-muted-foreground" },
+    { key: "waiting", n: n("waiting", "todo"), label: "waiting", className: "bg-muted", text: "text-subtle-foreground" },
   ].filter((s) => s.n > 0);
 
   return (
     <div className="flex flex-col gap-4.5">
-      <div className="flex flex-col gap-2">
-        <div className="flex h-1.5 shrink-0 gap-0.5" aria-hidden>
+      <div className="flex flex-col gap-3">
+        <ProgressBar segments={segments} total={tickets.length} />
+        <p className="flex flex-wrap gap-x-5.5 text-xs leading-4">
           {segments.map((s) => (
-            <span key={s.label} className={cn("basis-0 rounded-[3px]", s.bar)} style={{ flexGrow: s.n }} />
-          ))}
-        </div>
-        <p className="flex flex-wrap gap-x-4 text-xs">
-          {segments.map((s) => (
-            <span key={s.label} className={s.text}>
+            <span key={s.key} className={s.text}>
               {s.n} {s.label}
             </span>
           ))}
         </p>
       </div>
-      <div className="flex flex-col gap-3.5">
+      <div className="flex flex-col gap-4">
         {groupTickets(tickets).map((g) =>
           g.id === "done" ? (
             <DoneGroup key={g.id} group={g} doneWord={doneWord} selected={selected} onOpen={onOpen} actions={actions} />
           ) : (
-            <section key={g.id} aria-label={g.title} className="flex flex-col rounded-lg border border-border">
-              <GroupHeader tone={g.id === "needs-you" ? "text-warning" : "text-muted-foreground"}>
+            <Card key={g.id} label={g.title} tone={g.id === "running" ? "accent" : "default"}>
+              <CardHeader tone={g.id === "needs-you" ? "text-warning" : g.id === "running" ? accentText : "text-muted-foreground"}>
                 {g.title}
                 {g.id === "next" ? "" : ` · ${g.tickets.length}`}
-              </GroupHeader>
+              </CardHeader>
               <TicketRows group={g} selected={selected} onOpen={onOpen} actions={actions} />
-            </section>
+            </Card>
           ),
         )}
       </div>
@@ -245,13 +245,7 @@ function Tickets({
   );
 }
 
-function GroupHeader({ tone, children }: { tone: string; children: ReactNode }) {
-  return (
-    <h2 className={cn("border-b border-border px-3 py-2 text-[11px] leading-3.5 font-semibold tracking-[0.06em] uppercase", tone)}>{children}</h2>
-  );
-}
-
-/** Done tickets fold into one line listing them, as in the design; it opens on click. */
+/** Done tickets fold into one line, as in the design; it opens on click. */
 function DoneGroup({
   group,
   doneWord,
@@ -270,17 +264,19 @@ function DoneGroup({
   // Issues closed without a merged PR sit here too; then "merged" would be wrong.
   const word = group.tickets.some((t) => t.status === "closed") ? "done" : doneWord;
   return (
-    <section aria-label={word} className="flex flex-col rounded-lg border border-border">
-      <button aria-expanded={open} onClick={() => setOpen(!open)} className={cn("flex items-center gap-2.5 px-3 py-2.25 text-left", open && "border-b border-border")}>
-        <Chevron open={open} />
-        <span className="shrink-0 text-[11px] leading-3.5 font-semibold tracking-[0.06em] text-success uppercase">
-          {word} · {group.tickets.length}
+    <Card label={word}>
+      <button aria-expanded={open} onClick={() => setOpen(!open)} className="flex h-12 items-center gap-3 px-4 text-left">
+        <StatusIcon status={word === "done" ? "done" : "merged"} />
+        <span className="shrink-0 text-[13px] leading-4 font-medium text-foreground/90 capitalize">{word}</span>
+        <span className="shrink-0 rounded-full bg-muted px-1.75 py-px text-[11px] leading-4 font-medium text-muted-foreground">{group.tickets.length}</span>
+        <span className="flex-1" />
+        {last && <span className="shrink-0 text-xs text-muted-foreground">Last {word} {ago(last)}</span>}
+        <span className="flex shrink-0 items-center gap-1 pl-2.5 text-xs font-medium text-foreground/75">
+          {open ? "Hide" : "Show all"} <Chevron open={open} />
         </span>
-        <span className="min-w-0 flex-1 truncate text-xs text-muted-foreground">{group.tickets.map((t) => t.label).join(" ")}</span>
-        {last && <span className="shrink-0 text-[11px] text-muted-foreground">last {ago(last)}</span>}
       </button>
       {open && <TicketRows group={group} selected={selected} onOpen={onOpen} actions={actions} />}
-    </section>
+    </Card>
   );
 }
 
@@ -295,53 +291,57 @@ function TicketRows({
   onOpen: (id: string, as: PanelTab) => void;
   actions: RowActions;
 }) {
+  const tone = group.id === "running" ? "accent" : "default";
   return (
     <ul>
       {group.tickets.map((t) => {
-        const current = selected === t.id;
         const run = actions.runs.get(t.id);
         const note = run ? runNote(run) : null;
         // Opening a running ticket shows its run; a failed one, its review (designs B6, B5).
         const view: PanelTab = t.status === "failed" ? "review" : t.status === "running" || isActive(run) ? "run" : "details";
         return (
-          <li
-            key={t.id}
-            className={cn(
-              "flex items-center gap-2.5 border-b border-border/60 pr-3 last:border-b-0",
-              current ? "bg-accent shadow-[inset_2px_0_0_var(--color-foreground)]" : "hover:bg-accent/50",
-            )}
-          >
-            <button
-              aria-current={current ? "true" : undefined}
-              onClick={() => onOpen(t.id, view)}
-              className={cn("flex min-w-0 flex-1 items-center gap-2.5 py-1.75 pl-3 text-left", group.id === "needs-you" && "py-2")}
-            >
-              <span className={cn("size-1.75 shrink-0 rounded-sm", statusDot[t.status])} aria-hidden />
-              <span className={cn("min-w-8 shrink-0 font-mono text-xs text-muted-foreground", isQuiet(t.status) && "opacity-70")}>{t.label}</span>
-              <span className={cn("min-w-0 flex-1 truncate text-[13px]", isQuiet(t.status) ? "text-muted-foreground" : "text-foreground/90")}>{t.title}</span>
-              <span className={cn("shrink-0 text-[11px]", note ? "text-muted-foreground" : statusTone[t.status])}>{note ?? statusText(t)}</span>
-            </button>
-            {t.status === "review" && t.pr && (
-              <button
-                onClick={() => onOpen(t.id, "code")}
-                className="shrink-0 rounded-md bg-primary px-2.5 py-1 text-xs font-medium text-primary-foreground hover:bg-primary/90"
-              >
-                Review PR #{t.pr.number}
-              </button>
-            )}
-            {actions.canRun && t.status === "ready" && !isActive(run) && (
-              <button onClick={() => actions.onImplement(t.id)} className="shrink-0 rounded-md px-1.5 py-0.5 text-xs font-medium text-foreground hover:bg-accent">
-                Implement
-              </button>
-            )}
-            {(t.status === "failed" || t.status === "triage") && (
-              <button onClick={() => onOpen(t.id, view)} className="shrink-0 rounded-md border border-border px-2.5 py-1 text-xs hover:bg-accent">
-                Open
-              </button>
-            )}
+          <li key={t.id}>
+            <Row
+              tone={tone}
+              icon={<StatusIcon status={t.status} />}
+              number={t.label}
+              title={t.title}
+              quiet={isQuiet(t.status)}
+              current={selected === t.id}
+              onOpen={() => onOpen(t.id, view)}
+              trailing={
+                <>
+                  <span className={cn("shrink-0 text-[11px] leading-3.5", note ? "text-muted-foreground" : statusTone[t.status])}>{note ?? statusText(t)}</span>
+                  {t.status === "review" && t.pr && (
+                    <Button variant="primary" size="sm" onClick={() => onOpen(t.id, "code")}>
+                      Review PR #{t.pr.number}
+                    </Button>
+                  )}
+                  {actions.canRun && t.status === "ready" && !isActive(run) && (
+                    <Button variant="secondary" size="sm" onClick={() => actions.onImplement(t.id)} className="pr-2.75 pl-2.25">
+                      <PlayGlyph />
+                      Implement
+                    </Button>
+                  )}
+                  {(t.status === "failed" || t.status === "triage") && (
+                    <Button variant="secondary" size="sm" onClick={() => onOpen(t.id, view)}>
+                      Open
+                    </Button>
+                  )}
+                </>
+              }
+            />
           </li>
         );
       })}
     </ul>
+  );
+}
+
+function PlayGlyph() {
+  return (
+    <svg width="12" height="12" viewBox="0 0 12 12" aria-hidden className={cn("shrink-0", accentText)}>
+      <path d="M3.5 2.4v7.2a.6.6 0 0 0 .9.5l5.6-3.6a.6.6 0 0 0 0-1L4.4 1.9a.6.6 0 0 0-.9.5z" fill="currentColor" />
+    </svg>
   );
 }
