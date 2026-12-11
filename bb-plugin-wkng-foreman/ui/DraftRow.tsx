@@ -1,7 +1,7 @@
 // The row under the header of a thread that ran /to-spec: spec → tickets → build, and the one next step.
 // Layout follows the Paper design "B9 · Stage row · Buildable".
 import { UrlLink, experimental_useRpcMutation, experimental_useRpcQuery, useBbNavigate, type ExperimentalThreadHeaderRowProps } from "@get-bb/plugin-sdk/app";
-import { Fragment, type ReactNode } from "react";
+import { Fragment, useEffect, type ReactNode } from "react";
 import { cn } from "@/lib/utils";
 import { buildSummary, type Draft } from "../drafts";
 import { rpcContract } from "../rpc";
@@ -59,7 +59,15 @@ export function DraftRow({ threadId }: ExperimentalThreadHeaderRowProps) {
   const navigate = useBbNavigate();
   const { data: d } = experimental_useRpcQuery({ contract: rpcContract, method: "draft", input: { threadId } });
   const specInput = { project: d?.project ?? "", spec: String(d?.spec ?? "") };
-  const { data: spec } = experimental_useRpcQuery({ contract: rpcContract, method: "spec", input: specInput, enabled: d?.spec != null });
+  const { data: spec, refetch: refetchSpec } = experimental_useRpcQuery({ contract: rpcContract, method: "spec", input: specInput, enabled: d?.spec != null });
+  // The board is only re-read when a run starts or ends, so a PR merged on GitHub would never show:
+  // while Build runs, the counts are read again every 30 s.
+  const building = d?.stage === "build" && !(spec && buildSummary(spec.tickets).done);
+  useEffect(() => {
+    if (!building) return;
+    const every = setInterval(() => void refetchSpec(), 30_000);
+    return () => clearInterval(every);
+  }, [building, refetchSpec]);
   const advance = experimental_useRpcMutation({ contract: rpcContract, method: "advanceDraft" });
   if (!d) return null;
 

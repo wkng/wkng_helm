@@ -113,7 +113,7 @@ test("bulleted stories number from 1; a body without the sections gives null", (
 test("a spec's tickets with an open PR carry its size from GitHub; others don't", async (t) => {
   const issue = (number: number, extra: object = {}) => ({ number, title: `T${number}`, state: "open", labels: [], body: "", html_url: `i${number}`, closed_at: null, ...extra });
   const routes: Record<string, unknown> = {
-    "/repos/o/r/issues/14": issue(14),
+    "/repos/o/r/issues/14": issue(14, { created_at: "2026-12-10T10:05:00Z" }),
     "/repos/o/r/issues/14/sub_issues?per_page=100": [issue(17), issue(18, { state: "closed" })],
     "/repos/o/r/pulls?state=all&sort=updated&direction=desc&per_page=100": [
       { number: 23, state: "open", merged_at: null, html_url: "p23", body: "Closes #17" },
@@ -137,6 +137,7 @@ test("a spec's tickets with an open PR carry its size from GitHub; others don't"
     ],
   );
   assert.equal(asked.includes("/repos/o/r/pulls/22"), false, "merged PRs need no size");
+  assert.equal(spec.createdAt, "2026-12-10T10:05:00Z", "a typed /to-spec's published spec is told apart by when it was made");
 });
 
 test("a blocked-labelled afk ticket waits: the foreman refuses to run it, so it isn't ready", () => {

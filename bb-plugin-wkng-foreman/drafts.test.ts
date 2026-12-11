@@ -1,13 +1,13 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { TicketStatus } from "./board.ts";
-import { afterDispatch, buildSummary, afterIdle, draft, draftForSpec, grillingLog, makeTickets, openDrafts, startDraft, withTickets, writeSpec, type Draft } from "./drafts.ts";
+import { afterDispatch, buildSummary, afterIdle, draft, draftForSpec, grillingLog, makeTickets, openDrafts, specLinks, startDraft, withPublishedSpec, withTickets, writeSpec, type Draft } from "./drafts.ts";
 
 const at = "2026-12-10T10:00:00.000Z";
 const fresh = () => startDraft({ threadId: "thr_a", project: "proj_a", idea: "Nightly runs skip weekends" }, at);
 
 test("a new draft is grilling with no spec", () => {
-  assert.deepEqual(fresh(), { threadId: "thr_a", project: "proj_a", idea: "Nightly runs skip weekends", createdAt: at, stage: "grilling", running: false, spec: null, tickets: [] });
+  assert.deepEqual(fresh(), { threadId: "thr_a", project: "proj_a", idea: "Nightly runs skip weekends", createdAt: at, stage: "grilling", running: false, typedAt: null, spec: null, tickets: [] });
 });
 
 const repo = "wkng/wkng_helm";
@@ -15,32 +15,51 @@ const repo = "wkng/wkng_helm";
 test("the spec step finishes on the SPEC line, and waits through replies without it", () => {
   const writing = writeSpec(fresh()).draft;
   assert.deepEqual(writing, { ...fresh(), stage: "spec", running: true });
-  assert.equal(afterIdle(writing, "Which label should it get?", repo), writing);
-  assert.deepEqual(afterIdle(writing, "Published the spec.\nSPEC: #21", repo), { ...writing, stage: "tickets", running: false, spec: 21 });
+  assert.equal(afterIdle(writing, "Which label should it get?"), writing);
+  assert.deepEqual(afterIdle(writing, "Published the spec.\nSPEC: #21"), { ...writing, stage: "tickets", running: false, spec: 21 });
 });
 
-test("a typed /to-spec finishes on a link to the issue it published in the tracker's repo", () => {
-  const writing: Draft = { ...fresh(), stage: "spec", running: true };
-  const published = "Spec written: https://github.com/wkng/wkng_helm/issues/41 with 4 user stories.";
-  assert.deepEqual(afterIdle(writing, published, repo), { ...writing, stage: "tickets", running: false, spec: 41 });
-  assert.equal(afterIdle(writing, "See https://github.com/other/repo/issues/41", repo), writing);
-  assert.equal(afterIdle(writing, published, null), writing, "a markdown tracker has no issue links");
+test("the Write spec and Make tickets steps ask for the closing line, so nothing else finishes them", () => {
+  const later = "2026-12-10T11:00:00.000Z";
+  const viaButton = afterDispatch(fresh(), [text(writeSpec(fresh()).prompt)], start, later)!;
+  assert.deepEqual(viaButton, writeSpec(fresh()).draft);
+  assert.deepEqual(specLinks(viaButton, "Published https://github.com/wkng/wkng_helm/issues/41", repo), []);
+  const specDone: Draft = { ...fresh(), stage: "tickets", spec: 21 };
+  const making = afterDispatch(specDone, [text(makeTickets(specDone).prompt)], start, later)!;
+  assert.deepEqual(making, makeTickets(specDone).draft);
+  assert.equal(withTickets(making, [{ id: "22", createdAt: later }]), making);
+});
+
+test("a typed /to-spec finishes on a linked issue in the tracker's repo made since it was sent", () => {
+  const writing = afterDispatch(null, [text("/to-spec")], start, at)!;
+  const reply = "Spec https://github.com/wkng/wkng_helm/issues/41 is the child of https://github.com/wkng/wkng_helm/issues/18. See https://github.com/other/repo/issues/50";
+  assert.deepEqual(specLinks(writing, reply, repo), [41, 18]);
+  assert.deepEqual(specLinks(writing, reply, null), [], "a markdown tracker has no issue links");
+  const before = "2026-12-01T00:00:00.000Z";
+  const after = "2026-12-10T10:05:00.000Z";
+  assert.deepEqual(withPublishedSpec(writing, [{ number: 41, createdAt: after }, { number: 18, createdAt: before }]), { ...writing, stage: "tickets", running: false, typedAt: null, spec: 41 });
+  assert.equal(withPublishedSpec(writing, [{ number: 18, createdAt: before }]), writing, "an issue that already existed is cited, not published");
 });
 
 test("the tickets step finishes on the TICKETS line, which moves the draft to Build", () => {
   const spec: Draft = { ...fresh(), stage: "tickets", running: false, spec: 21 };
   const writing = makeTickets(spec).draft;
   assert.deepEqual(writing, { ...spec, running: true });
-  assert.equal(afterIdle(writing, "Here is the breakdown. Approve?", repo), writing);
-  assert.deepEqual(afterIdle(writing, "Done.\nTICKETS: #22, #23 #24", repo), { ...writing, stage: "build", running: false, tickets: [22, 23, 24] });
+  assert.equal(afterIdle(writing, "Here is the breakdown. Approve?"), writing);
+  assert.deepEqual(afterIdle(writing, "Done.\nTICKETS: #22, #23 #24"), { ...writing, stage: "build", running: false, tickets: [22, 23, 24] });
 });
 
-test("tickets the board shows under the spec also move a running Tickets stage to Build", () => {
-  const writing: Draft = { ...fresh(), stage: "tickets", running: true, spec: 21 };
+test("after a typed /to-tickets, tickets made since then under the spec move it to Build", () => {
+  const writing = afterDispatch({ ...fresh(), stage: "tickets", spec: 21 }, [text("/to-tickets")], start, at)!;
+  const before = "2026-12-01T00:00:00.000Z";
+  const after = "2026-12-10T10:05:00.000Z";
   assert.equal(withTickets(writing, []), writing);
-  assert.deepEqual(withTickets(writing, [22, 23]), { ...writing, stage: "build", running: false, tickets: [22, 23] });
+  assert.equal(withTickets(writing, [{ id: "19", createdAt: before }]), writing, "the spec's older tickets don't count");
+  assert.deepEqual(withTickets(writing, [{ id: "19", createdAt: before }, { id: "22", createdAt: after }, { id: "23", createdAt: after }]), {
+    ...writing, stage: "build", running: false, typedAt: null, tickets: [22, 23],
+  });
   const waiting: Draft = { ...writing, running: false };
-  assert.equal(withTickets(waiting, [22]), waiting, "only while /to-tickets runs");
+  assert.equal(withTickets(waiting, [{ id: "22", createdAt: after }]), waiting, "only while /to-tickets runs");
 });
 
 test("a step only runs from the stage before it", () => {
@@ -104,7 +123,7 @@ const text = (t: string) => ({ type: "text", text: t });
 
 test("/to-spec in an ordinary thread starts a draft with Spec running", () => {
   assert.deepEqual(afterDispatch(null, [text("/to-spec")], start, at), {
-    threadId: "thr_b", project: "proj_a", idea: "Weekend runs", createdAt: at, stage: "spec", running: true, spec: null, tickets: [],
+    threadId: "thr_b", project: "proj_a", idea: "Weekend runs", createdAt: at, stage: "spec", running: true, typedAt: at, spec: null, tickets: [],
   });
 });
 
@@ -120,18 +139,18 @@ test("only the message's first text counts, and other messages leave the thread 
 
 test("/to-spec moves a grilling idea to Spec running, and sending it again changes nothing", () => {
   const writing = afterDispatch(fresh(), [text("/to-spec")], start, at)!;
-  assert.deepEqual(writing, { ...fresh(), stage: "spec", running: true });
+  assert.deepEqual(writing, { ...fresh(), stage: "spec", running: true, typedAt: at });
   assert.equal(afterDispatch(writing, [text("/to-spec")], start, at), writing);
 });
 
 test("/to-tickets runs the Tickets stage on the draft's spec, or on the spec it names", () => {
   const specDone: Draft = { ...fresh(), stage: "tickets", running: false, spec: 21 };
-  assert.deepEqual(afterDispatch(specDone, [text("/to-tickets #21\n\nMake each ticket…")], start, at), { ...specDone, running: true });
+  assert.deepEqual(afterDispatch(specDone, [text("/to-tickets #21")], start, at), { ...specDone, running: true, typedAt: at });
   assert.deepEqual(afterDispatch(null, [text("/to-tickets #41")], start, at), {
-    threadId: "thr_b", project: "proj_a", idea: "Weekend runs", createdAt: at, stage: "tickets", running: true, spec: 41, tickets: [],
+    threadId: "thr_b", project: "proj_a", idea: "Weekend runs", createdAt: at, stage: "tickets", running: true, typedAt: at, spec: 41, tickets: [],
   });
   const writingSpec: Draft = { ...fresh(), stage: "spec", running: true };
-  assert.deepEqual(afterDispatch(writingSpec, [text("/to-tickets #7")], start, at), { ...writingSpec, stage: "tickets", running: true, spec: 7 });
+  assert.deepEqual(afterDispatch(writingSpec, [text("/to-tickets #7")], start, at), { ...writingSpec, stage: "tickets", running: true, typedAt: at, spec: 7 });
 });
 
 test("/to-tickets without a spec to work on is not a draft step", () => {
@@ -144,15 +163,17 @@ test("/to-tickets without a spec to work on is not a draft step", () => {
 
 test("records saved before the build stage read as the new stages", () => {
   const old = { threadId: "t", project: "p", idea: "x", createdAt: at, spec: 21, tickets: [] };
-  assert.deepEqual(draft.parse({ ...old, stage: "spec" }), { ...old, stage: "tickets", running: false });
-  assert.deepEqual(draft.parse({ ...old, stage: "writing-tickets" }), { ...old, stage: "tickets", running: true });
-  assert.deepEqual(draft.parse({ ...old, stage: "tickets" }), { ...old, stage: "build", running: false });
+  assert.deepEqual(draft.parse({ ...old, stage: "spec" }), { ...old, stage: "tickets", running: false, typedAt: null });
+  assert.deepEqual(draft.parse({ ...old, stage: "writing-tickets" }), { ...old, stage: "tickets", running: true, typedAt: null });
+  assert.deepEqual(draft.parse({ ...old, stage: "tickets" }), { ...old, stage: "build", running: false, typedAt: null });
 });
 
-test("the Build stage counts the spec's tickets running and merged, and is done when all are merged", () => {
+test("the Build stage counts the spec's tickets running and merged, leaving out closed ones, and is done when all are merged", () => {
   const t = (...s: TicketStatus[]) => s.map((status) => ({ status }));
   assert.deepEqual(buildSummary(t("running", "running", "ready", "waiting", "review")), { running: 2, merged: 0, total: 5, done: false });
-  assert.deepEqual(buildSummary(t("merged", "running", "closed")), { running: 1, merged: 1, total: 3, done: false });
+  assert.deepEqual(buildSummary(t("merged", "running", "closed")), { running: 1, merged: 1, total: 2, done: false });
+  assert.deepEqual(buildSummary(t("merged", "closed")), { running: 0, merged: 1, total: 1, done: true }, "a ticket closed without merging is not waited on");
+  assert.deepEqual(buildSummary(t("closed")), { running: 0, merged: 0, total: 0, done: false });
   assert.deepEqual(buildSummary(t("merged", "done")), { running: 0, merged: 2, total: 2, done: true });
   assert.deepEqual(buildSummary([]), { running: 0, merged: 0, total: 0, done: false });
 });

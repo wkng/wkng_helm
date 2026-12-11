@@ -173,6 +173,7 @@ export function createLocalBoard(files: ProjectFiles, dir: string): Board {
         state: s.state,
         body: s.specDoc?.body ?? "",
         editedAt: null,
+        createdAt: null,
         location: local(s.specDoc ? s.specPath : `${dir}/${s.slug}`),
         tickets: s.tickets.map((t) => toRow(t, s.tickets)),
       };

@@ -19,7 +19,7 @@ import { parseGhAccounts, type GhAccount } from "./gh-accounts.ts";
 import { createGitHub } from "./github.ts";
 import { createLocalBoard, type ProjectFiles } from "./local-board.ts";
 import { createCodeReader, resolvedSiblings, type TicketCode } from "./code.ts";
-import { afterDispatch, afterIdle, draft, draftForSpec, grillingLog, makeTickets, openDrafts, startDraft, withTickets, writeSpec, type Draft } from "./drafts.ts";
+import { afterDispatch, afterIdle, draft, draftForSpec, grillingLog, makeTickets, openDrafts, specLinks, startDraft, withPublishedSpec, withTickets, writeSpec, type Draft } from "./drafts.ts";
 import { boardTag, draftTag, draftsTag, ghAccountsTag, rpcContract, runsTag, slotsTag, trackerConfig, trackersTag, viewedTag, type TrackerConfig } from "./rpc.ts";
 import { IMPLEMENTER_EVENT_TYPES, applyEvent, applyImplementerEvents, queuedRecord, runRecord, type RunRecord } from "./run-record.ts";
 import { serial } from "./serial.ts";
@@ -508,7 +508,8 @@ export default async function plugin(bb: BbPluginApi) {
   }
   async function saveDraft(d: Draft) {
     await bb.storage.kv.set(draftKey(d.threadId), d);
-    bb.rpc.experimental_invalidate([...draftTag(d), ...draftsTag(d)]);
+    // Reaching Build: the row's counts read the board, which may still hold the spec from before its tickets.
+    bb.rpc.experimental_invalidate([...draftTag(d), ...draftsTag(d), ...(d.stage === "build" ? boardTag(d) : [])]);
   }
 
   // shortcut: reads every draft record on each call; index by project if drafts pile up into the hundreds.
@@ -530,12 +531,14 @@ export default async function plugin(bb: BbPluginApi) {
     return out;
   }
 
-  // Any thread joins the row at /to-spec. The hook only watches: it always proceeds, and the record is
-  // written after it answers so a slow store never holds a message.
+  // Any thread in a GitHub-tracked project joins the row at /to-spec (a markdown spec is a folder, not the
+  // `#n` a draft follows). The hook only watches: it always proceeds, and the record is written after it
+  // answers so a slow store never holds a message.
   bb.experimental_hooks.on("message.dispatch", ({ thread, project, input }) => {
     const threadId = String(thread.id);
     void (async () => {
       const d = await readDraft(threadId);
+      if (!d && (await savedTracker(String(project.id)))?.kind !== "github") return;
       const idea = thread.title ?? thread.titleFallback ?? "";
       const next = afterDispatch(d, input.blocks, { threadId, project: String(project.id), idea }, new Date().toISOString());
       if (next && next !== d) await saveDraft(next);
@@ -546,13 +549,17 @@ export default async function plugin(bb: BbPluginApi) {
   bb.events.on("thread.idle", async ({ thread, lastAssistantText }) => {
     const d = await readDraft(String(thread.id));
     if (!d) return;
-    const tracker = await savedTracker(d.project);
-    const repository = tracker?.kind === "github" ? tracker.repository : null;
-    let next = afterIdle(d, lastAssistantText ?? "", repository);
-    // A typed /to-tickets asks for no TICKETS line: the spec's sub-issues on the board say they exist.
-    if (next.stage === "tickets" && next.running && next.spec !== null && repository) {
-      const spec = await (await boardFor(d.project)).read.getSpec(String(next.spec));
-      next = withTickets(next, spec.tickets.map((t) => Number(t.id)));
+    const text = lastAssistantText ?? "";
+    let next = afterIdle(d, text);
+    // A typed /to-spec or /to-tickets asks for no closing line, so GitHub says what it made since.
+    if (next === d && d.running && d.typedAt !== null) {
+      const tracker = await savedTracker(d.project);
+      if (tracker?.kind === "github") {
+        const board = (await boardFor(d.project)).read;
+        const linked = specLinks(d, text, tracker.repository);
+        if (linked.length) next = withPublishedSpec(d, await Promise.all(linked.map(async (n) => ({ number: n, createdAt: (await board.getSpec(String(n))).createdAt }))));
+        if (d.stage === "tickets" && d.spec !== null) next = withTickets(d, (await board.getSpec(String(d.spec))).tickets);
+      }
     }
     if (next !== d) await saveDraft(next);
   });
