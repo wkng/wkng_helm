@@ -170,7 +170,8 @@ export function deriveStatus(t: {
   if (t.pr?.state === "open") return "review";
   if (t.labels.includes("needs-human")) return "failed";
   if (t.labels.includes("in-progress")) return "running";
-  if (t.blockedBy > 0) return "waiting";
+  // The foreman refuses `blocked` tickets (server implement), so they wait like ones with open blockers.
+  if (t.blockedBy > 0 || t.labels.includes("blocked")) return "waiting";
   if (t.labels.includes("afk")) return "ready";
   return "todo";
 }
@@ -255,6 +256,7 @@ export function createGitHubBoard(repo: string, token: string, signal: AbortSign
     );
 
   // The list endpoint has no sizes; ask for each open PR (design B1: "9 files +142 −18").
+  // shortcut: one GET per open PR on every spec load; fine for a few open PRs, batch through GraphQL if specs carry dozens.
   const withSize = (rows: TicketRow[]) =>
     Promise.all(
       rows.map(async (r) => {

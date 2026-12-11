@@ -77,3 +77,7 @@ test("a spec's tickets with an open PR carry its size from GitHub; others don't"
   );
   assert.equal(asked.includes("/repos/o/r/pulls/22"), false, "merged PRs need no size");
 });
+
+test("a blocked-labelled afk ticket waits: the foreman refuses to run it, so it isn't ready", () => {
+  assert.equal(deriveStatus({ ...open, labels: ["afk", "blocked"] }), "waiting");
+});

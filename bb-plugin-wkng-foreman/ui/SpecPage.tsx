@@ -142,7 +142,8 @@ function Spec({ route }: { route: Route & { project: string; spec: string } }) {
               tabs={[
                 ["tickets", `Tickets ${data.tickets.length}`],
                 ["spec", "Spec"],
-                ["grilling", "Grilling log"],
+                // Drafts publish GitHub specs only, so markdown trackers have no grilling log.
+                ...(canRun ? ([["grilling", "Grilling log"]] as const) : []),
               ]}
             />
 
@@ -364,7 +365,7 @@ function TicketRows({
                       <span className={note ? "text-muted-foreground" : statusTone[t.status]}>{note ?? statusText(t)}</span>
                     )}
                   </span>
-                  {action && <span className="flex w-31 shrink-0 justify-end">{action}</span>}
+                  <span className="flex w-31 shrink-0 justify-end">{action}</span>
                 </>
               }
             />
