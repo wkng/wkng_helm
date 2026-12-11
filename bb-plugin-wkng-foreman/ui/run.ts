@@ -94,7 +94,9 @@ export function reviewSummary(
 
 /** The Latest section's live last line (design B6): "running npm test · 14 passed so far", or null between commands. */
 export function liveCommand(r: Run): string | null {
-  const c = r.latest?.command;
+  // The last one started; with several running, a test run is the one worth showing.
+  const running = r.latest?.commands ?? [];
+  const c = [...running].reverse().find((x) => x.test) ?? running.at(-1);
   if (!c) return null;
   return c.test && c.passed > 0 ? `running ${c.text} · ${c.passed} passed so far` : `running ${c.text}`;
 }

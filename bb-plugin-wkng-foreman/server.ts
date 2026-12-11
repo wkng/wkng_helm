@@ -22,6 +22,7 @@ import { createCodeReader, resolvedSiblings, type TicketCode } from "./code.ts";
 import { afterIdle, draft, draftForSpec, grillingLog, makeTickets, openDrafts, startDraft, writeSpec, type Draft } from "./drafts.ts";
 import { boardTag, draftTag, draftsTag, ghAccountsTag, rpcContract, runsTag, slotsTag, trackerConfig, trackersTag, viewedTag, type TrackerConfig } from "./rpc.ts";
 import { IMPLEMENTER_EVENT_TYPES, applyEvent, applyImplementerEvents, queuedRecord, runRecord, type RunRecord } from "./run-record.ts";
+import { serial } from "./serial.ts";
 import { PROVIDER, skillThread, type Skill } from "./skill-thread.ts";
 import { versionLine } from "./version.ts";
 
@@ -377,7 +378,7 @@ export default async function plugin(bb: BbPluginApi) {
   }
 
   /** Each active run's record changes, one at a time and in order, so it is never written out of order. */
-  const recordQueues = new Map<string, (change: () => Promise<void>) => Promise<void>>();
+  const recordQueues = new Map<string, ReturnType<typeof serial>>();
 
   const view = (r: RunRecord) => {
     const k = jobKey(r.project, r.issue);
@@ -405,11 +406,10 @@ export default async function plugin(bb: BbPluginApi) {
     const controller = new AbortController();
     active.set(k, controller);
     bb.rpc.experimental_invalidate([slotsTag]);
-    let saving = Promise.resolve();
-    const change = (task: () => Promise<void>) => (saving = saving.then(task).catch((error: unknown) => log(`#${job.issue} could not save its run record: ${error instanceof Error ? error.message : String(error)}`)));
-    recordQueues.set(k, change);
+    const changes = serial((error) => log(`#${job.issue} could not save its run record: ${error instanceof Error ? error.message : String(error)}`));
+    recordQueues.set(k, changes);
     const record: ForemanDeps["record"] = (issue, event) => {
-      void change(async () => {
+      changes.run(async () => {
         const current = (await readRecord(job.project, issue)) ?? queuedRecord(job.project, issue, job.notes, new Date().toISOString());
         await saveRecord(applyEvent(current, event, new Date().toISOString()));
         if (event.type === "started" || event.type === "done") bb.rpc.experimental_invalidate(boardTag({ project: job.project }));
@@ -429,8 +429,9 @@ export default async function plugin(bb: BbPluginApi) {
         record(job.issue, { type: "done", outcome: { kind: "fail", reason: error instanceof Error ? error.message.split("\n")[0]! : String(error) } });
       })
       .finally(async () => {
-        await saving;
+        // No new change can queue once it's gone; then wait for those queued, so none writes after the run ends.
         recordQueues.delete(k);
+        await changes.drained();
         active.delete(k);
         bb.rpc.experimental_invalidate([slotsTag]);
         pump();
@@ -454,10 +455,10 @@ export default async function plugin(bb: BbPluginApi) {
   bb.events.on("experimental_thread.events", ({ thread, sequence }) => {
     const threadId = String(thread.id);
     const k = [...active.keys()].find((key) => records.get(key)?.implementer?.threadId === threadId);
-    const change = k && recordQueues.get(k);
-    if (!k || !change) return;
+    const changes = k && recordQueues.get(k);
+    if (!k || !changes) return;
     const [project, issue] = [k.slice(0, k.lastIndexOf(":")), Number(k.slice(k.lastIndexOf(":") + 1))];
-    void change(async () => {
+    changes.run(async () => {
       let r = await readRecord(project, issue);
       if (!r || r.implementer?.threadId !== threadId || (r.latest?.seq ?? 0) >= sequence) return;
       const signal = AbortSignal.timeout(20_000);

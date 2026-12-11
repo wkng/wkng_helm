@@ -27,8 +27,8 @@ export const implementerLatest = z.object({
   done: z.array(z.string()),
   /** The agent message being streamed, its tail at most MESSAGE_CHARS long. */
   message: z.object({ itemId: z.string(), text: z.string() }).nullable(),
-  /** The command running now; `tail` is its output's unfinished last line. */
-  command: z.object({ itemId: z.string(), text: z.string(), test: z.boolean(), passed: z.number(), failed: z.number().default(0), tail: z.string() }).nullable(),
+  /** The commands running now, oldest first (an agent may run several at once); `tail` is one's unfinished last output line. */
+  commands: z.array(z.object({ itemId: z.string(), text: z.string(), test: z.boolean(), passed: z.number(), failed: z.number(), tail: z.string() })).default([]),
 });
 export type ImplementerLatest = z.infer<typeof implementerLatest>;
 
@@ -181,7 +181,7 @@ function settle(l: ImplementerLatest): ImplementerLatest {
 
 /** Fold the implementer thread's new events (in seq order) into the run's rolling summary and test result. */
 export function applyImplementerEvents(r: RunRecord, events: ThreadEventLike[]): RunRecord {
-  let l: ImplementerLatest = r.latest ?? { seq: 0, done: [], message: null, command: null };
+  let l: ImplementerLatest = r.latest ?? { seq: 0, done: [], message: null, commands: [] };
   let tests = r.tests;
   for (const e of events) {
     if (e.seq <= l.seq) continue;
@@ -194,21 +194,24 @@ export function applyImplementerEvents(r: RunRecord, events: ThreadEventLike[]):
     } else if (e.type === "item/started") {
       const c = commandItem.safeParse(e.data);
       if (!c.success) continue;
-      const text = c.data.item.command.split("\n")[0]!.slice(0, COMMAND_CHARS);
-      l = { ...settle(l), command: { itemId: c.data.item.id, text, test: TEST_COMMAND.test(text), passed: 0, failed: 0, tail: "" } };
+      const { id, command } = c.data.item;
+      const text = command.split("\n")[0]!.slice(0, COMMAND_CHARS);
+      const base = settle(l);
+      l = { ...base, commands: [...base.commands.filter((x) => x.itemId !== id), { itemId: id, text, test: TEST_COMMAND.test(command), passed: 0, failed: 0, tail: "" }] };
     } else if (e.type === "item/commandExecution/outputDelta") {
       const d = outputDelta.safeParse(e.data);
-      const cmd = l.command;
-      if (!d.success || !cmd || cmd.itemId !== d.data.itemId || !cmd.test) continue;
+      const cmd = d.success ? l.commands.find((x) => x.itemId === d.data.itemId) : undefined;
+      if (!d.success || !cmd || !cmd.test) continue;
       const base = d.data.reset ? { ...cmd, passed: 0, failed: 0, tail: "" } : cmd;
       const lines = (base.tail + d.data.delta).split("\n");
       const tail = lines.pop()!.slice(-MESSAGE_CHARS);
-      l = { ...l, command: { ...base, passed: base.passed + countPassed(lines), failed: base.failed + countFailed(lines), tail } };
+      const next = { ...base, passed: base.passed + countPassed(lines), failed: base.failed + countFailed(lines), tail };
+      l = { ...l, commands: l.commands.map((x) => (x.itemId === cmd.itemId ? next : x)) };
     } else if (e.type === "item/completed") {
       const c = commandItem.safeParse(e.data);
-      const cmd = l.command;
-      if (!c.success || !cmd || cmd.itemId !== c.data.item.id) continue;
-      l = { ...l, command: null };
+      const cmd = c.success ? l.commands.find((x) => x.itemId === c.data.item.id) : undefined;
+      if (!c.success || !cmd) continue;
+      l = { ...l, commands: l.commands.filter((x) => x !== cmd) };
       const code = c.data.item.exitCode;
       if (!cmd.test || code === undefined) continue; // interrupted: it never finished
       // Claude Code streams no output and sends it all here; a provider that streamed it may send none.

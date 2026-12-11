@@ -69,21 +69,21 @@ test("events already folded in are skipped", () => {
 
 test("a running test command counts passed tests so far, split across output deltas", () => {
   let r = applyImplementerEvents(implementing(), [cmdStart(1, "c1", "npm test"), out(2, "c1", "✔ adds (1ms)\n✔ subtr"), out(3, "c1", "acts (2ms)\n✖ divides\nok 4 - multiplies\nnot ok 5 - rounds\n")]);
-  assert.deepEqual(r.latest?.command, { itemId: "c1", text: "npm test", test: true, passed: 3, failed: 2, tail: "" });
+  assert.deepEqual(r.latest?.commands, [{ itemId: "c1", text: "npm test", test: true, passed: 3, failed: 2, tail: "" }]);
   r = applyImplementerEvents(r, [out(4, "c1", "✓ last\n")]);
-  assert.equal(r.latest?.command?.passed, 4);
+  assert.equal(r.latest?.commands[0]?.passed, 4);
   assert.equal(r.tests, null);
 });
 
 test("a command that isn't a test run counts nothing", () => {
   const r = applyImplementerEvents(implementing(), [cmdStart(1, "c1", "ls -la"), out(2, "c1", "ok 1 - not a test\n")]);
-  assert.deepEqual(r.latest?.command, { itemId: "c1", text: "ls -la", test: false, passed: 0, failed: 0, tail: "" });
+  assert.deepEqual(r.latest?.commands, [{ itemId: "c1", text: "ls -la", test: false, passed: 0, failed: 0, tail: "" }]);
 });
 
 test("the last test command's exit code is the run's final test result, and its line stays in the summary", () => {
   let r = applyImplementerEvents(implementing(), [cmdStart(1, "c1", "npm test"), out(2, "c1", "✔ a\n✔ b\n"), cmdDone(3, "c1", "npm test", 1)]);
   assert.equal(r.tests, "failed");
-  assert.equal(r.latest?.command, null);
+  assert.deepEqual(r.latest?.commands, []);
   assert.deepEqual(latestLines(r.latest), ["✗ npm test · 2 passed"]);
   r = applyImplementerEvents(r, [cmdStart(4, "c2", "npm run typecheck"), cmdDone(5, "c2", "npm run typecheck", 0)]);
   assert.equal(r.tests, "failed", "a non-test command leaves the result alone");
@@ -146,4 +146,26 @@ test("common runners' summary lines give the passed and failed counts", () => {
   ];
   for (const [command, output, result] of cases) assert.equal(ran(command, output, 0).tests, result, `${command}: ${output}`);
   assert.match(latestLines(ran("npx vitest run | tail -5", " Test Files  4 passed (4)\n      Tests  98 passed (98)\n", 0).latest)[0]!, /· 98 passed$/);
+});
+
+test("a test command is recognised anywhere in the whole command, not just its shown first line", () => {
+  const long = `cd /Users/someone/.bb/plugins/environment-git-worktree/host-data/worktrees/thr_x-1/wkng_helm/bb-plugin-wkng-foreman && npm_config_cache="$TMPDIR/npm-cache" npm test 2>&1 | tail -30`;
+  assert.ok(long.length > 120);
+  assert.equal(ran(long, "ℹ pass 3\nℹ fail 1\n", 0).tests, "failed");
+  assert.equal(ran("cd pkg\nnpm test 2>&1 | tail", "ℹ pass 3\nℹ fail 1\n", 0).tests, "failed");
+});
+
+test("commands running side by side are each followed to their end", () => {
+  const done = (seq: number, id: string, command: string, aggregatedOutput: string, exitCode: number) => ({
+    seq,
+    type: "item/completed",
+    data: { item: { type: "commandExecution", id, command, status: "completed", aggregatedOutput, exitCode } },
+  });
+  let r = applyImplementerEvents(implementing(), [cmdStart(1, "t", "npm test"), cmdStart(2, "c", "npm run typecheck")]);
+  assert.deepEqual(r.latest?.commands.map((c) => c.itemId), ["t", "c"]);
+  r = applyImplementerEvents(r, [done(3, "c", "npm run typecheck", "", 0)]);
+  assert.deepEqual(r.latest?.commands.map((c) => c.itemId), ["t"]);
+  r = applyImplementerEvents(r, [done(4, "t", "npm test", "ℹ pass 2\nℹ fail 1\n", 1)]);
+  assert.equal(r.tests, "failed");
+  assert.deepEqual(r.latest?.commands, []);
 });
