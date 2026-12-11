@@ -18,7 +18,7 @@ Single-context: `GLOSSARY.md` + `docs/adr/` at root. See `docs/agents/domain.md`
 
 Run these for every package you change. All must pass before you commit.
 
-- `bb-plugin-combined-diff/`: `npm ci` (worktrees start without `node_modules`), then `npm run typecheck` and `npm test`.
-- `bb-plugin-wkng-foreman/`: same: `npm ci`, then `npm run typecheck` and `npm test`.
+- `plugins/combined-diff/`: `npm ci` (worktrees start without `node_modules`), then `npm run typecheck` and `npm test`.
+- `plugins/wkng-foreman/`: same: `npm ci`, then `npm run typecheck` and `npm test`.
 
 In the bb sandbox `~/.npm` is not writable; prefix npm commands with `npm_config_cache="$TMPDIR/npm-cache"`.

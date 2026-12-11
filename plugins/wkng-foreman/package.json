@@ -2,6 +2,12 @@
   "name": "bb-plugin-wkng-foreman",
   "version": "0.1.0",
   "type": "module",
+  "description": "Turns ready tickets into reviewed pull requests with Claude Code threads.",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/wkng/wkng_helm.git",
+    "directory": "plugins/wkng-foreman"
+  },
   "keywords": [
     "bb-plugin"
   ],

@@ -2,6 +2,12 @@
   "name": "bb-plugin-combined-diff",
   "version": "0.1.0",
   "type": "module",
+  "description": "One scrolling diff of every changed file, beside each thread.",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/wkng/wkng_helm.git",
+    "directory": "plugins/combined-diff"
+  },
   "keywords": [
     "bb-plugin"
   ],
