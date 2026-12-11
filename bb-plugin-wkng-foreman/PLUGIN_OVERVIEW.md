@@ -40,8 +40,13 @@ Turns GitHub issues you label `afk` into reviewed pull requests, while you are a
   offers notes for Retry with notes, and Take over in thread opens the implementer thread.
 - **New idea** in the Foreman sidebar starts a Claude Code thread in the project checkout that
   grills the idea (`/grill-me`, or `/mattpocock-skills:grill-with-docs` with "with docs", which also
-  writes the glossary and ADRs). A row under that thread's header shows grilling · spec · tickets,
-  with Write spec (`/to-spec`), then Make tickets (`/to-tickets`), and Open in Foreman.
+  writes the glossary and ADRs). Write spec under its header sends `/to-spec`.
+- A stage row under the header of any thread in a GitHub-tracked project where `/to-spec` (or `/to-tickets #<spec>`) is sent,
+  spotted by a `message.dispatch` hook that never holds or changes a message: Spec → Tickets → Build,
+  each running or done, with one next step: none while writing, Read spec and Make tickets
+  (`/to-tickets #<spec>`) once the spec is published, then "N running · M of K merged" from the
+  board (re-read every 30 s; tickets closed without merging don't count) and Open in Foreman once tickets exist.
+  A typed command's spec or tickets are the linked issue or the spec's sub-issues made since it was sent.
 
 ## Rules enforced in code
 

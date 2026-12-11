@@ -224,6 +224,8 @@ export const specDetail = z.object({
   body: z.string(),
   /** ISO time the body was last edited; null when never edited or the tracker doesn't record it. */
   editedAt: z.string().nullable(),
+  /** ISO time the spec was made; null when the tracker doesn't record it. */
+  createdAt: z.string().nullable(),
   location,
   tickets: z.array(ticketRow),
 });
@@ -497,6 +499,7 @@ export function createGitHubBoard(repo: string, token: string, signal: AbortSign
         state: raw.state,
         body: raw.body ?? "",
         editedAt,
+        createdAt: raw.created_at,
         location: { kind: "github", url: raw.html_url },
         tickets: await withSize(await withWaitsOn(children.map((t) => toRow(t, prs)))),
       };
