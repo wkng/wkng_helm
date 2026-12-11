@@ -171,6 +171,10 @@ test("fail then pass: findings go to the same implementer, each review is a fres
   assert.equal(calls.filter((c) => c.startsWith("spawn impl")).length, 1);
   assert.equal(calls.filter((c) => c.startsWith("spawn review")).length, 2);
   assert.ok(calls.includes("send impl-1-1"));
+  // Nothing is ever sent to a reviewer, and each is archived before the next one starts.
+  assert.equal(calls.filter((c) => c.startsWith("send rev-")).length, 0);
+  const order = calls.filter((c) => c.startsWith("spawn review") || c.startsWith("archive rev-"));
+  assert.deepEqual(order, ["spawn review #1 r1 from bb/feature", "archive rev-1-2", "spawn review #1 r2 from bb/feature", "archive rev-1-3"]);
 });
 
 test("fail twice: labels needs-human, comments, and never pushes", async () => {
