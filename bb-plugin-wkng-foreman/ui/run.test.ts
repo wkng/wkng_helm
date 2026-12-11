@@ -55,7 +55,8 @@ test("failing both rounds reads as design B5; the steps show where it failed", (
   assert.equal(runNote(r), null);
   assert.deepEqual(reviewSummary(r, 2, null), {
     tone: "fail",
-    text: "The reviewer failed it in both rounds. Nothing was pushed. The issue is labelled needs-human.",
+    title: "Failed review in both rounds",
+    detail: "Nothing was pushed. The issue is labelled needs-human.",
   });
   assert.deepEqual(states(r, 20), ["done", "done", "failed round 2 of 2", "todo"]);
 });
@@ -75,7 +76,8 @@ test("a run that fails before any review says why", () => {
   ]);
   assert.deepEqual(reviewSummary(r, 2, null), {
     tone: "fail",
-    text: "The run stopped: thread impl ended in status error. Nothing was pushed. The issue is labelled needs-human.",
+    title: "The run stopped: thread impl ended in status error",
+    detail: "Nothing was pushed. The issue is labelled needs-human.",
   });
 });
 
@@ -87,7 +89,7 @@ test("a passed run's summary follows the PR's current state", () => {
     [2, { type: "review", round: 1, pass: true, findings: "", look: [] }],
     [3, { type: "done", outcome: { kind: "pass", pr: 10 } }],
   ]);
-  const text = (pr: Parameters<typeof reviewSummary>[2]) => reviewSummary(r, 2, pr)?.text;
+  const text = (pr: Parameters<typeof reviewSummary>[2]) => reviewSummary(r, 2, pr)?.title;
   assert.equal(text({ number: 10, state: "open" }), "The reviewer passed it in round 1. PR #10 is open for you.");
   assert.equal(text({ number: 10, state: "merged" }), "The reviewer passed it in round 1. PR #10 was merged.");
   assert.equal(text({ number: 10, state: "closed" }), "The reviewer passed it in round 1. PR #10 was closed without merging.");

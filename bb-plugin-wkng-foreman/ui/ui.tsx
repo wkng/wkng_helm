@@ -57,9 +57,9 @@ export function Tabs<T extends string>({
 }
 
 /** Grill again / Grill this ticket (designs B2, B3). */
-export function RegrillGlyph() {
+export function RegrillGlyph({ className }: { className?: string }) {
   return (
-    <svg width="13" height="13" viewBox="0 0 16 16" aria-hidden className="shrink-0 text-muted-foreground">
+    <svg width="13" height="13" viewBox="0 0 16 16" aria-hidden className={cn("shrink-0 text-muted-foreground", className)}>
       <g fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
         <path d="M2.5 8a5.5 5.5 0 0 1 9.6-3.7M13.5 8a5.5 5.5 0 0 1-9.6 3.7" />
         <path d="M12.5 1.8v2.8H9.7M3.5 14.2v-2.8h2.8" />
@@ -104,7 +104,7 @@ export function ForemanRoot({ className, children }: { className?: string; child
   );
 }
 
-type ButtonLook = { variant: "primary" | "secondary"; size?: "md" | "sm" };
+type ButtonLook = { variant: "primary" | "secondary" | "ghost"; size?: "md" | "sm" };
 
 /** A button's classes, for links that look like buttons. */
 export function buttonClass({ variant, size = "md" }: ButtonLook, className?: string) {
@@ -113,7 +113,9 @@ export function buttonClass({ variant, size = "md" }: ButtonLook, className?: st
     size === "md" ? "rounded-md px-3.5 py-2 text-[13px] leading-4" : "rounded-sm px-3 py-1 text-xs leading-4",
     variant === "primary"
       ? "bg-primary font-medium text-primary-foreground [box-shadow:var(--foreman-primary-shadow,none)] hover:bg-primary/90"
-      : "border border-[var(--foreman-control-border,var(--border))] bg-[var(--foreman-control,transparent)] [box-shadow:var(--foreman-control-shadow,none)] hover:bg-accent",
+      : variant === "ghost"
+        ? "px-2.5 font-medium text-foreground/70 hover:bg-accent hover:text-foreground"
+        : "border border-[var(--foreman-control-border,var(--border))] bg-[var(--foreman-control,transparent)] [box-shadow:var(--foreman-control-shadow,none)] hover:bg-accent",
     className,
   );
 }
@@ -203,6 +205,41 @@ export function Row({
 
 const ring = (stroke: string, extra?: Record<string, string>) => <circle cx="8" cy="8" r="6.25" fill="none" stroke={stroke} strokeWidth="1.4" {...extra} />;
 
+type Mark = "alert" | "cross" | "tick";
+
+/** A tinted ring around a mark, in the current colour. */
+function ringMark(mark: Mark) {
+  return (
+    <>
+      <circle cx="8" cy="8" r="6.25" fill="currentColor" fillOpacity="0.14" stroke="currentColor" strokeWidth="1.4" />
+      {mark === "alert" ? (
+        <>
+          <path d="M8 4.75v3.75" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
+          <circle cx="8" cy="11" r="0.9" fill="currentColor" />
+        </>
+      ) : (
+        <path
+          d={mark === "cross" ? "M5.9 5.9l4.2 4.2M10.1 5.9l-4.2 4.2" : "M5.3 8.2l1.8 1.8 3.6-3.8"}
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="1.5"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+        />
+      )}
+    </>
+  );
+}
+
+/** Decorative 16px ringed mark (failed callout, review verdicts); size it with `className`. */
+export function RingGlyph({ mark, className }: { mark: Mark; className?: string }) {
+  return (
+    <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden className={cn("shrink-0", className)}>
+      {ringMark(mark)}
+    </svg>
+  );
+}
+
 /** The 16px mark in front of a ticket, one per status (design B1 Buildable). */
 export function StatusIcon({ status, className }: { status: Status; className?: string }) {
   const svg = (tone: string, children: ReactNode) => (
@@ -218,15 +255,7 @@ export function StatusIcon({ status, className }: { status: Status; className?: 
         <path d="M5 8.2l2 2 4-4.2" fill="none" stroke={onFill} strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
       </>,
     );
-  const alert = (tone: string) =>
-    svg(
-      tone,
-      <>
-        <circle cx="8" cy="8" r="6.25" fill="currentColor" fillOpacity="0.14" stroke="currentColor" strokeWidth="1.4" />
-        <path d="M8 4.75v3.75" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
-        <circle cx="8" cy="11" r="0.9" fill="currentColor" />
-      </>,
-    );
+  const alert = (tone: string) => svg(tone, ringMark("alert"));
   switch (status) {
     case "merged":
     case "done":
