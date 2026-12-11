@@ -1,0 +1,43 @@
+{
+  "name": "bb-plugin-wkng-ting",
+  "version": "0.1.0",
+  "type": "module",
+  "description": "Turns ready tickets into reviewed pull requests with Claude Code threads.",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/wkng/wkng_helm.git",
+    "directory": "plugins/wkng-ting"
+  },
+  "keywords": [
+    "bb-plugin"
+  ],
+  "engines": {
+    "bb": ">=0.51",
+    "bbPluginSdk": ">=0.6.216"
+  },
+  "scripts": {
+    "typecheck": "tsc -p .",
+    "build": "bb plugin build .",
+    "test": "node --test *.test.ts ui/*.test.ts"
+  },
+  "bb": {
+    "name": "Wkng Ting [Experimental]",
+    "description": "Turns ready tickets (GitHub issues labelled afk, or markdown tickets ready-for-agent) into reviewed pull requests: one fresh Claude Code thread implements each ticket test-first, a fresh one reviews it, and Ting opens the PR or hands the ticket to a human.",
+    "branding": {
+      "icon": "./assets/icon.svg"
+    },
+    "server": "./server.ts",
+    "app": "./app.tsx"
+  },
+  "dependencies": {
+    "zod": "^4.6.5"
+  },
+  "devDependencies": {
+    "@get-bb/plugin-sdk": "0.6.216",
+    "@types/node": "^22.0.0",
+    "@types/react": "^19.0.0",
+    "clsx": "^2.1.1",
+    "tailwind-merge": "^3.7.0",
+    "typescript": "^5.7.0"
+  }
+}
