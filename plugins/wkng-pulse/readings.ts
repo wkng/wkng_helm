@@ -1,0 +1,66 @@
+export type Context = {
+  usedTokens: number;
+  modelContextWindow: number;
+  estimated: boolean;
+  cost?: { amount: number; currency: string };
+};
+export type Tokens = {
+  totalTokens: number;
+  inputTokens: number;
+  cachedInputTokens: number;
+  outputTokens: number;
+  reasoningOutputTokens: number;
+};
+export type Limits = {
+  planLabel: string | null;
+  windows: { label: string; resetsAt: string | null; usedPercent: number }[];
+  checkedAt: number;
+};
+
+export function pressure(percent: number) {
+  return percent >= 90 ? "danger" : percent >= 70 ? "warning" : "normal";
+}
+
+export function dots(percent: number, columns: number) {
+  return Math.min(columns * 3, Math.max(percent > 0 ? 1 : 0, Math.round(percent * columns * 3 / 100)));
+}
+
+export function compact(n: number) {
+  if (n < 1000) return String(n);
+  return n < 999950 ? (n / 1000).toFixed(1) + "k" : (n / 1e6).toFixed(1) + "M";
+}
+
+export function price(cost?: Context["cost"]) {
+  if (!cost) return undefined;
+  try {
+    return cost.amount.toLocaleString("en-US", { style: "currency", currency: cost.currency });
+  } catch {
+    return cost.amount + " " + cost.currency;
+  }
+}
+
+export function reset(iso: string | null, now: number) {
+  if (!iso) return;
+  const time = Date.parse(iso);
+  if (!Number.isFinite(time)) return;
+  if (time <= now) return { short: "due", detail: "Awaiting reset update" };
+  const minutes = Math.ceil((time - now) / 60000);
+  const hours = Math.floor(minutes / 60);
+  const days = Math.floor(hours / 24);
+  const short = days ? days + "d" : hours + "h" + String(minutes % 60).padStart(2, "0");
+  const clock = new Date(time).toLocaleTimeString("en-GB", {
+    weekday: new Date(time).toDateString() === new Date(now).toDateString() ? undefined : "short",
+    hour: "2-digit", minute: "2-digit",
+  });
+  const duration = days ? short + " " + hours % 24 + "h" : short;
+  return { short, detail: "Resets " + clock + " · in " + duration };
+}
+
+export function shortLabel(label: string, providerId?: string) {
+  // Match BB's provider usage display for these two session quotas.
+  if (/^current session$/i.test(label) && (providerId === "codex" || providerId === "claude-code")) return "5h";
+  if (/^five-hour limit$/i.test(label)) return "5h";
+  if (/^weekly( limit)?$/i.test(label)) return "7d";
+  return label.replace(/^(\d+)[ -]?(hours?|hrs?|days?)( window| limit)?$/i,
+    (_, n, unit) => n + unit[0].toLowerCase());
+}

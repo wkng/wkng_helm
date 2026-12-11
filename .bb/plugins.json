@@ -4,6 +4,7 @@
   "name": "wkng-helm",
   "plugins": [
     { "name": "combined-diff", "source": "./plugins/combined-diff" },
+    { "name": "wkng-pulse", "source": "./plugins/wkng-pulse" },
     { "name": "wkng-ting", "source": "./plugins/wkng-ting" }
   ]
 }
