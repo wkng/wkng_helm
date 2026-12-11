@@ -2,7 +2,7 @@
 import { defineRpcContract } from "@get-bb/plugin-sdk";
 import { draft, grillSkill } from "./drafts.ts";
 import { z } from "zod";
-import { specDetail, specSummary, ticketDetail } from "./board.ts";
+import { searchHit, specDetail, specSummary, ticketDetail } from "./board.ts";
 import { ticketCode } from "./code.ts";
 import { ghAccount } from "./gh-accounts.ts";
 import { runRecord } from "./run-record.ts";
@@ -36,6 +36,7 @@ const ticketInput = z.object({ project: projectId, spec: itemId, ticket: itemId 
 export const viewedTag = (input: { project: string; spec: string; ticket: string }) => `viewed:${input.project}:${input.spec}:${input.ticket}`;
 
 export const draftTag = (input: { threadId: string }) => [`draft:${input.threadId}`];
+export const draftsTag = (input: { project: string }) => [`drafts:${input.project}`];
 export const runsTag = (input: { project: string }) => [`runs:${input.project}`];
 
 /** A ticket's run; `interrupted` when it never finished because the plugin reloaded. */
@@ -79,6 +80,12 @@ export const rpcContract = defineRpcContract({
   specs: {
     input: z.object({ project: projectId }).strict(),
     output: z.object({ kind: z.enum(["github", "local"]), source: z.string(), specs: z.array(specSummary) }),
+    tags: boardTag,
+  },
+  /** Specs and tickets across the project by title or number, from the tracker itself. */
+  search: {
+    input: z.object({ project: projectId, query: z.string().trim().min(1).max(200) }).strict(),
+    output: z.array(searchHit),
     tags: boardTag,
   },
   spec: {
@@ -152,6 +159,12 @@ export const rpcContract = defineRpcContract({
     input: z.object({ threadId: z.string().min(1).max(100) }).strict(),
     output: draft.nullable(),
     tags: draftTag,
+  },
+  /** The project's ideas still being grilled or written up, newest first. */
+  drafts: {
+    input: z.object({ project: projectId }).strict(),
+    output: z.array(draft),
+    tags: draftsTag,
   },
   /** Send the draft's next step (/to-spec, then /to-tickets) to its thread. */
   advanceDraft: {

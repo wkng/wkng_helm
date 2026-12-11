@@ -63,6 +63,19 @@ export const specSummary = z.object({
 });
 export type SpecSummary = z.infer<typeof specSummary>;
 
+/** The sidebar's Done tab: every ticket merged or closed, and at least one ticket. */
+export const isDone = (s: Pick<SpecSummary, "total" | "completed">) => s.total > 0 && s.completed === s.total;
+
+/** Sidebar search: the item's number ("20", "#20"; "2" finds local "02"), or every word of the query in its title. */
+export function matchesSearch(item: { id: string; title: string }, query: string): boolean {
+  const q = query.trim().toLowerCase();
+  if (!q) return false;
+  const number = /^#?(\d{1,9})$/.exec(q)?.[1];
+  if (number !== undefined && /^\d+$/.test(item.id) && Number(number) === Number(item.id)) return true;
+  const title = item.title.toLowerCase();
+  return q.split(/\s+/).every((w) => title.includes(w));
+}
+
 /** Where the item lives: a GitHub link, or a path inside the project for a local tracker. */
 const location = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("github"), url: z.string() }),
@@ -98,9 +111,21 @@ export const ticketDetail = z.object({
 });
 export type TicketDetail = z.infer<typeof ticketDetail>;
 
+/** A sidebar search result; a ticket names the spec it opens under, a spec has `spec: null`. */
+export const searchHit = z.object({
+  kind: z.enum(["spec", "ticket"]),
+  id: z.string(),
+  label: z.string(),
+  title: z.string(),
+  spec: z.object({ id: z.string(), title: z.string() }).nullable(),
+});
+export type SearchHit = z.infer<typeof searchHit>;
+
 /** Both trackers answer the page through this. */
 export type Board = {
   listSpecs(): Promise<SpecSummary[]>;
+  /** Specs and tickets matching `query` (see matchesSearch); tickets outside any spec are left out. */
+  search(query: string): Promise<SearchHit[]>;
   getSpec(id: string): Promise<SpecDetail>;
   getTicket(spec: string, ticket: string): Promise<TicketDetail>;
 };
@@ -171,8 +196,10 @@ const asNumber = (id: string) => {
 };
 
 export function createGitHubBoard(repo: string, token: string, signal: AbortSignal): Board {
-  async function get<T>(path: string): Promise<T> {
-    const res = await fetch(`${API}/repos/${repo}${path}`, {
+  /** `path` under the repo; `api` for an API path outside it (search). */
+  const get = <T>(path: string) => api<T>(`/repos/${repo}${path}`);
+  async function api<T>(path: string): Promise<T> {
+    const res = await fetch(`${API}${path}`, {
       signal,
       headers: {
         authorization: `Bearer ${token}`,
@@ -220,9 +247,11 @@ export function createGitHubBoard(repo: string, token: string, signal: AbortSign
       }),
     );
 
+  const notFound = (error: unknown) => error instanceof Error && error.message.includes(" 404 ");
+
   const parentOf = (n: number) =>
     get<RawIssue>(`/issues/${n}/parent`).catch((error: unknown) => {
-      if (error instanceof Error && error.message.includes(" 404 ")) return null; // no parent
+      if (notFound(error)) return null; // no parent
       throw error;
     });
 
@@ -235,7 +264,34 @@ export function createGitHubBoard(repo: string, token: string, signal: AbortSign
       }),
     );
 
+  /** A spec hit, a ticket hit under its parent spec, or null for an issue outside any spec. */
+  async function toHit(raw: RawIssue): Promise<SearchHit | null> {
+    if ((raw.sub_issues_summary?.total ?? 0) > 0) return { kind: "spec", id: String(raw.number), label: `spec #${raw.number}`, title: raw.title, spec: null };
+    const parent = await parentOf(raw.number);
+    if (!parent) return null;
+    return { kind: "ticket", id: String(raw.number), label: `#${raw.number}`, title: raw.title, spec: { id: String(parent.number), title: parent.title } };
+  }
+
   return {
+    async search(query) {
+      const q = query.trim();
+      if (!q) return [];
+      const number = /^#?(\d{1,9})$/.exec(q)?.[1];
+      // shortcut: the 20 best title matches, each with a parent lookup; page through or batch via GraphQL if users miss results.
+      const words = q.replace(/["\\]/g, " ").trim();
+      const [byNumber, byTitle] = await Promise.all([
+        number === undefined ? null : get<RawIssue>(`/issues/${number}`).catch((error: unknown) => (notFound(error) ? null : Promise.reject(error))),
+        words
+          ? api<{ items: RawIssue[] }>(`/search/issues?per_page=20&q=${encodeURIComponent(`repo:${repo} is:issue in:title ${words}`)}`).then((r) => r.items)
+          : [],
+      ]);
+      const seen = new Set<number>();
+      const raws = [...(byNumber && byNumber.pull_request === undefined ? [byNumber] : []), ...byTitle].filter(
+        (r) => !seen.has(r.number) && seen.add(r.number) && matchesSearch({ id: String(r.number), title: r.title }, q),
+      );
+      return (await Promise.all(raws.map(toHit))).filter((h) => h !== null);
+    },
+
     async listSpecs() {
       // shortcut: the 100 most recently updated issues; older specs drop off the list. Page through when they matter.
       const raw = await get<RawIssue[]>("/issues?state=all&sort=updated&direction=desc&per_page=100");
