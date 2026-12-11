@@ -2,6 +2,7 @@ import { experimental_useRpcMutation, experimental_useRpcQuery, type PluginRpcRe
 import { useId, useState } from "react";
 import { cn } from "@/lib/utils";
 import { rpcContract } from "../rpc";
+import { Button, Card } from "./ui";
 
 type Project = PluginRpcResult<(typeof rpcContract)["projects"]>[number];
 type Kind = "github" | "local";
@@ -51,13 +52,15 @@ export function TrackerForm({ project, onDone }: { project: Project; onDone?: ()
             ["local", "Markdown files in the project", "<folder>/<spec>/spec.md and <folder>/<spec>/issues/NN-*.md."],
           ] as const
         ).map(([value, label, hint]) => (
-          <label key={value} className={cn("flex cursor-pointer gap-3 rounded-lg border border-border p-3", kind === value && "bg-accent")}>
+          <Card key={value} className={cn(kind === value && "bg-accent")}>
+            <label className="flex cursor-pointer gap-3 p-3">
             <input type="radio" name="kind" value={value} checked={kind === value} onChange={() => setKind(value)} className="mt-1" />
             <span className="flex flex-col gap-0.5">
               <span className="text-sm font-medium">{label}</span>
               <span className="text-xs text-muted-foreground">{hint}</span>
             </span>
-          </label>
+            </label>
+          </Card>
         ))}
       </fieldset>
 
@@ -113,13 +116,13 @@ export function TrackerForm({ project, onDone }: { project: Project; onDone?: ()
         </p>
       )}
       <div className="flex gap-2">
-        <button type="submit" disabled={save.isPending} className="rounded-lg bg-primary px-3 py-1.5 text-sm font-medium text-primary-foreground hover:bg-primary/90 disabled:opacity-50">
+        <Button type="submit" variant="primary" disabled={save.isPending}>
           {save.isPending ? "Saving…" : "Save"}
-        </button>
+        </Button>
         {onDone && (
-          <button type="button" onClick={onDone} className="rounded-lg border border-border px-3 py-1.5 text-sm hover:bg-accent">
+          <Button variant="secondary" onClick={onDone}>
             Cancel
-          </button>
+          </Button>
         )}
       </div>
     </form>

@@ -39,26 +39,11 @@ export const statusTone: Record<Status, string> = {
   review: "text-warning",
   failed: "text-destructive",
   triage: "text-warning",
-  running: "text-muted-foreground",
+  running: "text-[var(--foreman-accent,var(--muted-foreground))]",
   ready: "text-muted-foreground",
-  waiting: "text-muted-foreground/70",
+  waiting: "text-subtle-foreground",
   human: "text-muted-foreground",
-  todo: "text-muted-foreground/70",
-};
-
-/** The 7px square status mark in front of a ticket (design B1). */
-export const statusDot: Record<Status, string> = {
-  merged: "bg-success",
-  done: "bg-success",
-  closed: "bg-muted-foreground",
-  review: "bg-success",
-  failed: "bg-destructive",
-  triage: "bg-warning",
-  running: "border-[1.5px] border-foreground/75",
-  ready: "border-[1.5px] border-muted-foreground",
-  waiting: "border-[1.5px] border-dashed border-muted-foreground/60",
-  human: "border-[1.5px] border-muted-foreground",
-  todo: "border-[1.5px] border-dashed border-muted-foreground/60",
+  todo: "text-subtle-foreground",
 };
 
 /** Tickets that only wait (blocked or not yet picked up) read dimmer, as in the design. */

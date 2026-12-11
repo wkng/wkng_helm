@@ -1,6 +1,7 @@
 // An idea on its way to a spec and tickets, grilled in one Claude Code thread:
 // grilling → (/to-spec) → spec → (/to-tickets) → tickets.
 import { z } from "zod";
+import { skill } from "./skill-thread.ts";
 
 export const draftStage = z.enum(["grilling", "writing-spec", "spec", "writing-tickets", "tickets"]);
 export const draft = z.object({
@@ -18,15 +19,8 @@ export function startDraft(d: Pick<Draft, "threadId" | "project" | "idea">, at: 
   return { ...d, createdAt: at, stage: "grilling", spec: null, tickets: [] };
 }
 
-// grill-me is the repo's own skill; grill-with-docs comes from the mattpocock-skills plugin
-// and also writes the glossary and ADRs as decisions land.
-export const grillSkill = z.enum(["grill-me", "grill-with-docs"]);
-export type GrillSkill = z.infer<typeof grillSkill>;
-const GRILL_COMMAND: Record<GrillSkill, string> = { "grill-me": "/grill-me", "grill-with-docs": "/mattpocock-skills:grill-with-docs" };
-
-export function grillPrompt(skill: GrillSkill, idea: string): string {
-  return `${GRILL_COMMAND[skill]} ${idea}`;
-}
+// New idea grills with one of these.
+export const grillSkill = skill.extract(["grill-me", "grill-with-docs"]);
 
 // Without this the closing-line request reads as leave to publish without asking.
 const KEEP_CHECKS = "Follow the skill's steps, including any where it checks with me first.";

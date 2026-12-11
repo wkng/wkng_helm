@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { afterIdle, grillPrompt, startDraft, writeSpec, makeTickets } from "./drafts.ts";
+import { afterIdle, startDraft, writeSpec, makeTickets } from "./drafts.ts";
 
 const at = "2026-12-10T10:00:00.000Z";
 const fresh = () => startDraft({ threadId: "thr_a", project: "proj_a", idea: "Nightly runs skip weekends" }, at);
@@ -32,11 +32,6 @@ test("a step only runs from the stage before it", () => {
 test("the prompts name the skill and the line to end with", () => {
   assert.match(writeSpec(fresh()).prompt, /^\/to-spec[\s\S]*SPEC: #<number>/);
   assert.match(makeTickets({ ...fresh(), stage: "spec", spec: 21 }).prompt, /^\/to-tickets #21[\s\S]*TICKETS: #<number>/);
-});
-
-test("an idea is grilled with the skill picked", () => {
-  assert.equal(grillPrompt("grill-me", "Skip weekends"), "/grill-me Skip weekends");
-  assert.equal(grillPrompt("grill-with-docs", "Skip weekends"), "/mattpocock-skills:grill-with-docs Skip weekends");
 });
 
 test("the steps keep the skills' own check-ins", () => {

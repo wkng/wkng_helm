@@ -1,7 +1,6 @@
 import { experimental_useRpcMutation, experimental_useRpcQuery } from "@get-bb/plugin-sdk/app";
-import { cn } from "@/lib/utils";
 import { rpcContract } from "../rpc";
-import { outlineButton } from "./ui";
+import { Button, Card } from "./ui";
 
 /** Settings: the gh accounts on this Mac, and which one gh and git over HTTPS use. */
 export function GithubAccounts() {
@@ -12,7 +11,8 @@ export function GithubAccounts() {
   if (!data?.length) return <p className="text-sm text-muted-foreground">gh is not logged in to github.com. Run gh auth login.</p>;
   return (
     <div className="flex flex-col gap-2">
-      <ul className="flex flex-col divide-y divide-border rounded-lg border border-border">
+      <Card>
+        <ul className="flex flex-col divide-y divide-border-hairline">
         {data.map((a) => (
           <li key={a.login} className="flex items-center gap-2.5 px-3 py-2">
             <span className="font-mono text-[13px]">{a.login}</span>
@@ -20,17 +20,14 @@ export function GithubAccounts() {
             {!a.ok && <span className="text-[11px] text-destructive">token not working</span>}
             <span className="flex-1" />
             {!a.active && (
-              <button
-                onClick={() => sw.mutate({ login: a.login }).catch(() => undefined)}
-                disabled={sw.isPending}
-                className={cn(outlineButton, "py-1 text-xs")}
-              >
+              <Button variant="secondary" size="sm" onClick={() => sw.mutate({ login: a.login }).catch(() => undefined)} disabled={sw.isPending}>
                 Make active
-              </button>
+              </Button>
             )}
           </li>
         ))}
-      </ul>
+        </ul>
+      </Card>
       {sw.error && <p className="text-xs text-destructive">{sw.error.message}</p>}
       <p className="text-xs text-muted-foreground">
         Switching changes gh and git over HTTPS for the whole Mac, your terminal too. The foreman itself always uses each project's own account.

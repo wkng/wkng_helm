@@ -19,12 +19,12 @@ import { parseGhAccounts, type GhAccount } from "./gh-accounts.ts";
 import { createGitHub } from "./github.ts";
 import { createLocalBoard, type ProjectFiles } from "./local-board.ts";
 import { createCodeReader, resolvedSiblings, type TicketCode } from "./code.ts";
-import { afterIdle, draft, grillPrompt, makeTickets, startDraft, writeSpec, type Draft } from "./drafts.ts";
+import { afterIdle, draft, makeTickets, startDraft, writeSpec, type Draft } from "./drafts.ts";
 import { boardTag, draftTag, ghAccountsTag, rpcContract, runsTag, trackerConfig, trackersTag, viewedTag, type TrackerConfig } from "./rpc.ts";
 import { applyEvent, queuedRecord, runRecord, type RunRecord } from "./run-record.ts";
+import { PROVIDER, skillThread, type Skill } from "./skill-thread.ts";
 import { versionLine } from "./version.ts";
 
-const PROVIDER = "claude-code";
 const REASONING = ["low", "medium", "high", "xhigh", "max"];
 const LOG_LIMIT = 500;
 const LATEST_LINES = 6;
@@ -459,22 +459,19 @@ export default async function plugin(bb: BbPluginApi) {
     if (next !== d) await saveDraft(next);
   });
 
+  /** Start a Claude Code thread in the project's default checkout that runs `skill` on `argument`. */
+  async function startSkillThread(p: { project: string; skill: Skill; argument: string; title: string }): Promise<string> {
+    const project = await bb.sdk.projects.get({ projectId: p.project });
+    const source = project.sources.find((src) => src.isDefault);
+    if (!source) throw new experimental_PluginRpcRefusal({ code: "invalid", message: `${project.name} has no default source` });
+    const thread = await bb.sdk.threads.spawn(skillThread({ ...p, source }));
+    return String(thread.id);
+  }
+
   bb.rpc.register(rpcContract, {
     async newIdea({ project, idea, skill }) {
       await requireTracker(project); // the spec and tickets land in the project's tracker
-      const p = await bb.sdk.projects.get({ projectId: project });
-      const source = p.sources.find((src) => src.isDefault);
-      if (!source) throw new experimental_PluginRpcRefusal({ code: "invalid", message: `${p.name} has no default source` });
-      const thread = await bb.sdk.threads.spawn({
-        projectId: project,
-        providerId: PROVIDER,
-        permissionMode: "auto",
-        title: `Idea: ${idea.slice(0, 60)}`,
-        prompt: grillPrompt(skill, idea),
-        // Grilling changes no code (grill-with-docs only adds docs), so the thread works in the checkout itself.
-        environment: { type: "host", hostId: source.hostId, workspace: { type: "unmanaged", path: source.path } },
-      });
-      const threadId = String(thread.id);
+      const threadId = await startSkillThread({ project, skill, argument: idea, title: `Idea: ${idea.slice(0, 60)}` });
       await saveDraft(startDraft({ threadId, project, idea }, new Date().toISOString()));
       return { threadId };
     },
