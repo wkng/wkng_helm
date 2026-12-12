@@ -22,6 +22,7 @@
       "icon": "Activity"
     },
     "server": "./server.ts",
+    "host": "./host.ts",
     "app": "./app.tsx",
     "skills": []
   },
@@ -44,9 +45,9 @@
     "better-sqlite3": "^13.0.3",
     "cron-parser": "^5.5.0",
     "hono": "^4.11.9",
-    "typescript": "^5.7.0",
     "react": "^19.0.0",
-    "react-dom": "^19.0.0"
+    "react-dom": "^19.0.0",
+    "typescript": "^5.7.0"
   },
   "scripts": {
     "typecheck": "tsc -p .",
@@ -58,5 +59,8 @@
     "dist",
     "PLUGIN_OVERVIEW.md",
     "screenshots"
-  ]
+  ],
+  "dependencies": {
+    "zod": "^4.6.7"
+  }
 }

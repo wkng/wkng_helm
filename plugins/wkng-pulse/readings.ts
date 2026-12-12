@@ -1,3 +1,5 @@
+import type { Balance, WindowName } from "./credits.ts";
+
 export type Snapshot = {
   usedTokens: number;
   capturedAt: string;
@@ -26,6 +28,8 @@ export type Tokens = {
   reasoningOutputTokens: number;
 };
 export type Limits = {
+  accountKey?: unknown;
+  accountEmail?: string | null;
   planLabel: string | null;
   windows: { kind?: unknown; label: string; resetsAt: string | null; usedPercent: number }[];
   checkedAt: number;
@@ -75,10 +79,10 @@ export function reset(iso: string | null, now: number) {
   });
   const duration = days ? short + " " + hours % 24 + "h" : short;
   const exact = resetDay.format(time) + "\n" + resetTime.format(time);
-  return { short, detail: "Resets " + clock + " · in " + duration, exact };
+  return { short, duration: days ? duration : hours ? hours + "h " + minutes % 60 + "m" : minutes + "m", detail: "Resets " + clock + " · in " + duration, exact };
 }
 
-export function resetWindow(label: string, kind?: unknown) {
+export function resetWindow(label: string, kind?: unknown): WindowName | undefined {
   // Older BB versions only supply a label.
   switch (kind ?? shortLabel(label, "codex")) {
     case "five-hour": case "5h": return "Session";
@@ -150,4 +154,10 @@ export function pollReading<T>(
       cancel();
     },
   };
+}
+
+export function choices(b: Balance, window: WindowName) {
+  return b.credits.filter(c => c.scope === window || c.scope === "both").sort((a, b) =>
+    Number(a.scope === "both") - Number(b.scope === "both") ||
+    (a.expiresAt ?? Infinity) - (b.expiresAt ?? Infinity));
 }

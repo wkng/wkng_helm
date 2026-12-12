@@ -1,26 +1,14 @@
-import { memo, useEffect, useId, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
-import { UrlLink } from "@get-bb/plugin-sdk/app";
-import { compact, dots, pressure, price, reset, resetWindow, shortLabel, type Context, type Limits, type Tokens } from "./readings";
+import { useEffect, useId, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
+import { Meter, Row } from "./Readout";
+import { LimitCard, type RefreshLimits } from "./LimitCard";
+import { compact, pressure, price, reset, resetWindow, shortLabel, type Context, type Limits, type Tokens } from "./readings";
 import { getMode, setMode, subscribe, visible, onToggle } from "./visibility";
 import { Sources, SnapshotDetails } from "./Sources";
 import type { Activity } from "./breakdown";
 import { styles } from "./styles";
 
-const Meter = memo(function Meter({ percent, columns, running = false }: {
-  percent: number; columns: number; running?: boolean;
-}) {
-  const count = dots(percent, columns);
-  // Fixed positions keep the old and new leads mounted during a fill change.
-  return <svg aria-hidden="true" width={columns * 3 + 1} height="11"
-    viewBox={`0 0 ${columns * 3 + 1} 11`} className="wp-meter">
-    {Array.from({ length: columns * 3 }, (_, i) =>
-      <circle key={i} cx={2 + Math.floor(i / 3) * 3} cy={8.5 - i % 3 * 3} r=".85"
-        className={i === count - 1 ? running ? "lead pulse" : "lead" : i < count ? "used" : ""} />)}
-  </svg>;
-});
-
-function Group({ label, children, details, onOpen }: {
-  label: string; children: ReactNode; details: ReactNode; onOpen?: () => void;
+function Group({ label, children, details, onOpen, onClose }: {
+  label: string; children: ReactNode; details: ReactNode; onOpen?: () => void; onClose?: () => void;
 }) {
   const id = useId();
   const card = useRef<HTMLDivElement>(null);
@@ -50,7 +38,7 @@ function Group({ label, children, details, onOpen }: {
     };
   }, []);
   return <div className="wp-group" onMouseEnter={show}
-    onMouseLeave={() => { timer.current = setTimeout(close, 120); }}
+    onMouseLeave={() => { if (!card.current?.querySelector(".wp-confirm")) timer.current = setTimeout(close, 120); }}
     onBlur={e => { if (!e.currentTarget.contains(e.relatedTarget)) close(); }}
     onKeyDown={e => { if (e.key === "Escape") { trigger.current?.focus(); close(); } }}>
     <button type="button" ref={trigger} aria-describedby={id} onClick={show} onFocus={show}>
@@ -58,12 +46,9 @@ function Group({ label, children, details, onOpen }: {
       <span className="wp-value">{children}</span>
     </button>
     <div id={id} role="group" aria-label={label + " details"} popover="auto" ref={card} className="wp-card" data-wide={label === "Context" || label === "Usage"}
+      onToggle={e => { if (e.newState === "closed") onClose?.(); }}
       onMouseEnter={() => clearTimeout(timer.current)}>{details}</div>
   </div>;
-}
-
-function Row({ label, value }: { label: string; value?: string | number }) {
-  return <div className="wp-row"><span>{label}</span><span>{value?.toLocaleString() ?? "—"}</span></div>;
 }
 
 function CompactAction({ onCompact }: Pick<Props, "onCompact">) {
@@ -96,35 +81,8 @@ function CompactAction({ onCompact }: Pick<Props, "onCompact">) {
   </div>;
 }
 
-type RefreshLimits = () => Promise<boolean | undefined>;
-
-function ResetLink({ label, exact }: { label: string; exact?: string }) {
-  return <div className="wp-compact wp-reset">
-    <UrlLink href="https://chatgpt.com/codex/settings/usage"
-      aria-label={`${label} in Codex usage settings${exact ? ". Renews " + exact : ""}`}>
-      {label} <span aria-hidden="true">↗</span>
-    </UrlLink>
-    {exact && <span aria-hidden="true">{exact}</span>}
-  </div>;
-}
-
-function RefreshButton({ refresh, checkedAt }: { refresh: RefreshLimits; checkedAt?: number }) {
-  const [status, setStatus] = useState<"idle" | "checking" | "failed">("idle");
-  useEffect(() => {
-    if (checkedAt) setStatus("idle");
-  }, [checkedAt]);
-  async function check() {
-    if (status === "checking") return;
-    setStatus("checking");
-    const updated = await refresh();
-    setStatus(updated === false ? "failed" : "idle");
-  }
-  return <button type="button" onClick={check} aria-disabled={status === "checking"}>
-    <span role="status">{status === "checking" ? "Checking…" : status === "failed" ? "Retry refresh" : "Refresh"}</span>
-  </button>;
-}
-
 type Props = {
+  hostId?: string;
   onRefreshLimits?: RefreshLimits;
   onCompact?: () => Promise<"complete" | "in-progress">;
   threadId: string;
@@ -137,7 +95,7 @@ type Props = {
   running: boolean;
 };
 
-export function Strip({ threadId, onCompact, onRefreshLimits, loadActivity, context, tokens, limits, providerId, model, running }: Props) {
+export function Strip({ hostId, threadId, onCompact, onRefreshLimits, loadActivity, context, tokens, limits, providerId, model, running }: Props) {
   const provider = providerId === "codex" ? "OpenAI" : providerId === "claude-code" ? "Anthropic" : providerId;
   const [activity, setActivity] = useState<Activity | "error">();
   const request = useRef<AbortController | null>(null);
@@ -167,7 +125,7 @@ export function Strip({ threadId, onCompact, onRefreshLimits, loadActivity, cont
     ...w, reset: reset(w.resetsAt, now), action: onRefreshLimits && resetWindow(w.label, w.kind),
   }));
   const worst = Math.max(percent ?? 0, ...windows.map(w => w.usedPercent));
-  const age = Math.floor((now - (limits?.checkedAt ?? now)) / 60000);
+  const [limitsOpen, setLimitsOpen] = useState(false);
   const cost = price(context?.cost);
   const mode = useSyncExternalStore(subscribe, getMode);
   const pinned = visible(mode, running, worst);
@@ -219,22 +177,9 @@ export function Strip({ threadId, onCompact, onRefreshLimits, loadActivity, cont
         {tokens ? compact(tokens.totalTokens) : "—"}<span className="wp-unit"> tokens</span>
         {cost && <strong className="wp-cost">{cost}</strong>}
       </Group>
-      <Group label="Limits" details={<>
-        <Row label="Rate limits" value={[provider, limits?.planLabel].filter(Boolean).join(" · ")} />
-        {!windows.length && "No limits reported"}
-        {windows.map((w, index) => <div key={index} className="wp-limit" data-pressure={pressure(w.usedPercent)}>
-          <Row label={w.label} value={Math.round(w.usedPercent) + "%" +
-            (w.action ? ` used · ${Math.max(0, 100 - Math.round(w.usedPercent))}% left` : "")} />
-          <Meter percent={w.usedPercent} columns={80} />
-          <div className="wp-muted">{w.reset?.detail ?? "Reset time unavailable"}</div>
-          {w.action && <ResetLink label={w.action + " resets"} exact={w.reset?.exact} />}
-        </div>)}
-        {onRefreshLimits && !windows.some(w => w.action) && <ResetLink label="Reset options" />}
-        {(limits || onRefreshLimits) && <footer className="wp-compact">
-          {limits && <span>Checked {age > 0 ? age + "m ago" : "just now"}</span>}
-          {onRefreshLimits && <RefreshButton refresh={onRefreshLimits} checkedAt={limits?.checkedAt} />}
-        </footer>}
-      </>}>
+      <Group label="Limits" onOpen={() => setLimitsOpen(true)} onClose={() => setLimitsOpen(false)}
+        details={<LimitCard key={[limits?.accountKey, limits?.accountEmail].join("|")} open={limitsOpen}
+          hostId={hostId} provider={provider} windows={windows} limits={limits} now={now} refresh={onRefreshLimits} />}>
         {!windows.length && "—"}
         {windows.slice(0, 2).map((w, i) => <span className="wp-reading" key={i} data-pressure={pressure(w.usedPercent)}>
           <span className="wp-window">{shortLabel(w.label, providerId)}</span>

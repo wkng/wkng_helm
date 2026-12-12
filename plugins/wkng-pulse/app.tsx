@@ -48,7 +48,7 @@ function LiveStrip({ threadId, providerId, hostId, canCompact }: ThreadProps & {
     if (usage?.status === "ok") return { ...usage, checkedAt: Date.now() };
   }, 60000, [sdk]);
 
-  return <Strip threadId={threadId} context={context} tokens={tokens} limits={limits} running={isRunning}
+  return <Strip hostId={hostId} threadId={threadId} context={context} tokens={tokens} limits={limits} running={isRunning}
     onCompact={canCompact && !isRunning ? async () => {
       const result = await sdk.threads.compact({ threadId });
       setRefresh(n => n + 1);
