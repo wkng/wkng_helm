@@ -7,6 +7,12 @@ Inspired by Conductor, Token Bar puts four readings above the message box in eac
 - **Limits** shows the first two usage windows with reset countdowns. Open it for all reported windows, percentages used and local reset times.
 - **Provider** shows the active provider, selected model and plan when available.
 
+## Provider support
+
+Token Bar follows the active BB provider, including Claude Code, Codex, OpenCode, Antigravity, Grok Build and Pi. It also picks up agents such as Gemini CLI, Cursor and GitHub Copilot through BB’s provider directory. Each integration determines which readings are available.
+
+Use **Limits** to refresh the current provider and see daily, weekly, monthly or model-specific windows and any reported spending limits. A dash means no reading is available.
+
 ## Make room in a long thread
 
 Meters turn amber at 70% and red at 90%. When context runs low, open **Context** and choose **Compact** to ask BB to summarize earlier messages. You can do this while the thread is idle or after an error.

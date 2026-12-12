@@ -1,6 +1,45 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { pollReading, contextSources, type Snapshot, compact, dots, pressure, price, reset, resetDeadline, resetWindow, shortLabel } from "./readings.ts";
+import {
+  budget, compact, contextSources, dots, pollReading, pressure, price, providerDetails,
+  reset, resetDeadline, resetWindow, shortLabel, usageReading, type Snapshot,
+} from "./readings.ts";
+
+test("providers use BB's directory and only native Codex can use saved resets", () => {
+  const agent = (displayName: string, usage = true) => ({ displayName, maintenance: { usage } });
+  assert.deepEqual(providerDetails("codex", agent("Codex")), { id: "codex", name: "OpenAI", usage: true, resets: true });
+  assert.deepEqual(providerDetails("claude-code", agent("Claude Code")), { id: "claude-code", name: "Anthropic", usage: true, resets: false });
+  for (const name of ["Gemini CLI", "Cursor", "GitHub Copilot", "Antigravity", "Grok Build", "Codex"]) {
+    assert.deepEqual(providerDetails("acp-custom", agent(name)), { id: "acp-custom", name, usage: true, resets: false });
+  }
+  assert.equal(providerDetails("acp-opencode", agent("opencode")).name, "OpenCode");
+  assert.equal(providerDetails("pi", agent("Pi", false)).usage, false);
+  assert.equal(providerDetails("codex", agent("Codex", false)).resets, false);
+  assert.equal(providerDetails("new-provider").name, "new-provider");
+  assert.equal(providerDetails("new-provider").usage, true);
+});
+
+test("provider limits keep custom windows and distinguish sign-in, expiry and failed refreshes", () => {
+  const windows = [{ label: "Monthly", resetsAt: null, usedPercent: 0 }];
+  const result = usageReading({ status: "ok", accountEmail: null, planLabel: "Go", windows }, false);
+  assert.deepEqual(typeof result === "object" && result.windows, windows);
+  assert.match(String(usageReading({ status: "unauthenticated" }, false)), /Sign in/);
+  assert.match(String(usageReading({ status: "expired" }, true)), /Sign in again/);
+  assert.match(String(usageReading({ status: "not_installed" }, false)), /installed/);
+  assert.equal(usageReading(undefined, true), undefined);
+  assert.equal(usageReading({ status: "error", message: "private details", accountEmail: null, planLabel: null }, true), undefined);
+});
+
+test("spending windows display USD cents without substituting a zero for missing data", () => {
+  assert.equal(budget({ usedUsdCents: 0, limitUsdCents: 2500 }), "$0.00 of $25.00");
+  assert.equal(budget({ usedUsdCents: 1234, limitUsdCents: 9999 }), "$12.34 of $99.99");
+  assert.equal(budget(undefined), undefined);
+  assert.equal(shortLabel("Monthly"), "1mo");
+  assert.equal(shortLabel("Daily limit"), "1d");
+  assert.equal(shortLabel("Gemini Pro"), "Gemini Pro");
+  assert.equal(shortLabel("Pro models: Session", "acp-antigravity", "five-hour"), "5h");
+  assert.equal(shortLabel("Pro models: Weekly", "acp-antigravity", "weekly"), "7d");
+});
 
 test("the lead dot advances through three rows and stays inside the meter", () => {
   assert.deepEqual([0, 0.1, 6, 8, 100, 110].map(n => dots(n, 27)), [0, 1, 5, 6, 81, 81]);

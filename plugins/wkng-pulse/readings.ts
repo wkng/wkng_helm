@@ -1,3 +1,4 @@
+import type { PluginBrowserBbSdk } from "@get-bb/plugin-sdk/app";
 import type { Balance, WindowName } from "./credits.ts";
 
 export type Snapshot = {
@@ -27,13 +28,35 @@ export type Tokens = {
   outputTokens: number;
   reasoningOutputTokens: number;
 };
-export type Limits = {
-  accountKey?: unknown;
-  accountEmail?: string | null;
-  planLabel: string | null;
-  windows: { kind?: unknown; label: string; resetsAt: string | null; usedPercent: number }[];
-  checkedAt: number;
-};
+type Usage = Awaited<ReturnType<PluginBrowserBbSdk["system"]["usageLimits"]>>[string];
+export type Limits = Extract<Usage, { status: "ok" }> & { checkedAt: number };
+
+export function providerDetails(id: string, info?: { displayName: string; maintenance: { usage: boolean } }) {
+  const label = info?.displayName.trim() || id;
+  const name = id === "codex" ? "OpenAI" : id === "claude-code" ? "Anthropic" :
+    label === "opencode" ? "OpenCode" : label;
+  // Keep the thread-scoped lookup working while the provider directory loads.
+  const usage = info?.maintenance.usage ?? true;
+  return { id, name, usage, resets: usage && id === "codex" };
+}
+export type Provider = ReturnType<typeof providerDetails>;
+
+export function usageReading(usage: Usage | undefined, force: boolean): Limits | string | undefined {
+  switch (usage?.status) {
+    case "ok": return { ...usage, checkedAt: Date.now() };
+    case "unauthenticated": return "Sign in to see limits";
+    case "expired": return "Sign in again to see limits";
+    case "not_installed": return "Provider is not installed on this machine";
+    // A failed manual refresh keeps the last successful reading.
+    case "error": return force ? undefined : "Could not load limits";
+    default: return force ? undefined : "No limits reported";
+  }
+}
+
+const usd = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD" });
+export function budget(cost: Limits["windows"][number]["cost"]) {
+  if (cost) return usd.format(cost.usedUsdCents / 100) + " of " + usd.format(cost.limitUsdCents / 100);
+}
 
 export function pressure(percent: number) {
   return percent >= 90 ? "danger" : percent >= 70 ? "warning" : "normal";
@@ -104,11 +127,18 @@ export function resetWindow(label: string, kind?: unknown): WindowName | undefin
   }
 }
 
-export function shortLabel(label: string, providerId?: string) {
+export function shortLabel(label: string, providerId?: string, kind?: unknown) {
+  // Model-prefixed windows can share the same truncated name in the strip.
+  if (label.includes(": ")) {
+    if (kind === "five-hour") return "5h";
+    if (kind === "weekly") return "7d";
+  }
   // Match BB's provider usage display for these two session quotas.
   if (/^current session$/i.test(label) && (providerId === "codex" || providerId === "claude-code")) return "5h";
   if (/^five-hour limit$/i.test(label)) return "5h";
   if (/^weekly( limit)?$/i.test(label)) return "7d";
+  if (/^daily( limit)?$/i.test(label)) return "1d";
+  if (/^monthly( limit)?$/i.test(label)) return "1mo";
   return label.replace(/^(\d+)[ -]?(hours?|hrs?|days?)( window| limit)?$/i,
     (_, n, unit) => n + unit[0].toLowerCase());
 }
