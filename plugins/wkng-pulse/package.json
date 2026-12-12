@@ -1,6 +1,6 @@
 {
   "name": "bb-plugin-wkng-pulse",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "type": "module",
   "keywords": [
     "bb-plugin",
@@ -18,8 +18,8 @@
     "bbPluginSdk": ">=0.6.255"
   },
   "bb": {
-    "name": "Wkng Pulse",
-    "description": "See how much context you have left, track token usage and check provider limits. Compact long threads or use a saved Codex reset.",
+    "name": "Token Bar",
+    "description": "Track context, tokens, costs and provider limits above the composer. Compact threads and use saved Codex resets. Inspired by Conductor.",
     "branding": {
       "icon": "Activity"
     },
@@ -56,7 +56,7 @@
     "test": "node --test *.test.ts",
     "build": "bb plugin build ."
   },
-  "description": "See how much context you have left, track token usage and check provider limits. Compact long threads or use a saved Codex reset.",
+  "description": "Track context, tokens, costs and provider limits above the composer. Compact threads and use saved Codex resets. Inspired by Conductor.",
   "files": [
     "dist",
     "PLUGIN_OVERVIEW.md",

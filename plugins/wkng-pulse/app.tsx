@@ -82,13 +82,13 @@ function Banner() {
 
 export default definePluginApp(app => {
   app.commands.register({
-    id: "toggle", title: "Pulse: Toggle visibility",
+    id: "toggle", title: "Token Bar: Toggle visibility",
     defaultShortcut: { mod: true, shift: true, key: "u" },
     isAvailable: ({ threadId }) => !!threadId,
     run: ({ threadId }) => toggleThread(threadId),
   });
   app.commands.register({
-    id: "auto", title: "Pulse: Auto-show while working or above 70%",
+    id: "auto", title: "Token Bar: Auto-show while working or at 70% usage",
     run: () => setMode("auto"),
   });
   app.composer.customize({

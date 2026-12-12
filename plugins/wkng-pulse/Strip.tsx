@@ -138,7 +138,7 @@ export function Strip({ hostId, threadId, onCompact, onRefreshLimits, loadActivi
     setMode(pinned ? "hidden" : "always");
   }
   useEffect(() => onToggle(threadId, toggle), [threadId, pinned]);
-  const action = pinned ? "Hide Pulse" : "Pin Pulse";
+  const action = pinned ? "Hide Token Bar" : "Pin Token Bar";
   return <div className="wkng-pulse" data-expanded={expanded}
     onPointerEnter={e => { if (!pinned && e.pointerType === "mouse") setPreview(true); }}
     onPointerLeave={() => setPreview(false)}>
