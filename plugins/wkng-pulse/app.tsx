@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   definePluginApp, experimental_useEnvironment, experimental_useThread, useComposer, useSdk,
 } from "@get-bb/plugin-sdk/app";
@@ -8,10 +8,18 @@ import { Strip } from "./Strip";
 import { pollReading, type Context, type Limits, type Tokens } from "./readings";
 
 // Serialize reads and cancel outstanding requests when a pane switches threads.
-function useReading<T>(read: (signal: AbortSignal) => Promise<T>, delay: number, dependencies: unknown[]) {
+function useReading<T>(read: (signal: AbortSignal, force: boolean) => Promise<T>, delay: number, dependencies: unknown[]) {
   const [value, setValue] = useState<T>();
-  useEffect(() => pollReading(document, delay, read, setValue), [delay, ...dependencies]);
-  return value;
+  const poll = useRef<ReturnType<typeof pollReading> | null>(null);
+  useEffect(() => {
+    const current = pollReading(document, delay, read, setValue);
+    poll.current = current;
+    return () => {
+      poll.current = null;
+      current.stop();
+    };
+  }, [delay, ...dependencies]);
+  return [value, async () => poll.current?.refresh()] as const;
 }
 
 type ThreadProps = { threadId: string; providerId: string; canCompact: boolean };
@@ -26,16 +34,16 @@ function LiveStrip({ threadId, providerId, hostId, canCompact }: ThreadProps & {
     return () => clearTimeout(timeout);
   }, [refresh]);
   const interval = isRunning ? 4000 : 60000;
-  const context = useReading<Context | null>(async signal =>
+  const [context] = useReading<Context | null>(async signal =>
     (await sdk.threads.context({ threadId, signal })).usage, refresh ? 3000 : interval, [sdk, refresh]);
-  const tokens = useReading<Tokens | undefined>(async signal => {
+  const [tokens] = useReading<Tokens | undefined>(async signal => {
     const [event] = await sdk.threads.events.list({
       threadId, signal, types: ["thread/tokenUsage/updated"], order: "desc", limit: 1,
     });
     return event?.type === "thread/tokenUsage/updated" ? event.data.tokenUsage.total : undefined;
   }, interval, [sdk]);
-  const limits = useReading<Limits | undefined>(async signal => {
-    const result = await sdk.system.usageLimits({ hostId, providerId, signal });
+  const [limits, refreshLimits] = useReading<Limits | undefined>(async (signal, force) => {
+    const result = await sdk.system.usageLimits({ hostId, providerId, signal, refresh: force });
     const usage = result[providerId];
     if (usage?.status === "ok") return { ...usage, checkedAt: Date.now() };
   }, 60000, [sdk]);
@@ -46,6 +54,7 @@ function LiveStrip({ threadId, providerId, hostId, canCompact }: ThreadProps & {
       setRefresh(n => n + 1);
       return result.progress;
     } : undefined}
+    onRefreshLimits={providerId === "codex" ? refreshLimits : undefined}
     loadActivity={signal => readActivity(sdk, threadId, signal)}
     providerId={providerId}
     model={selection?.model} />;

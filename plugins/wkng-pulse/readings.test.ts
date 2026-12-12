@@ -73,7 +73,7 @@ test("background tabs cancel polling and resume immediately without showing stal
   const page = Object.assign(new EventTarget(), { hidden: true });
   const pending: Array<{ signal: AbortSignal; resolve: (n: number) => void }> = [];
   const values: (number | undefined)[] = [];
-  const stop = pollReading(page, 60000,
+  const { stop } = pollReading(page, 60000,
     (signal) => new Promise<number>(resolve => pending.push({ signal, resolve })),
     value => values.push(value));
   function hide(hidden: boolean) {
@@ -92,4 +92,42 @@ test("background tabs cancel polling and resume immediately without showing stal
   hide(false);
   assert.equal(pending.length, 2);
   assert.deepEqual(values, [2]);
+});
+
+test("manual refresh supersedes a pending read and only forces one request", async () => {
+  const page = Object.assign(new EventTarget(), { hidden: false });
+  const forced: boolean[] = [];
+  const values: (number | undefined)[] = [];
+  const poll = pollReading(page, 60000, async (_signal, force) => {
+    forced.push(force);
+    return forced.length;
+  }, value => values.push(value));
+  try {
+    assert.equal(await poll.refresh(), true);
+    assert.deepEqual(values, [2]);
+    page.dispatchEvent(new Event("visibilitychange"));
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(forced, [false, true, false]);
+  } finally {
+    poll.stop();
+  }
+});
+
+test("a failed manual refresh keeps the last reading and allows a retry", async () => {
+  const page = Object.assign(new EventTarget(), { hidden: false });
+  const values: (number | undefined)[] = [];
+  let attempts = 0;
+  const poll = pollReading(page, 60000, async () => {
+    if (++attempts === 2) throw new Error("offline");
+    return attempts;
+  }, value => values.push(value));
+  try {
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(await poll.refresh(), false);
+    assert.deepEqual(values, [1]);
+    assert.equal(await poll.refresh(), true);
+    assert.deepEqual(values, [1, 3]);
+  } finally {
+    poll.stop();
+  }
 });
