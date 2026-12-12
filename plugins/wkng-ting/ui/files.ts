@@ -34,7 +34,10 @@ export function lookTarget(paths: readonly string[], named: string): string | nu
 export function sectionTree<F extends { path: string }>(files: readonly F[], flagged: readonly string[] = []): TreeDirectory<F>[] {
   const order: Kind[] = ["source", "tests", "generated"];
   const marked = flagged.flatMap((path) => files.find((f) => f.path === path) ?? []);
-  const rest = files.filter((f) => !marked.includes(f));
+  const byKind: Record<Kind, F[]> = { source: [], tests: [], generated: [] };
+  for (const file of files) {
+    if (!marked.includes(file)) byKind[kindOf(file.path)].push(file);
+  }
   const flaggedGroup: TreeDirectory<F> = {
     type: "directory",
     key: FLAGGED_KEY,
@@ -45,7 +48,7 @@ export function sectionTree<F extends { path: string }>(files: readonly F[], fla
     children: marked.map((f) => ({ type: "file", key: `file:${f.path}`, name: nameOf(f.path), path: f.path, depth: 1, entry: f })),
   };
   const kinds = order.map((kind): TreeDirectory<F> => {
-    const mine = rest.filter((f) => kindOf(f.path) === kind);
+    const mine = byKind[kind];
     return {
       type: "directory",
       key: groupKey(kind),

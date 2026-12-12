@@ -8,12 +8,12 @@ import { statusLabel, statusColor } from "./status";
 import {
   allDirectoryKeys,
   buildGroupedTree,
-  filesInTreeOrder,
+  firstFile,
   filterEntries,
   flattenTree,
   parentRowIndex,
-  siblingPositions,
   type ChangeArea,
+  type TreeDirectory,
   type TreeNode,
 } from "./tree-model";
 import type { useTreeWidth } from "./use-tree-width";
@@ -29,8 +29,12 @@ const OVERSCAN_PX = 480;
 
 const isGroupRow = (node: TreeNode<ChangedFile>) => node.key.startsWith("group:");
 
+const countFiles = (roots: readonly TreeDirectory<ChangedFile>[]) =>
+  roots.reduce((count, root) => count + root.fileCount, 0);
+
 type Props = {
   groups: readonly { area: ChangeArea; entries: readonly ChangedFile[] }[];
+  roots: readonly TreeDirectory<ChangedFile>[];
   activePath: string | null;
   viewedPaths: ReadonlySet<string>;
   resize: ReturnType<typeof useTreeWidth>;
@@ -40,6 +44,7 @@ type Props = {
 
 export function FileTree({
   groups,
+  roots: unfiltered,
   activePath,
   viewedPaths,
   resize,
@@ -51,18 +56,17 @@ export function FileTree({
   const [focusIndex, setFocusIndex] = useState(0);
   const listRef = useRef<HTMLDivElement>(null);
 
-  const filteredGroups = useMemo(
-    () =>
+  const roots = useMemo(() => {
+    if (!query.trim()) return unfiltered;
+    return buildGroupedTree(
       groups
-        .map((group) => ({ area: group.area, entries: filterEntries(group.entries, query, statusLabel) }))
+        .map(({ area, entries }) => ({ area, entries: filterEntries(entries, query, statusLabel) }))
         .filter((group) => group.entries.length > 0),
-    [groups, query],
-  );
-  const roots = useMemo(() => buildGroupedTree(filteredGroups), [filteredGroups]);
-  const total = groups.reduce((count, group) => count + group.entries.length, 0);
-  const shown = filteredGroups.reduce((count, group) => count + group.entries.length, 0);
-  const rows = useMemo(() => flattenTree(roots, collapsed), [roots, collapsed]);
-  const positions = useMemo(() => siblingPositions(rows), [rows]);
+    );
+  }, [groups, query, unfiltered]);
+  const total = countFiles(unfiltered);
+  const shown = roots === unfiltered ? total : countFiles(roots);
+  const { rows, positions } = useMemo(() => flattenTree(roots, collapsed), [roots, collapsed]);
   const activeKey = activePath ? `file:${activePath}` : null;
   const clampedFocus = Math.min(focusIndex, Math.max(0, rows.length - 1));
 
@@ -139,7 +143,7 @@ export function FileTree({
 
   const activate = (node: TreeNode<ChangedFile>) => {
     // A folder or group jumps to its first file.
-    const path = node.type === "file" ? node.path : filesInTreeOrder([node])[0]?.path;
+    const path = firstFile(node)?.path;
     if (path) onNavigateFile(path);
   };
 

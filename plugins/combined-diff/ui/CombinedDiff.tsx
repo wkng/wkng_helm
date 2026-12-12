@@ -14,7 +14,7 @@ import {
 import { Icon } from "@/components/ui/icon";
 import { cn } from "@/lib/utils";
 import { GIT_PLUGIN_ID, gitContract, gitPatchKey, type ChangedFile, type DiffTarget } from "./git-contract";
-import { AREA_LABELS, buildGroupedTree, filesInTreeOrder, groupByArea, type ChangeArea } from "./tree-model";
+import { buildGroupedTree, filesInTreeOrder, firstFile, groupByArea } from "./tree-model";
 import { FileTree } from "./FileTree";
 import { DiffSection } from "./DiffSection";
 import { useTreeWidth } from "./use-tree-width";
@@ -324,15 +324,9 @@ function CombinedDiffView({
   );
 
   const groups = useMemo(() => groupFiles(target, files, uncommittedFiles), [target, files, uncommittedFiles]);
-  const ordered = useMemo(() => filesInTreeOrder(buildGroupedTree(groups)), [groups]);
-  /** The group header to draw above a group's first file in the diff column. */
-  const groupStarts = useMemo(
-    () =>
-      new Map<string, { area: ChangeArea; count: number }>(
-        groups.map((g) => [filesInTreeOrder(buildGroupedTree([g]))[0]!.path, { area: g.area, count: g.entries.length }]),
-      ),
-    [groups],
-  );
+  const roots = useMemo(() => buildGroupedTree(groups), [groups]);
+  const ordered = useMemo(() => filesInTreeOrder(roots), [roots]);
+  const groupStarts = useMemo(() => new Map(roots.map((root) => [firstFile(root)?.path, root])), [roots]);
   const initialByPath = useMemo(() => new Map(initialPatches.map((p) => [p.path, p])), [initialPatches]);
   const viewedPaths = useMemo(() => {
     const revisionByPath = new Map(files.map((file) => [file.path, file.revision]));
@@ -621,6 +615,7 @@ function CombinedDiffView({
         {!treeHidden && (
           <FileTree
             groups={groups}
+            roots={roots}
             activePath={activePath}
             viewedPaths={viewedPaths}
             resize={resize}
@@ -694,12 +689,12 @@ function ToggleButton({
   );
 }
 
-function GroupedSection({ start, children }: { start: { area: ChangeArea; count: number } | undefined; children: ReactNode }) {
+function GroupedSection({ start, children }: { start: { name: string; fileCount: number } | undefined; children: ReactNode }) {
   if (!start) return children;
   return (
     <>
       <div className="border-b border-border bg-muted/40 px-3 py-1 text-[11px] font-semibold uppercase tracking-[0.05em] text-muted-foreground">
-        {AREA_LABELS[start.area]} <span className="tabular-nums">{start.count}</span>
+        {start.name} <span className="tabular-nums">{start.fileCount}</span>
       </div>
       {children}
     </>

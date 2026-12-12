@@ -41,8 +41,10 @@ export function isAllowedConfigKey(key: string): boolean {
   return SAFE_KEY.test(key);
 }
 
-async function runGit(args: string[], extraEnv: Record<string, string> = {}): Promise<string> {
+async function runGit(args: string[], extraEnv: Record<string, string> = {}, signal?: AbortSignal): Promise<string> {
+  signal?.throwIfAborted();
   const { stdout } = await run("git", [...PINNED, ...args], {
+    signal,
     // Not process.env: no inherited GIT_* or credential helpers reach these calls.
     env: {
       PATH: process.env.PATH ?? "/usr/bin:/bin",
@@ -116,14 +118,14 @@ function authEnv(token: string): Record<string, string> {
  * checkout then fetches from that bare repo with no token, and the result is checked.
  * Returns the commit it now points at.
  */
-export async function fetchBranch(repoPath: string, remoteUrl: string, token: string, branch: string): Promise<string> {
+export async function fetchBranch(repoPath: string, remoteUrl: string, token: string, branch: string, signal?: AbortSignal): Promise<string> {
   if (!/^[\w][\w./-]*$/.test(branch) || branch.includes("..")) throw new Error("fetch: unexpected branch name");
   const objects = join((await git(repoPath, ["rev-parse", "--path-format=absolute", "--git-common-dir"])).trim(), "objects");
   const bare = await mkdtemp(join(tmpdir(), "ting-fetch-"));
   try {
     await runGit(["init", "--bare", "-q", bare]);
     await writeFile(join(bare, "objects", "info", "alternates"), `${objects}\n`);
-    await runGit(["--git-dir", bare, "fetch", "--quiet", "--no-tags", remoteUrl, `+refs/heads/${branch}:refs/heads/fetched`], authEnv(token));
+    await runGit(["--git-dir", bare, "fetch", "--quiet", "--no-tags", remoteUrl, `+refs/heads/${branch}:refs/heads/fetched`], authEnv(token), signal);
     const tip = (await runGit(["--git-dir", bare, "rev-parse", "--verify", "refs/heads/fetched^{commit}"])).trim();
     const ref = `refs/remotes/origin/${branch}`;
     await git(repoPath, ["fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "--no-recurse-submodules", bare, `+refs/heads/fetched:${ref}`]);
@@ -135,7 +137,7 @@ export async function fetchBranch(repoPath: string, remoteUrl: string, token: st
   }
 }
 
-export function createGit(remoteUrl: string, token: () => Promise<string>): TingDeps["git"] {
+export function createGit(remoteUrl: string, token: () => Promise<string>, signal?: AbortSignal): TingDeps["git"] {
   return {
     async isClean(path) {
       return (await git(path, ["status", "--porcelain", "--ignore-submodules=all"])).trim() === "";
@@ -166,7 +168,7 @@ export function createGit(remoteUrl: string, token: () => Promise<string>): Ting
         await writeFile(join(bare, "objects", "info", "alternates"), `${objects}\n`);
         // Hooks are pinned off, so the repo's pre-push guard does not run; ting.ts refuses
         // protected branches itself.
-        await runGit(["--git-dir", bare, "push", remoteUrl, `${commit}:refs/heads/${branch}`], authEnv(await token()));
+        await runGit(["--git-dir", bare, "push", remoteUrl, `${commit}:refs/heads/${branch}`], authEnv(await token()), signal);
       } finally {
         await rm(bare, { recursive: true, force: true });
       }

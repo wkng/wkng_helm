@@ -20,15 +20,11 @@ type RawIssue = {
   sub_issues_summary?: { total?: number; completed?: number };
 };
 
-export function createGitHub(
-  repo: string,
-  token: string,
-  signal: AbortSignal,
-): GitHubClient {
-  async function call<T>(method: string, path: string, body?: unknown): Promise<T> {
-    const res = await fetch(`${API}/repos/${repo}${path}`, {
+export function githubRest(token: string, signal: AbortSignal, prefix = "") {
+  return async function call<T>(method: string, path: string, body?: unknown, requestSignal = signal): Promise<T> {
+    const res = await fetch(`${API}${prefix}${path}`, {
       method,
-      signal,
+      signal: requestSignal,
       headers: {
         authorization: `Bearer ${token}`,
         accept: "application/vnd.github+json",
@@ -44,8 +40,15 @@ export function createGitHub(
       throw new Error(`GitHub ${method} ${path} failed: ${res.status} ${text}`);
     }
     return res.status === 204 ? (undefined as T) : ((await res.json()) as T);
-  }
+  };
+}
 
+export function createGitHub(
+  repo: string,
+  token: string,
+  signal: AbortSignal,
+): GitHubClient {
+  const call = githubRest(token, signal, `/repos/${repo}`);
   const labelNames = (raw: RawIssue) =>
     raw.labels.map((l) => (typeof l === "string" ? l : l.name));
 
@@ -92,7 +95,9 @@ export function createGitHub(
     },
     async removeLabel(n, label) {
       try {
-        await call("DELETE", `/issues/${n}/labels/${encodeURIComponent(label)}`);
+        // Stop runs after the worker's signal has already been aborted.
+        const cleanup = label === "in-progress" && signal.aborted ? AbortSignal.timeout(5_000) : signal;
+        await call("DELETE", `/issues/${n}/labels/${encodeURIComponent(label)}`, undefined, cleanup);
       } catch (error) {
         // Removing a label that is not on the issue is a no-op for us.
         if (!(error instanceof Error && error.message.includes(" 404 "))) throw error;

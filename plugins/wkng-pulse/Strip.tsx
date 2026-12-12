@@ -1,11 +1,12 @@
-import { useEffect, useId, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
+import { memo, useEffect, useId, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
+import { UrlLink } from "@get-bb/plugin-sdk/app";
 import { compact, dots, pressure, price, reset, shortLabel, type Context, type Limits, type Tokens } from "./readings";
 import { getMode, setMode, subscribe, visible, onToggle } from "./visibility";
 import { Sources, SnapshotDetails } from "./Sources";
 import type { Activity } from "./breakdown";
 import { styles } from "./styles";
 
-function Meter({ percent, columns, running = false }: {
+const Meter = memo(function Meter({ percent, columns, running = false }: {
   percent: number; columns: number; running?: boolean;
 }) {
   const count = dots(percent, columns);
@@ -16,7 +17,7 @@ function Meter({ percent, columns, running = false }: {
       <circle key={i} cx={2 + Math.floor(i / 3) * 3} cy={8.5 - i % 3 * 3} r=".85"
         className={i === count - 1 ? running ? "lead pulse" : "lead" : i < count ? "used" : ""} />)}
   </svg>;
-}
+});
 
 function Group({ label, children, details, onOpen }: {
   label: string; children: ReactNode; details: ReactNode; onOpen?: () => void;
@@ -95,7 +96,34 @@ function CompactAction({ onCompact }: Pick<Props, "onCompact">) {
   </div>;
 }
 
+type RefreshLimits = () => Promise<boolean | undefined>;
+
+function ResetOptions({ refresh, checkedAt }: { refresh: RefreshLimits; checkedAt?: number }) {
+  const [status, setStatus] = useState<"idle" | "checking" | "failed">("idle");
+  useEffect(() => {
+    if (checkedAt) setStatus("idle");
+  }, [checkedAt]);
+  async function check() {
+    if (status === "checking") return;
+    setStatus("checking");
+    const updated = await refresh();
+    setStatus(updated === false ? "failed" : "idle");
+  }
+  return <section className="wp-resets">
+    <strong>Session and weekly resets</strong>
+    <p>Review and confirm available resets in your OpenAI account.</p>
+    <div className="wp-compact">
+      <UrlLink href="https://chatgpt.com/codex/settings/usage">Reset options <span aria-hidden="true">↗</span></UrlLink>
+      <button type="button" onClick={check} aria-disabled={status === "checking"}>
+        {status === "checking" ? "Checking…" : "Refresh"}
+      </button>
+    </div>
+    {status === "failed" && <p role="status">Couldn’t refresh limits. Try again.</p>}
+  </section>;
+}
+
 type Props = {
+  onRefreshLimits?: RefreshLimits;
   onCompact?: () => Promise<"complete" | "in-progress">;
   threadId: string;
   loadActivity: (signal: AbortSignal) => Promise<Activity>;
@@ -107,7 +135,7 @@ type Props = {
   running: boolean;
 };
 
-export function Strip({ threadId, onCompact, loadActivity, context, tokens, limits, providerId, model, running }: Props) {
+export function Strip({ threadId, onCompact, onRefreshLimits, loadActivity, context, tokens, limits, providerId, model, running }: Props) {
   const provider = providerId === "codex" ? "OpenAI" : providerId === "claude-code" ? "Anthropic" : providerId;
   const [activity, setActivity] = useState<Activity | "error">();
   const request = useRef<AbortController | null>(null);
@@ -195,6 +223,7 @@ export function Strip({ threadId, onCompact, loadActivity, context, tokens, limi
           <Meter percent={w.usedPercent} columns={80} />
           <div className="wp-muted">{w.reset?.detail ?? "Reset time unavailable"}</div>
         </div>)}
+        {onRefreshLimits && <ResetOptions refresh={onRefreshLimits} checkedAt={limits?.checkedAt} />}
         {limits && <footer>Checked {age > 0 ? age + "m ago" : "just now"}</footer>}
       </>}>
         {!windows.length && "—"}

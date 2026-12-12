@@ -14,7 +14,7 @@ import {
   type MarkdownTicket,
 } from "./ting.ts";
 import { runLabel, type RunTicket } from "./run-record.ts";
-import { isTrusted } from "./github.ts";
+import { createGitHub, isTrusted } from "./github.ts";
 
 const cfg: TingConfig = {
   maxIssues: 3,
@@ -331,4 +331,18 @@ test("a markdown ticket's implementer gets its whole file, its spec's path and t
   assert.match(impl!, /references bulk-export\/09/);
   assert.doesNotMatch(impl!, /#\d/);
   assert.ok(review!.includes(mdTicket.text));
+});
+
+test("stopping an aborted GitHub run can still release its in-progress label", async (t) => {
+  const controller = new AbortController();
+  const tracker = githubTracker(createGitHub("o/r", "token", controller.signal));
+  const requests: string[] = [];
+  t.mock.method(globalThis, "fetch", async (url: string, init: RequestInit) => {
+    init.signal?.throwIfAborted();
+    requests.push(`${init.method} ${new URL(url).pathname}`);
+    return new Response(null, { status: 204 });
+  });
+  controller.abort();
+  await tracker.stopped(one);
+  assert.deepEqual(requests, ["DELETE /repos/o/r/issues/1/labels/in-progress"]);
 });

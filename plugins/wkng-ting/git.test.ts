@@ -99,3 +99,12 @@ test("originUrl reads a user's checkout whose config the worktree calls would re
   sh(dir, "config", "branch.main.vscode-merge-base", "origin/main");
   assert.equal(await originUrl(dir), "git@github.com:K3-Cloud/cloud_ctrl.git");
 });
+
+test("stopped runs cannot start a fetch or push", async () => {
+  const dir = repo();
+  const remote = repo();
+  const signal = AbortSignal.abort();
+  await assert.rejects(fetchBranch(dir, remote, "unused", "main", signal), { name: "AbortError" });
+  const client = createGit(remote, async () => "unused", signal);
+  await assert.rejects(client.push(dir, sh(dir, "rev-parse", "HEAD"), "feature"), { name: "AbortError" });
+});
