@@ -1,0 +1,115 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { createRunQueue, type Job } from "./run-queue.ts";
+
+const job = (ticket: string): Job => ({
+  project: "proj_test", repository: "o/r", githubToken: "fixture", tracker: { kind: "github" },
+  spec: null, ticket, notes: null,
+});
+
+test("a failed save releases the ticket and a later submission cannot start it", async () => {
+  const started: string[] = [];
+  let fail = true;
+  const queue = createRunQueue({
+    async save() { if (fail) throw Error("disk full"); },
+    async execute(job) { started.push(job.ticket); },
+    slotsChanged() {},
+    onError: assert.fail,
+  });
+  await assert.rejects(queue.enqueue(job("1")), /disk full/);
+  assert.equal(queue.isBusy("proj_test", job("1")), false);
+  fail = false;
+  await queue.enqueue(job("2"));
+  assert.deepEqual(started, ["2"]);
+  await queue.enqueue(job("1"));
+  assert.deepEqual(started, ["2", "1"]);
+});
+
+test("later submissions wait for the first ticket to persist, in order", async () => {
+  const started: string[] = [];
+  let release!: () => void;
+  const queue = createRunQueue({
+    async save(r) { if (r.ticket === "1") await new Promise<void>((resolve) => { release = resolve; }); },
+    async execute(job) { started.push(job.ticket); },
+    slotsChanged() {},
+    onError: assert.fail,
+  });
+  const first = queue.enqueue(job("1"));
+  await queue.enqueue(job("2"));
+  assert.deepEqual(started, []);
+  await assert.rejects(queue.enqueue(job("1")), /already queued/);
+  release();
+  await first;
+  assert.deepEqual(started, ["1", "2"]);
+});
+
+test("disposal aborts and drains active runs without promoting queued work", async () => {
+  const stopped: string[] = [];
+  const queue = createRunQueue({
+    async save() {},
+    async execute(job, signal) {
+      await new Promise<void>((resolve) => signal.addEventListener("abort", () => resolve()));
+      stopped.push(job.ticket);
+    },
+    slotsChanged() {},
+    onError: assert.fail,
+  });
+  for (const id of ["1", "2", "3", "4"]) await queue.enqueue(job(id));
+  assert.equal(queue.active.size, 3);
+  await queue.dispose();
+  assert.deepEqual(stopped, ["1", "2", "3"]);
+  assert.equal(queue.active.size, 0);
+  await assert.rejects(queue.enqueue(job("5")), /disposed/);
+});
+
+test("stopping during a save records stopped after queued and never starts the job", async () => {
+  const events: string[] = [];
+  let release!: () => void;
+  const queue = createRunQueue({
+    async save(r) {
+      if (r.phase === "queued") await new Promise<void>((resolve) => { release = resolve; });
+      events.push(r.outcome?.kind ?? r.phase);
+    },
+    async execute() { events.push("started"); },
+    slotsChanged() {},
+    onError: assert.fail,
+  });
+  const queued = queue.enqueue(job("1"));
+  const stopped = queue.stopJob("proj_test", job("1"));
+  release();
+  await Promise.all([queued, stopped]);
+  assert.deepEqual(events, ["queued", "stopped"]);
+});
+
+test("stop all aborts active jobs even if saving a queued stop fails", async () => {
+  const stopped: string[] = [];
+  const queue = createRunQueue({
+    async save(r) { if (r.outcome) throw Error("disk full"); },
+    async execute(job, signal) {
+      await new Promise<void>((resolve) => signal.addEventListener("abort", () => resolve()));
+      stopped.push(job.ticket);
+    },
+    slotsChanged() {},
+    onError: assert.fail,
+  });
+  for (const id of ["1", "2", "3", "4", "5"]) await queue.enqueue(job(id));
+  await assert.rejects(queue.stopAll(), /disk full/);
+  assert.deepEqual(stopped, ["1", "2", "3"]);
+  assert.deepEqual(queue.queued(), []);
+});
+
+test("retry keeps its human gate until saved and cannot start if releasing the gate fails", async () => {
+  const events: string[] = [];
+  const queue = createRunQueue({
+    async save(r) { events.push(r.outcome?.kind ?? r.phase); },
+    async execute() { events.push("started"); },
+    slotsChanged() {},
+    onError: assert.fail,
+  });
+  await assert.rejects(queue.enqueue(job("1"), async () => {
+    events.push("release");
+    throw Error("GitHub offline");
+  }), /GitHub offline/);
+  assert.deepEqual(events, ["queued", "release", "fail"]);
+  assert.equal(queue.isBusy("proj_test", job("1")), false);
+});

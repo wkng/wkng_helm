@@ -1,6 +1,8 @@
 // Read-only view of specs and their tickets for the Ting page.
 // Shared shapes for both trackers, and the GitHub tracker: a spec is an issue with sub-issues,
 // each sub-issue a ticket (see docs/agents/issue-tracker.md). The local tracker is local-board.ts.
+import { githubRest } from "./github.ts";
+import { limit } from "./limit.ts";
 import { z } from "zod";
 
 const API = "https://api.github.com";
@@ -338,26 +340,16 @@ const asNumber = (id: string) => {
   return Number(id);
 };
 
+type TicketSummary = Pick<TicketDetail, "label" | "labels" | "status" | "pr">;
+type GitHubBoard = Board & { getTicketSummary(id: string): Promise<TicketSummary> };
+
 /** `viewer` is the gh login the token belongs to; history says "you" for it. */
-export function createGitHubBoard(repo: string, token: string, signal: AbortSignal, viewer: string): Board {
+export function createGitHubBoard(repo: string, token: string, signal: AbortSignal, viewer: string): GitHubBoard {
+  const read = limit(8, signal);
   /** `path` under the repo; `api` for an API path outside it (search). */
   const get = <T>(path: string) => api<T>(`/repos/${repo}${path}`);
-  async function api<T>(path: string): Promise<T> {
-    const res = await fetch(`${API}${path}`, {
-      signal,
-      headers: {
-        authorization: `Bearer ${token}`,
-        accept: "application/vnd.github+json",
-        "x-github-api-version": "2022-11-28",
-        "user-agent": "bb-plugin-wkng-ting",
-      },
-    });
-    if (!res.ok) {
-      const text = (await res.text()).slice(0, 300);
-      throw new Error(`GitHub GET ${path} failed: ${res.status} ${text}`);
-    }
-    return (await res.json()) as T;
-  }
+  const request = githubRest(token, signal);
+  const api = <T>(path: string) => read(() => request<T>("GET", path));
 
   // REST has no time for the last body edit; GraphQL's lastEditedAt is it (title changes don't count).
   async function bodyEditedAt(n: number): Promise<string | null> {
@@ -380,18 +372,27 @@ export function createGitHubBoard(repo: string, token: string, signal: AbortSign
   // shortcut: newest 100 PRs only; a ticket whose PR is older shows no PR. Page through when that happens.
   const rawPulls = () => get<RawPull[]>("/pulls?state=all&sort=updated&direction=desc&per_page=100");
   const pulls = async () => pullsByIssue(await rawPulls());
+  // One board per RPC. A batch checks each issue against the same list of PRs.
+  let summaryPulls: ReturnType<typeof pulls> | undefined;
 
   // shortcut: 100 sub-issues per spec; paginate if a spec ever has more.
   const subIssues = (n: number) => get<RawIssue[]>(`/issues/${n}/sub_issues?per_page=100`);
 
-  function toRow(raw: RawIssue, prs: Map<number, PullRequest>): TicketRow {
+  function summary(raw: RawIssue, prs: Map<number, PullRequest>) {
     const pr = prs.get(raw.number) ?? null;
     const blockedBy = raw.issue_dependencies_summary?.blocked_by ?? 0;
+    const labels = labelNames(raw);
+    const status = deriveStatus({ state: raw.state, labels, blockedBy, pr });
+    return { label: `#${raw.number}`, labels, status, pr, blockedBy };
+  }
+
+  function toRow(raw: RawIssue, prs: Map<number, PullRequest>): TicketRow {
+    const { label, status, pr, blockedBy } = summary(raw, prs);
     return {
       id: String(raw.number),
-      label: `#${raw.number}`,
+      label,
       title: raw.title,
-      status: deriveStatus({ state: raw.state, labels: labelNames(raw), blockedBy, pr }),
+      status,
       note: null,
       blockedBy,
       waitsOn: [],
@@ -413,16 +414,19 @@ export function createGitHubBoard(repo: string, token: string, signal: AbortSign
       }),
     );
 
-  // The list endpoint has no sizes; ask for each open PR (design B1: "9 files +142 −18").
-  // shortcut: one GET per open PR on every spec load; fine for a few open PRs, batch through GraphQL if specs carry dozens.
-  const withSize = (rows: TicketRow[]) =>
-    Promise.all(
-      rows.map(async (r) => {
-        if (r.pr?.state !== "open") return r;
-        const p = await get<{ changed_files: number; additions: number; deletions: number }>(`/pulls/${r.pr.number}`);
-        return { ...r, prSize: { files: p.changed_files, additions: p.additions, deletions: p.deletions } };
-      }),
-    );
+  // Multiple tickets can share a PR. Share only this spec read's requests.
+  async function withSize(rows: TicketRow[]) {
+    const sizes = new Map<number, Promise<PrSize>>();
+    return Promise.all(rows.map(async (row) => {
+      if (row.pr?.state !== "open") return row;
+      const n = row.pr.number;
+      if (!sizes.has(n)) {
+        sizes.set(n, get<{ changed_files: number; additions: number; deletions: number }>(`/pulls/${n}`)
+          .then(({ changed_files: files, additions, deletions }) => ({ files, additions, deletions })));
+      }
+      return { ...row, prSize: await sizes.get(n)! };
+    }));
+  }
 
   const notFound = (error: unknown) => error instanceof Error && error.message.includes(" 404 ");
 
@@ -450,6 +454,11 @@ export function createGitHubBoard(repo: string, token: string, signal: AbortSign
   }
 
   return {
+    async getTicketSummary(id) {
+      const [issue, prs] = await Promise.all([get<RawIssue>(`/issues/${asNumber(id)}`), summaryPulls ??= pulls()]);
+      return summary(issue, prs);
+    },
+
     async search(query) {
       const q = query.trim();
       if (!q) return [];
@@ -475,7 +484,7 @@ export function createGitHubBoard(repo: string, token: string, signal: AbortSign
       const specs = raw.filter((r) => r.pull_request === undefined && (r.sub_issues_summary?.total ?? 0) > 0);
       const open = specs.filter((s) => s.state === "open");
       const prs = open.length ? await pulls() : new Map<number, PullRequest>();
-      const rows = new Map(await Promise.all(open.map(async (s) => [s.number, (await subIssues(s.number)).map((t) => toRow(t, prs))] as const)));
+      const rows = new Map(await Promise.all(open.map(async (s) => [s.number, (await subIssues(s.number)).map((t) => summary(t, prs))] as const)));
       return specs.map((s) => {
         const tickets = rows.get(s.number) ?? [];
         return {
@@ -491,7 +500,7 @@ export function createGitHubBoard(repo: string, token: string, signal: AbortSign
 
     async getSpec(id) {
       const n = asNumber(id);
-      const [raw, children, prs, editedAt] = await Promise.all([get<RawIssue>(`/issues/${n}`), subIssues(n), pulls(), bodyEditedAt(n)]);
+      const [raw, children, prs, editedAt] = await Promise.all([get<RawIssue>(`/issues/${n}`), subIssues(n), pulls(), read(() => bodyEditedAt(n))]);
       return {
         id,
         label: `spec #${raw.number}`,
@@ -516,16 +525,16 @@ export function createGitHubBoard(repo: string, token: string, signal: AbortSign
         parentOf(n),
         get<TimelineEvent[]>(`/issues/${n}/timeline?per_page=100`),
       ]);
-      const row = toRow(raw, pullsByIssue(allPulls));
+      const row = summary(raw, pullsByIssue(allPulls));
       const closingPulls = new Set(allPulls.filter((p) => closedIssues(p.body).includes(n)).map((p) => p.number));
       return {
-        id: row.id,
+        id: String(raw.number),
         label: row.label,
         title: raw.title,
         state: raw.state,
         body: raw.body ?? "",
         location: { kind: "github", url: raw.html_url },
-        labels: labelNames(raw),
+        labels: row.labels,
         status: row.status,
         note: null,
         pr: row.pr,

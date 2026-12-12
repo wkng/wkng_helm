@@ -80,10 +80,10 @@ function finalizeChildren<E>(dir: MutableDir<E>, depth: number, keyPrefix: strin
   const dirs = [...dir.dirs.values()]
     .sort((a, b) => compareNames(a.name, b.name))
     .map((child) => finalizeDir(child, depth, keyPrefix));
-  const files = [...dir.files]
-    .sort((a, b) => compareNames(a.name, b.name))
-    .map((file) => ({ ...file, depth }));
-  return [...dirs, ...files];
+  // These nodes belong to this build, so sorting and assigning depth need no copies.
+  dir.files.sort((a, b) => compareNames(a.name, b.name));
+  for (const file of dir.files) file.depth = depth;
+  return [...dirs, ...dir.files];
 }
 
 function finalizeDir<E>(dir: MutableDir<E>, depth: number, keyPrefix: string): TreeDirectory<E> {
@@ -113,40 +113,25 @@ function finalizeDir<E>(dir: MutableDir<E>, depth: number, keyPrefix: string): T
 export function flattenTree<E>(
   roots: readonly TreeNode<E>[],
   collapsed: ReadonlySet<string>,
-): TreeNode<E>[] {
+) {
   const rows: TreeNode<E>[] = [];
-  const visit = (node: TreeNode<E>) => {
-    rows.push(node);
-    if (node.type === "directory" && !collapsed.has(node.key)) node.children.forEach(visit);
+  const positions: { position: number; size: number }[] = [];
+  // Capture aria-posinset and aria-setsize while the siblings are still together.
+  const visit = (siblings: readonly TreeNode<E>[]) => {
+    siblings.forEach((node, index) => {
+      rows.push(node);
+      positions.push({ position: index + 1, size: siblings.length });
+      if (node.type === "directory" && !collapsed.has(node.key)) visit(node.children);
+    });
   };
-  roots.forEach(visit);
-  return rows;
+  visit(roots);
+  return { rows, positions };
 }
 
-/**
- * Each visible row's 1-based position among its siblings and their count, for
- * `aria-posinset` / `aria-setsize`: a tree that draws only some rows can't
- * leave screen readers to count them.
- */
-export function siblingPositions<E>(rows: readonly TreeNode<E>[]): { position: number; size: number }[] {
-  const out = rows.map(() => ({ position: 0, size: 0 }));
-  // Per open depth: the indexes of the rows seen so far under the current parent.
-  const open: number[][] = [];
-  const close = (depth: number) => {
-    while (open.length > depth) {
-      const siblings = open.pop()!;
-      siblings.forEach((index) => (out[index]!.size = siblings.length));
-    }
-  };
-  rows.forEach((row, index) => {
-    close(row.depth + 1);
-    while (open.length < row.depth + 1) open.push([]);
-    const siblings = open[row.depth]!;
-    siblings.push(index);
-    out[index]!.position = siblings.length;
-  });
-  close(0);
-  return out;
+/** Folder navigation and section headers only need the leftmost file. */
+export function firstFile<E>(node: TreeNode<E> | undefined): E | undefined {
+  while (node?.type === "directory") node = node.children[0];
+  return node?.entry;
 }
 
 /** Every file in tree order (folders first at each level), for the diff column. */

@@ -4,87 +4,26 @@ import {
   PluginCliError,
   cliCommand,
   defineCli,
-  experimental_BbHttpError,
   experimental_PluginRpcRefusal,
-  experimental_joinHostPath,
   type BbPluginApi,
 } from "@get-bb/plugin-sdk";
-import { execFile } from "node:child_process";
-import { promisify } from "node:util";
 import { z } from "zod";
-import { MAX_ISSUES_CAP, formatResult, githubTracker, markdownTracker, runIssue, selectIssues, ticketRun, type TingDeps, type MarkdownTicket, type Tracker } from "./ting.ts";
-import { createGitHubBoard, type Board, type TicketDetail } from "./board.ts";
-import { createGit, fetchBranch, githubRepository, originUrl } from "./git.ts";
-import { parseGhAccounts, type GhAccount } from "./gh-accounts.ts";
+import { MAX_ISSUES_CAP, formatResult, githubTracker, markdownTracker, runIssue, selectIssues, ticketRun, type TingDeps, type Tracker } from "./ting.ts";
+import type { TicketDetail } from "./board.ts";
+import { createGit, fetchBranch } from "./git.ts";
 import { createGitHub } from "./github.ts";
-import { createLocalBoard, type ProjectFiles } from "./local-board.ts";
-import { withRuns } from "./run-board.ts";
-import { createCodeReader, resolvedSiblings, type TicketCode } from "./code.ts";
 import { afterDispatch, afterIdle, draft, draftForSpec, grillingLog, makeTickets, openDrafts, specLinks, startDraft, withPublishedSpec, withTickets, writeSpec, type Draft } from "./drafts.ts";
-import { boardTag, draftTag, draftsTag, ghAccountsTag, rpcContract, runsTag, slotsTag, trackerConfig, trackersTag, viewedTag, type TrackerConfig } from "./rpc.ts";
-import { IMPLEMENTER_EVENT_TYPES, applyEvent, applyImplementerEvents, queuedRecord, runKey, runLabel, runRecord, type RunRecord, type RunTicket } from "./run-record.ts";
+import { boardTag, draftTag, draftsTag, ghAccountsTag, rpcContract, slotsTag, trackersTag, viewedTag } from "./rpc.ts";
+import { IMPLEMENTER_EVENT_TYPES, applyEvent, applyImplementerEvents, queuedRecord, runLabel, type RunRecord, type RunTicket } from "./run-record.ts";
+import { createRunQueue, jobKey, type Job, type Target } from "./run-queue.ts";
+import { createRunStore } from "./run-store.ts";
+import { createTrackers, ghAccounts, switchAccount, type GithubProject, type TicketKey } from "./trackers.ts";
 import { serial } from "./serial.ts";
 import { PROVIDER, skillThread, type Skill } from "./skill-thread.ts";
 import { versionLine } from "./version.ts";
 
 const REASONING = ["low", "medium", "high", "xhigh", "max"];
 const LOG_LIMIT = 500;
-
-
-const run = promisify(execFile);
-
-// The token comes from the user's own gh login, read fresh for each run, so there is
-// no second credential to store. It is never logged or given to an agent.
-async function ghToken(user: string): Promise<string> {
-  try {
-    const { stdout } = await run("gh", ["auth", "token", "--hostname", "github.com", "--user", user]);
-    const token = stdout.trim();
-    if (token) return token;
-  } catch (error) {
-    const reason = (error as { code?: string }).code === "ENOENT" ? "gh not found on PATH" : "gh auth token failed";
-    throw new PluginCliError(`${reason} for ${user}`, { code: "not_configured", hint: `gh auth login (as ${user})` });
-  }
-  throw new PluginCliError(`gh has no token for ${user}`, { code: "not_configured", hint: `gh auth login (as ${user})` });
-}
-
-/** Run at most `n` of the returned function's tasks at once. */
-function limit(n: number) {
-  let active = 0;
-  const queue: Array<() => void> = [];
-  return async <T>(task: () => Promise<T>): Promise<T> => {
-    if (active >= n) await new Promise<void>((resolve) => queue.push(resolve));
-    active++;
-    try {
-      return await task();
-    } finally {
-      active--;
-      queue.shift()?.();
-    }
-  };
-}
-
-/** The github.com accounts gh is logged in to. */
-async function ghAccounts(): Promise<GhAccount[]> {
-  try {
-    const { stdout } = await run("gh", ["auth", "status", "--hostname", "github.com", "--json", "hosts"]);
-    return parseGhAccounts(stdout);
-  } catch (error) {
-    // gh exits 1 when an account's token fails, and still prints the JSON; that account shows as not ok.
-    const { code, stdout } = error as { code?: string | number; stdout?: string };
-    if (code === 1 && stdout) return parseGhAccounts(stdout);
-    throw new Error(code === "ENOENT" ? "gh not found on PATH" : "gh auth status failed");
-  }
-}
-
-/** The gh account `gh` uses by default (no network call), or null when gh has none. */
-async function activeGhUser(): Promise<string | null> {
-  try {
-    const { stdout } = await run("gh", ["config", "get", "-h", "github.com", "user"]);
-    return stdout.trim() || null;
-  } catch {
-    return null; // gh missing or never logged in: the suggestion stays blank and the form asks
-  }
-}
 
 export default async function plugin(bb: BbPluginApi) {
   const settings = bb.settings.define({
@@ -110,147 +49,7 @@ export default async function plugin(bb: BbPluginApi) {
     },
   });
 
-  // The Ting page: each bb project picks where its specs and tickets live (rpc.ts trackerConfig).
-  const trackerKey = (project: string) => `tracker:${project}`;
-
-  async function savedTracker(project: string): Promise<TrackerConfig | null> {
-    const raw = await bb.storage.kv.get<unknown>(trackerKey(project));
-    return raw === null || raw === undefined ? null : trackerConfig.parse(raw);
-  }
-
-  async function projectFolder(projectId: string, signal: AbortSignal) {
-    const project = await bb.sdk.projects.get({ projectId, signal });
-    const source = project.sources.find((src) => src.isDefault);
-    if (!source) throw new Error(`project ${project.name} has no default folder`);
-    return { project, hostId: source.hostId, root: source.path };
-  }
-
-  function projectFiles(folder: { hostId: string; root: string }, signal: AbortSignal): ProjectFiles {
-    const inside = (relativePath: string) => {
-      const path = experimental_joinHostPath({ rootPath: folder.root, relativePath });
-      if (path === null) throw new Error(`${relativePath.slice(0, 100)} is outside the project`);
-      return path;
-    };
-    const LIMIT = 5000;
-    // A spec folder can hold hundreds of tickets; unbounded parallel reads exhaust bb's loopback connections.
-    const read = limit(8);
-    return {
-      async list(dir) {
-        const res = await bb.sdk.files.list({ hostId: folder.hostId, path: inside(dir), limit: LIMIT, signal });
-        if (res.truncated) throw new Error(`${dir} has more than ${LIMIT} files; the Ting page reads at most ${LIMIT}`);
-        return res.files.map((f) => f.path);
-      },
-      async read(relativePath) {
-        try {
-          // `rootPath` is the symlink guard: bb refuses a read whose real path leaves the project
-          // ("escapes read root"), and `files.list` skips symlinks. Keep it on every read.
-          const res = await read(() => bb.sdk.files.read({ hostId: folder.hostId, rootPath: folder.root, path: inside(relativePath), signal }));
-          if (res.contentEncoding !== "utf8") throw new Error(`${relativePath} is not a text file`);
-          return res.content;
-        } catch (error) {
-          if (error instanceof experimental_BbHttpError && error.status === 404) return null;
-          throw error;
-        }
-      },
-      locate: (relativePath) => ({ hostId: folder.hostId, path: inside(relativePath) }),
-    };
-  }
-
-  async function requireTracker(projectId: string): Promise<TrackerConfig> {
-    const tracker = await savedTracker(projectId);
-    if (!tracker) throw new experimental_PluginRpcRefusal({ code: "not_found", message: "Choose where this project keeps its tickets first" });
-    return tracker;
-  }
-
-  async function boardFor(
-    projectId: string,
-    signal = AbortSignal.timeout(30_000),
-  ): Promise<{ kind: TrackerConfig["kind"]; source: string; read: Board }> {
-    const tracker = await requireTracker(projectId);
-    if (tracker.kind === "github") {
-      return { kind: "github", source: tracker.repository, read: createGitHubBoard(tracker.repository, await ghToken(tracker.githubUser), signal, tracker.githubUser) };
-    }
-    const folder = await projectFolder(projectId, signal);
-    const local = createLocalBoard(projectFiles(folder, signal), tracker.directory);
-    const runs = async () =>
-      (await projectRuns(projectId)).flatMap((r) => (r.spec === null ? [] : [{ spec: r.spec, ticket: r.ticket, active: r.phase !== "done" && isBusy(projectId, r), outcome: r.outcome }]));
-    const code = tracker.code;
-    const pull = code ? async (n: number) => createCodeReader(code.repository, await ghToken(code.githubUser), signal).pullState(n) : null;
-    return { kind: "local", source: tracker.directory, read: withRuns(local, runs, pull) };
-  }
-
-  type TicketKey = { project: string; spec: string; ticket: string };
   const readViewed = async (key: TicketKey) => (await bb.storage.kv.get<Record<string, string>>(viewedTag(key))) ?? {};
-
-  async function ticketCodeFor(key: TicketKey): Promise<TicketCode> {
-    const none = (reason: string) => ({ source: null, reason, alsoResolves: [], files: [], truncated: false });
-    const signal = AbortSignal.timeout(60_000);
-    const tracker = await requireTracker(key.project);
-    const ticket = await (await boardFor(key.project, signal)).read.getTicket(key.spec, key.ticket);
-
-    if (tracker.kind === "github") {
-      if (!ticket.pr) return none("No PR closes this ticket yet.");
-      const code = createCodeReader(tracker.repository, await ghToken(tracker.githubUser), signal);
-      return { ...(await code.pullRequest(ticket.pr.number)), reason: null, alsoResolves: [] };
-    }
-
-    if (!tracker.code) return none("Add this project's GitHub repository to its tracker settings to see code.");
-    if (ticket.location.kind !== "local") throw new Error("a local tracker returned a GitHub ticket");
-    const code = createCodeReader(tracker.code.repository, await ghToken(tracker.code.githubUser), signal);
-    const found = await code.resolvingCommit(ticket.location.path);
-    // Until its PR merges, a ticket Ting passed shows that PR (see run-board.ts).
-    if (!found && ticket.status === "review" && ticket.pr) return { ...(await code.pullRequest(ticket.pr.number)), reason: null, alsoResolves: [] };
-    if (!found) {
-      return none(
-        ticket.state === "closed"
-          ? "None of the recent commits on GitHub set this ticket resolved."
-          : "Not resolved yet. Code shows here once a commit on GitHub sets Status: resolved.",
-      );
-    }
-    const issuesDir = ticket.location.path.slice(0, ticket.location.path.lastIndexOf("/"));
-    return {
-      source: found.source,
-      reason: null,
-      alsoResolves: resolvedSiblings(found.raw, issuesDir, ticket.location.path),
-      files: found.files,
-      truncated: found.truncated,
-    };
-  }
-
-  type ProjectRow = { id: string; gitRemoteUrl: string | null; sources: Array<{ hostId: string; path: string; isDefault: boolean }> };
-
-  async function suggestTracker(project: ProjectRow, signal: AbortSignal) {
-    const source = project.sources.find((src) => src.isDefault);
-    // bb stores gitRemoteUrl only when the project is created; the checkout's origin is current.
-    const remote = source ? await originUrl(source.path) : project.gitRemoteUrl;
-    const repository = (remote && githubRepository(remote)) ?? "";
-    const github = { kind: "github" as const, repository, githubUser: (await activeGhUser()) ?? "", directory: ".scratch" };
-    const doc = source
-      ? await projectFiles({ hostId: source.hostId, root: source.path }, signal).read("docs/agents/issue-tracker.md")
-      : null;
-    if (!doc || !/^#.*local markdown/im.test(doc)) return github;
-    const directory = doc.match(/markdown files in `([\w./-]+?)\/?`/i)?.[1] ?? ".scratch";
-    return { ...github, kind: "local" as const, directory };
-  }
-
-
-  /**
-   * Where a run works: the bb project its threads start in, the GitHub repository its branch is pushed to
-   * and its PR opened on, and where its ticket lives (the repository's issues, or the project's markdown folder).
-   */
-  type Target = { project: string; repository: string; githubToken: string; tracker: { kind: "github" } | { kind: "markdown"; directory: string } };
-
-  /** A markdown ticket as the implementer reads it, from the project's checkout. */
-  async function markdownTicket(project: string, directory: string, t: RunTicket, signal: AbortSignal): Promise<MarkdownTicket> {
-    if (t.spec === null) throw new Error(`markdown ticket ${t.ticket} has no spec`);
-    const files = projectFiles(await projectFolder(project, signal), signal);
-    const board = createLocalBoard(files, directory);
-    const [ticket, spec] = await Promise.all([board.getTicket(t.spec, t.ticket), board.getSpec(t.spec)]);
-    if (ticket.location.kind !== "local" || spec.location.kind !== "local") throw new Error("a local tracker returned a GitHub ticket");
-    const [text, specText] = await Promise.all([files.read(ticket.location.path), files.read(`${directory}/${t.spec}/spec.md`)]);
-    if (text === null) throw new Error(`${ticket.location.path} disappeared while reading`);
-    return { kind: "markdown", spec: t.spec, ticket: ticket.id, title: ticket.title, text, path: ticket.location.path, specPath: spec.location.path, specText };
-  }
 
   function trackerFor(target: Target, github: ReturnType<typeof createGitHub>, signal: AbortSignal): Tracker {
     if (target.tracker.kind === "github") return githubTracker(github);
@@ -292,7 +91,7 @@ export default async function plugin(bb: BbPluginApi) {
     return {
       tracker: trackerFor(target, github, signal),
       pulls: { openPullRequest: github.openPullRequest },
-      git: createGit(remoteUrl, async () => target.githubToken),
+      git: createGit(remoteUrl, async () => target.githubToken, signal),
       log,
       record,
       agents: {
@@ -301,7 +100,7 @@ export default async function plugin(bb: BbPluginApi) {
           // A default base is local main when it is ahead of origin, and a pass would push those commits.
           // The full ref skips bb's host fetch, which the host's git login may not be allowed to make,
           // so Ting fetches with its own token first.
-          const commit = await fetchBranch((await defaultSource()).path, remoteUrl, target.githubToken, BASE_BRANCH);
+          const commit = await fetchBranch((await defaultSource()).path, remoteUrl, target.githubToken, BASE_BRANCH, signal);
           record(ticketRun(ticket), { type: "base", commit });
           return spawn(`Ting ${runLabel(ticketRun(ticket))}: ${ticket.title}`.slice(0, 80), prompt, s.implementerModel, s.implementerReasoning, `refs/remotes/${BASE_REF}`);
         },
@@ -365,90 +164,31 @@ export default async function plugin(bb: BbPluginApi) {
     return res.files.map((f) => ({ path: f.path, additions: f.additions, deletions: f.deletions }));
   }
 
-  // Runs: one per ticket, at most MAX_ISSUES_CAP at once, the rest queued in order. The
-  // Ting page and the CLI share this queue. Each run's record is saved as it changes.
-  type Job = Target & RunTicket & { notes: string | null };
-  const queue: Job[] = [];
-  const active = new Map<string, { job: Job; controller: AbortController }>();
-  const records = new Map<string, RunRecord>();
-  // `run:<project>:28` for a GitHub issue, `run:<project>:<spec>/<NN>` for a markdown ticket.
-  const jobKey = (project: string, t: RunTicket) => `${project}:${runKey(t)}`;
-  const recordKey = (project: string, t: RunTicket) => `run:${project}:${runKey(t)}`;
   const BASE_BRANCH = "main";
   const BASE_REF = `origin/${BASE_BRANCH}`;
+  const { projectRuns, readRecord, writeRecord, saveRecord, invalidateRunsSoon, implementer } = createRunStore(bb);
+  const { active, queued, enqueue, isBusy, stopJob, stopAll, dispose } = createRunQueue({
+    async save(r) {
+      await saveRecord(r);
+      bb.rpc.experimental_invalidate(boardTag(r));
+    },
+    execute: executeJob,
+    slotsChanged: () => bb.rpc.experimental_invalidate([slotsTag]),
+    onError: (error) => log(`Run failed: ${String(error)}`),
+  });
 
-  /** Every run recorded for the project's tickets, the active ones as they are now. */
-  async function projectRuns(project: string): Promise<RunRecord[]> {
-    const keys = await bb.storage.kv.list(`run:${project}:`);
-    return Promise.all(
-      keys.map(async (key) => {
-        const saved = runRecord.parse(await bb.storage.kv.get<unknown>(key));
-        return records.get(jobKey(saved.project, saved)) ?? saved;
-      }),
-    );
-  }
-
-  async function readRecord(project: string, t: RunTicket): Promise<RunRecord | null> {
-    const cached = records.get(jobKey(project, t));
-    if (cached) return cached;
-    const raw = await bb.storage.kv.get<unknown>(recordKey(project, t));
-    return raw === undefined || raw === null ? null : runRecord.parse(raw);
-  }
-
-  async function writeRecord(r: RunRecord) {
-    records.set(jobKey(r.project, r), r);
-    await bb.storage.kv.set(recordKey(r.project, r), r);
-  }
-
-  async function saveRecord(r: RunRecord) {
-    await writeRecord(r);
-    bb.rpc.experimental_invalidate(runsTag({ project: r.project }));
-  }
-
-  // The Run tab's live updates invalidate a project's runs at most once a second.
-  const invalidateTimers = new Map<string, ReturnType<typeof setTimeout>>();
-  const lastInvalidated = new Map<string, number>();
-  function invalidateRunsSoon(project: string) {
-    if (invalidateTimers.has(project)) return;
-    const wait = Math.max(0, (lastInvalidated.get(project) ?? 0) + 1000 - Date.now());
-    invalidateTimers.set(
-      project,
-      setTimeout(() => {
-        invalidateTimers.delete(project);
-        lastInvalidated.set(project, Date.now());
-        bb.rpc.experimental_invalidate(runsTag({ project }));
-      }, wait),
-    );
-  }
+  const {
+    trackerKey, savedTracker, requireTracker, boardFor, ticketCodeFor, suggestTracker, markdownTicket,
+    runContext, pageRun, ticketRunId, githubProjects, projectTarget,
+  } = createTrackers(bb, projectRuns, isBusy);
 
   /** Each active run's record changes, one at a time and in order, so it is never written out of order. */
   const recordQueues = new Map<string, ReturnType<typeof serial>>();
 
   const view = (r: RunRecord) => ({ ...r, interrupted: r.phase !== "done" && !isBusy(r.project, r) });
 
-  function isBusy(project: string, t: RunTicket) {
-    const k = jobKey(project, t);
-    return active.has(k) || queue.some((j) => jobKey(j.project, j) === k);
-  }
-
-  async function enqueue(job: Job) {
-    if (isBusy(job.project, job)) throw new Error(`${runLabel(job)} is already queued or running`);
-    queue.push(job);
-    await saveRecord(queuedRecord(job.project, job, job.notes, new Date().toISOString()));
-    // A queued markdown ticket reads running on its board (run-board.ts).
-    bb.rpc.experimental_invalidate(boardTag({ project: job.project }));
-    pump();
-  }
-
-  function pump() {
-    while (active.size < MAX_ISSUES_CAP && queue.length) startJob(queue.shift()!);
-  }
-
-  function startJob(job: Job) {
+  async function executeJob(job: Job, signal: AbortSignal) {
     const k = jobKey(job.project, job);
-    const controller = new AbortController();
-    active.set(k, { job, controller });
-    bb.rpc.experimental_invalidate([slotsTag]);
     const changes = serial((error) => log(`${runLabel(job)} could not save its run record: ${error instanceof Error ? error.message : String(error)}`));
     recordQueues.set(k, changes);
     const record: TingDeps["record"] = (t, event) => {
@@ -458,47 +198,30 @@ export default async function plugin(bb: BbPluginApi) {
         if (event.type === "started" || event.type === "done") bb.rpc.experimental_invalidate(boardTag({ project: job.project }));
       });
     };
-    const deps = buildDeps(job, controller.signal, record);
-    void runIssue(
-      deps,
-      { maxIssues: MAX_ISSUES_CAP, baseRef: BASE_REF, implementerTimeoutMs: 2 * 60 * 60_000, fixTimeoutMs: 60 * 60_000, reviewerTimeoutMs: 45 * 60_000 },
-      { ticket: job.ticket, spec: job.spec },
-      controller.signal,
-      job.notes ?? undefined,
-    )
-      .then((result) => log(formatResult(result)))
-      .catch((error: unknown) => {
-        log(`${runLabel(job)} run failed: ${error instanceof Error ? error.message : String(error)}`);
-        record(job, { type: "done", outcome: { kind: "fail", reason: error instanceof Error ? error.message.split("\n")[0]! : String(error) } });
-      })
-      .finally(async () => {
-        // No new change can queue once it's gone; then wait for those queued, so none writes after the run ends.
-        recordQueues.delete(k);
-        await changes.drained();
-        active.delete(k);
-        bb.rpc.experimental_invalidate([slotsTag]);
-        pump();
-      });
-  }
-
-  async function stopJob(project: string, t: RunTicket) {
-    const k = jobKey(project, t);
-    const queued = queue.findIndex((j) => jobKey(j.project, j) === k);
-    if (queued >= 0) {
-      queue.splice(queued, 1);
-      const r = await readRecord(project, t);
-      if (r) await saveRecord(applyEvent(r, { type: "done", outcome: { kind: "stopped" } }, new Date().toISOString()));
-      bb.rpc.experimental_invalidate(boardTag({ project }));
-      return;
+    try {
+      const result = await runIssue(
+        buildDeps(job, signal, record),
+        { maxIssues: MAX_ISSUES_CAP, baseRef: BASE_REF, implementerTimeoutMs: 2 * 60 * 60_000, fixTimeoutMs: 60 * 60_000, reviewerTimeoutMs: 45 * 60_000 },
+        { ticket: job.ticket, spec: job.spec },
+        signal,
+        job.notes ?? undefined,
+      );
+      log(formatResult(result));
+    } catch (error) {
+      const reason = error instanceof Error ? error.message : String(error);
+      log(`${runLabel(job)} run failed: ${reason}`);
+      record(job, { type: "done", outcome: { kind: "fail", reason: reason.split("\n")[0]! } });
+    } finally {
+      recordQueues.delete(k);
+      await changes.drained();
     }
-    active.get(k)?.controller.abort();
   }
 
   // Follow each working implementer's thread: bb announces new events at most once a second per
   // thread; the new ones are folded into the run's rolling summary and the Run tab re-reads.
   bb.events.on("experimental_thread.events", ({ thread, sequence }) => {
     const threadId = String(thread.id);
-    const k = [...active.keys()].find((key) => records.get(key)?.implementer?.threadId === threadId);
+    const k = [...active.keys()].find((key) => implementer(key) === threadId);
     const changes = k && recordQueues.get(k);
     const job = k && active.get(k)?.job;
     if (!k || !changes || !job) return;
@@ -506,7 +229,7 @@ export default async function plugin(bb: BbPluginApi) {
     changes.run(async () => {
       let r = await readRecord(project, job);
       if (!r || r.implementer?.threadId !== threadId || (r.latest?.seq ?? 0) >= sequence) return;
-      const signal = AbortSignal.timeout(20_000);
+      const signal = AbortSignal.any([active.get(k)!.controller.signal, AbortSignal.timeout(20_000)]);
       try {
         // Page until an empty page: the server may cap `limit`, so a short page doesn't mean the end.
         for (;;) {
@@ -530,36 +253,6 @@ export default async function plugin(bb: BbPluginApi) {
   const refresh = setInterval(() => {
     for (const project of new Set([...active.values()].map((a) => a.job.project))) invalidateRunsSoon(project);
   }, 10_000);
-
-  /** Where a page action's runs work. A markdown tracker's PRs go to its `code` repository, so it needs one. */
-  async function runTarget(project: string): Promise<Target> {
-    const tracker = await requireTracker(project);
-    if (tracker.kind === "github") {
-      return { project, repository: tracker.repository, githubToken: await ghToken(tracker.githubUser), tracker: { kind: "github" } };
-    }
-    if (!tracker.code) {
-      throw new experimental_PluginRpcRefusal({ code: "invalid", message: "Add this project's GitHub repository to its tracker settings to run tickets." });
-    }
-    return { project, repository: tracker.code.repository, githubToken: await ghToken(tracker.code.githubUser), tracker: { kind: "markdown", directory: tracker.directory } };
-  }
-
-  const issueNumber = (ticket: string) => {
-    const n = Number(ticket);
-    if (!Number.isInteger(n) || n < 1) throw new experimental_PluginRpcRefusal({ code: "invalid", message: `${ticket} is not a GitHub issue number` });
-    return n;
-  };
-
-  /** A markdown ticket's id as its board shows it: `NN`, at least two digits. */
-  const markdownTicketId = (ticket: string) => {
-    if (!/^\d{1,3}$/.test(ticket)) throw new experimental_PluginRpcRefusal({ code: "invalid", message: `${ticket.slice(0, 10)} is not a markdown ticket number` });
-    return String(Number(ticket)).padStart(2, "0");
-  };
-
-  /** The run a page action names: a GitHub issue by its number, a markdown ticket by its spec and number. */
-  async function pageRun(project: string, spec: string, ticket: string): Promise<RunTicket> {
-    const tracker = await requireTracker(project);
-    return tracker.kind === "github" ? { ticket: String(issueNumber(ticket)), spec: null } : { ticket: markdownTicketId(ticket), spec };
-  }
 
   const draftKey = (threadId: string) => `draft:${threadId}`;
   async function readDraft(threadId: string): Promise<Draft | null> {
@@ -637,6 +330,8 @@ export default async function plugin(bb: BbPluginApi) {
     return String(thread.id);
   }
 
+  const readSignal = (signal: AbortSignal, ms = 30_000) => AbortSignal.any([signal, AbortSignal.timeout(ms)]);
+
   bb.rpc.register(rpcContract, {
     async newIdea({ project, idea, skill }) {
       await requireTracker(project); // the spec and tickets land in the project's tracker
@@ -705,10 +400,7 @@ export default async function plugin(bb: BbPluginApi) {
       return ghAccounts();
     },
     async switchGithubAccount({ login }) {
-      if (!(await ghAccounts()).some((a) => a.login === login)) {
-        throw new experimental_PluginRpcRefusal({ code: "not_found", message: `gh is not logged in as ${login}` });
-      }
-      await run("gh", ["auth", "switch", "--hostname", "github.com", "--user", login]);
+      await switchAccount(login);
       log(`gh active account switched to ${login}`);
       // The tracker form suggests the active account.
       bb.rpc.experimental_invalidate([ghAccountsTag, trackersTag]);
@@ -720,21 +412,21 @@ export default async function plugin(bb: BbPluginApi) {
       bb.rpc.experimental_invalidate([trackersTag, ...boardTag({ project })]);
       return null;
     },
-    async specs({ project }) {
-      const { kind, source, read } = await boardFor(project);
+    async specs({ project }, ctx) {
+      const { kind, source, read } = await boardFor(project, readSignal(ctx.experimental_signal));
       return { kind, source, specs: await read.listSpecs() };
     },
-    async search({ project, query }) {
-      return (await boardFor(project)).read.search(query);
+    async search({ project, query }, ctx) {
+      return (await boardFor(project, readSignal(ctx.experimental_signal))).read.search(query);
     },
-    async spec({ project, spec }) {
-      return (await boardFor(project)).read.getSpec(spec);
+    async spec({ project, spec }, ctx) {
+      return (await boardFor(project, readSignal(ctx.experimental_signal))).read.getSpec(spec);
     },
-    async ticket({ project, spec, ticket }) {
-      return (await boardFor(project)).read.getTicket(spec, ticket);
+    async ticket({ project, spec, ticket }, ctx) {
+      return (await boardFor(project, readSignal(ctx.experimental_signal))).read.getTicket(spec, ticket);
     },
-    async code(key) {
-      return ticketCodeFor(key);
+    async code(key, ctx) {
+      return ticketCodeFor(key, readSignal(ctx.experimental_signal, 60_000));
     },
     async viewed(key) {
       return readViewed(key);
@@ -766,14 +458,12 @@ export default async function plugin(bb: BbPluginApi) {
       return { ...base, record, live: { files: await touchedFiles(r.implementer.threadId, AbortSignal.timeout(20_000)) } };
     },
     async implement({ project, spec, tickets }) {
-      const target = await runTarget(project);
-      const signal = AbortSignal.timeout(60_000);
-      const board = (await boardFor(project, signal)).read;
+      const { target, summary } = await runContext(project, spec, AbortSignal.timeout(60_000));
       const ready: RunTicket[] = [];
       for (const id of tickets) {
-        const run = await pageRun(project, spec, id);
+        const run = ticketRunId(target.tracker.kind, spec, id);
         if (isBusy(project, run)) continue;
-        const t = await board.getTicket(spec, id);
+        const t = await summary(id);
         if (t.status !== "ready") throw new experimental_PluginRpcRefusal({ code: "invalid", message: `${t.label} is ${t.status}, not ready` });
         if (t.labels.includes("blocked")) throw new experimental_PluginRpcRefusal({ code: "invalid", message: `${t.label} is labelled blocked` });
         ready.push(run);
@@ -782,14 +472,16 @@ export default async function plugin(bb: BbPluginApi) {
       return { queued: ready.length };
     },
     async retry({ project, spec, ticket, notes }) {
-      const target = await runTarget(project);
-      const run = await pageRun(project, spec, ticket);
       const signal = AbortSignal.timeout(60_000);
-      const t = await (await boardFor(project, signal)).read.getTicket(spec, ticket);
+      const { target, summary } = await runContext(project, spec, signal);
+      const run = ticketRunId(target.tracker.kind, spec, ticket);
+      const t = await summary(ticket);
       if (t.status !== "failed") throw new experimental_PluginRpcRefusal({ code: "invalid", message: `${t.label} is ${t.status}; only a failed ticket can be retried` });
       if (isBusy(project, run)) throw new experimental_PluginRpcRefusal({ code: "conflict", message: `${t.label} is already queued or running` });
-      if (target.tracker.kind === "github") await createGitHub(target.repository, target.githubToken, signal).removeLabel(Number(run.ticket), "needs-human");
-      await enqueue({ ...target, ...run, notes: notes.trim() || null });
+      const releaseGate = target.tracker.kind === "github"
+        ? () => createGitHub(target.repository, target.githubToken, signal).removeLabel(Number(run.ticket), "needs-human")
+        : undefined;
+      await enqueue({ ...target, ...run, notes: notes.trim() || null }, releaseGate);
       return null;
     },
     async stopRun({ project, spec, ticket }) {
@@ -804,29 +496,6 @@ export default async function plugin(bb: BbPluginApi) {
     logLines.push(`${new Date().toISOString()} ${line}`);
     if (logLines.length > LOG_LIMIT) logLines.shift();
     bb.log.info(`Ting: ${line}`);
-  }
-
-  type GithubProject = { project: string; name: string; tracker: Extract<TrackerConfig, { kind: "github" }> };
-
-  /** Projects whose tickets are GitHub issues, set up on the Ting page; just `only` when given. */
-  async function githubProjects(only?: string): Promise<GithubProject[]> {
-    const projects = await bb.sdk.projects.list({ signal: AbortSignal.timeout(30_000) });
-    const found: GithubProject[] = [];
-    for (const p of projects.filter((p) => !only || p.id === only)) {
-      const tracker = await savedTracker(p.id);
-      if (tracker?.kind === "github") found.push({ project: p.id, name: p.name, tracker });
-    }
-    if (only && !found.length) {
-      throw new PluginCliError(`${only} is not a bb project set up with GitHub issues`, {
-        code: "not_configured",
-        hint: "Pick the project on the Ting page and choose GitHub Issues",
-      });
-    }
-    return found;
-  }
-
-  async function projectTarget(p: GithubProject): Promise<Target> {
-    return { project: p.project, repository: p.tracker.repository, githubToken: await ghToken(p.tracker.githubUser), tracker: { kind: "github" } };
   }
 
   const afkQueue = (target: Target) => createGitHub(target.repository, target.githubToken, AbortSignal.timeout(60_000));
@@ -885,7 +554,7 @@ export default async function plugin(bb: BbPluginApi) {
           async run() {
             const head = [
               `Running: ${[...active.values()].map((a) => runLabel(a.job)).join(", ") || "none"}`,
-              `Queued: ${queue.map(runLabel).join(", ") || "none"}`,
+              `Queued: ${queued().map(runLabel).join(", ") || "none"}`,
             ];
             return { exitCode: 0, stdout: [...head, ...logLines.slice(-100)].join("\n") };
           },
@@ -893,9 +562,8 @@ export default async function plugin(bb: BbPluginApi) {
         stop: cliCommand({
           summary: "Stop every run and clear the queue: stops their threads and removes GitHub issues' in-progress labels",
           async run() {
-            if (!active.size && !queue.length) return { exitCode: 0, stdout: "No run in progress." };
-            for (const j of [...queue]) await stopJob(j.project, j);
-            for (const a of active.values()) a.controller.abort();
+            if (!active.size && !queued().length) return { exitCode: 0, stdout: "No run in progress." };
+            await stopAll();
             return { exitCode: 0, stdout: "Stopping. Check with: bb wkng-ting status" };
           },
         }),
@@ -918,8 +586,7 @@ export default async function plugin(bb: BbPluginApi) {
 
   bb.onDispose(() => {
     clearInterval(refresh);
-    for (const t of invalidateTimers.values()) clearTimeout(t);
-    for (const a of active.values()) a.controller.abort();
+    return dispose();
   });
 
   bb.log.info("loaded");

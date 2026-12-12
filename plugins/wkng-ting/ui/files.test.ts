@@ -16,7 +16,7 @@ test("kindOf sorts tests and generated files out of source", () => {
 test("sectionTree puts each kind's folder tree under its own group row", () => {
   const groups = sectionTree([{ path: "b/z.ts" }, { path: "b/y.ts" }, { path: "a.test.ts" }, { path: "yarn.lock" }]);
   assert.deepEqual(
-    flattenTree(groups, new Set()).map((r) => `${"  ".repeat(r.depth)}${r.name}`),
+    flattenTree(groups, new Set()).rows.map((r) => `${"  ".repeat(r.depth)}${r.name}`),
     ["Source", "  b", "    y.ts", "    z.ts", "Tests", "  a.test.ts", "Generated", "  yarn.lock"],
   );
   assert.deepEqual(groups.map((g) => [g.key, g.fileCount]), [["group:source", 2], ["group:tests", 1], ["group:generated", 1]]);
@@ -26,7 +26,7 @@ test("sectionTree puts each kind's folder tree under its own group row", () => {
 test("sectionTree lists flagged files first, by name in the reviewer's order, and leaves them out of their kind", () => {
   const groups = sectionTree([{ path: "ui/a.ts" }, { path: "ui/b.ts" }, { path: "c.test.ts" }, { path: "yarn.lock" }], ["c.test.ts", "ui/b.ts"]);
   assert.deepEqual(
-    flattenTree(groups, new Set()).map((r) => `${"  ".repeat(r.depth)}${r.name}`),
+    flattenTree(groups, new Set()).rows.map((r) => `${"  ".repeat(r.depth)}${r.name}`),
     ["Flagged", "  c.test.ts", "  b.ts", "Source", "  ui", "    a.ts", "Generated", "  yarn.lock"],
   );
   assert.deepEqual(groups.map((g) => [g.key, g.fileCount]), [["group:flagged", 2], ["group:source", 1], ["group:generated", 1]]);

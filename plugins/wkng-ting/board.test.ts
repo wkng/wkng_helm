@@ -114,9 +114,9 @@ test("a spec's tickets with an open PR carry its size from GitHub; others don't"
   const issue = (number: number, extra: object = {}) => ({ number, title: `T${number}`, state: "open", labels: [], body: "", html_url: `i${number}`, closed_at: null, ...extra });
   const routes: Record<string, unknown> = {
     "/repos/o/r/issues/14": issue(14, { created_at: "2026-12-10T10:05:00Z" }),
-    "/repos/o/r/issues/14/sub_issues?per_page=100": [issue(17), issue(18, { state: "closed" })],
+    "/repos/o/r/issues/14/sub_issues?per_page=100": [issue(17), issue(18, { state: "closed" }), issue(19)],
     "/repos/o/r/pulls?state=all&sort=updated&direction=desc&per_page=100": [
-      { number: 23, state: "open", merged_at: null, html_url: "p23", body: "Closes #17" },
+      { number: 23, state: "open", merged_at: null, html_url: "p23", body: "Closes #17 and fixes #19" },
       { number: 22, state: "closed", merged_at: "2026-12-01", html_url: "p22", body: "Closes #18" },
     ],
     "/repos/o/r/pulls/23": { number: 23, changed_files: 9, additions: 142, deletions: 18 },
@@ -134,8 +134,10 @@ test("a spec's tickets with an open PR carry its size from GitHub; others don't"
     [
       ["17", "review", { files: 9, additions: 142, deletions: 18 }],
       ["18", "merged", null],
+      ["19", "review", { files: 9, additions: 142, deletions: 18 }],
     ],
   );
+  assert.equal(asked.filter((path) => path === "/repos/o/r/pulls/23").length, 1, "one read per shared PR");
   assert.equal(asked.includes("/repos/o/r/pulls/22"), false, "merged PRs need no size");
   assert.equal(spec.createdAt, "2026-12-10T10:05:00Z", "a typed /to-spec's published spec is told apart by when it was made");
 });
@@ -229,4 +231,44 @@ test("a GitHub ticket's history names only this repo's PRs that close it, not on
     { kind: "labelled", at: "2026-12-02T10:00:00Z", by: "you", detail: "afk" },
     { kind: "created", at: "2026-12-01T10:00:00Z", by: null, detail: "#14" },
   ]);
+});
+
+test("code and eligibility need only the issue and current pulls, including blocker counts", async (t) => {
+  const calls: string[] = [];
+  t.mock.method(globalThis, "fetch", async (url: string) => {
+    const path = new URL(url).pathname;
+    calls.push(path);
+    if (path === "/repos/o/r/pulls") return Response.json([{ number: 9, state: "open", html_url: "pr", body: "Closes #1" }]);
+    if (/\/issues\/[12]$/.test(path)) {
+      return Response.json({ number: Number(path.at(-1)), state: "open", labels: ["afk"], issue_dependencies_summary: { blocked_by: 1 } });
+    }
+    throw Error("unexpected request " + path);
+  });
+  const board = createGitHubBoard("o/r", "token", AbortSignal.timeout(5000), "viewer");
+  const ticket = await board.getTicketSummary("1");
+  assert.equal(ticket.pr?.number, 9);
+  assert.equal(ticket.status, "review");
+  assert.equal((await board.getTicketSummary("2")).status, "waiting");
+  assert.equal(calls.length, 3, "one pull list for the batch");
+  const fresh = createGitHubBoard("o/r", "token", AbortSignal.timeout(5000), "viewer");
+  await fresh.getTicketSummary("1");
+  assert.equal(calls.length, 5, "a new action refreshes both the issue and the pull list");
+});
+
+test("a large sidebar limits parallel requests and drops queued reads on cancellation", async (t) => {
+  const controller = new AbortController();
+  const specs = Array.from({ length: 30 }, (_, number) => ({ number, state: "open", sub_issues_summary: { total: 1 } }));
+  let started = 0;
+  t.mock.method(globalThis, "fetch", async (url: string) => {
+    const path = new URL(url).pathname;
+    if (path.endsWith("/issues")) return Response.json(specs);
+    if (path.endsWith("/pulls")) return Response.json([]);
+    started++;
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    controller.abort();
+    return Response.json([]);
+  });
+  const board = createGitHubBoard("o/r", "token", controller.signal, "viewer");
+  await assert.rejects(board.listSpecs(), { name: "AbortError" });
+  assert.equal(started, 8);
 });

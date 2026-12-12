@@ -1,8 +1,7 @@
 // The code behind a ticket, read from GitHub: the PR that closes a GitHub ticket, or for a local
 // tracker the commit that set the ticket's `Status: resolved` (and the PR that commit came from).
 import { z } from "zod";
-
-const API = "https://api.github.com";
+import { githubRest } from "./github.ts";
 
 const changedFile = z.object({
   path: z.string(),
@@ -86,22 +85,8 @@ const MAX_PAGES = 3;
 const MAX_COMMITS = 20;
 
 export function createCodeReader(repo: string, token: string, signal: AbortSignal) {
-  async function get<T>(path: string): Promise<T> {
-    const res = await fetch(`${API}/repos/${repo}${path}`, {
-      signal,
-      headers: {
-        authorization: `Bearer ${token}`,
-        accept: "application/vnd.github+json",
-        "x-github-api-version": "2022-11-28",
-        "user-agent": "bb-plugin-wkng-ting",
-      },
-    });
-    if (!res.ok) {
-      const text = (await res.text()).slice(0, 300);
-      throw new Error(`GitHub GET ${path} failed: ${res.status} ${text}`);
-    }
-    return (await res.json()) as T;
-  }
+  const request = githubRest(token, signal, `/repos/${repo}`);
+  const get = <T>(path: string) => request<T>("GET", path);
 
   async function pagedFiles(path: string, pick: (page: unknown) => RawFile[]) {
     const files: RawFile[] = [];

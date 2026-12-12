@@ -2,7 +2,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { KeyboardEvent as ReactKeyboardEvent } from "react";
 import { cn } from "@/lib/utils";
 import { FLAGGED_KEY, groupKey } from "./files";
-import { ancestorKeys, filesInTreeOrder, flattenTree, parentRowIndex, siblingPositions, type TreeDirectory, type TreeNode } from "./tree-model";
+import { ancestorKeys, filesInTreeOrder, flattenTree, parentRowIndex, type TreeDirectory, type TreeNode } from "./tree-model";
 import { Chevron } from "./ui";
 
 // After bb-plugin-combined-diff/ui/FileTree.tsx: one roving-focus tree, arrow keys
@@ -30,8 +30,7 @@ export function FileTree<F extends Entry>({ groups, activePath, viewed, onSelect
   const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(() => new Set([groupKey("generated")]));
   const [focusIndex, setFocusIndex] = useState(0);
   const listRef = useRef<HTMLDivElement>(null);
-  const rows = useMemo(() => flattenTree(groups, collapsed), [groups, collapsed]);
-  const positions = useMemo(() => siblingPositions(rows), [rows]);
+  const { rows, positions } = useMemo(() => flattenTree(groups, collapsed), [groups, collapsed]);
   const activeKey = activePath ? `file:${activePath}` : null;
   const clampedFocus = Math.min(focusIndex, Math.max(0, rows.length - 1));
 
