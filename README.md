@@ -5,10 +5,20 @@ wkng's [BB](https://getbb.app) plugins, in one repository. Every plugin lives un
 | Plugin | Directory | What it does |
 | --- | --- | --- |
 | Combined Diff | [`plugins/combined-diff`](plugins/combined-diff) | One scrolling diff of every changed file, with a resizable folder tree, beside each thread. |
-| Wkng Pulse | [`plugins/wkng-pulse`](plugins/wkng-pulse) | Shows context, token usage, reported cost and provider limits above the composer. |
+| [Token Bar](plugins/wkng-pulse/README.md) | [`plugins/wkng-pulse`](plugins/wkng-pulse) | Track context, tokens, cost and provider limits. Compact threads and use saved Codex resets. Inspired by Conductor. |
 | Wkng Ting | [`plugins/wkng-ting`](plugins/wkng-ting) | Turns ready tickets into reviewed pull requests with Claude Code threads. |
 
 ## Install
+
+### Token Bar
+
+Install [Token Bar from npm](https://www.npmjs.com/package/bb-plugin-wkng-pulse) with BB 0.52 or later.
+
+```sh
+bb plugin install 'npm:bb-plugin-wkng-pulse@^0.1.1'
+```
+
+### Wkng Ting
 
 From a local checkout:
 

@@ -45,7 +45,7 @@ export async function withCodex<T>(signal: AbortSignal, run: (request: Request) 
     }
   };
   try {
-    await request("initialize", { clientInfo: { name: "wkng_pulse", title: "Pulse", version: "0.1.0" } });
+    await request("initialize", { clientInfo: { name: "wkng_pulse", title: "Token Bar", version: "0.1.1" } });
     child.stdin.write('{"method":"initialized"}\n');
     return await run(request);
   } finally {
