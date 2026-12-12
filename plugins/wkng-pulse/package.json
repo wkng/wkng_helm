@@ -2,6 +2,14 @@
   "name": "bb-plugin-wkng-pulse",
   "version": "0.1.1",
   "type": "module",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/wkng/wkng_helm.git",
+    "directory": "plugins/wkng-pulse"
+  },
+  "bugs": {
+    "url": "https://github.com/wkng/wkng_helm/issues"
+  },
   "keywords": [
     "bb-plugin",
     "tokens",
