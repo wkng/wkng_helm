@@ -24,6 +24,19 @@ bb plugin install git:https://github.com/wkng/wkng_helm.git --plugin wkng-ting
 
 This Mac's setup is in [SETUP.md](SETUP.md).
 
+## wkng palette
+
+The [wkng palette](themes/wkng/theme.css) brings Ting’s neutral surfaces and lavender highlights to bb in light and dark modes. Install or update it from the repository root with these commands.
+
+```sh
+theme_dir="$(bb theme dir)/wkng"
+mkdir -p "$theme_dir"
+cp themes/wkng/theme.css "$theme_dir/theme.css"
+bb theme set wkng
+```
+
+Run `bb theme reset` to return to the default palette.
+
 ## Development
 
 Each plugin directory is self-contained. Checks are listed in [AGENTS.md](AGENTS.md#checks).

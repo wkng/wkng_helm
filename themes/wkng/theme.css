@@ -1,0 +1,68 @@
+/* wkng — Paper Foreman UI, adapted for bb. */
+:root,
+.light {
+  --canvas: #fafafa;
+  --ink: #191919;
+  --sidebar: #f5f5f5;
+  --card: #ffffff;
+  --popover: #ffffff;
+  --secondary: #efefef;
+  --accent: #ebebeb;
+  --muted: #e7e7e7;
+  --border: #dedede;
+  --border-hairline: #e9e9e9;
+  --input: #cccccc;
+  --muted-foreground: #555555;
+  --readback-foreground: #616161;
+  --subtle-foreground: #696969;
+  --primary: #191919;
+  --primary-foreground: #ffffff;
+  --file-accent: #604bad;
+  --surface-selected: #f0edfc;
+  --surface-selected-border: #d5cbf5;
+  --success: #197349;
+  --warning: #da7627;
+  --warning-text: #974600;
+  --destructive: #bb3835;
+  --destructive-foreground: #ffffff;
+  --destructive-text: #b13530;
+
+  --sidebar-accent: var(--accent);
+  --sidebar-border: var(--border);
+  --border-seam: var(--border);
+  --ring: var(--file-accent);
+  --sidebar-ring: var(--file-accent);
+  --attention: var(--warning);
+  --pr-merged: var(--file-accent);
+  --diff-added: var(--success);
+  --diff-removed: var(--destructive-text);
+  --radius: 12px;
+}
+
+.dark {
+  --canvas: #121212;
+  --ink: #ededed;
+  --sidebar: #151515;
+  --card: #171717;
+  --popover: #1b1b1b;
+  --secondary: #1e1e1e;
+  --accent: #1f1f1f;
+  --muted: #232323;
+  --border: #232323;
+  --border-hairline: #202020;
+  --input: #2c2c2c;
+  --muted-foreground: #a8a8a8;
+  --readback-foreground: #909090;
+  --subtle-foreground: #898989;
+  --primary: #ededed;
+  --primary-foreground: #141414;
+  --file-accent: #ab9ff2;
+  --surface-selected: #191622;
+  --surface-selected-border: #3c315b;
+  --success: #4cc38a;
+  --warning: #f59a4d;
+  --warning-text: #f59a4d;
+  --destructive: #f0706a;
+  --destructive-foreground: #141414;
+  --destructive-text: #f0706a;
+}
