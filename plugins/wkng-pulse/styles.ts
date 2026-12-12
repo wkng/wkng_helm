@@ -118,14 +118,24 @@ export const styles = `
   .wkng-pulse, .wp-toggle, .wp-strip, .wp-meter circle, .wkng-pulse [data-pressure] { transition: none }
   .wp-meter .pulse { animation: none }
 }
-.wp-card {
+/* Keep the visible gap inside the popover's pointer hit area. */
+.wp-popover {
   position: fixed;
   inset: auto;
   margin: 0;
+  padding: 0 0 6px;
+  background: transparent;
+  border: none;
+  overflow: visible;
+}
+.wp-card {
+  display: grid;
+  gap: 12px;
+  overscroll-behavior: contain;
   text-align: left;
   box-sizing: border-box;
   width: min(272px, 100vw - 16px);
-  max-height: 80vh;
+  max-height: inherit;
   overflow: auto;
   padding: 14px;
   border-radius: 10px;
@@ -135,7 +145,6 @@ export const styles = `
   color: #b6b5ba;
   font: 11px/14px Menlo, monospace;
 }
-.wp-card:popover-open { display: grid; gap: 12px; overscroll-behavior: contain }
 .wp-card[data-wide=true] { width: min(354px, 100vw - 16px) }
 .wp-compact {
   display: flex;
@@ -156,12 +165,31 @@ export const styles = `
   font-weight: 500;
 }
 .wp-compact button[aria-disabled=true] { color: #aaa9ae; background: #282828; cursor: default }
-.wp-compact button[aria-disabled=false]:hover { background: #ab9ff235 }
-.wp-compact button:focus-visible { outline: 1px solid #ab9ff2 }
-.wp-resets a { color: #c9bfff; text-decoration: underline; text-underline-offset: 3px }
-.wp-resets a:focus-visible { outline: 1px solid #ab9ff2; outline-offset: 3px }
-.wp-resets, .wp-sources { border-top: 1px solid #333; padding-top: 12px }
-.wp-resets p, .wp-sources p { margin: 6px 0; color: #aaa9ae; font: 11px/15px Inter, system-ui, sans-serif }
+.wp-compact button:not(:disabled,[aria-disabled=true]):hover { background: #ab9ff235 }
+.wp-compact button:focus-visible, .wp-compact a:focus-visible, .wp-reset span:focus-visible { outline: 1px solid #ab9ff2; outline-offset: 2px }
+.wp-compact button:disabled { opacity: .6; cursor: default }
+.wp-reset { gap: 8px; height: 24px }
+.wp-time { display: flex; align-items: center; gap: 5px; margin-right: auto; font-family: Menlo, monospace }
+.wp-balance { color: #d4d4d4; border-bottom: 1px dotted #777780; cursor: help }
+.wp-balance:is(:hover, :focus), .wp-fallback a { color: #c9bfff }
+.wp-reset button { width: 50px; border: 1px solid #39393c; padding: 0; height: 22px; background: #202020; color: #ddd; text-align: center }
+.wp-check { min-height: 16px; gap: 4px }
+.wp-card .wp-check[data-resets=true] { padding-top: 6px }
+/* Let the tallest hint size the footer before hover, even when dates wrap. */
+.wp-preview { display: grid; align-items: center; min-width: 0 }
+.wp-preview > span { grid-area: 1 / 1 }
+.wp-preview > [aria-hidden=true] { visibility: hidden }
+.wp-card .wp-check strong { display: block; font-size: 11px; line-height: 15px }
+.wp-check button { display: grid; place-items: center; background: transparent; padding: 5px; margin: -4px; color: #aaa9ae }
+.wp-confirm { display: flex; flex-direction: column; justify-content: space-between; min-height: 200px; gap: 14px; font: 11px/15px Inter, system-ui, sans-serif; color: #aaa9ae; overflow-wrap: anywhere }
+.wp-confirm strong { display: block; font-size: 14px; line-height: 18px; margin-bottom: 5px }
+.wp-confirm p { color: #ddd; margin: 0; font-size: 12px; line-height: 17px }
+.wp-confirm footer { justify-content: flex-end }
+.wp-confirm button { color: #ddd; background: transparent; font-size: 12px; padding: 6px 12px }
+.wp-confirm button:last-child { background: #ab9ff2; color: #141414 }
+.wp-confirm button:last-child:not(:disabled):hover { background: #c9bfff }
+.wp-sources { border-top: 1px solid #333; padding-top: 12px }
+.wp-sources p { margin: 6px 0; color: #aaa9ae; font: 11px/15px Inter, system-ui, sans-serif }
 .wp-source { display: flex; justify-content: space-between; gap: 10px; padding: 5px 0 }
 .wp-source > span:first-child { overflow-wrap: anywhere }
 .wp-source > span:last-child { white-space: nowrap; color: #c9bfff }

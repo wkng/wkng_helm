@@ -1,3 +1,5 @@
+import type { Balance, WindowName } from "./credits.ts";
+
 export type Snapshot = {
   usedTokens: number;
   capturedAt: string;
@@ -26,8 +28,10 @@ export type Tokens = {
   reasoningOutputTokens: number;
 };
 export type Limits = {
+  accountKey?: unknown;
+  accountEmail?: string | null;
   planLabel: string | null;
-  windows: { label: string; resetsAt: string | null; usedPercent: number }[];
+  windows: { kind?: unknown; label: string; resetsAt: string | null; usedPercent: number }[];
   checkedAt: number;
 };
 
@@ -53,6 +57,27 @@ export function price(cost?: Context["cost"]) {
   }
 }
 
+const resetDay = new Intl.DateTimeFormat("en-GB", {
+  weekday: "short", day: "numeric", month: "short", year: "numeric",
+});
+const resetTime = new Intl.DateTimeFormat("en-GB", {
+  hour: "2-digit", minute: "2-digit", timeZoneName: "short",
+});
+
+const creditDay = new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "short" });
+
+// A saved reset's use-by date is independent of the automatic window renewal.
+export function resetDeadline(expiresAt: number | null, now: number, count = 1) {
+  if (expiresAt === null) return { label: "No deadline for this reset" };
+  const time = expiresAt * 1000;
+  if (time <= now) return { label: "This reset is no longer available" };
+  const clock = resetTime.format(time);
+  const year = new Date(time).getFullYear();
+  const day = creditDay.format(time) + (year === new Date(now).getFullYear() ? "" : " " + year);
+  const which = count > 1 ? `1 of ${count}` : "this reset";
+  return { label: `Use ${which} by ${day}, ${clock}`, date: resetDay.format(time) + " at " + clock };
+}
+
 export function reset(iso: string | null, now: number) {
   if (!iso) return;
   const time = Date.parse(iso);
@@ -67,7 +92,16 @@ export function reset(iso: string | null, now: number) {
     hour: "2-digit", minute: "2-digit",
   });
   const duration = days ? short + " " + hours % 24 + "h" : short;
-  return { short, detail: "Resets " + clock + " · in " + duration };
+  const exact = resetDay.format(time) + "\n" + resetTime.format(time);
+  return { short, duration: days ? duration : hours ? hours + "h " + minutes % 60 + "m" : minutes + "m", detail: "Resets " + clock + " · in " + duration, exact };
+}
+
+export function resetWindow(label: string, kind?: unknown): WindowName | undefined {
+  // Older BB versions only supply a label.
+  switch (kind ?? shortLabel(label, "codex")) {
+    case "five-hour": case "5h": return "Session";
+    case "weekly": case "7d": return "Weekly";
+  }
 }
 
 export function shortLabel(label: string, providerId?: string) {
@@ -134,4 +168,10 @@ export function pollReading<T>(
       cancel();
     },
   };
+}
+
+export function choices(b: Balance, window: WindowName) {
+  return b.credits.filter(c => c.scope === window || c.scope === "both").sort((a, b) =>
+    Number(a.scope === "both") - Number(b.scope === "both") ||
+    (a.expiresAt ?? Infinity) - (b.expiresAt ?? Infinity));
 }
