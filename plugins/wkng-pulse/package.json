@@ -7,6 +7,8 @@
     "tokens",
     "context-window",
     "rate-limits",
+    "codex",
+    "openai",
     "skills",
     "mcp",
     "compaction"
@@ -17,7 +19,7 @@
   },
   "bb": {
     "name": "Wkng Pulse",
-    "description": "Track context, token usage and provider limits above the composer. See which tools used tokens and compact long threads.",
+    "description": "See how much context you have left, track token usage and check provider limits. Compact long threads or use a saved Codex reset.",
     "branding": {
       "icon": "Activity"
     },
@@ -54,7 +56,7 @@
     "test": "node --test *.test.ts",
     "build": "bb plugin build ."
   },
-  "description": "Track context, token usage and provider limits above the composer. See which tools used tokens and compact long threads.",
+  "description": "See how much context you have left, track token usage and check provider limits. Compact long threads or use a saved Codex reset.",
   "files": [
     "dist",
     "PLUGIN_OVERVIEW.md",
