@@ -165,6 +165,8 @@ export const styles = `
 .wp-balance:is(:hover, :focus), .wp-fallback a { color: #c9bfff }
 .wp-reset button { width: 50px; border: 1px solid #39393c; padding: 0; height: 22px; background: #202020; color: #ddd; text-align: center }
 .wp-check { min-height: 16px; gap: 4px }
+.wp-card .wp-check[data-resets=true] { min-height: 30px; padding-top: 6px }
+.wp-card .wp-check strong { display: block; font-size: 11px; line-height: 15px }
 .wp-check button { display: grid; place-items: center; background: transparent; padding: 5px; margin: -4px; color: #aaa9ae }
 .wp-confirm { display: flex; flex-direction: column; justify-content: space-between; min-height: 200px; gap: 14px; font: 11px/15px Inter, system-ui, sans-serif; color: #aaa9ae; overflow-wrap: anywhere }
 .wp-confirm strong { display: block; font-size: 14px; line-height: 18px; margin-bottom: 5px }

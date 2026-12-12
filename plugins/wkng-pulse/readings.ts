@@ -64,6 +64,20 @@ const resetTime = new Intl.DateTimeFormat("en-GB", {
   hour: "2-digit", minute: "2-digit", timeZoneName: "short",
 });
 
+// Codex reports credit expiry in seconds, separately from usage-window renewals.
+export function resetDeadline(expiresAt: number | null, now: number) {
+  if (expiresAt === null) return { label: "This reset doesn’t expire" };
+  const time = expiresAt * 1000;
+  const minutes = (time - now) / 60000;
+  const date = resetDay.format(time) + " at " + resetTime.format(time);
+  if (minutes <= 0) return { label: "This reset has expired", date };
+  if (minutes < 1) return { label: "This reset expires in under a minute", date };
+  const [unit, size] = minutes >= 1440 ? ["day", 1440] : minutes >= 60 ? ["hour", 60] : ["minute", 1];
+  const count = Math.round(minutes / size);
+  const approx = minutes === count * size ? "" : "about ";
+  return { label: `This reset expires in ${approx}${count} ${unit}${count === 1 ? "" : "s"}`, date };
+}
+
 export function reset(iso: string | null, now: number) {
   if (!iso) return;
   const time = Date.parse(iso);

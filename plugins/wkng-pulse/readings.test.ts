@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { pollReading, contextSources, type Snapshot, compact, dots, pressure, price, reset, resetWindow, shortLabel } from "./readings.ts";
+import { pollReading, contextSources, type Snapshot, compact, dots, pressure, price, reset, resetDeadline, resetWindow, shortLabel } from "./readings.ts";
 
 test("the lead dot advances through three rows and stays inside the meter", () => {
   assert.deepEqual([0, 0.1, 6, 8, 100, 110].map(n => dots(n, 27)), [0, 1, 5, 6, 81, 81]);
@@ -148,4 +148,16 @@ test("a failed manual refresh keeps the last reading and allows a retry", async 
   } finally {
     poll.stop();
   }
+});
+
+test("reset deadlines distinguish using a saved reset from renewing a usage window", () => {
+  const end = new Date(2026, 11, 26, 5, 48).getTime() / 1000;
+  const before = (seconds: number) => resetDeadline(end, (end - seconds) * 1000);
+  assert.equal(before(14 * 86400 - 7 * 3600).label, "This reset expires in about 14 days");
+  assert.match(before(60).date!, /26 Dec 2026 at 05:48 .+/);
+  assert.equal(before(3600).label, "This reset expires in 1 hour");
+  assert.equal(before(60).label, "This reset expires in 1 minute");
+  assert.equal(before(10).label, "This reset expires in under a minute");
+  assert.equal(before(0).label, "This reset has expired");
+  assert.equal(resetDeadline(null, 0).label, "This reset doesn’t expire");
 });
