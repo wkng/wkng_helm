@@ -12,30 +12,44 @@ type Props = {
   windows: Reading[]; refresh?: RefreshLimits;
 };
 
-function BalanceRow({ window, balance, preview, choose, busy }: {
-  window: Reading; busy: boolean; balance: Balance | null | undefined;
-  preview: (item: Credit | string | null) => void; choose: (credit: Credit) => void;
-}) {
+function resetInfo(window: Reading, balance: Balance | null | undefined, now: number) {
   const available = balance && window.action ? choices(balance, window.action) : [];
   const first = available[0];
   const shared = first?.scope === "both";
   const count = available.filter(c => c.scope === first?.scope).length;
   const label = count + (shared ? " shared" : "") + (count === 1 ? " reset" : " resets") + (shared ? "" : " left");
+  const { action, reset } = window;
+  const renewal = reset?.duration ? `Next ${action?.toLowerCase()} reset in ${reset.duration}` :
+    reset ? "Awaiting reset update" : "Reset time unavailable";
+  const deadline = first && resetDeadline(first.expiresAt, now, count).label;
+  return { first, shared, label, renewal, deadline };
+}
+
+type Preview = { index: number; kind: "time" | "balance" };
+
+function BalanceRow({ window, index, info, balance, hover, focus, choose, busy }: {
+  window: Reading; index: number; info: ReturnType<typeof resetInfo>; busy: boolean; balance: Balance | null | undefined;
+  hover: (item: Preview | null) => void; focus: (item: Preview | null) => void;
+  choose: (credit: Credit) => void;
+}) {
+  const { first, shared, label } = info;
   const time = window.reset;
-  function show(item: Credit | string | null) {
+  function show(kind: Preview["kind"]) {
+    const item = { index, kind };
     return {
-      onFocus: () => preview(item), onBlur: () => preview(null),
-      onMouseEnter: () => preview(item), onMouseLeave: () => preview(null),
+      tabIndex: 0,
+      onFocus: () => focus(item), onBlur: () => focus(null),
+      onMouseEnter: () => hover(item), onMouseLeave: () => hover(null),
     };
   }
   return <div className="wp-reset wp-compact">
-    <span className="wp-time" tabIndex={0} {...show(time?.exact ?? null)}>
+    <span className="wp-time" {...show("time")}>
       <svg width="12" height="12" viewBox="0 0 16 16" stroke="currentColor" fill="none" strokeWidth="1.3">
         <circle cx="8" cy="8" r="6"/><path d="M8 4.5V8l2.5 1.5"/>
       </svg>{time?.duration ?? time?.short ?? "—"}
     </span>
     {first ? <>
-      <span className="wp-balance" tabIndex={0} {...show(first)}>{label}</span>
+      <span className="wp-balance" {...show("balance")}>{label}</span>
       <button type="button" disabled={busy} onClick={() => choose(first)}
         aria-label={shared ? window.action + " · Review shared reset for both limits" : "Reset " + window.action}>Reset</button>
     </> : balance === undefined ? "Checking…" : balance?.count === 0 ? "No resets left" :
@@ -56,8 +70,12 @@ export function LimitCard({ hostId, open, provider, windows, limits, now, refres
   const [snapshot, setBalance] = useState<Balance | null>();
   const balance = snapshot?.credits.some(c => c.expiresAt !== null && c.expiresAt * 1000 <= now) ? null : snapshot;
   const [selected, setSelected] = useState<Credit>();
-  const [preview, setPreview] = useState<Credit | string | null>(null);
-  const deadline = preview && typeof preview !== "string" ? resetDeadline(preview.expiresAt, now) : null;
+  const [hovered, setHovered] = useState<Preview | null>(null);
+  const [focused, setFocused] = useState<Preview | null>(null);
+  function clearPreview() {
+    setHovered(null);
+    setFocused(null);
+  }
   const [message, setMessage] = useState("");
   const [pending, setPending] = useState(false);
   const last = useRef(0);
@@ -76,7 +94,7 @@ export function LimitCard({ hostId, open, provider, windows, limits, now, refres
   useEffect(() => {
     if (!open) {
       setSelected(undefined);
-      setPreview(null);
+      clearPreview();
     } else if (refresh && !pending && Date.now() - last.current > 30000) {
       setMessage("");
       void load();
@@ -117,7 +135,7 @@ export function LimitCard({ hostId, open, provider, windows, limits, now, refres
     const label = both ? "both limits" : selected.scope === "Session" ? "session" : "weekly limit";
     return <div className="wp-confirm" role="group" aria-label="Confirm reset">
       <div><strong>Reset {label}?</strong><div>{account.email}</div></div>
-      <p>{!balance ? "Credit details expired. Cancel and refresh before trying again." :
+      <p>{!balance ? "This reset is no longer available. Cancel and refresh to check your balance." :
         both ? "One shared reset restores both your 5‑hour session and your weekly limit." :
         `Use ${count === 1 ? "your last" : "one"} ${label} reset. Your other limit stays unchanged.`}</p>
       <Row label="Use by" value={resetDeadline(selected.expiresAt, now).date ?? "No deadline"} />
@@ -127,17 +145,21 @@ export function LimitCard({ hostId, open, provider, windows, limits, now, refres
       </footer>
     </div>;
   }
+  const rows = windows.map(w => w.action ? resetInfo(w, balance, now) : null);
+  const target = hovered ?? focused;
+  const preview = target && rows[target.index] && (target.kind === "time" || rows[target.index]?.first) ? target : null;
   const fallback = refresh && (balance === null || (balance && balance.count > balance.credits.length) || !windows.some(w => w.action));
   return <>
     <Row label="Rate limits" value={[provider, limits?.planLabel].filter(Boolean).join(" · ")} />
     {!windows.length && "No limits reported"}
     {windows.map((w, index) => {
       const used = Math.round(w.usedPercent);
+      const info = rows[index];
       return <div key={index} className="wp-limit" data-pressure={pressure(w.usedPercent)}>
         <Row label={w.action ?? w.label} value={used + "%" + (w.action ? ` used · ${Math.max(0, 100 - used)}% left` : "")} />
         <Meter percent={w.usedPercent} columns={80} />
-        {w.action ? <BalanceRow window={w} balance={balance} preview={setPreview} busy={pending || loading}
-          choose={credit => { setPreview(null); setSelected(credit); }} /> :
+        {info ? <BalanceRow window={w} index={index} info={info} balance={balance} hover={setHovered} focus={setFocused} busy={pending || loading}
+          choose={credit => { clearPreview(); setSelected(credit); }} /> :
           <div className="wp-muted">{w.reset?.detail ?? "Reset time unavailable"}</div>}
       </div>;
     })}
@@ -146,9 +168,16 @@ export function LimitCard({ hostId, open, provider, windows, limits, now, refres
       <UrlLink href="https://chatgpt.com/codex/settings/usage">Reset options</UrlLink>
     </div>}
     {(limits || refresh) && <footer className="wp-compact wp-check" data-resets={!!refresh}>
-      <span role="status">{deadline ? <>
-        <strong>{deadline.label}</strong>{deadline.date}
-      </> : typeof preview === "string" ? preview : message || (limits && "Checked " + (age > 0 ? age + "m ago" : "just now"))}</span>
+      <span role="status" className="wp-preview">
+        <span aria-hidden={!!preview}>{message || (limits && "Checked " + (age > 0 ? age + "m ago" : "just now"))}</span>
+        {rows.map((row, i) => row && <span key={i} aria-hidden={preview?.index !== i}>
+          <strong>{row.renewal}</strong>
+          <span className="wp-preview">
+            <span aria-hidden={preview?.kind === "balance"}>{windows[i].reset?.exact}</span>
+            <span aria-hidden={preview?.kind !== "balance"}>{row.deadline}</span>
+          </span>
+        </span>)}
+      </span>
       {refresh && <button type="button" disabled={pending || loading} onClick={update} aria-label="Refresh limits" title="Refresh limits">
         <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round">
           <path d="M13.5 7A5.6 5.6 0 1 0 12.6 11M13.5 2.8V7H9.4"/>

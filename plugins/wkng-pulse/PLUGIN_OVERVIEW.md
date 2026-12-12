@@ -9,7 +9,7 @@ Pulse shows how much context the current thread has left, how many tokens it has
 
 ## OpenAI resets
 
-Open **Limits** to check saved resets using the signed-in Codex CLI on the thread’s machine. Hover or focus the clock for the local renewal time and the balance for the next credit’s expiration. The refresh icon checks usage and credits again.
+Open **Limits** to check saved resets using the signed-in Codex CLI on the thread’s machine. Hover or focus the clock for the local renewal time. The balance shows when the limit renews and when to use the next saved reset. With multiple eligible resets of the same kind, Pulse shows the earliest deadline first. The refresh icon checks usage and credits again.
 
 Choose **Reset** next to Session or Weekly to review the account and credit before confirming. A shared reset appears in both rows and uses one credit for both limits. Pulse never buys a reset. If Pulse cannot verify the account or the credit’s coverage, use [Codex usage settings](https://chatgpt.com/codex/settings/usage).
 

@@ -27,7 +27,7 @@ function Group({ label, children, details, onOpen, onClose }: {
     const box = trigger.current.getBoundingClientRect();
     const x = box.left + (box.width - el.offsetWidth) / 2;
     el.style.left = Math.max(8, Math.min(x, innerWidth - el.offsetWidth - 8)) + "px";
-    el.style.bottom = innerHeight - box.top + 6 + "px";
+    el.style.bottom = innerHeight - box.top + "px";
     el.style.maxHeight = Math.min(innerHeight * 0.8, box.top - 14) + "px";
   }
   useEffect(() => {
@@ -45,9 +45,11 @@ function Group({ label, children, details, onOpen, onClose }: {
       <span className="wp-label">{label}</span>
       <span className="wp-value">{children}</span>
     </button>
-    <div id={id} role="group" aria-label={label + " details"} popover="auto" ref={card} className="wp-card" data-wide={label === "Context" || label === "Usage"}
+    <div id={id} role="group" aria-label={label + " details"} popover="auto" ref={card} className="wp-popover"
       onToggle={e => { if (e.newState === "closed") onClose?.(); }}
-      onMouseEnter={() => clearTimeout(timer.current)}>{details}</div>
+      onMouseEnter={() => clearTimeout(timer.current)}>
+      <div className="wp-card" data-wide={label === "Context" || label === "Usage"}>{details}</div>
+    </div>
   </div>;
 }
 

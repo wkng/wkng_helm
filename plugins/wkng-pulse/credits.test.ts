@@ -79,3 +79,12 @@ test("failed, unavailable and expired credits never turn into a reset", async ()
   const ready = balance(account, login, snapshot())!;
   await assert.rejects(redeem(ready, ready.credits[0], async () => ({ outcome: "unexpected" })));
 });
+
+test("two shared resets show the earliest use-by date first in either window", () => {
+  const earlier = { ...full, id: "earlier", expiresAt: full.expiresAt - 86400 };
+  const b = balance(account, login, snapshot([full, earlier]))!;
+  assert.equal(b.count, 2);
+  for (const window of ["Session", "Weekly"] as const) {
+    assert.deepEqual(choices(b, window).map(c => c.id), ["earlier", full.id]);
+  }
+});

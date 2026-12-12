@@ -153,11 +153,10 @@ test("a failed manual refresh keeps the last reading and allows a retry", async 
 test("reset deadlines distinguish using a saved reset from renewing a usage window", () => {
   const end = new Date(2026, 11, 26, 5, 48).getTime() / 1000;
   const before = (seconds: number) => resetDeadline(end, (end - seconds) * 1000);
-  assert.equal(before(14 * 86400 - 7 * 3600).label, "This reset expires in about 14 days");
+  assert.match(before(14 * 86400).label, /^Use this reset by 26 Dec, 05:48 .+/);
+  assert.match(resetDeadline(end, (end - 60) * 1000, 2).label, /^Use 1 of 2 by 26 Dec, 05:48 .+/);
+  assert.match(before(365 * 86400).label, /26 Dec 2026/);
   assert.match(before(60).date!, /26 Dec 2026 at 05:48 .+/);
-  assert.equal(before(3600).label, "This reset expires in 1 hour");
-  assert.equal(before(60).label, "This reset expires in 1 minute");
-  assert.equal(before(10).label, "This reset expires in under a minute");
-  assert.equal(before(0).label, "This reset has expired");
-  assert.equal(resetDeadline(null, 0).label, "This reset doesn’t expire");
+  assert.equal(before(0).label, "This reset is no longer available");
+  assert.equal(resetDeadline(null, 0).label, "No deadline for this reset");
 });

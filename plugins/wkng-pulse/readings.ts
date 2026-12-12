@@ -64,18 +64,18 @@ const resetTime = new Intl.DateTimeFormat("en-GB", {
   hour: "2-digit", minute: "2-digit", timeZoneName: "short",
 });
 
-// Codex reports credit expiry in seconds, separately from usage-window renewals.
-export function resetDeadline(expiresAt: number | null, now: number) {
-  if (expiresAt === null) return { label: "This reset doesn’t expire" };
+const creditDay = new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "short" });
+
+// A saved reset's use-by date is independent of the automatic window renewal.
+export function resetDeadline(expiresAt: number | null, now: number, count = 1) {
+  if (expiresAt === null) return { label: "No deadline for this reset" };
   const time = expiresAt * 1000;
-  const minutes = (time - now) / 60000;
-  const date = resetDay.format(time) + " at " + resetTime.format(time);
-  if (minutes <= 0) return { label: "This reset has expired", date };
-  if (minutes < 1) return { label: "This reset expires in under a minute", date };
-  const [unit, size] = minutes >= 1440 ? ["day", 1440] : minutes >= 60 ? ["hour", 60] : ["minute", 1];
-  const count = Math.round(minutes / size);
-  const approx = minutes === count * size ? "" : "about ";
-  return { label: `This reset expires in ${approx}${count} ${unit}${count === 1 ? "" : "s"}`, date };
+  if (time <= now) return { label: "This reset is no longer available" };
+  const clock = resetTime.format(time);
+  const year = new Date(time).getFullYear();
+  const day = creditDay.format(time) + (year === new Date(now).getFullYear() ? "" : " " + year);
+  const which = count > 1 ? `1 of ${count}` : "this reset";
+  return { label: `Use ${which} by ${day}, ${clock}`, date: resetDay.format(time) + " at " + clock };
 }
 
 export function reset(iso: string | null, now: number) {

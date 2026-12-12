@@ -118,14 +118,24 @@ export const styles = `
   .wkng-pulse, .wp-toggle, .wp-strip, .wp-meter circle, .wkng-pulse [data-pressure] { transition: none }
   .wp-meter .pulse { animation: none }
 }
-.wp-card {
+/* Keep the visible gap inside the popover's pointer hit area. */
+.wp-popover {
   position: fixed;
   inset: auto;
   margin: 0;
+  padding: 0 0 6px;
+  background: transparent;
+  border: none;
+  overflow: visible;
+}
+.wp-card {
+  display: grid;
+  gap: 12px;
+  overscroll-behavior: contain;
   text-align: left;
   box-sizing: border-box;
   width: min(272px, 100vw - 16px);
-  max-height: 80vh;
+  max-height: inherit;
   overflow: auto;
   padding: 14px;
   border-radius: 10px;
@@ -135,7 +145,6 @@ export const styles = `
   color: #b6b5ba;
   font: 11px/14px Menlo, monospace;
 }
-.wp-card:popover-open { display: grid; gap: 12px; overscroll-behavior: contain }
 .wp-card[data-wide=true] { width: min(354px, 100vw - 16px) }
 .wp-compact {
   display: flex;
@@ -165,7 +174,11 @@ export const styles = `
 .wp-balance:is(:hover, :focus), .wp-fallback a { color: #c9bfff }
 .wp-reset button { width: 50px; border: 1px solid #39393c; padding: 0; height: 22px; background: #202020; color: #ddd; text-align: center }
 .wp-check { min-height: 16px; gap: 4px }
-.wp-card .wp-check[data-resets=true] { min-height: 30px; padding-top: 6px }
+.wp-card .wp-check[data-resets=true] { padding-top: 6px }
+/* Let the tallest hint size the footer before hover, even when dates wrap. */
+.wp-preview { display: grid; align-items: center; min-width: 0 }
+.wp-preview > span { grid-area: 1 / 1 }
+.wp-preview > [aria-hidden=true] { visibility: hidden }
 .wp-card .wp-check strong { display: block; font-size: 11px; line-height: 15px }
 .wp-check button { display: grid; place-items: center; background: transparent; padding: 5px; margin: -4px; color: #aaa9ae }
 .wp-confirm { display: flex; flex-direction: column; justify-content: space-between; min-height: 200px; gap: 14px; font: 11px/15px Inter, system-ui, sans-serif; color: #aaa9ae; overflow-wrap: anywhere }
