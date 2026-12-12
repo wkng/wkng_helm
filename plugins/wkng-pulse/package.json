@@ -3,7 +3,13 @@
   "version": "0.1.0",
   "type": "module",
   "keywords": [
-    "bb-plugin"
+    "bb-plugin",
+    "tokens",
+    "context-window",
+    "rate-limits",
+    "skills",
+    "mcp",
+    "compaction"
   ],
   "engines": {
     "bb": ">=0.52",
@@ -11,7 +17,7 @@
   },
   "bb": {
     "name": "Wkng Pulse",
-    "description": "Thread context, token usage, cost and provider limits above the composer.",
+    "description": "Track context, token usage and provider limits above the composer. See which tools used tokens and compact long threads.",
     "branding": {
       "icon": "Activity"
     },
@@ -19,7 +25,16 @@
     "app": "./app.tsx",
     "skills": []
   },
-  "bbMarketplace": {},
+  "bbMarketplace": {
+    "category": "token-usage-and-limits",
+    "secondaryCategories": [
+      "memory-and-context"
+    ],
+    "screenshots": [
+      "./screenshots/overview.jpg",
+      "./screenshots/usage.jpg"
+    ]
+  },
   "devDependencies": {
     "@get-bb/plugin-sdk": "0.6.255",
     "@types/better-sqlite3": "^9.6.0",
@@ -37,5 +52,11 @@
     "typecheck": "tsc -p .",
     "test": "node --test *.test.ts",
     "build": "bb plugin build ."
-  }
+  },
+  "description": "Track context, token usage and provider limits above the composer. See which tools used tokens and compact long threads.",
+  "files": [
+    "dist",
+    "PLUGIN_OVERVIEW.md",
+    "screenshots"
+  ]
 }

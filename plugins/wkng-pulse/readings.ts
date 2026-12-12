@@ -96,3 +96,37 @@ export function contextSources(snapshot: Snapshot) {
     };
   });
 }
+
+// A hidden page needs no timers. Each visible period has its own signal so a
+// late response cannot overwrite a newer reading after switching back.
+export function pollReading<T>(
+  page: EventTarget & { readonly hidden: boolean },
+  delay: number,
+  read: (signal: AbortSignal) => Promise<T>,
+  update: (value: T | undefined) => void,
+) {
+  let controller: AbortController | undefined;
+  let timer: ReturnType<typeof setTimeout>;
+  async function refresh(signal: AbortSignal) {
+    const next = await read(signal).catch(() => undefined);
+    if (signal.aborted) return;
+    update(next);
+    timer = setTimeout(() => refresh(signal), delay);
+  }
+  function stop() {
+    controller?.abort();
+    clearTimeout(timer);
+  }
+  function sync() {
+    stop();
+    if (page.hidden) return;
+    controller = new AbortController();
+    void refresh(controller.signal);
+  }
+  page.addEventListener("visibilitychange", sync);
+  sync();
+  return () => {
+    page.removeEventListener("visibilitychange", sync);
+    stop();
+  };
+}

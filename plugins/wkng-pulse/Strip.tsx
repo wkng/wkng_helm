@@ -1,11 +1,11 @@
-import { useEffect, useId, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
+import { memo, useEffect, useId, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { compact, dots, pressure, price, reset, shortLabel, type Context, type Limits, type Tokens } from "./readings";
 import { getMode, setMode, subscribe, visible, onToggle } from "./visibility";
 import { Sources, SnapshotDetails } from "./Sources";
 import type { Activity } from "./breakdown";
 import { styles } from "./styles";
 
-function Meter({ percent, columns, running = false }: {
+const Meter = memo(function Meter({ percent, columns, running = false }: {
   percent: number; columns: number; running?: boolean;
 }) {
   const count = dots(percent, columns);
@@ -16,7 +16,7 @@ function Meter({ percent, columns, running = false }: {
       <circle key={i} cx={2 + Math.floor(i / 3) * 3} cy={8.5 - i % 3 * 3} r=".85"
         className={i === count - 1 ? running ? "lead pulse" : "lead" : i < count ? "used" : ""} />)}
   </svg>;
-}
+});
 
 function Group({ label, children, details, onOpen }: {
   label: string; children: ReactNode; details: ReactNode; onOpen?: () => void;

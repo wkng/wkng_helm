@@ -5,28 +5,12 @@ import {
 import { setMode, toggleThread } from "./visibility";
 import { readActivity } from "./breakdown";
 import { Strip } from "./Strip";
-import type { Context, Limits, Tokens } from "./readings";
+import { pollReading, type Context, type Limits, type Tokens } from "./readings";
 
 // Serialize reads and cancel outstanding requests when a pane switches threads.
 function useReading<T>(read: (signal: AbortSignal) => Promise<T>, delay: number, dependencies: unknown[]) {
   const [value, setValue] = useState<T>();
-  useEffect(() => {
-    const controller = new AbortController();
-    const { signal } = controller;
-    let timer: ReturnType<typeof setTimeout>;
-    async function refresh() {
-      if (!document.hidden) {
-        const next = await read(signal).catch(() => undefined);
-        if (!signal.aborted) setValue(next);
-      }
-      if (!signal.aborted) timer = setTimeout(refresh, delay);
-    }
-    void refresh();
-    return () => {
-      controller.abort();
-      clearTimeout(timer);
-    };
-  }, [delay, ...dependencies]);
+  useEffect(() => pollReading(document, delay, read, setValue), [delay, ...dependencies]);
   return value;
 }
 

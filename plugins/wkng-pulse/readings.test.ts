@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { contextSources, type Snapshot, compact, dots, pressure, price, reset, shortLabel } from "./readings.ts";
+import { pollReading, contextSources, type Snapshot, compact, dots, pressure, price, reset, shortLabel } from "./readings.ts";
 
 test("the lead dot advances through three rows and stays inside the meter", () => {
   assert.deepEqual([0, 0.1, 6, 8, 100, 110].map(n => dots(n, 27)), [0, 1, 5, 6, 81, 81]);
@@ -67,4 +67,29 @@ test("distinguish absent data from reported zero and avoid undefined shares", ()
   assert.equal(skills.tokens, null);
   assert.equal(mcp.tokens, 0);
   assert.equal(mcp.percent, null);
+});
+
+test("background tabs cancel polling and resume immediately without showing stale results", async () => {
+  const page = Object.assign(new EventTarget(), { hidden: true });
+  const pending: Array<{ signal: AbortSignal; resolve: (n: number) => void }> = [];
+  const values: (number | undefined)[] = [];
+  const stop = pollReading(page, 60000,
+    (signal) => new Promise<number>(resolve => pending.push({ signal, resolve })),
+    value => values.push(value));
+  function hide(hidden: boolean) {
+    page.hidden = hidden;
+    page.dispatchEvent(new Event("visibilitychange"));
+  }
+  assert.equal(pending.length, 0);
+  hide(false);
+  hide(true);
+  assert.ok(pending[0].signal.aborted);
+  hide(false);
+  pending[1].resolve(2);
+  pending[0].resolve(1);
+  await new Promise(resolve => setImmediate(resolve));
+  stop();
+  hide(false);
+  assert.equal(pending.length, 2);
+  assert.deepEqual(values, [2]);
 });
