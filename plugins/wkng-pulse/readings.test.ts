@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { pollReading, contextSources, type Snapshot, compact, dots, pressure, price, reset, shortLabel } from "./readings.ts";
+import { pollReading, contextSources, type Snapshot, compact, dots, pressure, price, reset, resetWindow, shortLabel } from "./readings.ts";
 
 test("the lead dot advances through three rows and stays inside the meter", () => {
   assert.deepEqual([0, 0.1, 6, 8, 100, 110].map(n => dots(n, 27)), [0, 1, 5, 6, 81, 81]);
@@ -26,8 +26,26 @@ test("countdowns show reset precision without inventing a new window", () => {
   assert.equal(after(98 * 60)?.short, "4d");
   assert.match(after(98 * 60)!.detail, /in 4d 2h$/);
   assert.equal(after(-1)?.short, "due");
+  assert.equal(after(-1)?.exact, undefined);
   assert.equal(reset(null, 0), undefined);
   assert.equal(reset("invalid", 0), undefined);
+});
+
+test("each reset preview uses its own local date, time and time zone", () => {
+  for (const day of [12, 17]) {
+    const time = new Date(2026, 11, day, 14, 35);
+    const exact = reset(time.toISOString(), 0)?.exact;
+    assert.match(exact!, new RegExp(day + " Dec 2026\n14:35 .+"));
+  }
+});
+
+test("session and weekly reset controls follow provider windows, independent of order", () => {
+  assert.equal(resetWindow("Quota", "weekly"), "Weekly");
+  assert.equal(resetWindow("Quota", "five-hour"), "Session");
+  assert.equal(resetWindow("Current session"), "Session");
+  assert.equal(resetWindow("Weekly limit"), "Weekly");
+  assert.equal(resetWindow("Code review"), undefined);
+  assert.equal(resetWindow("Weekly limit", "model"), undefined);
 });
 
 test("known session labels and explicit durations are abbreviated", () => {

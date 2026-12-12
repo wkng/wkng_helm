@@ -7,7 +7,7 @@ Pulse shows how much context the current thread has left, how many tokens it has
 - **Limits** shows the first two usage windows. Open it for all reported windows and local reset times.
 - **Provider** shows the selected model and plan when available.
 
-For OpenAI, choose **Reset options** in Limits to see which resets your [Codex account](https://chatgpt.com/codex/settings/usage) offers. Confirm any reset or purchase there. Choose **Refresh** in Pulse to check the session and weekly readings again.
+For OpenAI, hover over **Session resets** or **Weekly resets** in Limits to see the exact renewal date and time in your time zone. Keyboard focus shows the same details. Both buttons open [Codex usage settings](https://chatgpt.com/codex/settings/usage), where you can check available resets and confirm which limits they cover. Choose **Refresh** in Pulse to update both readings.
 
 ## Long threads
 

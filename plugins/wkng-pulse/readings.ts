@@ -27,7 +27,7 @@ export type Tokens = {
 };
 export type Limits = {
   planLabel: string | null;
-  windows: { label: string; resetsAt: string | null; usedPercent: number }[];
+  windows: { kind?: unknown; label: string; resetsAt: string | null; usedPercent: number }[];
   checkedAt: number;
 };
 
@@ -53,6 +53,13 @@ export function price(cost?: Context["cost"]) {
   }
 }
 
+const resetDay = new Intl.DateTimeFormat("en-GB", {
+  weekday: "short", day: "numeric", month: "short", year: "numeric",
+});
+const resetTime = new Intl.DateTimeFormat("en-GB", {
+  hour: "2-digit", minute: "2-digit", timeZoneName: "short",
+});
+
 export function reset(iso: string | null, now: number) {
   if (!iso) return;
   const time = Date.parse(iso);
@@ -67,7 +74,16 @@ export function reset(iso: string | null, now: number) {
     hour: "2-digit", minute: "2-digit",
   });
   const duration = days ? short + " " + hours % 24 + "h" : short;
-  return { short, detail: "Resets " + clock + " · in " + duration };
+  const exact = resetDay.format(time) + "\n" + resetTime.format(time);
+  return { short, detail: "Resets " + clock + " · in " + duration, exact };
+}
+
+export function resetWindow(label: string, kind?: unknown) {
+  // Older BB versions only supply a label.
+  switch (kind ?? shortLabel(label, "codex")) {
+    case "five-hour": case "5h": return "Session";
+    case "weekly": case "7d": return "Weekly";
+  }
 }
 
 export function shortLabel(label: string, providerId?: string) {

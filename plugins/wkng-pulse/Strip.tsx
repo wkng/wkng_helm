@@ -1,6 +1,6 @@
 import { memo, useEffect, useId, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { UrlLink } from "@get-bb/plugin-sdk/app";
-import { compact, dots, pressure, price, reset, shortLabel, type Context, type Limits, type Tokens } from "./readings";
+import { compact, dots, pressure, price, reset, resetWindow, shortLabel, type Context, type Limits, type Tokens } from "./readings";
 import { getMode, setMode, subscribe, visible, onToggle } from "./visibility";
 import { Sources, SnapshotDetails } from "./Sources";
 import type { Activity } from "./breakdown";
@@ -98,7 +98,17 @@ function CompactAction({ onCompact }: Pick<Props, "onCompact">) {
 
 type RefreshLimits = () => Promise<boolean | undefined>;
 
-function ResetOptions({ refresh, checkedAt }: { refresh: RefreshLimits; checkedAt?: number }) {
+function ResetLink({ label, exact }: { label: string; exact?: string }) {
+  return <div className="wp-compact wp-reset">
+    <UrlLink href="https://chatgpt.com/codex/settings/usage"
+      aria-label={`${label} in Codex usage settings${exact ? ". Renews " + exact : ""}`}>
+      {label} <span aria-hidden="true">↗</span>
+    </UrlLink>
+    {exact && <span aria-hidden="true">{exact}</span>}
+  </div>;
+}
+
+function RefreshButton({ refresh, checkedAt }: { refresh: RefreshLimits; checkedAt?: number }) {
   const [status, setStatus] = useState<"idle" | "checking" | "failed">("idle");
   useEffect(() => {
     if (checkedAt) setStatus("idle");
@@ -109,17 +119,9 @@ function ResetOptions({ refresh, checkedAt }: { refresh: RefreshLimits; checkedA
     const updated = await refresh();
     setStatus(updated === false ? "failed" : "idle");
   }
-  return <section className="wp-resets">
-    <strong>Session and weekly resets</strong>
-    <p>Review and confirm available resets in your OpenAI account.</p>
-    <div className="wp-compact">
-      <UrlLink href="https://chatgpt.com/codex/settings/usage">Reset options <span aria-hidden="true">↗</span></UrlLink>
-      <button type="button" onClick={check} aria-disabled={status === "checking"}>
-        {status === "checking" ? "Checking…" : "Refresh"}
-      </button>
-    </div>
-    {status === "failed" && <p role="status">Couldn’t refresh limits. Try again.</p>}
-  </section>;
+  return <button type="button" onClick={check} aria-disabled={status === "checking"}>
+    <span role="status">{status === "checking" ? "Checking…" : status === "failed" ? "Retry refresh" : "Refresh"}</span>
+  </button>;
 }
 
 type Props = {
@@ -161,7 +163,9 @@ export function Strip({ threadId, onCompact, onRefreshLimits, loadActivity, cont
   }, []);
   const percent = context && context.modelContextWindow > 0
     ? 100 * context.usedTokens / context.modelContextWindow : null;
-  const windows = (limits?.windows ?? []).map(w => ({ ...w, reset: reset(w.resetsAt, now) }));
+  const windows = (limits?.windows ?? []).map(w => ({
+    ...w, reset: reset(w.resetsAt, now), action: onRefreshLimits && resetWindow(w.label, w.kind),
+  }));
   const worst = Math.max(percent ?? 0, ...windows.map(w => w.usedPercent));
   const age = Math.floor((now - (limits?.checkedAt ?? now)) / 60000);
   const cost = price(context?.cost);
@@ -218,13 +222,18 @@ export function Strip({ threadId, onCompact, onRefreshLimits, loadActivity, cont
       <Group label="Limits" details={<>
         <Row label="Rate limits" value={[provider, limits?.planLabel].filter(Boolean).join(" · ")} />
         {!windows.length && "No limits reported"}
-        {windows.map((w, index) => <div key={index} data-pressure={pressure(w.usedPercent)}>
-          <Row label={w.label} value={Math.round(w.usedPercent) + "%"} />
+        {windows.map((w, index) => <div key={index} className="wp-limit" data-pressure={pressure(w.usedPercent)}>
+          <Row label={w.label} value={Math.round(w.usedPercent) + "%" +
+            (w.action ? ` used · ${Math.max(0, 100 - Math.round(w.usedPercent))}% left` : "")} />
           <Meter percent={w.usedPercent} columns={80} />
           <div className="wp-muted">{w.reset?.detail ?? "Reset time unavailable"}</div>
+          {w.action && <ResetLink label={w.action + " resets"} exact={w.reset?.exact} />}
         </div>)}
-        {onRefreshLimits && <ResetOptions refresh={onRefreshLimits} checkedAt={limits?.checkedAt} />}
-        {limits && <footer>Checked {age > 0 ? age + "m ago" : "just now"}</footer>}
+        {onRefreshLimits && !windows.some(w => w.action) && <ResetLink label="Reset options" />}
+        {(limits || onRefreshLimits) && <footer className="wp-compact">
+          {limits && <span>Checked {age > 0 ? age + "m ago" : "just now"}</span>}
+          {onRefreshLimits && <RefreshButton refresh={onRefreshLimits} checkedAt={limits?.checkedAt} />}
+        </footer>}
       </>}>
         {!windows.length && "—"}
         {windows.slice(0, 2).map((w, i) => <span className="wp-reading" key={i} data-pressure={pressure(w.usedPercent)}>

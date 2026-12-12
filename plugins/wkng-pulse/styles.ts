@@ -146,7 +146,7 @@ export const styles = `
   font: 11px/15px Inter, system-ui, sans-serif;
   overflow-wrap: anywhere;
 }
-.wp-compact button {
+.wp-compact button, .wp-reset a {
   all: unset;
   cursor: pointer;
   border-radius: 6px;
@@ -156,12 +156,15 @@ export const styles = `
   font-weight: 500;
 }
 .wp-compact button[aria-disabled=true] { color: #aaa9ae; background: #282828; cursor: default }
-.wp-compact button[aria-disabled=false]:hover { background: #ab9ff235 }
-.wp-compact button:focus-visible { outline: 1px solid #ab9ff2 }
-.wp-resets a { color: #c9bfff; text-decoration: underline; text-underline-offset: 3px }
-.wp-resets a:focus-visible { outline: 1px solid #ab9ff2; outline-offset: 3px }
-.wp-resets, .wp-sources { border-top: 1px solid #333; padding-top: 12px }
-.wp-resets p, .wp-sources p { margin: 6px 0; color: #aaa9ae; font: 11px/15px Inter, system-ui, sans-serif }
+.wp-compact button[aria-disabled=false]:hover, .wp-reset a:hover { background: #ab9ff235 }
+.wp-compact button:focus-visible, .wp-reset a:focus-visible { outline: 1px solid #ab9ff2 }
+.wp-reset { margin-top: 5px; gap: 8px; min-height: 28px }
+.wp-reset a { padding: 4px 8px; white-space: nowrap }
+.wp-reset > span { visibility: hidden; text-align: right; line-height: 14px; white-space: pre-line }
+.wp-limit:is(:hover, :focus-within) .wp-reset > span { visibility: visible }
+@media (hover: none) { .wp-reset > span { visibility: visible } }
+.wp-sources { border-top: 1px solid #333; padding-top: 12px }
+.wp-sources p { margin: 6px 0; color: #aaa9ae; font: 11px/15px Inter, system-ui, sans-serif }
 .wp-source { display: flex; justify-content: space-between; gap: 10px; padding: 5px 0 }
 .wp-source > span:first-child { overflow-wrap: anywhere }
 .wp-source > span:last-child { white-space: nowrap; color: #c9bfff }
