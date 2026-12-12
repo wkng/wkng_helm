@@ -1,7 +1,7 @@
 import { useEffect, useId, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { Meter, Row } from "./Readout";
 import { LimitCard, type RefreshLimits } from "./LimitCard";
-import { compact, pressure, price, reset, resetWindow, shortLabel, type Context, type Limits, type Tokens } from "./readings";
+import { compact, pressure, price, reset, resetWindow, shortLabel, type Context, type Limits, type Provider, type Tokens } from "./readings";
 import { getMode, setMode, subscribe, visible, onToggle } from "./visibility";
 import { Sources, SnapshotDetails } from "./Sources";
 import type { Activity } from "./breakdown";
@@ -91,14 +91,14 @@ type Props = {
   loadActivity: (signal: AbortSignal) => Promise<Activity>;
   context?: Context | null;
   tokens?: Tokens;
-  limits?: Limits;
-  providerId: string;
+  usage?: Limits | string;
+  provider: Provider;
   model?: string;
   running: boolean;
 };
 
-export function Strip({ hostId, threadId, onCompact, onRefreshLimits, loadActivity, context, tokens, limits, providerId, model, running }: Props) {
-  const provider = providerId === "codex" ? "OpenAI" : providerId === "claude-code" ? "Anthropic" : providerId;
+export function Strip({ hostId, threadId, onCompact, onRefreshLimits, loadActivity, context, tokens, usage, provider, model, running }: Props) {
+  const limits = typeof usage === "object" ? usage : undefined;
   const [activity, setActivity] = useState<Activity | "error">();
   const request = useRef<AbortController | null>(null);
   const lastRead = useRef(0);
@@ -124,7 +124,8 @@ export function Strip({ hostId, threadId, onCompact, onRefreshLimits, loadActivi
   const percent = context && context.modelContextWindow > 0
     ? 100 * context.usedTokens / context.modelContextWindow : null;
   const windows = (limits?.windows ?? []).map(w => ({
-    ...w, reset: reset(w.resetsAt, now), action: onRefreshLimits && resetWindow(w.label, w.kind),
+    ...w, reset: reset(w.resetsAt, now), short: shortLabel(w.label, provider.id, w.kind),
+    action: provider.resets ? resetWindow(w.label, w.kind) : undefined,
   }));
   const worst = Math.max(percent ?? 0, ...windows.map(w => w.usedPercent));
   const [limitsOpen, setLimitsOpen] = useState(false);
@@ -181,20 +182,21 @@ export function Strip({ hostId, threadId, onCompact, onRefreshLimits, loadActivi
       </Group>
       <Group label="Limits" onOpen={() => setLimitsOpen(true)} onClose={() => setLimitsOpen(false)}
         details={<LimitCard key={[limits?.accountKey, limits?.accountEmail].join("|")} open={limitsOpen}
-          hostId={hostId} provider={provider} windows={windows} limits={limits} now={now} refresh={onRefreshLimits} />}>
+          hostId={hostId} provider={provider} windows={windows} limits={limits} now={now} refresh={onRefreshLimits}
+          notice={typeof usage === "string" ? usage : undefined} />}>
         {!windows.length && "—"}
         {windows.slice(0, 2).map((w, i) => <span className="wp-reading" key={i} data-pressure={pressure(w.usedPercent)}>
-          <span className="wp-window">{shortLabel(w.label, providerId)}</span>
+          <span className="wp-window">{w.short}</span>
           <Meter percent={w.usedPercent} columns={13} />
           {Math.round(w.usedPercent)}%
           <span className="wp-muted">{w.reset?.short}</span>
         </span>)}
       </Group>
       <Group label="Provider" details={<>
-        <Row label="Provider" value={provider} />
+        <Row label="Provider" value={provider.name} />
         <Row label="Model" value={model} />
         <Row label="Plan" value={limits?.planLabel ?? undefined} />
-      </>}><strong>{provider}</strong></Group>
+      </>}><strong>{provider.name}</strong></Group>
     </div>
   </div>;
 }

@@ -200,6 +200,8 @@ export const styles = `
 .wp-sources details > .wp-source { margin-left: 12px; padding-left: 8px; border-left: 1px solid #414048 }
 .wp-sources summary:hover { background: #282828 }
 .wp-row { justify-content: space-between; gap: 10px }
+.wp-limit .wp-row span:first-child { overflow-wrap: anywhere }
+.wp-limit .wp-row span:last-child { flex-shrink: 0; max-width: 70% }
 .wp-row span:first-child, .wp-card footer { font-family: Inter, system-ui, sans-serif; color: #aaa9ae }
 .wp-row span:last-child { overflow-wrap: anywhere; text-align: right }
 .wp-card > .wp-row:first-child span:first-child { font-size: 12px; color: #f3f3f3 }

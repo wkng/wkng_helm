@@ -2,13 +2,13 @@ import { useEffect, useRef, useState } from "react";
 import { UrlLink, useRpc } from "@get-bb/plugin-sdk/app";
 import type { contract } from "./rpc";
 import type { Balance, Credit, WindowName } from "./credits";
-import { choices, pressure, reset, resetDeadline, type Limits } from "./readings";
+import { budget, choices, pressure, reset, resetDeadline, type Limits, type Provider } from "./readings";
 import { Meter, Row } from "./Readout";
 
 export type RefreshLimits = () => Promise<boolean | undefined>;
 type Reading = Limits["windows"][number] & { action?: WindowName; reset: ReturnType<typeof reset> };
 type Props = {
-  hostId?: string; open: boolean; provider: string; limits?: Limits; now: number;
+  hostId?: string; open: boolean; provider: Provider; limits?: Limits; notice?: string; now: number;
   windows: Reading[]; refresh?: RefreshLimits;
 };
 
@@ -62,11 +62,11 @@ const messages = {
   alreadyRedeemed: "Already redeemed", noCredit: "No reset available", nothingToReset: "Nothing to reset",
 };
 
-export function LimitCard({ hostId, open, provider, windows, limits, now, refresh }: Props) {
+export function LimitCard({ hostId, open, provider, windows, limits, notice, now, refresh }: Props) {
   const rpc = useRpc<typeof contract>();
   const accountKey = limits?.accountKey;
   const email = limits?.accountEmail;
-  const account = hostId && typeof accountKey === "string" && email ? { hostId, accountKey, email } : null;
+  const account = provider.resets && hostId && typeof accountKey === "string" && email ? { hostId, accountKey, email } : null;
   const [snapshot, setBalance] = useState<Balance | null>();
   const balance = snapshot?.credits.some(c => c.expiresAt !== null && c.expiresAt * 1000 <= now) ? null : snapshot;
   const [selected, setSelected] = useState<Credit>();
@@ -95,7 +95,7 @@ export function LimitCard({ hostId, open, provider, windows, limits, now, refres
     if (!open) {
       setSelected(undefined);
       clearPreview();
-    } else if (refresh && !pending && Date.now() - last.current > 30000) {
+    } else if (provider.resets && !pending && Date.now() - last.current > 30000) {
       setMessage("");
       void load();
     }
@@ -108,7 +108,7 @@ export function LimitCard({ hostId, open, provider, windows, limits, now, refres
     if (pending || loading || !refresh) return;
     setPending(true);
     setMessage("");
-    const [updated] = await Promise.all([refresh(), load()]);
+    const [updated] = await Promise.all([refresh(), provider.resets && load()]);
     if (updated === false) setMessage("Refresh failed");
     setPending(false);
   }
@@ -148,16 +148,17 @@ export function LimitCard({ hostId, open, provider, windows, limits, now, refres
   const rows = windows.map(w => w.action ? resetInfo(w, balance, now) : null);
   const target = hovered ?? focused;
   const preview = target && rows[target.index] && (target.kind === "time" || rows[target.index]?.first) ? target : null;
-  const fallback = refresh && (balance === null || (balance && balance.count > balance.credits.length) || !windows.some(w => w.action));
+  const fallback = provider.resets && (balance === null || (balance && balance.count > balance.credits.length) || !windows.some(w => w.action));
   return <>
-    <Row label="Rate limits" value={[provider, limits?.planLabel].filter(Boolean).join(" · ")} />
-    {!windows.length && "No limits reported"}
+    <Row label="Rate limits" value={[provider.name, limits?.planLabel].filter(Boolean).join(" · ")} />
+    {!windows.length && (notice ?? (provider.usage ? "No limits reported" : "This provider doesn’t report limits to BB"))}
     {windows.map((w, index) => {
       const used = Math.round(w.usedPercent);
       const info = rows[index];
       return <div key={index} className="wp-limit" data-pressure={pressure(w.usedPercent)}>
         <Row label={w.action ?? w.label} value={used + "%" + (w.action ? ` used · ${Math.max(0, 100 - used)}% left` : "")} />
         <Meter percent={w.usedPercent} columns={80} />
+        {w.cost && <Row label="Spend" value={budget(w.cost)} />}
         {info ? <BalanceRow window={w} index={index} info={info} balance={balance} hover={setHovered} focus={setFocused} busy={pending || loading}
           choose={credit => { clearPreview(); setSelected(credit); }} /> :
           <div className="wp-muted">{w.reset?.detail ?? "Reset time unavailable"}</div>}
@@ -167,7 +168,7 @@ export function LimitCard({ hostId, open, provider, windows, limits, now, refres
       <span>{balance ? balance.count + " account reset" + (balance.count === 1 ? "" : "s") : "Balance unavailable"}</span>
       <UrlLink href="https://chatgpt.com/codex/settings/usage">Reset options</UrlLink>
     </div>}
-    {(limits || refresh) && <footer className="wp-compact wp-check" data-resets={!!refresh}>
+    {(limits || refresh) && <footer className="wp-compact wp-check" data-resets={provider.resets}>
       <span role="status" className="wp-preview">
         <span aria-hidden={!!preview}>{message || (limits && "Checked " + (age > 0 ? age + "m ago" : "just now"))}</span>
         {rows.map((row, i) => row && <span key={i} aria-hidden={preview?.index !== i}>

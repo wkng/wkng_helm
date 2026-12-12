@@ -31,6 +31,18 @@ Hover, click or tab to a reading. Press **Esc** to close it. Meters turn amber a
 
 Tool activity covers up to 300 recent completed items. A tilde marks an estimate. For tool results, Token Bar counts about one token per four characters of recorded text, excluding images and repeated input. An asterisk marks calls without separate result text. Use provider reports for billing.
 
+## Provider support
+
+Token Bar follows the provider selected for the thread. It uses BB’s provider directory, so new agents can appear without a Token Bar update. No extra API key is required.
+
+| Provider | What to expect |
+| --- | --- |
+| Claude Code and Codex | Session and weekly limits, plus any model-specific windows BB reports. The bar labels these providers Anthropic and OpenAI. |
+| OpenCode, Antigravity and Grok Build | Usage windows when available from the BB integration. Open **Limits** for monthly or model-specific details. |
+| Pi, Gemini CLI, Cursor, GitHub Copilot and other agents | Context, tokens and model details as reported by BB. Quotas depend on whether the integration reports them. |
+
+Use the refresh button in **Limits** to check the active provider. Spending limits appear in US dollars when supplied. Missing usage displays a dash. If your sign-in has expired, reconnect the account and refresh.
+
 ## Use a saved Codex reset
 
 The bar reads usage from BB. Saved resets also require the Codex CLI on the machine running the thread, signed in to the same ChatGPT account as BB.
