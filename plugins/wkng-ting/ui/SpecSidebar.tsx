@@ -3,8 +3,9 @@ import { useEffect, useId, useState } from "react";
 import { cn } from "@/lib/utils";
 import { isDone } from "../board";
 import { rpcContract } from "../rpc";
-import { lastProject } from "./last-project";
-import { PANEL_PATH, parseRoute, routePath } from "./route";
+import { SpecSkeleton, SpinnerGlyph } from "./Loading";
+import { useProject } from "./useProject";
+import { PANEL_PATH, routePath } from "./route";
 import { TingRoot, ProgressBar, SearchGlyph, accentText } from "./ui";
 
 type Spec = PluginRpcResult<(typeof rpcContract)["specs"]>["specs"][number];
@@ -12,19 +13,14 @@ type Spec = PluginRpcResult<(typeof rpcContract)["specs"]>["specs"][number];
 // Layout and type follow the Paper design "B1 · Spec tickets · Buildable".
 export function SpecSidebar({ subPath }: PluginNavPanelProps) {
   const navigate = useBbNavigate();
-  const route = parseRoute(subPath);
+  const { route, projects, project, error } = useProject(subPath);
   const selectId = useId();
-  const { data: projects, error } = experimental_useRpcQuery({ contract: rpcContract, method: "projects", input: null });
-  const project = projects?.find((p) => p.id === route.project);
 
-  // Opened with no project picked: start in the project the user was just working in.
   useEffect(() => {
-    if (route.project || !projects) return;
-    const last = lastProject();
-    if (last && projects.some((p) => p.id === last)) {
-      navigate.toPluginPanel(PANEL_PATH, { subPath: routePath({ project: last, spec: null, ticket: null }), replace: true });
+    if (!route.project && project) {
+      navigate.toPluginPanel(PANEL_PATH, { subPath: project.id, replace: true });
     }
-  }, [route.project, projects, navigate]);
+  }, [route.project, project, navigate]);
 
   return (
     <TingRoot className="flex h-full flex-col gap-3.5 bg-sidebar px-3 py-4 text-sidebar-foreground">
@@ -38,7 +34,7 @@ export function SpecSidebar({ subPath }: PluginNavPanelProps) {
         </label>
         <select
           id={selectId}
-          value={route.project ?? ""}
+          value={project?.id ?? ""}
           onChange={(e) =>
             navigate.toPluginPanel(PANEL_PATH, { subPath: routePath({ project: e.target.value || null, spec: null, ticket: null }) })
           }
@@ -214,15 +210,6 @@ function TickGlyph() {
   );
 }
 
-function SpinnerGlyph() {
-  return (
-    <svg width="12" height="12" viewBox="0 0 16 16" aria-hidden className={cn("shrink-0 animate-spin motion-reduce:animate-none", accentText)}>
-      <circle cx="8" cy="8" r="5.5" fill="none" stroke="currentColor" strokeOpacity="0.2" strokeWidth="1.6" />
-      <path d="M8 2.5a5.5 5.5 0 0 1 5.5 5.5" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" />
-    </svg>
-  );
-}
-
 type Tab = "active" | "drafts" | "done";
 
 function SpecList({ project, selected }: { project: string; selected: string | null }) {
@@ -284,7 +271,7 @@ function SpecList({ project, selected }: { project: string; selected: string | n
             <DraftList drafts={drafts.data} error={drafts.error} />
           ) : (
             <>
-              {isLoading && <p className="px-3 text-xs text-muted-foreground">Loading specs…</p>}
+              {isLoading && <SpecSkeleton />}
               {error && <p className="px-3 text-xs text-destructive">{error.message}</p>}
               {data && byTab[tab].length === 0 && (
                 <p className="px-3 text-xs text-muted-foreground">{tab === "active" ? `No open specs in ${data.source}.` : "No finished specs."}</p>
