@@ -2,7 +2,9 @@ import { experimental_useRpcMutation, experimental_useRpcQuery, useBbNavigate, t
 import { useEffect, useState, type ReactNode } from "react";
 import { cn } from "@/lib/utils";
 import { rpcContract } from "../rpc";
-import { PANEL_PATH, parseRoute, routePath, type Route } from "./route";
+import { BoardLoading, ReadStatus } from "./Loading";
+import { useProject } from "./useProject";
+import { PANEL_PATH, routePath, type Route } from "./route";
 import { ago, changeNote, groupTickets, implementable, isQuiet, statusText, statusTone, type Group, type Status, type Ticket } from "./status";
 import { TicketPanel, type PanelTab } from "./TicketPanel";
 import { GrillingLogTab, SpecTab } from "./SpecDetails";
@@ -13,10 +15,18 @@ import { Button, Card, CardHeader, Chevron, TingRoot, ProgressBar, Row, StatusIc
 // Layout and type follow the Paper designs "B1 · Spec tickets" and "B2 · Spec details" (Buildable); the Spec and Grilling log tabs are in SpecDetails.
 
 export function SpecPage({ subPath }: PluginNavPanelProps) {
-  const route = parseRoute(subPath);
+  const { route, projects, project, error } = useProject(subPath);
   return (
     <TingRoot className="h-full bg-background text-foreground">
-      {route.project === null ? <Empty>Pick a project on the left.</Empty> : <ProjectPage key={route.project} route={{ ...route, project: route.project }} />}
+      {project ? (
+        <ProjectPage key={project.id} project={project} route={{ ...route, project: project.id }} />
+      ) : error ? (
+        <Empty>{error.message}</Empty>
+      ) : !projects ? (
+        <BoardLoading>Loading projects…</BoardLoading>
+      ) : (
+        <Empty>{route.project ? "That project no longer exists." : "Pick a project on the left."}</Empty>
+      )}
     </TingRoot>
   );
 }
@@ -58,13 +68,15 @@ function SettingsPage({ project, onDone }: { project: Project; onDone?: () => vo
   );
 }
 
-function ProjectPage({ route }: { route: Route & { project: string } }) {
+function ProjectPage({ project, route }: { project: Project; route: Route & { project: string } }) {
   const navigate = useBbNavigate();
-  const { data: projects, error } = experimental_useRpcQuery({ contract: rpcContract, method: "projects", input: null });
-  if (error) return <Empty>{error.message}</Empty>;
-  if (!projects) return <Empty>Loading…</Empty>;
-  const project = projects.find((p) => p.id === route.project);
-  if (!project) return <Empty>That project no longer exists.</Empty>;
+  // Share the sidebar read across spec changes, including when the sidebar is collapsed.
+  const list = experimental_useRpcQuery({
+    contract: rpcContract,
+    method: "specs",
+    input: { project: project.id },
+    enabled: !!project.tracker && !route.settings,
+  });
   const toSpecs = () => navigate.toPluginPanel(PANEL_PATH, { subPath: routePath({ project: project.id, spec: null, ticket: null }) });
   const toSettings = () => navigate.toPluginPanel(PANEL_PATH, { subPath: routePath({ project: project.id, spec: null, ticket: null, settings: true }) });
 
@@ -73,10 +85,12 @@ function ProjectPage({ route }: { route: Route & { project: string } }) {
     return <SettingsPage project={project} onDone={project.tracker ? toSpecs : undefined} />;
   }
   if (route.spec === null) {
+    if (!list.data && list.error) return <Empty>{list.error.message}</Empty>;
+    if (!list.data) return <BoardLoading>Loading specs and tickets…</BoardLoading>;
     const t = project.tracker;
     return (
       <div className="flex h-full flex-col items-center justify-center gap-3 p-6 text-sm text-muted-foreground">
-        <p>Pick a spec on the left.</p>
+        <p>{list.data.specs.length ? "Pick a spec on the left." : "No specs found."}</p>
         <p>
           Tickets come from{" "}
           <span className="font-mono text-foreground">{t.kind === "github" ? `${t.repository} (as ${t.githubUser})` : t.directory}</span>
@@ -88,16 +102,19 @@ function ProjectPage({ route }: { route: Route & { project: string } }) {
       </div>
     );
   }
-  return <Spec key={route.spec} route={{ ...route, spec: route.spec }} />;
+  return <Spec key={route.spec} list={list.data} route={{ ...route, spec: route.spec }} />;
 }
 
-function Spec({ route }: { route: Route & { project: string; spec: string } }) {
+function Spec({ route, list }: {
+  route: Route & { project: string; spec: string };
+  list: PluginRpcResult<(typeof rpcContract)["specs"]> | undefined;
+}) {
   const navigate = useBbNavigate();
   const [tab, setTab] = useState<"tickets" | "spec" | "grilling">("tickets");
   // Kept here so moving between tickets stays on the same panel tab.
   const [panelTab, setPanelTab] = useState<PanelTab>("details");
-  const { data, error, isLoading } = experimental_useRpcQuery({ contract: rpcContract, method: "spec", input: { project: route.project, spec: route.spec } });
-  const { data: list } = experimental_useRpcQuery({ contract: rpcContract, method: "specs", input: { project: route.project } });
+  const { data, error, isFetching } = experimental_useRpcQuery({ contract: rpcContract, method: "spec", input: { project: route.project, spec: route.spec } });
+  const heading = data ?? list?.specs.find((s) => s.id === route.spec);
   const go = (r: Route) => navigate.toPluginPanel(PANEL_PATH, { subPath: routePath(r) });
   const open = (ticket: string, as: PanelTab) => {
     setPanelTab(as);
@@ -134,19 +151,22 @@ function Spec({ route }: { route: Route & { project: string; spec: string } }) {
   return (
     <div className="flex h-full min-h-0">
       <div className={cn("flex min-w-0 flex-1 flex-col gap-4.5 overflow-y-auto py-7", panel ? "px-8" : "px-8 xl:px-14")}>
-        {isLoading && <p className="text-sm text-muted-foreground">Loading {route.spec}…</p>}
-        {error && <p className="text-sm text-destructive">{error.message}</p>}
-        {data && (
-          <>
-            <header className="flex items-start gap-4">
-              <div className="flex min-w-0 flex-1 flex-col gap-1.5">
-                <span className="font-mono text-[11px] text-muted-foreground">
-                  {data.label} · {data.tickets.length} tickets{data.state === "closed" ? " · closed" : ""}
-                </span>
-                <h1 title={data.title} className="line-clamp-2 text-[22px] leading-7 font-semibold tracking-[-0.01em] text-balance">
-                  {data.title}
-                </h1>
-              </div>
+        {error && <p role="alert" className="text-sm text-destructive">{error.message}</p>}
+        {!heading && !error && <BoardLoading>Loading specs and tickets…</BoardLoading>}
+        {heading && (
+          <header className="flex items-start gap-4">
+            <div className="flex min-w-0 flex-1 flex-col gap-1.5">
+              <span className="font-mono text-[11px] text-muted-foreground">
+                {"tickets" in heading
+                  ? `${heading.label} · ${heading.tickets.length} tickets`
+                  : `${heading.total} tickets`}
+                {heading.state === "closed" && " · closed"}
+              </span>
+              <h1 title={heading.title} className="line-clamp-2 text-[22px] leading-7 font-semibold tracking-[-0.01em] text-balance">
+                {heading.title}
+              </h1>
+            </div>
+            {data && (
               <div className="flex shrink-0 items-center gap-2">
                 {tab !== "spec" && (
                   <Button variant="secondary" onClick={() => setTab("spec")}>
@@ -159,25 +179,32 @@ function Spec({ route }: { route: Route & { project: string; spec: string } }) {
                   </Button>
                 )}
               </div>
-            </header>
-
+            )}
+          </header>
+        )}
+        {heading && !data && !error && <ReadStatus>Loading tickets…</ReadStatus>}
+        {data && (
+          <>
             {implement.error && (
               <p role="alert" className="text-xs text-destructive">
                 {implement.error.message}
               </p>
             )}
-            <Tabs
-              label="Spec views"
-              value={tab}
-              onChange={setTab}
-              className="gap-4.5"
-              tabs={[
-                ["tickets", `Tickets ${data.tickets.length}`],
-                ["spec", "Spec"],
-                // Drafts publish GitHub specs only, so markdown trackers have no grilling log.
-                ...(list?.kind === "github" ? ([["grilling", "Grilling log"]] as const) : []),
-              ]}
-            />
+            <div className="flex items-center gap-3 border-b border-border">
+              <Tabs
+                label="Spec views"
+                value={tab}
+                onChange={setTab}
+                className="flex-1 gap-4.5 border-b-0"
+                tabs={[
+                  ["tickets", `Tickets ${data.tickets.length}`],
+                  ["spec", "Spec"],
+                  // Drafts publish GitHub specs only, so markdown trackers have no grilling log.
+                  ...(list?.kind === "github" ? ([["grilling", "Grilling log"]] as const) : []),
+                ]}
+              />
+              {isFetching && <ReadStatus>{data.location.kind === "github" ? "Refreshing from GitHub" : "Refreshing…"}</ReadStatus>}
+            </div>
 
             {tab === "tickets" && <Tickets tickets={tickets} doneWord={doneWord} selected={route.ticket} onOpen={open} actions={actions} slots={slots ?? null} />}
             {tab === "spec" && <SpecTab spec={data} source={list?.source ?? null} input={{ project: route.project, spec: route.spec }} onOpenTicket={(id) => open(id, "details")} />}

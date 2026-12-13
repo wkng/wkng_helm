@@ -272,3 +272,21 @@ test("a large sidebar limits parallel requests and drops queued reads on cancell
   await assert.rejects(board.listSpecs(), { name: "AbortError" });
   assert.equal(started, 8);
 });
+
+test("the sidebar starts sub-issues without waiting for the pull list", async (t) => {
+  let started = false;
+  t.mock.method(globalThis, "fetch", async (url: string) => {
+    const path = new URL(url).pathname;
+    if (path.endsWith("/issues")) return Response.json([{ number: 7, state: "open", sub_issues_summary: { total: 1 } }]);
+    if (path.endsWith("/pulls")) {
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      assert.ok(started);
+    } else {
+      assert.ok(path.endsWith("/issues/7/sub_issues"));
+      started = true;
+    }
+    return Response.json([]);
+  });
+  const board = createGitHubBoard("o/r", "token", AbortSignal.timeout(5000), "viewer");
+  assert.equal((await board.listSpecs())[0]?.id, "7");
+});

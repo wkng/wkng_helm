@@ -392,9 +392,12 @@ export default async function plugin(bb: BbPluginApi) {
           id: p.id,
           name: p.name,
           tracker: await savedTracker(p.id),
-          suggested: await suggestTracker(p, signal),
         })),
       );
+    },
+    async suggestTracker({ project }, ctx) {
+      const signal = readSignal(ctx.experimental_signal);
+      return suggestTracker(await bb.sdk.projects.get({ projectId: project, signal }), signal);
     },
     async githubAccounts() {
       return ghAccounts();
@@ -403,7 +406,7 @@ export default async function plugin(bb: BbPluginApi) {
       await switchAccount(login);
       log(`gh active account switched to ${login}`);
       // The tracker form suggests the active account.
-      bb.rpc.experimental_invalidate([ghAccountsTag, trackersTag]);
+      bb.rpc.experimental_invalidate([ghAccountsTag]);
       return null;
     },
     async setTracker({ project, tracker }) {

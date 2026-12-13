@@ -5,23 +5,34 @@ import { rpcContract } from "../rpc";
 import { Button, Card } from "./ui";
 
 type Project = PluginRpcResult<(typeof rpcContract)["projects"]>[number];
-type Kind = "github" | "local";
+type Suggested = PluginRpcResult<(typeof rpcContract)["suggestTracker"]>;
+
+type FormProps = { project: Project; onDone?: () => void };
 
 /** Where a project keeps its specs and tickets: GitHub issues, or markdown files in the project. */
-export function TrackerForm({ project, onDone }: { project: Project; onDone?: () => void }) {
+export function TrackerForm(props: FormProps) {
+  const { data, error } = experimental_useRpcQuery({ contract: rpcContract, method: "suggestTracker", input: { project: props.project.id } });
+  const { data: accounts } = experimental_useRpcQuery({ contract: rpcContract, method: "githubAccounts", input: null });
+  if (!data) return error ? <p role="alert">{error.message}</p> : <p role="status">Reading project settings…</p>;
+  return <TrackerFields {...props} suggested={data} accounts={accounts} />;
+}
+
+function TrackerFields({ project, onDone, suggested, accounts }: FormProps & {
+  suggested: Suggested;
+  accounts: PluginRpcResult<(typeof rpcContract)["githubAccounts"]> | undefined;
+}) {
   const t = project.tracker;
-  const start: Project["suggested"] = !t
-    ? project.suggested
+  const start: Suggested = !t
+    ? suggested
     : t.kind === "github"
-      ? { ...project.suggested, ...t }
-      : { ...project.suggested, kind: "local", directory: t.directory, repository: t.code?.repository ?? "", githubUser: t.code?.githubUser ?? "" };
-  const [kind, setKind] = useState<Kind>(start.kind);
+      ? { ...suggested, ...t }
+      : { ...suggested, kind: "local", directory: t.directory, repository: t.code?.repository ?? "", githubUser: t.code?.githubUser ?? "" };
+  const [kind, setKind] = useState<Suggested["kind"]>(start.kind);
   const [repository, setRepository] = useState(start.repository);
   const [githubUser, setGithubUser] = useState(start.githubUser);
   const [directory, setDirectory] = useState(start.directory);
   const [nightly, setNightly] = useState(t?.kind === "github" && t.nightly);
   const save = experimental_useRpcMutation({ contract: rpcContract, method: "setTracker" });
-  const { data: accounts } = experimental_useRpcQuery({ contract: rpcContract, method: "githubAccounts", input: null });
   // Logged-in accounts, plus the saved one if gh no longer has it, so the form shows what is stored.
   const logins = [...new Set([...(accounts ?? []).map((a) => a.login), ...(githubUser ? [githubUser] : [])])];
   const ids = { repo: useId(), user: useId(), dir: useId() };

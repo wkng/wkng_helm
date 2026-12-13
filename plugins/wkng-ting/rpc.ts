@@ -66,16 +66,20 @@ export const rpcContract = defineRpcContract({
         id: z.string(),
         name: z.string(),
         tracker: trackerConfig.nullable(),
-        /** A starting point for the setup form, from the project's docs and git remote; fields may be blank. */
-        suggested: z.object({
-          kind: z.enum(["github", "local"]),
-          repository: z.string(),
-          githubUser: z.string(),
-          directory: z.string(),
-        }),
       }),
     ),
     tags: () => [trackersTag],
+  },
+  /** Only the setup form needs to inspect the checkout and active gh account. */
+  suggestTracker: {
+    input: z.object({ project: projectId }).strict(),
+    output: z.object({
+      kind: z.enum(["github", "local"]),
+      repository: z.string(),
+      githubUser: z.string(),
+      directory: z.string(),
+    }),
+    tags: () => [ghAccountsTag],
   },
   setTracker: {
     input: z.object({ project: projectId, tracker: trackerConfig }).strict(),

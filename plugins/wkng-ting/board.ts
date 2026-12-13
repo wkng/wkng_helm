@@ -483,10 +483,14 @@ export function createGitHubBoard(repo: string, token: string, signal: AbortSign
       const raw = await get<RawIssue[]>("/issues?state=all&sort=updated&direction=desc&per_page=100");
       const specs = raw.filter((r) => r.pull_request === undefined && (r.sub_issues_summary?.total ?? 0) > 0);
       const open = specs.filter((s) => s.state === "open");
-      const prs = open.length ? await pulls() : new Map<number, PullRequest>();
-      const rows = new Map(await Promise.all(open.map(async (s) => [s.number, (await subIssues(s.number)).map((t) => summary(t, prs))] as const)));
+      // Independent reads share the board's concurrency limit.
+      const [prs, children] = await Promise.all([
+        open.length ? pulls() : new Map<number, PullRequest>(),
+        Promise.all(open.map(async (s) => [s.number, await subIssues(s.number)] as const)),
+      ]);
+      const rows = new Map(children);
       return specs.map((s) => {
-        const tickets = rows.get(s.number) ?? [];
+        const tickets = (rows.get(s.number) ?? []).map((t) => summary(t, prs));
         return {
           id: String(s.number),
           title: s.title,
