@@ -32,6 +32,25 @@ test("config allowlist", () => {
   }
 });
 
+test("accepts shared repository metadata in a linked worktree", async () => {
+  const dir = repo();
+  const worktree = join(dir, "linked");
+  sh(dir, "worktree", "add", "-q", "--detach", worktree);
+  sh(dir, "config", "branch.main.vscode-merge-base", "origin/main");
+  sh(dir, "config", "branch.wkng/bklit.base", "main");
+  sh(dir, "config", "branch.feature/test.hfbase", "main");
+  sh(dir, "config", "branch.feature/test.hfticket", "42");
+  sh(dir, "config", "pull.rebase", "true");
+  sh(dir, "config", "push.autoSetupRemote", "true");
+  sh(dir, "config", "vp.hooks.dir", ".hooks");
+  sh(dir, "config", "vp.hooks.prefix", "test");
+  assert.equal(await git().isClean(worktree), true);
+
+  sh(dir, "config", "branch.main.mergeOptions", "--no-ff");
+  sh(dir, "config", "vp.hooks.other", "unknown");
+  await assert.rejects(git().isClean(worktree), /unexpected git config: branch\.main\.mergeoptions, vp\.hooks\.other/);
+});
+
 test("refuses a worktree whose local config sets an unexpected key", async () => {
   const dir = repo();
   sh(dir, "config", "filter.x.clean", "touch pwned");
@@ -95,8 +114,7 @@ test("originUrl is the checkout's origin, or null without one", async () => {
 test("originUrl reads a user's checkout whose config the worktree calls would refuse", async () => {
   const dir = repo();
   sh(dir, "remote", "add", "origin", "git@github.com:K3-Cloud/cloud_ctrl.git");
-  sh(dir, "config", "pull.rebase", "true");
-  sh(dir, "config", "branch.main.vscode-merge-base", "origin/main");
+  sh(dir, "config", "credential.helper", "osxkeychain");
   assert.equal(await originUrl(dir), "git@github.com:K3-Cloud/cloud_ctrl.git");
 });
 
