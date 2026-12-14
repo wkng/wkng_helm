@@ -66,3 +66,9 @@
   --destructive-foreground: #141414;
   --destructive-text: #f0706a;
 }
+
+/* bb's composer paints text selection with --surface-selected, which is too
+   faint on our cards. Unlayered, so it beats bb's @layer rule. */
+.ProseMirror ::selection {
+  background-color: color-mix(in srgb, var(--file-accent) 28%, transparent);
+}
