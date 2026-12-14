@@ -5,7 +5,7 @@ import {
 import { setMode, toggleThread } from "./visibility";
 import { readActivity } from "./breakdown";
 import { Strip } from "./Strip";
-import { pollReading, providerDetails, usageReading, type Context, type Tokens } from "./readings";
+import { contextReading, pollReading, providerDetails, usageReading, type Context, type Tokens } from "./readings";
 
 // Serialize reads and cancel outstanding requests when a pane switches threads.
 function useReading<T>(read: (signal: AbortSignal, force: boolean) => Promise<T>, delay: number | null, dependencies: unknown[]) {
@@ -23,22 +23,37 @@ function useReading<T>(read: (signal: AbortSignal, force: boolean) => Promise<T>
   return [value, async () => poll.current?.refresh()] as const;
 }
 
-type ThreadProps = { threadId: string; providerId: string; canCompact: boolean };
+// These components are keyed by the resource ID. Keep the mounted strip during
+// a reload, but discard the previous value on removal or error.
+function useDuringReload<T extends string>(status: string, value: T | null) {
+  const [last, setLast] = useState(value);
+  if (status === "loading") return last;
+  if (last !== value) setLast(value);
+  return value;
+}
 
-function LiveStrip({ threadId, providerId, hostId, canCompact }: ThreadProps & { hostId?: string }) {
+type ThreadProps = { threadId: string; providerId: string; canCompact: boolean; active: boolean };
+
+function LiveStrip({ threadId, providerId, hostId, canCompact, active }: ThreadProps & { hostId?: string }) {
   const sdk = useSdk();
   const { providers } = experimental_useProviders();
   const provider = providerDetails(providerId, providers.find(p => p.id === providerId));
   const { isRunning, selection } = useComposer();
+  const running = isRunning || active;
   const [refresh, setRefresh] = useState(0);
   useEffect(() => {
     if (!refresh) return;
     const timeout = setTimeout(() => setRefresh(0), 30000);
     return () => clearTimeout(timeout);
   }, [refresh]);
-  const interval = isRunning ? 4000 : 60000;
-  const [context] = useReading<Context | null>(async signal =>
-    (await sdk.threads.context({ threadId, signal })).usage, refresh ? 3000 : interval, [sdk, refresh]);
+  const interval = running ? 4000 : 60000;
+  const [context, setContext] = useState<Context>();
+  useEffect(() => {
+    const poll = pollReading(document, refresh ? 3000 : interval,
+      async signal => (await sdk.threads.context({ threadId, signal })).usage,
+      next => setContext(previous => contextReading(previous, next ?? null, running)));
+    return poll.stop;
+  }, [sdk, threadId, refresh, interval, running]);
   const [tokens] = useReading<Tokens | undefined>(async signal => {
     const [event] = await sdk.threads.events.list({
       threadId, signal, types: ["thread/tokenUsage/updated"], order: "desc", limit: 1,
@@ -50,8 +65,8 @@ function LiveStrip({ threadId, providerId, hostId, canCompact }: ThreadProps & {
     return usageReading(result[providerId], force);
   }, provider.usage ? 60000 : null, [sdk]);
 
-  return <Strip hostId={hostId} threadId={threadId} context={context} tokens={tokens} usage={usage} running={isRunning}
-    onCompact={canCompact && !isRunning ? async () => {
+  return <Strip hostId={hostId} threadId={threadId} context={context} tokens={tokens} usage={usage} running={running}
+    onCompact={canCompact && !running ? async () => {
       const result = await sdk.threads.compact({ threadId });
       setRefresh(n => n + 1);
       return result.progress;
@@ -63,17 +78,24 @@ function LiveStrip({ threadId, providerId, hostId, canCompact }: ThreadProps & {
 }
 
 function EnvironmentStrip(props: ThreadProps & { environmentId: string }) {
-  const { environment } = experimental_useEnvironment(props.environmentId);
-  return environment?.host ? <LiveStrip key={environment.host.id} {...props} hostId={environment.host.id} /> : null;
+  const { status, environment } = experimental_useEnvironment(props.environmentId);
+  const hostId = useDuringReload(status, environment?.host?.id ?? null);
+  return hostId ? <LiveStrip key={hostId} {...props} hostId={hostId} /> : null;
 }
 
 function ThreadStrip({ threadId }: { threadId: string }) {
-  const { thread } = experimental_useThread(threadId);
-  if (!thread) return null;
-  const { environmentId, providerId } = thread;
-  const props = { threadId, providerId, canCompact: thread.status === "idle" || thread.status === "error" };
+  const state = experimental_useThread(threadId);
+  const providerId = useDuringReload(state.status, state.thread?.providerId ?? null);
+  const environmentId = useDuringReload(state.status, state.thread?.environmentId ?? null);
+  const status = useDuringReload(state.status, state.thread?.status ?? null);
+  if (!providerId) return null;
+  const props = {
+    threadId, providerId,
+    active: status === "active" || status === "starting" || status === "stopping",
+    canCompact: state.status === "ready" && (status === "idle" || status === "error"),
+  };
   return environmentId
-    ? <EnvironmentStrip key={providerId} {...props} environmentId={environmentId} />
+    ? <EnvironmentStrip key={JSON.stringify([providerId, environmentId])} {...props} environmentId={environmentId} />
     : <LiveStrip key={providerId} {...props} />;
 }
 

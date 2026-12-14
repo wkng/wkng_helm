@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
-  budget, compact, contextSources, dots, pollReading, pressure, price, providerDetails,
+  budget, compact, contextReading, contextSources, dots, pollReading, pressure, price, providerDetails,
   reset, resetDeadline, resetWindow, shortLabel, usageReading, type Snapshot,
 } from "./readings.ts";
 
@@ -39,6 +39,15 @@ test("spending windows display USD cents without substituting a zero for missing
   assert.equal(shortLabel("Gemini Pro"), "Gemini Pro");
   assert.equal(shortLabel("Pro models: Session", "acp-antigravity", "five-hour"), "5h");
   assert.equal(shortLabel("Pro models: Weekly", "acp-antigravity", "weekly"), "7d");
+});
+
+test("streaming gaps preserve the matrix, but compaction and clearing still update it", () => {
+  const reading = { usedTokens: 52655, modelContextWindow: 258400, estimated: false };
+  const compacted = { ...reading, usedTokens: 10000 };
+  assert.equal(contextReading(undefined, null, true), undefined);
+  assert.equal(contextReading(reading, null, true), reading);
+  assert.equal(contextReading(reading, compacted, true), compacted);
+  assert.equal(contextReading(reading, null, false), undefined);
 });
 
 test("the lead dot advances through three rows and stays inside the meter", () => {
@@ -165,6 +174,28 @@ test("manual refresh supersedes a pending read and only forces one request", asy
     page.dispatchEvent(new Event("visibilitychange"));
     await new Promise(resolve => setImmediate(resolve));
     assert.deepEqual(forced, [false, true, false]);
+  } finally {
+    poll.stop();
+  }
+});
+
+test("a failed background poll keeps the context meter until the next successful read", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const page = Object.assign(new EventTarget(), { hidden: false });
+  const values: (number | null | undefined)[] = [];
+  let attempts = 0;
+  const poll = pollReading(page, 4000, async () => {
+    if (++attempts === 2) throw new Error("offline");
+    return attempts === 3 ? null : 36000;
+  }, value => values.push(value));
+  try {
+    await new Promise(resolve => setImmediate(resolve));
+    t.mock.timers.tick(4000);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(values, [36000]);
+    t.mock.timers.tick(4000);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(values, [36000, null]);
   } finally {
     poll.stop();
   }
