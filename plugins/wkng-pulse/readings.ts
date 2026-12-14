@@ -21,6 +21,12 @@ export type Context = {
   estimated: boolean;
   cost?: { amount: number; currency: string };
 };
+// A streaming reply can temporarily have no context reading. An idle
+// refresh is authoritative, including after clearing the thread.
+export function contextReading(previous: Context | undefined, next: Context | null, running: boolean) {
+  return next ?? (running ? previous : undefined);
+}
+
 export type Tokens = {
   totalTokens: number;
   inputTokens: number;
@@ -172,10 +178,17 @@ export function pollReading<T>(
   let controller: AbortController | undefined;
   let timer: ReturnType<typeof setTimeout>;
   async function refresh(signal: AbortSignal, force = false) {
-    const next = await read(signal, force).catch(() => undefined);
+    let next: T;
+    try {
+      next = await read(signal, force);
+    } catch {
+      // A transport failure says nothing about whether the reading still exists.
+      return false;
+    } finally {
+      if (!signal.aborted) timer = setTimeout(() => refresh(signal), delay);
+    }
     if (signal.aborted) return;
     if (!force || next !== undefined) update(next);
-    timer = setTimeout(() => refresh(signal), delay);
     return next !== undefined;
   }
   function cancel() {
