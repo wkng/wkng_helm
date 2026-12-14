@@ -102,7 +102,7 @@ export type TingDeps = {
   pulls: PullRequests;
   agents: {
     spawnImplementer(ticket: Ticket, prompt: string): Promise<string>;
-    spawnReviewer(ticket: Ticket, baseBranch: string, round: number, prompt: string): Promise<string>;
+    spawnReviewer(ticket: Ticket, implementerId: string, baseBranch: string, round: number, prompt: string): Promise<string>;
     /** Resolves when the thread is idle; throws on timeout, error, or abort. */
     waitIdle(threadId: string, timeoutMs: number): Promise<void>;
     send(threadId: string, text: string): Promise<void>;
@@ -238,6 +238,7 @@ async function runIssueSteps(
       const implHead = await git.head(ws.path);
       revId = await agents.spawnReviewer(
         ticket,
+        implId,
         ws.branch,
         round,
         reviewerPrompt(ticket, ws.branch, round, MAX_REVIEW_ROUNDS),

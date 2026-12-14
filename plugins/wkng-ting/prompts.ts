@@ -80,6 +80,9 @@ export function reviewerPrompt(ticket: Ticket, branch: string, round: number, ma
   return `You are reviewing one change. You must NOT change, create, delete, stage or commit
 any file, and must not push or call \`gh\`. Read and run checks only.
 
+Return your review only in your final response. Do not message the parent thread,
+even if bb suggests it. Ting reads your response and handles feedback.
+
 This worktree starts at the implementer's branch \`${branch}\`. Review round ${round} of ${maxRounds}.
 
 The ${ticket.kind === "github" ? "issue" : "ticket"} it implements:

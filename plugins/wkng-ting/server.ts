@@ -67,7 +67,7 @@ export default async function plugin(bb: BbPluginApi) {
       if (!source) throw new Error(`project ${target.project} has no default source`);
       return source;
     }
-    async function spawn(title: string, prompt: string, model: string, reasoning: string, baseBranch?: string) {
+    async function spawn(title: string, prompt: string, model: string, reasoning: string, baseBranch: string, parentThreadId?: string) {
       const { hostId } = await defaultSource();
       const thread = await threads.spawn({
         projectId: target.project,
@@ -77,12 +77,14 @@ export default async function plugin(bb: BbPluginApi) {
         permissionMode: "auto", // never inherit `full`: workers stay in the workspace sandbox
         title,
         prompt,
+        // Ting validates the verdict before waking the implementer with any findings.
+        ...(parentThreadId && { parentThreadId, parentNotifications: "off", visibility: "visible" }),
         environment: {
           type: "host",
           hostId,
           workspace: {
             type: "managed-worktree",
-            baseBranch: baseBranch ? { kind: "named", name: baseBranch } : { kind: "default" },
+            baseBranch: { kind: "named", name: baseBranch },
           },
         },
       });
@@ -104,9 +106,9 @@ export default async function plugin(bb: BbPluginApi) {
           record(ticketRun(ticket), { type: "base", commit });
           return spawn(`Ting ${runLabel(ticketRun(ticket))}: ${ticket.title}`.slice(0, 80), prompt, s.implementerModel, s.implementerReasoning, `refs/remotes/${BASE_REF}`);
         },
-        spawnReviewer: async (ticket, branch, round, prompt) => {
+        spawnReviewer: async (ticket, implementerId, branch, round, prompt) => {
           const s = await settings.get();
-          return spawn(`Ting ${runLabel(ticketRun(ticket))} review ${round}`.slice(0, 80), prompt, s.reviewerModel, s.reviewerReasoning, branch);
+          return spawn(`Ting ${runLabel(ticketRun(ticket))} review ${round}`.slice(0, 80), prompt, s.reviewerModel, s.reviewerReasoning, branch, implementerId);
         },
         async waitIdle(threadId, timeoutMs) {
           const result = await threads.wait({ threadId, status: "idle", timeoutMs, signal });
