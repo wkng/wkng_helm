@@ -180,6 +180,7 @@ function TrackerFields({ project, onDone, suggested, accounts }: FormProps & {
           {showPrs && pullRequests === "spec" && (
             <p className="px-4 pb-3.5 text-xs leading-[17px] text-muted-foreground">
               Each ticket of a spec is pushed to ting/spec-&lt;spec&gt; and adds to that branch's PR. A spec's tickets run one at a time.
+              {kind === "local" && " The PR targets the branch checked out in the project folder when you queue tickets. Push that branch first."}
             </p>
           )}
         </Card>

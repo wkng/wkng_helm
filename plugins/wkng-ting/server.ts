@@ -51,14 +51,14 @@ export default async function plugin(bb: BbPluginApi) {
 
   const readViewed = async (key: TicketKey) => (await bb.storage.kv.get<Record<string, string>>(viewedTag(key))) ?? {};
 
-  function trackerFor(target: Target, github: ReturnType<typeof createGitHub>, signal: AbortSignal): Tracker {
+  function trackerFor(target: Job, github: ReturnType<typeof createGitHub>, signal: AbortSignal): Tracker {
     if (target.tracker.kind === "github") return githubTracker(github);
     const { directory } = target.tracker;
-    return markdownTracker((t) => markdownTicket(target.project, directory, t, signal));
+    return markdownTracker((t) => markdownTicket(target.project, directory, t, signal, target.specPr?.base));
   }
 
   /** `started(from)`: the implementer starts from `origin/<from>`. */
-  function buildDeps(target: Target, signal: AbortSignal, record: TingDeps["record"], started: (from: string) => void): TingDeps {
+  function buildDeps(target: Job, signal: AbortSignal, record: TingDeps["record"], started: (from: string) => void): TingDeps {
     const threads = bb.sdk.threads;
     const github = createGitHub(target.repository, target.githubToken, signal);
     const remoteUrl = `https://github.com/${target.repository}.git`;
@@ -149,7 +149,7 @@ export default async function plugin(bb: BbPluginApi) {
   ]);
 
   /**
-   * What a working implementer has changed since main, committed or not. Read through bb's
+   * What a working implementer has changed since its starting branch, committed or not. Read through bb's
    * Git plugin, never by running git ourselves: the agent is still writing that worktree,
    * including its git config, so our own git there could be made to run its programs.
    */
@@ -181,7 +181,7 @@ export default async function plugin(bb: BbPluginApi) {
 
   function specPrFor(target: Target, spec: { id: string; title: string } | null): SpecPr | null {
     if (target.pullRequests !== "spec" || spec === null) return null;
-    return { branch: `ting/spec-${spec.id}`, title: spec.title };
+    return { branch: `ting/spec-${spec.id}`, title: spec.title, base: BASE_BRANCH };
   }
 
   const {

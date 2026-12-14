@@ -39,14 +39,14 @@ type FakeOpts = {
   /** Branches that exist on GitHub. */
   branches?: string[];
   /** Open PRs by head branch. */
-  openPrs?: Record<string, { number: number; body: string }>;
+  openPrs?: Record<string, { number: number; base: string; body: string }>;
 };
 
 function fake(opts: FakeOpts = {}) {
   const calls: string[] = [];
   const events: string[] = [];
   const prompts: string[] = [];
-  const prs: { head: string; title: string; body: string }[] = [];
+  const prs: { head: string; base: string; title: string; body: string }[] = [];
   const edits: { pr: number; body: string }[] = [];
   const bases: string[] = [];
   const verdicts = [...(opts.verdicts ?? ["VERDICT: PASS"])];
@@ -357,7 +357,7 @@ test("stopping an aborted GitHub run can still release its in-progress label", a
   assert.deepEqual(requests, ["DELETE /repos/o/r/issues/1/labels/in-progress"]);
 });
 
-const specPr = { branch: "ting/spec-7", title: "Bulk export" };
+const specPr = { base: "main", branch: "ting/spec-7", title: "Bulk export" };
 
 test("one PR per spec: a spec's first ticket starts from main, pushes the spec branch and opens the spec's PR", async () => {
   const { deps, calls, prs, prompts } = fake();
@@ -376,7 +376,7 @@ test("one PR per spec: a spec's first ticket starts from main, pushes the spec b
 test("one PR per spec: a later ticket starts from the spec branch, is checked against where it started, and adds to the open PR", async () => {
   const { deps, calls, prs, edits, bases, prompts } = fake({
     branches: ["ting/spec-7"],
-    openPrs: { "ting/spec-7": { number: 41, body: "intro\n\n## #1: Issue 1\n\nCloses #1\n" } },
+    openPrs: { "ting/spec-7": { number: 41, base: "main", body: "intro\n\n## #1: Issue 1\n\nCloses #1\n" } },
   });
   const two: RunTicket = { ticket: "2", spec: null };
   const result = await runIssue(deps, cfg, two, live(), { specPr });
@@ -397,4 +397,62 @@ test("one PR per spec: a markdown ticket's section names its file and closes no 
   assert.match(prs[0]!.body, /^## bulk-export\/09: Export as CSV$/m);
   assert.ok(prs[0]!.body.includes(".scratch/bulk-export/issues/09-export-csv.md"));
   assert.doesNotMatch(prs[0]!.body, /Closes #/);
+});
+
+test("markdown spec PR starts from and targets the project checkout branch", async () => {
+  const { deps, calls, prs } = fake({ markdown: mdTicket });
+  await runIssue(deps, cfg, md, live(), { specPr: { ...specPr, base: "feat/drop-agentcore" } });
+  assert.ok(calls.includes("spawn impl Export as CSV from feat/drop-agentcore"), calls.join(", "));
+  assert.equal(prs[0]?.base, "feat/drop-agentcore");
+  assert.equal(prs[0]?.head, specPr.branch);
+});
+
+test("later markdown tickets build on the shared head and keep the feature PR", async () => {
+  const base = "feat/drop-agentcore";
+  const { deps, calls, edits, prs } = fake({
+    markdown: mdTicket, branches: [specPr.branch],
+    openPrs: { [specPr.branch]: { number: 42, base, body: "First ticket" } },
+  });
+  await runIssue(deps, cfg, md, live(), { specPr: { ...specPr, base } });
+  assert.ok(calls.includes("spawn impl Export as CSV from ting/spec-7"));
+  assert.equal(edits[0]?.pr, 42);
+  assert.deepEqual(prs, []);
+});
+
+test("a missing or misdirected markdown spec PR stops the run before implementation", async () => {
+  for (const openPrs of [undefined, { [specPr.branch]: { number: 42, base: "main", body: "" } }]) {
+    const { deps, calls } = fake({ markdown: mdTicket, branches: [specPr.branch], openPrs });
+    const result = await runIssue(deps, cfg, md, live(), { specPr: { ...specPr, base: "feat/drop-agentcore" } });
+    assert.equal(result.outcome, "fail");
+    assert.deepEqual(calls, []);
+  }
+});
+
+test("a spec PR retargeted to main during review receives no push", async () => {
+  const base = "feat/drop-agentcore";
+  const { deps, calls } = fake({ markdown: mdTicket, branches: [specPr.branch] });
+  let first = true;
+  deps.pulls.findOpenPullRequest = async () => {
+    const pr = { number: 42, base: first ? base : "main", body: "" };
+    first = false;
+    return pr;
+  };
+  const result = await runIssue(deps, cfg, md, live(), { specPr: { ...specPr, base } });
+  assert.equal(result.outcome, "fail");
+  assert.ok(calls.some(c => c.startsWith("spawn review")));
+  assert.ok(!calls.some(c => c.startsWith("push")));
+});
+
+test("GitHub receives and returns the spec PR base", async (t) => {
+  const github = createGitHub("o/r", "token", live());
+  const base = "feat/drop-agentcore";
+  t.mock.method(globalThis, "fetch", async (_url: string, init: RequestInit) => {
+    if (init.method === "POST") {
+      assert.equal(JSON.parse(String(init.body)).base, base);
+      return Response.json({ number: 42 });
+    }
+    return Response.json([{ number: 42, body: null, base: { ref: base } }]);
+  });
+  await github.openPullRequest({ head: specPr.branch, base, title: specPr.title, body: "" });
+  assert.equal((await github.findOpenPullRequest(specPr.branch))?.base, base);
 });

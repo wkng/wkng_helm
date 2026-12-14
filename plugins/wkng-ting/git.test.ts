@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import assert from "node:assert/strict";
 import test from "node:test";
-import { createGit, fetchBranch, githubRepository, isAllowedConfigKey, originUrl } from "./git.ts";
+import { checkoutBranch, createGit, fetchBranch, githubRepository, isAllowedConfigKey, originUrl } from "./git.ts";
 
 const env = { ...process.env, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null" };
 const sh = (cwd: string, ...args: string[]) => execFileSync("git", args, { cwd, env }).toString().trim();
@@ -125,4 +125,15 @@ test("stopped runs cannot start a fetch or push", async () => {
   await assert.rejects(fetchBranch(dir, remote, "unused", "main", signal), { name: "AbortError" });
   const client = createGit(remote, async () => "unused", signal);
   await assert.rejects(client.push(dir, sh(dir, "rev-parse", "HEAD"), "feature"), { name: "AbortError" });
+});
+
+test("the markdown base follows the checkout and rejects a branch switch or detached HEAD", async () => {
+  const dir = repo();
+  sh(dir, "switch", "-q", "-c", "feat/drop-agentcore");
+  const base = await checkoutBranch(dir);
+  assert.equal(base, "feat/drop-agentcore");
+  sh(dir, "switch", "-q", "main");
+  await assert.rejects(checkoutBranch(dir, base), /Switch back to feat\/drop-agentcore/);
+  sh(dir, "switch", "-q", "--detach");
+  await assert.rejects(checkoutBranch(dir), /detached HEAD/);
 });

@@ -126,7 +126,7 @@ test("one PR per spec serializes the same branch while unrelated tickets proceed
     slotsChanged() {},
     onError: assert.fail,
   });
-  const shared = { pullRequests: "spec" as const, specPr: { branch: "ting/spec-7", title: "Test" } };
+  const shared = { pullRequests: "spec" as const, specPr: { branch: "ting/spec-7", base: "main", title: "Test" } };
   await queue.enqueue({ ...job("1"), ...shared });
   await queue.enqueue({ ...job("2"), ...shared });
   await queue.enqueue(job("3"));

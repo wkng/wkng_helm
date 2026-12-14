@@ -72,17 +72,19 @@ export type Tracker = {
   stopped(t: RunTicket): Promise<void>;
 };
 
+type OpenPullRequest = { number: number; base: string; body: string };
+
 export type PullRequests = {
   /** Returns the PR number. */
-  openPullRequest(args: { head: string; title: string; body: string }): Promise<number>;
+  openPullRequest(args: { head: string; base: string; title: string; body: string }): Promise<number>;
   /** The open PR from `head` in this repository, or null. */
-  findOpenPullRequest(head: string): Promise<{ number: number; body: string } | null>;
+  findOpenPullRequest(head: string): Promise<OpenPullRequest | null>;
   editPullRequestBody(pr: number, body: string): Promise<void>;
   branchExists(branch: string): Promise<boolean>;
 };
 
 /** One PR per spec: each of the spec's tickets is pushed to `branch`, and the PR from it is titled `title`. */
-export type SpecPr = { branch: string; title: string };
+export type SpecPr = { branch: string; base: string; title: string };
 
 /** GitHub issues carry a run's state as labels: in-progress while it runs, needs-human and a comment when it fails. */
 export function githubTracker(github: GitHubClient): Tracker {
@@ -244,7 +246,19 @@ async function runIssueSteps(
   try {
     const ticket = await tracker.getTicket(n);
     // A spec's later tickets build on its earlier ones; its first starts from the base branch.
-    const from = specPr && (await deps.pulls.branchExists(specPr.branch)) ? specPr.branch : cfg.baseBranch;
+    let from = cfg.baseBranch;
+    let existing: OpenPullRequest | null = null;
+    if (specPr) {
+      if (specPr.branch === specPr.base) throw new IssueFailure("The spec PR head and base must be different branches.");
+      from = specPr.base;
+      if (await deps.pulls.branchExists(specPr.branch)) {
+        existing = await matchingSpecPr(deps.pulls, specPr);
+        if (!existing && ticket.kind === "markdown") {
+          throw new IssueFailure(`${specPr.branch} exists without an open PR. Verify its base and open a PR to ${specPr.base} before retrying.`);
+        }
+        from = specPr.branch;
+      }
+    }
     const impl = await agents.spawnImplementer(ticket, implementerPrompt(ticket, notes), from);
     implId = impl.threadId;
     const base = impl.base;
@@ -290,13 +304,18 @@ async function runIssueSteps(
         if (PROTECTED_BRANCHES.includes(head)) {
           throw new IssueFailure(`refusing to push protected branch ${head}`);
         }
+        const open = specPr ? await matchingSpecPr(deps.pulls, specPr) : null;
+        if (existing && open?.number !== existing.number) {
+          throw new IssueFailure(`PR #${existing.number} changed or closed during review. Refusing to push ${head}.`);
+        }
         // Not forced: on a spec branch that moved since `from` was fetched, the push fails.
         await git.push(ws.path, implHead, head);
         const implSummary = await agents.output(implId);
         const pr = specPr
-          ? await addToSpecPr(deps.pulls, specPr, ticketSection(ticket, implSummary, verdict.findings, round))
+          ? await addToSpecPr(deps.pulls, specPr, open, ticketSection(ticket, implSummary, verdict.findings, round))
           : await deps.pulls.openPullRequest({
               head,
+              base: cfg.baseBranch,
               title: ticket.title,
               body: prBody(ticket, implSummary, verdict.findings, round),
             });
@@ -389,15 +408,21 @@ function ticketSection(ticket: Ticket, implSummary: string, findings: string, ro
   ].join("\n");
 }
 
-/** Adds the ticket's section to the spec's open PR, or opens it from the spec branch. Returns its number. */
-async function addToSpecPr(pulls: PullRequests, specPr: SpecPr, section: string): Promise<number> {
+async function matchingSpecPr(pulls: PullRequests, specPr: SpecPr) {
   const open = await pulls.findOpenPullRequest(specPr.branch);
+  if (open && open.base !== specPr.base) {
+    throw new IssueFailure(`PR #${open.number} targets ${open.base}, expected ${specPr.base}. Refusing to push ${specPr.branch}.`);
+  }
+  return open;
+}
+
+async function addToSpecPr(pulls: PullRequests, specPr: SpecPr, open: OpenPullRequest | null, section: string): Promise<number> {
   if (open) {
     await pulls.editPullRequestBody(open.number, `${open.body.trimEnd()}\n\n${section}`);
     return open.number;
   }
   const intro = `${FOOTER} One PR for this spec: each ticket Ting finishes adds its commits and a section below.`;
-  return pulls.openPullRequest({ head: specPr.branch, title: specPr.title, body: `${intro}\n\n${section}` });
+  return pulls.openPullRequest({ head: specPr.branch, base: specPr.base, title: specPr.title, body: `${intro}\n\n${section}` });
 }
 
 function failComment(message: string, rounds: number, implId: string | undefined): string {

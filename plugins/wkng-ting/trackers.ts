@@ -4,7 +4,7 @@ import { promisify } from "node:util";
 import { createGitHubBoard, type Board } from "./board.ts";
 import { createCodeReader, resolvedSiblings, type TicketCode } from "./code.ts";
 import { parseGhAccounts, type GhAccount } from "./gh-accounts.ts";
-import { githubRepository, originUrl } from "./git.ts";
+import { checkoutBranch, githubRepository, originUrl } from "./git.ts";
 import { limit } from "./limit.ts";
 import { createRemoteFiles } from "./remote-files.ts";
 import { createLocalBoard, type ProjectFiles } from "./local-board.ts";
@@ -224,24 +224,29 @@ export function createTrackers(
   }
 
   /** A markdown ticket as the implementer reads it, from where the board reads it. */
-  async function markdownTicket(project: string, directory: string, t: RunTicket, signal: AbortSignal): Promise<MarkdownTicket> {
+  async function markdownTicket(project: string, directory: string, t: RunTicket, signal: AbortSignal, expectedBase?: string): Promise<MarkdownTicket> {
     if (t.spec === null) throw new Error(`markdown ticket ${t.ticket} has no spec`);
     const tracker = await requireTracker(project);
     if (tracker.kind !== "local") throw new Error(`${project} no longer keeps its tickets in markdown files`);
+    const folder = await projectFolder(project, signal);
     const files = await trackerFiles(project, { ...tracker, directory }, signal);
     const board = createLocalBoard(files, directory);
     const [ticket, spec] = await Promise.all([board.getTicket(t.spec, t.ticket), board.getSpec(t.spec)]);
     if (ticket.location.kind !== "local" || spec.location.kind !== "local") throw new Error("a local tracker returned a GitHub ticket");
     const [text, specText] = await Promise.all([files.read(ticket.location.path), files.read(`${directory}/${t.spec}/spec.md`)]);
     if (text === null) throw new Error(`${ticket.location.path} disappeared while reading`);
+    if (expectedBase) await checkoutBranch(folder.root, expectedBase);
     return { kind: "markdown", spec: t.spec, ticket: ticket.id, title: ticket.title, text, path: ticket.location.path, specPath: spec.location.path, specText };
   }
 
   /** Use the same tracker and login for validation and execution. */
   async function runContext(project: string, spec: string, signal: AbortSignal) {
     const tracker = await requireTracker(project);
-    const specPr = async (board: Board) => tracker.pullRequests === "spec"
-      ? { branch: `ting/spec-${spec}`, title: (await board.getSpec(spec)).title } : null;
+    const specPr = async (board: Board) => {
+      if (tracker.pullRequests !== "spec") return null;
+      const base = tracker.kind === "local" ? await checkoutBranch((await projectFolder(project, signal)).root) : "main";
+      return { branch: `ting/spec-${spec}`, title: (await board.getSpec(spec)).title, base };
+    };
     if (tracker.kind === "github") {
       const target = await projectTarget({ project, tracker });
       const board = createGitHubBoard(target.repository, target.githubToken, signal, tracker.githubUser);

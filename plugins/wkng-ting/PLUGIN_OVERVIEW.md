@@ -6,7 +6,7 @@ its PR goes to the tracker's code repository, and merging it resolves the ticket
 
 - `bb wkng-ting plan | run | status | stop | version` (GitHub `afk` issues only).
 - For each eligible issue (at most 3 at once, the rest queued): a fresh Claude Code thread implements
-  it test-first in its own worktree (from `origin/main`, which Ting fetches with its
+  it test-first in its own worktree (from a remote branch, which Ting fetches with its
   own token first, so local unpushed commits never reach a PR), a fresh Claude Code thread reviews it (up to 2
   rounds, findings go back to the implementer), then a PR that closes the issue, or a
   `needs-human` label with a comment explaining why.
@@ -16,6 +16,10 @@ its PR goes to the tracker's code repository, and merging it resolves the ticket
   to it while it is open. A spec's tickets run one at a time, each starting from the branch's tip and
   reviewed on its own commits only. To start a spec's PR over, delete its branch. A ticket outside any
   spec still gets its own PR.
+  For markdown specs, Ting targets the branch checked out in the project folder when you queue
+  the run. Push that branch first. The first ticket starts at its remote tip. Ting stops if the
+  checkout switches branches before the ticket starts or the shared PR targets a different branch.
+  GitHub issues and one-PR-per-ticket runs continue to target `main`.
 - An optional nightly run at 02:00, switched on per project.
 - In the plugin's settings, the gh accounts logged in on this Mac, with the active one marked and
   a button to make another active (`gh auth switch`, for the whole Mac).

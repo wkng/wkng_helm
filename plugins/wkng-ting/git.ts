@@ -83,6 +83,16 @@ async function git(path: string, args: string[]): Promise<string> {
   return runGit(["-C", path, ...args]);
 }
 
+/** Markdown specs are read from this checkout. Only its remote branch supplies commits. */
+export async function checkoutBranch(path: string, expected?: string): Promise<string> {
+  const branch = (await git(path, ["branch", "--show-current"])).trim();
+  if (!branch) throw new Error("Cannot determine the spec base from a detached HEAD. Check out the spec branch first.");
+  if (expected && branch !== expected) {
+    throw new Error(`The checkout changed after queueing. Switch back to ${expected} before retrying.`);
+  }
+  return branch;
+}
+
 /**
  * The checkout's `origin` URL, or null when it has no `origin`. Reading one config value runs no
  * program (no hooks, filters or fsmonitor), so this skips the allowlist: a user's own checkout

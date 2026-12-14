@@ -106,10 +106,10 @@ export function createGitHub(
     async comment(n, body) {
       await call("POST", `/issues/${n}/comments`, { body });
     },
-    async openPullRequest({ head, title, body }) {
+    async openPullRequest({ head, base, title, body }) {
       const pr = await call<{ number: number }>("POST", "/pulls", {
         head,
-        base: "main",
+        base,
         title,
         body,
       });
@@ -117,12 +117,12 @@ export function createGitHub(
     },
     async findOpenPullRequest(head) {
       const owner = repo.split("/")[0]!;
-      const pulls = await call<Array<{ number: number; body: string | null }>>(
+      const pulls = await call<Array<{ number: number; body: string | null; base: { ref: string } }>>(
         "GET",
         `/pulls?state=open&head=${encodeURIComponent(`${owner}:${head}`)}&per_page=1`,
       );
       const pr = pulls[0];
-      return pr ? { number: pr.number, body: pr.body ?? "" } : null;
+      return pr ? { number: pr.number, base: pr.base.ref, body: pr.body ?? "" } : null;
     },
     async editPullRequestBody(pr, body) {
       await call("PATCH", `/pulls/${pr}`, { body });
