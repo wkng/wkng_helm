@@ -33,12 +33,16 @@ const PINNED = [
 ];
 
 // Local/worktree config keys a worktree may carry (includes resolved). Anything else is refused.
-// `branch.<b>.bbowned` is bb's marker for branches it created; git never reads it.
 const SAFE_KEY =
-  /^(core\.(repositoryformatversion|filemode|bare|logallrefupdates|ignorecase|precomposeunicode|symlinks|hookspath)|extensions\.(worktreeconfig|objectformat|refstorage)|remote\..+\.(url|fetch)|branch\..+\.(remote|merge|rebase|bbowned)|user\.(name|email))$/is;
+  /^(core\.(repositoryformatversion|filemode|bare|logallrefupdates|ignorecase|precomposeunicode|symlinks|hookspath)|extensions\.(worktreeconfig|objectformat|refstorage)|remote\..+\.(url|fetch)|branch\..+\.(remote|merge|rebase)|user\.(name|email))$/is;
+
+// Linked worktrees share tool metadata with the checkout. Hooks are pinned off,
+// Ting never pulls, and pushes use a separate bare repo.
+const SAFE_CHECKOUT_KEY =
+  /^(branch\..+\.(bbowned|vscode-merge-base|base|hfbase|hfticket)|vp\.hooks\.(dir|prefix)|pull\.rebase|push\.autosetupremote)$/is;
 
 export function isAllowedConfigKey(key: string): boolean {
-  return SAFE_KEY.test(key);
+  return SAFE_KEY.test(key) || SAFE_CHECKOUT_KEY.test(key);
 }
 
 async function runGit(args: string[], extraEnv: Record<string, string> = {}, signal?: AbortSignal): Promise<string> {
@@ -82,7 +86,7 @@ async function git(path: string, args: string[]): Promise<string> {
 /**
  * The checkout's `origin` URL, or null when it has no `origin`. Reading one config value runs no
  * program (no hooks, filters or fsmonitor), so this skips the allowlist: a user's own checkout
- * carries keys like `pull.rebase` that the worktree calls rightly refuse.
+ * carries keys like `credential.helper` that the worktree calls rightly refuse.
  */
 export async function originUrl(repoPath: string): Promise<string | null> {
   try {
