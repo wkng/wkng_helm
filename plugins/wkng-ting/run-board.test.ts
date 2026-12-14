@@ -1,38 +1,24 @@
+import { createLocalBoard } from "./local-board.ts";
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { countTickets, type Board, type PullRequest, type TicketDetail, type TicketRow, type TicketStatus } from "./board.ts";
-import { withRuns, type PullLookup, type TicketRun } from "./run-board.ts";
+import type { PullRequest } from "./board.ts";
+import { runLookup, type PullLookup, type TicketRun } from "./run-board.ts";
 
-function row(id: string, status: TicketStatus): TicketRow {
-  return { id, label: id, title: `Ticket ${id}`, status, note: null, blockedBy: 0, waitsOn: [], pr: null, prSize: null, closedAt: null, createdAt: null, stories: [] };
+function fakeBoard(statuses: Record<string, "done" | "ready" | "waiting">) {
+  const docs: Record<string, string> = { "quiet/issues/01-other.md": "Status: ready-for-agent" };
+  for (const [id, status] of Object.entries(statuses)) {
+    docs[`billing/issues/${id}-test.md`] = status === "done" ? "Status: resolved" :
+      status === "waiting" ? "Status: ready-for-agent\nBlocked by: 99" : "Status: ready-for-agent";
+  }
+  return docs;
 }
 
-/** One open spec, `billing`, with the given ticket statuses, as a markdown file board would read it. */
-function fakeBoard(statuses: Record<string, TicketStatus>): Board & { specReads: number } {
-  const tickets = Object.entries(statuses).map(([id, s]) => row(id, s));
-  const location = { kind: "local" as const, path: ".scratch/billing/spec.md", file: { hostId: "h", path: "/p" } };
-  const board = {
-    specReads: 0,
-    async listSpecs() {
-      const done = tickets.filter((t) => t.status === "done").length;
-      return [
-        { id: "billing", title: "Billing", state: "open" as const, total: tickets.length, completed: done, ...countTickets(tickets) },
-        { id: "quiet", title: "Quiet", state: "open" as const, total: 1, completed: 0, needsYou: 0, failed: 0, running: 0, ready: 1 },
-      ];
-    },
-    async search() {
-      return [];
-    },
-    async getSpec(id: string) {
-      board.specReads++;
-      return { id, label: id, title: "Billing", state: "open" as const, body: "", editedAt: null, createdAt: null, location, tickets };
-    },
-    async getTicket(_spec: string, id: string): Promise<TicketDetail> {
-      const t = tickets.find((x) => x.id === id)!;
-      return { id, label: id, title: t.title, state: "open", body: "", location, labels: [], status: t.status, note: null, pr: null, parent: null, blockedBy: [], blocking: [], history: [] };
-    },
-  };
-  return board;
+function withRuns(docs: Record<string, string>, ...args: Parameters<typeof runLookup>) {
+  return createLocalBoard({
+    list: async () => Object.keys(docs).sort(),
+    read: async (path) => docs[path.replace(/^\.scratch\//, "")] ?? null,
+    locate: (path) => ({ hostId: "h", path }),
+  }, ".scratch", runLookup(...args));
 }
 
 const run = (ticket: string, outcome: TicketRun["outcome"], active = false): TicketRun => ({ spec: "billing", ticket, active, outcome });
@@ -86,7 +72,7 @@ test("without a code repository a passed run's ticket stays ready: its PR can't 
   assert.deepEqual([t.status, t.pr], ["ready", null]);
 });
 
-test("a spec's sidebar counts include its runs; a spec without runs is not read again", async () => {
+test("a spec's sidebar counts include its runs; a spec without runs keeps its counts", async () => {
   const files = fakeBoard({ "01": "ready", "02": "ready", "03": "ready", "04": "done" });
   const board = withRuns(
     files,
@@ -99,7 +85,6 @@ test("a spec's sidebar counts include its runs; a spec without runs is not read 
     { completed: 2, running: 1, failed: 1, ready: 0 },
   );
   assert.equal(quiet.ready, 1);
-  assert.equal(files.specReads, 1, "only billing has runs");
 });
 
 test("the runs are read once per board", async () => {
@@ -108,4 +93,39 @@ test("the runs are read once per board", async () => {
   await board.listSpecs();
   await board.getTicket("billing", "01");
   assert.equal(reads, 1);
+});
+
+test("merged runs unlock markdown dependencies for the board and Implement", async () => {
+  const docs: Record<string, string> = {
+    "billing/issues/01-base.md": "Status: ready-for-agent",
+    "billing/issues/02-next.md": "Status: ready-for-agent\nBlocked by: 01",
+    "billing/issues/03-later.md": "Status: ready-for-agent\nBlocked by: 01, 02",
+    "billing/issues/04-human.md": "Status: ready-for-human\nBlocked by: 01",
+    "billing/issues/05-other.md": "Status: ready-for-agent\nBlocked by: 01, 99",
+  };
+  const board = withRuns(docs, async () => [run("01", { kind: "pass", pr: 89 })], fakePulls({ 89: "merged" }));
+  const { tickets } = await board.getSpec("billing");
+  assert.deepEqual(tickets.map(t => [t.status, t.waitsOn]), [
+    ["done", []], ["ready", []], ["waiting", ["02"]], ["human", []], ["waiting", ["99"]],
+  ]);
+  assert.equal((await board.listSpecs())[0].ready, 1);
+  const next = await board.getTicket("billing", "02");
+  assert.equal(next.status, "ready");
+  assert.equal(next.blockedBy[0].state, "closed");
+});
+
+test("follow a chain of merged dependencies but stop at an open PR", async () => {
+  const docs = {
+    "billing/issues/01-a.md": "Status: ready-for-agent",
+    "billing/issues/02-b.md": "Status: ready-for-agent\nBlocked by: 01",
+    "billing/issues/03-c.md": "Status: ready-for-agent\nBlocked by: 02",
+    "billing/issues/04-d.md": "Status: ready-for-agent\nBlocked by: 03",
+  };
+  const pulls = fakePulls({ 1: "merged", 2: "merged", 3: "open" });
+  const board = withRuns(docs, async () => [1, 2, 3].map(pr => run("0" + pr, { kind: "pass", pr })), pulls);
+  await board.search("billing");
+  assert.deepEqual(pulls.calls, []);
+  const { tickets } = await board.getSpec("billing");
+  assert.deepEqual(tickets.map(t => t.status), ["done", "done", "review", "waiting"]);
+  assert.deepEqual(tickets[3].waitsOn, ["03"]);
 });

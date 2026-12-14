@@ -8,7 +8,7 @@ import { githubRepository, originUrl } from "./git.ts";
 import { limit } from "./limit.ts";
 import { createLocalBoard, type ProjectFiles } from "./local-board.ts";
 import { trackerConfig, type TrackerConfig } from "./rpc.ts";
-import { withRuns } from "./run-board.ts";
+import { runLookup } from "./run-board.ts";
 import type { Target } from "./run-queue.ts";
 import type { RunRecord, RunTicket } from "./run-record.ts";
 import type { MarkdownTicket } from "./ting.ts";
@@ -132,7 +132,6 @@ export function createTrackers(
 
   async function localBoard(projectId: string, tracker: Extract<TrackerConfig, { kind: "local" }>, signal: AbortSignal, token?: string) {
     const folder = await projectFolder(projectId, signal);
-    const local = createLocalBoard(projectFiles(folder, signal), tracker.directory);
     const runs = async () =>
       (await projectRuns(projectId)).flatMap((r) => (r.spec === null ? [] : [{ spec: r.spec, ticket: r.ticket, active: r.phase !== "done" && isBusy(projectId, r), outcome: r.outcome }]));
     const code = tracker.code;
@@ -142,7 +141,7 @@ export function createTrackers(
       const githubToken = token ?? await (auth ??= ghToken(code.githubUser));
       return createCodeReader(code.repository, githubToken, signal).pullState(n);
     }) : null;
-    return withRuns(local, runs, pull);
+    return createLocalBoard(projectFiles(folder, signal), tracker.directory, runLookup(runs, pull));
   }
 
   async function ticketCodeFor(key: TicketKey, signal: AbortSignal): Promise<TicketCode> {
