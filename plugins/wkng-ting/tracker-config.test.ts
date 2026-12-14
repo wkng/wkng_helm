@@ -4,7 +4,12 @@ import { trackerConfig } from "./rpc.ts";
 
 test("a GitHub tracker saved before nightly existed reads as not nightly", () => {
   const saved = { kind: "github", repository: "wkng/wkng_helm", githubUser: "wkng" };
-  assert.deepEqual(trackerConfig.parse(saved), { ...saved, nightly: false });
+  assert.deepEqual(trackerConfig.parse(saved), { ...saved, nightly: false, pullRequests: "ticket" });
+});
+
+test("a tracker saved before the pull request setting existed opens one PR per ticket", () => {
+  const saved = { kind: "local", directory: ".scratch", code: null };
+  assert.equal(trackerConfig.parse(saved).pullRequests, "ticket");
 });
 
 test("a markdown tracker saved before the base branch setting reads its tickets from the repository's default branch", () => {

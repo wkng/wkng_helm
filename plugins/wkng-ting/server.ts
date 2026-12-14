@@ -8,7 +8,7 @@ import {
   type BbPluginApi,
 } from "@get-bb/plugin-sdk";
 import { z } from "zod";
-import { MAX_ISSUES_CAP, formatResult, githubTracker, markdownTracker, runIssue, selectIssues, ticketRun, type TingDeps, type Tracker } from "./ting.ts";
+import { MAX_ISSUES_CAP, formatResult, type SpecPr, githubTracker, markdownTracker, runIssue, selectIssues, ticketRun, type TingDeps, type Tracker } from "./ting.ts";
 import type { TicketDetail } from "./board.ts";
 import { createGit, fetchBranch } from "./git.ts";
 import { createGitHub } from "./github.ts";
@@ -57,7 +57,8 @@ export default async function plugin(bb: BbPluginApi) {
     return markdownTracker((t) => markdownTicket(target.project, directory, t, signal));
   }
 
-  function buildDeps(target: Target, signal: AbortSignal, record: TingDeps["record"]): TingDeps {
+  /** `started(from)`: the implementer starts from `origin/<from>`. */
+  function buildDeps(target: Target, signal: AbortSignal, record: TingDeps["record"], started: (from: string) => void): TingDeps {
     const threads = bb.sdk.threads;
     const github = createGitHub(target.repository, target.githubToken, signal);
     const remoteUrl = `https://github.com/${target.repository}.git`;
@@ -67,7 +68,7 @@ export default async function plugin(bb: BbPluginApi) {
       if (!source) throw new Error(`project ${target.project} has no default source`);
       return source;
     }
-    async function spawn(title: string, prompt: string, model: string, reasoning: string, baseBranch?: string) {
+    async function spawn(title: string, prompt: string, model: string, reasoning: string, baseBranch: string) {
       const { hostId } = await defaultSource();
       const thread = await threads.spawn({
         projectId: target.project,
@@ -82,7 +83,7 @@ export default async function plugin(bb: BbPluginApi) {
           hostId,
           workspace: {
             type: "managed-worktree",
-            baseBranch: baseBranch ? { kind: "named", name: baseBranch } : { kind: "default" },
+            baseBranch: { kind: "named", name: baseBranch },
           },
         },
       });
@@ -90,19 +91,21 @@ export default async function plugin(bb: BbPluginApi) {
     }
     return {
       tracker: trackerFor(target, github, signal),
-      pulls: { openPullRequest: github.openPullRequest },
+      pulls: github,
       git: createGit(remoteUrl, async () => target.githubToken, signal),
       log,
       record,
       agents: {
-        spawnImplementer: async (ticket, prompt) => {
+        spawnImplementer: async (ticket, prompt, from) => {
           const s = await settings.get();
           // A default base is local main when it is ahead of origin, and a pass would push those commits.
           // The full ref skips bb's host fetch, which the host's git login may not be allowed to make,
           // so Ting fetches with its own token first.
-          const commit = await fetchBranch((await defaultSource()).path, remoteUrl, target.githubToken, BASE_BRANCH, signal);
-          record(ticketRun(ticket), { type: "base", commit });
-          return spawn(`Ting ${runLabel(ticketRun(ticket))}: ${ticket.title}`.slice(0, 80), prompt, s.implementerModel, s.implementerReasoning, `refs/remotes/${BASE_REF}`);
+          const base = await fetchBranch((await defaultSource()).path, remoteUrl, target.githubToken, from, signal);
+          record(ticketRun(ticket), { type: "base", commit: base });
+          started(from);
+          const threadId = await spawn(`Ting ${runLabel(ticketRun(ticket))}: ${ticket.title}`.slice(0, 80), prompt, s.implementerModel, s.implementerReasoning, `refs/remotes/origin/${from}`);
+          return { threadId, base };
         },
         spawnReviewer: async (ticket, branch, round, prompt) => {
           const s = await settings.get();
@@ -150,13 +153,13 @@ export default async function plugin(bb: BbPluginApi) {
    * Git plugin, never by running git ourselves: the agent is still writing that worktree,
    * including its git config, so our own git there could be made to run its programs.
    */
-  async function touchedFiles(threadId: string, signal: AbortSignal) {
+  async function touchedFiles(threadId: string, from: string, signal: AbortSignal) {
     const thread = await bb.sdk.threads.get({ threadId, signal });
     if (!thread.environmentId) return []; // bb is still creating the worktree
     const res = await bb.sdk.plugins.callRpc({
       pluginId: "bb--git",
       method: "files",
-      input: { environmentId: thread.environmentId, target: { type: "all", mergeBaseBranch: BASE_REF }, ignoreWhitespace: false },
+      input: { environmentId: thread.environmentId, target: { type: "all", mergeBaseBranch: `origin/${from}` }, ignoreWhitespace: false },
       outputSchema: gitFiles,
       signal,
     });
@@ -165,7 +168,6 @@ export default async function plugin(bb: BbPluginApi) {
   }
 
   const BASE_BRANCH = "main";
-  const BASE_REF = `origin/${BASE_BRANCH}`;
   const { projectRuns, readRecord, writeRecord, saveRecord, invalidateRunsSoon, implementer } = createRunStore(bb);
   const { active, queued, enqueue, isBusy, stopJob, stopAll, dispose } = createRunQueue({
     async save(r) {
@@ -176,6 +178,11 @@ export default async function plugin(bb: BbPluginApi) {
     slotsChanged: () => bb.rpc.experimental_invalidate([slotsTag]),
     onError: (error) => log(`Run failed: ${String(error)}`),
   });
+
+  function specPrFor(target: Target, spec: { id: string; title: string } | null): SpecPr | null {
+    if (target.pullRequests !== "spec" || spec === null) return null;
+    return { branch: `ting/spec-${spec.id}`, title: spec.title };
+  }
 
   const {
     trackerKey, savedTracker, requireTracker, boardFor, ticketCodeFor, suggestTracker, markdownTicket,
@@ -200,11 +207,11 @@ export default async function plugin(bb: BbPluginApi) {
     };
     try {
       const result = await runIssue(
-        buildDeps(job, signal, record),
-        { maxIssues: MAX_ISSUES_CAP, baseRef: BASE_REF, implementerTimeoutMs: 2 * 60 * 60_000, fixTimeoutMs: 60 * 60_000, reviewerTimeoutMs: 45 * 60_000 },
+        buildDeps(job, signal, record, (from) => { job.from = from; }),
+        { maxIssues: MAX_ISSUES_CAP, baseBranch: BASE_BRANCH, implementerTimeoutMs: 2 * 60 * 60_000, fixTimeoutMs: 60 * 60_000, reviewerTimeoutMs: 45 * 60_000 },
         { ticket: job.ticket, spec: job.spec },
         signal,
-        job.notes ?? undefined,
+        { notes: job.notes ?? undefined, specPr: job.specPr },
       );
       log(formatResult(result));
     } catch (error) {
@@ -450,13 +457,14 @@ export default async function plugin(bb: BbPluginApi) {
       const r = await readRecord(project, await pageRun(project, spec, ticket));
       const base = { implementerReasoning: s.implementerReasoning, reviewerReasoning: s.reviewerReasoning };
       if (!r) return { ...base, record: null, live: null };
-      const working = (r.phase === "implementing" || r.phase === "fixing") && r.implementer && active.has(jobKey(project, r));
+      const running = active.get(jobKey(project, r));
+      const working = (r.phase === "implementing" || r.phase === "fixing") && r.implementer && running;
       const record = view(r);
       if (!working || !r.implementer) return { ...base, record, live: null };
-      return { ...base, record, live: { files: await touchedFiles(r.implementer.threadId, AbortSignal.timeout(20_000)) } };
+      return { ...base, record, live: { files: await touchedFiles(r.implementer.threadId, running.job.from ?? BASE_BRANCH, AbortSignal.timeout(20_000)) } };
     },
     async implement({ project, spec, tickets }) {
-      const { target, summary } = await runContext(project, spec, AbortSignal.timeout(60_000));
+      const { target, summary, specPr } = await runContext(project, spec, AbortSignal.timeout(60_000));
       const ready: RunTicket[] = [];
       for (const id of tickets) {
         const run = ticketRunId(target.tracker.kind, spec, id);
@@ -466,12 +474,12 @@ export default async function plugin(bb: BbPluginApi) {
         if (t.labels.includes("blocked")) throw new experimental_PluginRpcRefusal({ code: "invalid", message: `${t.label} is labelled blocked` });
         ready.push(run);
       }
-      for (const run of ready) await enqueue({ ...target, ...run, notes: null });
+      for (const run of ready) await enqueue({ ...target, ...run, notes: null, specPr });
       return { queued: ready.length };
     },
     async retry({ project, spec, ticket, notes }) {
       const signal = AbortSignal.timeout(60_000);
-      const { target, summary } = await runContext(project, spec, signal);
+      const { target, summary, specPr } = await runContext(project, spec, signal);
       const run = ticketRunId(target.tracker.kind, spec, ticket);
       const t = await summary(ticket);
       if (t.status !== "failed") throw new experimental_PluginRpcRefusal({ code: "invalid", message: `${t.label} is ${t.status}; only a failed ticket can be retried` });
@@ -479,7 +487,7 @@ export default async function plugin(bb: BbPluginApi) {
       const releaseGate = target.tracker.kind === "github"
         ? () => createGitHub(target.repository, target.githubToken, signal).removeLabel(Number(run.ticket), "needs-human")
         : undefined;
-      await enqueue({ ...target, ...run, notes: notes.trim() || null }, releaseGate);
+      await enqueue({ ...target, ...run, notes: notes.trim() || null, specPr }, releaseGate);
       return null;
     },
     async markResolved({ project, spec, ticket }) {
@@ -516,7 +524,12 @@ export default async function plugin(bb: BbPluginApi) {
     const picked = await selectIssues(afkQueue(target), (await settings.get()).maxIssues, only);
     const issueRun = (c: { number: number }): RunTicket => ({ ticket: String(c.number), spec: null });
     const fresh = picked.filter((c) => !isBusy(p.project, issueRun(c)));
-    for (const c of fresh) await enqueue({ ...target, ...issueRun(c), notes: null });
+    const github = afkQueue(target);
+    for (const c of fresh) {
+      const parent = target.pullRequests === "spec" ? await github.parentIssue(c.number) : null;
+      const specPr = specPrFor(target, parent && { id: String(parent.number), title: parent.title });
+      await enqueue({ ...target, ...issueRun(c), notes: null, specPr });
+    }
     log(fresh.length ? `${p.name}: queued ${fresh.map((c) => `#${c.number}`).join(", ")}` : `${p.name}: no eligible afk issues`);
     return fresh.length;
   }
@@ -553,7 +566,7 @@ export default async function plugin(bb: BbPluginApi) {
             const lines: string[] = [];
             for (const p of await githubProjects(input.options.project)) {
               const picked = await selectIssues(afkQueue(await projectTarget(p)), maxIssues);
-              lines.push(`${p.name} (${p.tracker.repository} as ${p.tracker.githubUser}${p.tracker.nightly ? ", nightly" : ""}):`);
+              lines.push(`${p.name} (${p.tracker.repository} as ${p.tracker.githubUser}${p.tracker.nightly ? ", nightly" : ""}${p.tracker.pullRequests === "spec" ? ", one PR per spec" : ""}):`);
               lines.push(...(picked.length ? picked.map((c) => `  #${c.number} ${c.title}`) : ["  no eligible afk issues"]));
             }
             return { exitCode: 0, stdout: lines.join("\n") || "No project is set up with GitHub issues." };

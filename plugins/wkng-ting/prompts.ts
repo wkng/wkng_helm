@@ -76,7 +76,8 @@ Finish with a short summary: what changed, tests added, checks run and their res
 and any decision you made without asking.`;
 }
 
-export function reviewerPrompt(ticket: Ticket, branch: string, round: number, maxRounds: number): string {
+/** `base`: the commit the implementer started from; the change is `base..HEAD`. */
+export function reviewerPrompt(ticket: Ticket, branch: string, base: string, round: number, maxRounds: number): string {
   return `You are reviewing one change. You must NOT change, create, delete, stage or commit
 any file, and must not push or call \`gh\`. Read and run checks only.
 
@@ -91,8 +92,9 @@ ${ticketBlock(ticket)}
 Do this:
 
 1. Read \`AGENTS.md\` and any \`CLAUDE.md\`, and the docs they point to for the touched area.
-2. Read the change: \`git --no-pager log --oneline origin/main..HEAD\` and \`git --no-pager diff origin/main...HEAD\`.
-3. Review it with the \`/code-review\` skill against \`origin/main\`, on both axes: our standards
+2. Read the change: \`git --no-pager log --oneline ${base}..HEAD\` and \`git --no-pager diff ${base}...HEAD\`.
+   Commits below \`${base}\` are not part of this change.
+3. Review it with the \`/code-review\` skill against \`${base}\`, on both axes: our standards
    (AGENTS.md / CLAUDE.md) and the issue (does it do what the issue asks, no more?).
 4. Run the checks in \`AGENTS.md\` (\`## Checks\`) for every package the diff touches.
    Installing dependencies is fine only into gitignored paths; \`git status --porcelain\`

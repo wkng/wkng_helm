@@ -4,7 +4,7 @@ import { createRunQueue, type Job } from "./run-queue.ts";
 
 const job = (ticket: string): Job => ({
   project: "proj_test", repository: "o/r", githubToken: "fixture", tracker: { kind: "github" },
-  spec: null, ticket, notes: null,
+  spec: null, ticket, notes: null, pullRequests: "ticket", specPr: null,
 });
 
 test("a failed save releases the ticket and a later submission cannot start it", async () => {
@@ -112,4 +112,27 @@ test("retry keeps its human gate until saved and cannot start if releasing the g
   }), /GitHub offline/);
   assert.deepEqual(events, ["queued", "release", "fail"]);
   assert.equal(queue.isBusy("proj_test", job("1")), false);
+});
+
+test("one PR per spec serializes the same branch while unrelated tickets proceed", async () => {
+  const started: string[] = [];
+  let release!: () => void;
+  const queue = createRunQueue({
+    async save() {},
+    async execute(job) {
+      started.push(job.ticket);
+      if (job.ticket === "1") await new Promise<void>((resolve) => { release = resolve; });
+    },
+    slotsChanged() {},
+    onError: assert.fail,
+  });
+  const shared = { pullRequests: "spec" as const, specPr: { branch: "ting/spec-7", title: "Test" } };
+  await queue.enqueue({ ...job("1"), ...shared });
+  await queue.enqueue({ ...job("2"), ...shared });
+  await queue.enqueue(job("3"));
+  assert.deepEqual(started, ["1", "3"]);
+  release();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(started, ["1", "3", "2"]);
+  await queue.dispose();
 });

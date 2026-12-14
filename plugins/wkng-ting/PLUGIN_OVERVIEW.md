@@ -10,6 +10,12 @@ its PR goes to the tracker's code repository, and merging it resolves the ticket
   own token first, so local unpushed commits never reach a PR), a fresh Claude Code thread reviews it (up to 2
   rounds, findings go back to the implementer), then a PR that closes the issue, or a
   `needs-human` label with a comment explaining why.
+- A **Pull requests** choice per project, beside its repo and gh account: one per ticket (default), or one per spec. One per spec pushes each
+  ticket of a spec (a GitHub issue's parent, or a markdown ticket's spec folder) to `ting/spec-<spec>`:
+  the first opens a PR titled after the spec, the rest add their commits and a section (with `Closes #n`)
+  to it while it is open. A spec's tickets run one at a time, each starting from the branch's tip and
+  reviewed on its own commits only. To start a spec's PR over, delete its branch. A ticket outside any
+  spec still gets its own PR.
 - An optional nightly run at 02:00, switched on per project.
 - In the plugin's settings, the gh accounts logged in on this Mac, with the active one marked and
   a button to make another active (`gh auth switch`, for the whole Mac).

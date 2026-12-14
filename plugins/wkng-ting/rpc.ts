@@ -24,13 +24,19 @@ const branchName = z
   .refine((b) => !b.includes("..") && !b.endsWith("/") && !b.endsWith(".lock"), "A branch name, like main");
 
 /**
+ * `spec`: each ticket of a spec is pushed to one branch, `ting/spec-<spec>`, and adds to that branch's PR;
+ * a spec's tickets run one at a time. `ticket`: each ticket opens its own PR.
+ */
+export const pullRequestMode = z.enum(["ticket", "spec"]);
+
+/**
  * Where one bb project keeps its specs and tickets. A local tracker's GitHub repo shows code, runs tickets,
  * and is where its tickets are read: on `baseBranch`, or the repo's default branch when that is null.
  */
 export const trackerConfig = z.discriminatedUnion("kind", [
   // `nightly`: the 02:00 run takes this project's eligible afk issues.
-  z.object({ kind: z.literal("github"), ...github, nightly: z.boolean().default(false) }).strict(),
-  z.object({ kind: z.literal("local"), directory: relativeDir, code: z.object({ ...github, baseBranch: branchName.nullable().default(null) }).strict().nullable() }).strict(),
+  z.object({ kind: z.literal("github"), ...github, nightly: z.boolean().default(false), pullRequests: pullRequestMode.default("ticket") }).strict(),
+  z.object({ kind: z.literal("local"), directory: relativeDir, code: z.object({ ...github, baseBranch: branchName.nullable().default(null) }).strict().nullable(), pullRequests: pullRequestMode.default("ticket") }).strict(),
 ]);
 export type TrackerConfig = z.infer<typeof trackerConfig>;
 

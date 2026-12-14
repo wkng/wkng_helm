@@ -18,7 +18,7 @@ import { createGitHub, isTrusted } from "./github.ts";
 
 const cfg: TingConfig = {
   maxIssues: 3,
-  baseRef: "origin/main",
+  baseBranch: "main",
   implementerTimeoutMs: 1,
   fixTimeoutMs: 1,
   reviewerTimeoutMs: 1,
@@ -36,6 +36,10 @@ type FakeOpts = {
   onWait?: (threadId: string) => void;
   /** Run markdown tickets: this one, read from the project's tracker. */
   markdown?: MarkdownTicket;
+  /** Branches that exist on GitHub. */
+  branches?: string[];
+  /** Open PRs by head branch. */
+  openPrs?: Record<string, { number: number; body: string }>;
 };
 
 function fake(opts: FakeOpts = {}) {
@@ -43,6 +47,8 @@ function fake(opts: FakeOpts = {}) {
   const events: string[] = [];
   const prompts: string[] = [];
   const prs: { head: string; title: string; body: string }[] = [];
+  const edits: { pr: number; body: string }[] = [];
+  const bases: string[] = [];
   const verdicts = [...(opts.verdicts ?? ["VERDICT: PASS"])];
   let spawned = 0;
   let nudges = 0;
@@ -60,18 +66,22 @@ function fake(opts: FakeOpts = {}) {
         prs.push(pr);
         return 99;
       },
+      findOpenPullRequest: async (head) => opts.openPrs?.[head] ?? null,
+      editPullRequestBody: async (pr, body) => void edits.push({ pr, body }),
+      branchExists: async (branch) => (opts.branches ?? []).includes(branch),
+      parentIssue: async () => null,
   };
   const md = opts.markdown;
   const deps: TingDeps = {
     log: () => {},
     record: (t, e) => void events.push(`${runLabel(t)} ${e.type}${"round" in e ? ` ${e.round}` : ""}${e.type === "done" ? ` ${e.outcome.kind}` : ""}`),
     tracker: md ? markdownTracker(async () => md) : githubTracker(github),
-    pulls: { openPullRequest: github.openPullRequest },
+    pulls: github,
     agents: {
-      spawnImplementer: async (ticket, prompt) => {
+      spawnImplementer: async (ticket, prompt, from) => {
         prompts.push(prompt);
-        calls.push(`spawn impl ${ticket.title}`);
-        return `impl-${++spawned}`;
+        calls.push(`spawn impl ${ticket.title} from ${from}`);
+        return { threadId: `impl-${++spawned}`, base: `base-of-${from}` };
       },
       spawnReviewer: async (ticket, base, round, prompt) => {
         prompts.push(prompt);
@@ -97,12 +107,12 @@ function fake(opts: FakeOpts = {}) {
       isClean: async (path) =>
         path.includes("rev-") ? !opts.reviewerDirty : nudges >= (opts.cleanAfterNudges ?? 0),
       head: async () => "abc123",
-      commitsAhead: async () => 1,
-      changedFiles: async () => opts.changedFiles ?? ["src/a.ts"],
+      commitsAhead: async (_path, base) => (bases.push(base), 1),
+      changedFiles: async (_path, base) => (bases.push(base), opts.changedFiles ?? ["src/a.ts"]),
       push: async (_path, _commit, branch) => void calls.push(`push ${branch}`),
     },
   };
-  return { deps, github, calls, events, prompts, prs };
+  return { deps, github, calls, events, prompts, prs, edits, bases };
 }
 
 const one: RunTicket = { ticket: "1", spec: null };
@@ -278,7 +288,7 @@ test("a run reports its steps in order, ending in its outcome", async () => {
 
 test("a failed run ends in a fail outcome; a retry's notes reach the implementer", async () => {
   const { deps, events, prompts } = fake({ verdicts: ["VERDICT: FAIL", "VERDICT: FAIL"] });
-  await runIssue(deps, cfg, one, live(), "Reuse the 60s refresh. Don't poll.");
+  await runIssue(deps, cfg, one, live(), { notes: "Reuse the 60s refresh. Don't poll." });
   assert.equal(events.at(-1), "#1 done fail");
   assert.match(prompts[0]!, /Reuse the 60s refresh\. Don't poll\./);
 });
@@ -345,4 +355,46 @@ test("stopping an aborted GitHub run can still release its in-progress label", a
   controller.abort();
   await tracker.stopped(one);
   assert.deepEqual(requests, ["DELETE /repos/o/r/issues/1/labels/in-progress"]);
+});
+
+const specPr = { branch: "ting/spec-7", title: "Bulk export" };
+
+test("one PR per spec: a spec's first ticket starts from main, pushes the spec branch and opens the spec's PR", async () => {
+  const { deps, calls, prs, prompts } = fake();
+  const result = await runIssue(deps, cfg, one, live(), { specPr });
+  assert.deepEqual(result, { id: one, outcome: "pass", pr: 99, rounds: 1 });
+  assert.ok(calls.includes("spawn impl Issue 1 from main"));
+  assert.ok(calls.includes("push ting/spec-7"));
+  assert.ok(!calls.includes("push bb/feature"));
+  assert.equal(prs[0]?.head, "ting/spec-7");
+  assert.equal(prs[0]?.title, "Bulk export");
+  assert.match(prs[0]!.body, /^## #1: Issue 1$/m);
+  assert.match(prs[0]!.body, /^Closes #1$/m);
+  assert.match(prompts[1]!, /git --no-pager diff base-of-main\.\.\.HEAD/);
+});
+
+test("one PR per spec: a later ticket starts from the spec branch, is checked against where it started, and adds to the open PR", async () => {
+  const { deps, calls, prs, edits, bases, prompts } = fake({
+    branches: ["ting/spec-7"],
+    openPrs: { "ting/spec-7": { number: 41, body: "intro\n\n## #1: Issue 1\n\nCloses #1\n" } },
+  });
+  const two: RunTicket = { ticket: "2", spec: null };
+  const result = await runIssue(deps, cfg, two, live(), { specPr });
+  assert.deepEqual(result, { id: two, outcome: "pass", pr: 41, rounds: 1 });
+  assert.ok(calls.includes("spawn impl Issue 2 from ting/spec-7"));
+  assert.ok(calls.includes("push ting/spec-7"));
+  assert.deepEqual(prs, []);
+  assert.equal(edits[0]?.pr, 41);
+  assert.match(edits[0]!.body, /^Closes #1$/m, "earlier tickets stay in the body");
+  assert.match(edits[0]!.body, /^Closes #2$/m);
+  assert.deepEqual([...new Set(bases)], ["base-of-ting/spec-7"], "the spec's earlier commits are not this ticket's");
+  assert.match(prompts[1]!, /Commits below `base-of-ting\/spec-7` are not part of this change/);
+});
+
+test("one PR per spec: a markdown ticket's section names its file and closes no issue", async () => {
+  const { deps, prs } = fake({ markdown: mdTicket });
+  await runIssue(deps, cfg, md, live(), { specPr });
+  assert.match(prs[0]!.body, /^## bulk-export\/09: Export as CSV$/m);
+  assert.ok(prs[0]!.body.includes(".scratch/bulk-export/issues/09-export-csv.md"));
+  assert.doesNotMatch(prs[0]!.body, /Closes #/);
 });

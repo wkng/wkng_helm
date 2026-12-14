@@ -115,5 +115,35 @@ export function createGitHub(
       });
       return pr.number;
     },
+    async findOpenPullRequest(head) {
+      const owner = repo.split("/")[0]!;
+      const pulls = await call<Array<{ number: number; body: string | null }>>(
+        "GET",
+        `/pulls?state=open&head=${encodeURIComponent(`${owner}:${head}`)}&per_page=1`,
+      );
+      const pr = pulls[0];
+      return pr ? { number: pr.number, body: pr.body ?? "" } : null;
+    },
+    async editPullRequestBody(pr, body) {
+      await call("PATCH", `/pulls/${pr}`, { body });
+    },
+    async branchExists(branch) {
+      try {
+        await call("GET", `/branches/${branch.split("/").map(encodeURIComponent).join("/")}`);
+        return true;
+      } catch (error) {
+        if (error instanceof Error && error.message.includes(" 404 ")) return false;
+        throw error;
+      }
+    },
+    async parentIssue(n) {
+      try {
+        const raw = await call<RawIssue>("GET", `/issues/${n}/parent`);
+        return { number: raw.number, title: raw.title };
+      } catch (error) {
+        if (error instanceof Error && error.message.includes(" 404 ")) return null; // no parent
+        throw error;
+      }
+    },
   };
 }

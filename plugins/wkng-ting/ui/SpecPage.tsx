@@ -94,7 +94,8 @@ function ProjectPage({ project, route }: { project: Project; route: Route & { pr
         <p>
           Tickets come from{" "}
           <span className="font-mono text-foreground">{t.kind === "github" ? `${t.repository} (as ${t.githubUser})` : t.directory}</span>
-          {t.kind === "github" && t.nightly && ", run nightly at 02:00"}.{" "}
+          {t.kind === "github" && t.nightly && ", run nightly at 02:00"}
+          {t.pullRequests === "spec" && ", one PR per spec"}.{" "}
           <button onClick={toSettings} className="text-foreground underline underline-offset-2">
             Change
           </button>

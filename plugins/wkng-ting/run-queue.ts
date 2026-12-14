@@ -1,8 +1,8 @@
 import { applyEvent, queuedRecord, runKey, runLabel, type RunRecord, type RunTicket } from "./run-record.ts";
-import { MAX_ISSUES_CAP } from "./ting.ts";
+import { MAX_ISSUES_CAP, type SpecPr } from "./ting.ts";
 
-export type Target = { project: string; repository: string; githubToken: string; tracker: { kind: "github" } | { kind: "markdown"; directory: string } };
-export type Job = Target & RunTicket & { notes: string | null };
+export type Target = { pullRequests: "spec" | "ticket"; project: string; repository: string; githubToken: string; tracker: { kind: "github" } | { kind: "markdown"; directory: string } };
+export type Job = Target & RunTicket & { notes: string | null; specPr: SpecPr | null; from?: string };
 export const jobKey = (project: string, t: RunTicket) => `${project}:${runKey(t)}`;
 
 type Operations = {
@@ -59,6 +59,8 @@ export function createRunQueue(ops: Operations) {
     for (const [key, { job, ready, stopping }] of pending) {
       if (stopping) continue;
       if (!ready || active.size >= MAX_ISSUES_CAP) break;
+      if (job.specPr && [...active.values()].some(({ job: other }) =>
+        other.repository === job.repository && other.specPr?.branch === job.specPr?.branch)) continue;
       pending.delete(key);
       const controller = new AbortController();
       const done = ops.execute(job, controller.signal).catch(ops.onError).finally(() => {

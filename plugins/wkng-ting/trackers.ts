@@ -240,18 +240,20 @@ export function createTrackers(
   /** Use the same tracker and login for validation and execution. */
   async function runContext(project: string, spec: string, signal: AbortSignal) {
     const tracker = await requireTracker(project);
+    const specPr = async (board: Board) => tracker.pullRequests === "spec"
+      ? { branch: `ting/spec-${spec}`, title: (await board.getSpec(spec)).title } : null;
     if (tracker.kind === "github") {
       const target = await projectTarget({ project, tracker });
       const board = createGitHubBoard(target.repository, target.githubToken, signal, tracker.githubUser);
-      return { target, summary: board.getTicketSummary };
+      return { target, specPr: await specPr(board), summary: board.getTicketSummary };
     }
     if (!tracker.code) {
       throw new experimental_PluginRpcRefusal({ code: "invalid", message: "Add this project's GitHub repository to its tracker settings to run tickets." });
     }
     const githubToken = await ghToken(tracker.code.githubUser);
-    const target: Target = { project, repository: tracker.code.repository, githubToken, tracker: { kind: "markdown", directory: tracker.directory } };
+    const target: Target = { project, repository: tracker.code.repository, githubToken, pullRequests: tracker.pullRequests, tracker: { kind: "markdown", directory: tracker.directory } };
     const board = await localBoard(project, tracker, signal, githubToken);
-    return { target, summary: (id: string) => board.getTicket(spec, id) };
+    return { target, specPr: await specPr(board), summary: (id: string) => board.getTicket(spec, id) };
   }
 
   const issueNumber = (ticket: string) => {
@@ -294,7 +296,7 @@ export function createTrackers(
   }
 
   async function projectTarget(p: Pick<GithubProject, "project" | "tracker">): Promise<Target> {
-    return { project: p.project, repository: p.tracker.repository, githubToken: await ghToken(p.tracker.githubUser), tracker: { kind: "github" } };
+    return { project: p.project, repository: p.tracker.repository, githubToken: await ghToken(p.tracker.githubUser), pullRequests: p.tracker.pullRequests, tracker: { kind: "github" } };
   }
 
   return {

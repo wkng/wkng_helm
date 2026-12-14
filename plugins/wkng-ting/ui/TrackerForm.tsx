@@ -33,22 +33,24 @@ function TrackerFields({ project, onDone, suggested, accounts }: FormProps & {
   const [directory, setDirectory] = useState(start.directory);
   const [baseBranch, setBaseBranch] = useState(t?.kind === "local" ? (t.code?.baseBranch ?? "") : "");
   const [nightly, setNightly] = useState(t?.kind === "github" && t.nightly);
+  const [pullRequests, setPullRequests] = useState<"ticket" | "spec">(t?.pullRequests ?? "ticket");
   const save = experimental_useRpcMutation({ contract: rpcContract, method: "setTracker" });
   // Logged-in accounts, plus the saved one if gh no longer has it, so the form shows what is stored.
   const logins = [...new Set([...(accounts ?? []).map((a) => a.login), ...(githubUser ? [githubUser] : [])])];
-  const ids = { repo: useId(), user: useId(), dir: useId(), branch: useId() };
+  const ids = { repo: useId(), user: useId(), dir: useId(), branch: useId(), prs: useId() };
 
   async function submit() {
     const gh = { repository: repository.trim(), githubUser: githubUser.trim() };
     // A local tracker's GitHub repo is optional: both fields blank means no Code tab.
     const tracker =
       kind === "github"
-        ? { kind, ...gh, nightly }
-        : { kind, directory: directory.trim(), code: gh.repository || gh.githubUser ? { ...gh, baseBranch: baseBranch.trim() || null } : null };
+        ? { kind, ...gh, nightly, pullRequests }
+        : { kind, directory: directory.trim(), code: gh.repository || gh.githubUser ? { ...gh, baseBranch: baseBranch.trim() || null } : null, pullRequests };
     await save.mutate({ project: project.id, tracker });
     onDone?.();
   }
 
+  const showPrs = kind === "github" || repository.trim() !== "";
   const input =
     "h-8 min-w-0 flex-1 rounded-sm border border-[var(--ting-control-border,var(--border))] bg-popover px-2.5 font-mono text-xs text-foreground outline-none placeholder:text-subtle-foreground focus:border-[var(--ting-accent-border,var(--ring))]";
   return (
@@ -148,6 +150,38 @@ function TrackerFields({ project, onDone, suggested, accounts }: FormProps & {
               />
             </Field>
           )}
+          {showPrs && (
+            <Field label="Pull requests" labelId={ids.prs}>
+              <div role="radiogroup" aria-labelledby={ids.prs} className="flex h-8 flex-1 gap-0.5 rounded-[9px] border border-border bg-background p-[3px]">
+                {(
+                  [
+                    ["ticket", "One per ticket"],
+                    ["spec", "One per spec"],
+                  ] as const
+                ).map(([value, label]) => (
+                  <button
+                    key={value}
+                    type="button"
+                    role="radio"
+                    aria-checked={pullRequests === value}
+                    onClick={() => setPullRequests(value)}
+                    className={cn(
+                      "flex-1 basis-0 rounded-[6px] text-xs leading-4 font-medium text-muted-foreground hover:text-foreground",
+                      pullRequests === value &&
+                        "bg-[var(--ting-control-active,var(--accent))] text-foreground [box-shadow:var(--ting-control-shadow,none)]",
+                    )}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+            </Field>
+          )}
+          {showPrs && pullRequests === "spec" && (
+            <p className="px-4 pb-3.5 text-xs leading-[17px] text-muted-foreground">
+              Each ticket of a spec is pushed to ting/spec-&lt;spec&gt; and adds to that branch's PR. A spec's tickets run one at a time.
+            </p>
+          )}
         </Card>
       </section>
 
@@ -202,17 +236,19 @@ function TrackerFields({ project, onDone, suggested, accounts }: FormProps & {
 function Field({
   label,
   htmlFor,
+  labelId,
   first,
   children,
 }: {
   label: string;
   htmlFor?: string;
+  labelId?: string;
   first?: boolean;
   children: ReactNode;
 }) {
   return (
     <div className={cn("flex min-h-13 items-center gap-4 py-2.5 pr-2.5 pl-4", !first && "border-t border-border-hairline")}>
-      <label htmlFor={htmlFor} className="w-35 shrink-0 text-[13px] text-foreground/85">
+      <label htmlFor={htmlFor} id={labelId} className="w-35 shrink-0 text-[13px] text-foreground/85">
         {label}
       </label>
       {children}
