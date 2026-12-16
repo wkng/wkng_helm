@@ -14,7 +14,7 @@ import { createGit, fetchBranch } from "./git.ts";
 import { createGitHub } from "./github.ts";
 import { afterDispatch, afterIdle, draft, draftForSpec, grillingLog, makeTickets, openDrafts, specLinks, startDraft, withPublishedSpec, withTickets, writeSpec, type Draft } from "./drafts.ts";
 import { boardTag, draftTag, draftsTag, ghAccountsTag, rpcContract, slotsTag, trackersTag, viewedTag } from "./rpc.ts";
-import { IMPLEMENTER_EVENT_TYPES, applyEvent, applyImplementerEvents, queuedRecord, runLabel, type RunRecord, type RunTicket } from "./run-record.ts";
+import { IMPLEMENTER_EVENT_TYPES, applyEvent, markResolved, queuedRecord, readImplementerEvents, runLabel, type RunRecord, type RunTicket } from "./run-record.ts";
 import { createRunQueue, jobKey, type Job, type Target } from "./run-queue.ts";
 import { createRunStore } from "./run-store.ts";
 import { createTrackers, ghAccounts, switchAccount, type GithubProject, type TicketKey } from "./trackers.ts";
@@ -231,12 +231,7 @@ export default async function plugin(bb: BbPluginApi) {
       if (!r || r.implementer?.threadId !== threadId || (r.latest?.seq ?? 0) >= sequence) return;
       const signal = AbortSignal.any([active.get(k)!.controller.signal, AbortSignal.timeout(20_000)]);
       try {
-        // Page until an empty page: the server may cap `limit`, so a short page doesn't mean the end.
-        for (;;) {
-          const rows = await bb.sdk.threads.events.list({ threadId, afterSeq: String(r.latest?.seq ?? 0), order: "asc", limit: "500", types: IMPLEMENTER_EVENT_TYPES, signal });
-          if (rows.length === 0) break;
-          r = applyImplementerEvents(r, rows);
-        }
+        r = await readImplementerEvents(r, (page) => bb.sdk.threads.events.list({ threadId, ...page, order: "asc", types: IMPLEMENTER_EVENT_TYPES, signal }));
       } catch (error) {
         log(`${runLabel(job)} could not read its implementer's events: ${error instanceof Error ? error.message : String(error)}`);
         return;
@@ -485,6 +480,18 @@ export default async function plugin(bb: BbPluginApi) {
         ? () => createGitHub(target.repository, target.githubToken, signal).removeLabel(Number(run.ticket), "needs-human")
         : undefined;
       await enqueue({ ...target, ...run, notes: notes.trim() || null }, releaseGate);
+      return null;
+    },
+    async markResolved({ project, spec, ticket }) {
+      const board = await boardFor(project, AbortSignal.timeout(60_000));
+      if (board.kind !== "local") throw new experimental_PluginRpcRefusal({ code: "invalid", message: "A GitHub issue is resolved on GitHub: close it there" });
+      const run = ticketRunId(board.kind, spec, ticket);
+      const t = await board.read.getTicket(spec, run.ticket);
+      if (t.status !== "failed") throw new experimental_PluginRpcRefusal({ code: "invalid", message: `${t.label} is ${t.status}; only a failed ticket can be marked resolved` });
+      const r = await readRecord(project, run);
+      if (!r) throw new Error(`${runLabel(run)} reads failed but has no run record`);
+      await saveRecord(markResolved(r, new Date().toISOString()));
+      bb.rpc.experimental_invalidate(boardTag({ project }));
       return null;
     },
     async stopRun({ project, spec, ticket }) {

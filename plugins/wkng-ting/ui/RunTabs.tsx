@@ -152,10 +152,12 @@ function StepMark({ line }: { line: string }) {
   );
 }
 
-export function ReviewTab({ input, pr, canRetry, onClose }: { input: Key; pr: PullRequest | null; canRetry: boolean; onClose: () => void }) {
+/** `canResolve`: a failed markdown ticket, whose work may have landed some other way. */
+export function ReviewTab({ input, pr, canRetry, canResolve, onClose }: { input: Key; pr: PullRequest | null; canRetry: boolean; canResolve: boolean; onClose: () => void }) {
   const { data, error, isLoading } = useRun(input);
   const navigate = useBbNavigate();
   const retry = experimental_useRpcMutation({ contract: rpcContract, method: "retry" });
+  const resolve = experimental_useRpcMutation({ contract: rpcContract, method: "markResolved" });
   const [notes, setNotes] = useState("");
   if (isLoading) return <Body>Loading review…</Body>;
   if (error) return <Body tone="error">{error.message}</Body>;
@@ -183,6 +185,11 @@ export function ReviewTab({ input, pr, canRetry, onClose }: { input: Key; pr: Pu
               Retry with notes
             </Button>
           )}
+          {canResolve && !isActive(r) && (
+            <Button variant="secondary" onClick={() => resolve.mutate(input).catch(() => undefined)} disabled={resolve.isPending}>
+              Mark resolved
+            </Button>
+          )}
           {r?.implementer && (
             <Button variant="secondary" onClick={() => navigate.toThread(r.implementer!.threadId)}>
               <svg width="13" height="13" viewBox="0 0 16 16" aria-hidden className="shrink-0 text-muted-foreground">
@@ -197,7 +204,7 @@ export function ReviewTab({ input, pr, canRetry, onClose }: { input: Key; pr: Pu
           </Button>
         </>
       }
-      error={retry.error?.message}
+      error={retry.error?.message ?? resolve.error?.message}
     >
       {summary &&
         (summary.tone === "fail" ? (

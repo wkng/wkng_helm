@@ -18,7 +18,9 @@ its PR goes to the tracker's code repository, and merging it resolves the ticket
   with a search over the tracker's specs and tickets by title or number, each spec's tickets grouped by what needs you (a PR's size, or "too big, split?" past 50 files; running work against Ting's 3 slots), and a ticket's details,
   blockers and PR beside them. Each project says once where its tickets live:
   GitHub issues (a spec is an issue with sub-issues) or markdown files in the
-  project (`<folder>/<spec>/spec.md` and `issues/NN-*.md`, status from `Status:`).
+  project (`<folder>/<spec>/spec.md` and `issues/NN-*.md`, status from `Status:`); with its GitHub repo
+  set, markdown tickets are read on GitHub at its base branch (the repo's default branch unless the form
+  names one), not from the local checkout.
   A ticket's Code tab takes the page: the reviewer's Where to look (up to 5 `file:line — note`
   lines from the last review round; each opens its file at that line), its changed files as a
   folder tree under flagged (the files Where to look names), source, tests ("all pass" when the
@@ -40,10 +42,12 @@ its PR goes to the tracker's code repository, and merging it resolves the ticket
   Implement queues ready tickets through the same implement → review → PR run. A markdown
   ticket's implementer commits the change with the ticket's `Status: resolved` and its PR names the
   ticket file; Ting writes nothing to the checkout, and the page reads the ticket's run
-  (running, failed) and that PR (to review, merged; closed unmerged makes it ready again).
+  (running, failed) and that PR (to review, merged; closed unmerged makes it ready again). A failed
+  run's ticket follows a PR from the run's branch (open: to review, merged: done), or Mark resolved.
   The Run tab follows a run live (the implementer's latest steps, the command it is running, files touched) and records its last test command's passed count and result, read from the output, and
   the Review tab shows its review rounds (verdict, files, time, reason) under a banner saying how it ended; a failed one
-  offers notes for Retry with notes, and Take over in thread opens the implementer thread.
+  offers notes for Retry with notes, Mark resolved (markdown tickets, for work that landed some other
+  way; the ticket then reads done), and Take over in thread opens the implementer thread.
 - **New idea** in the Ting sidebar starts a Claude Code thread in the project checkout that
   grills the idea (`/grill-me`, or `/mattpocock-skills:grill-with-docs` with "with docs", which also
   writes the glossary and ADRs). Write spec under its header sends `/to-spec`.

@@ -31,11 +31,12 @@ function TrackerFields({ project, onDone, suggested, accounts }: FormProps & {
   const [repository, setRepository] = useState(start.repository);
   const [githubUser, setGithubUser] = useState(start.githubUser);
   const [directory, setDirectory] = useState(start.directory);
+  const [baseBranch, setBaseBranch] = useState(t?.kind === "local" ? (t.code?.baseBranch ?? "") : "");
   const [nightly, setNightly] = useState(t?.kind === "github" && t.nightly);
   const save = experimental_useRpcMutation({ contract: rpcContract, method: "setTracker" });
   // Logged-in accounts, plus the saved one if gh no longer has it, so the form shows what is stored.
   const logins = [...new Set([...(accounts ?? []).map((a) => a.login), ...(githubUser ? [githubUser] : [])])];
-  const ids = { repo: useId(), user: useId(), dir: useId() };
+  const ids = { repo: useId(), user: useId(), dir: useId(), branch: useId() };
 
   async function submit() {
     const gh = { repository: repository.trim(), githubUser: githubUser.trim() };
@@ -43,7 +44,7 @@ function TrackerFields({ project, onDone, suggested, accounts }: FormProps & {
     const tracker =
       kind === "github"
         ? { kind, ...gh, nightly }
-        : { kind, directory: directory.trim(), code: gh.repository || gh.githubUser ? gh : null };
+        : { kind, directory: directory.trim(), code: gh.repository || gh.githubUser ? { ...gh, baseBranch: baseBranch.trim() || null } : null };
     await save.mutate({ project: project.id, tracker });
     onDone?.();
   }
@@ -106,7 +107,7 @@ function TrackerFields({ project, onDone, suggested, accounts }: FormProps & {
                 <input id={ids.dir} required value={directory} onChange={(e) => setDirectory(e.target.value)} placeholder=".scratch" className={input} />
               </Field>
               <p className="border-t border-border-hairline px-4 pt-3 pb-1 text-xs text-muted-foreground">
-                Optional: the GitHub repo, to show the code that resolved each ticket.
+                Optional: the GitHub repo, to show the code that resolved each ticket and to run tickets. With it, tickets are read from its base branch on GitHub, not from this Mac's checkout.
               </p>
             </>
           )}
@@ -136,6 +137,17 @@ function TrackerFields({ project, onDone, suggested, accounts }: FormProps & {
               ))}
             </select>
           </Field>
+          {kind === "local" && (
+            <Field label="Base branch" htmlFor={ids.branch}>
+              <input
+                id={ids.branch}
+                value={baseBranch}
+                onChange={(e) => setBaseBranch(e.target.value)}
+                placeholder="The repo's default branch"
+                className={input}
+              />
+            </Field>
+          )}
         </Card>
       </section>
 

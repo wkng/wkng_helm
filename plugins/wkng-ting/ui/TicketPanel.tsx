@@ -110,7 +110,7 @@ export function TicketPanel({
         (tab === "code" ? (
           <CodeView input={input} />
         ) : tab === "review" ? (
-          <ReviewTab input={input} pr={data.pr} canRetry={data.status === "failed"} onClose={onClose} />
+          <ReviewTab input={input} pr={data.pr} canRetry={data.status === "failed"} canResolve={data.status === "failed" && data.location.kind === "local"} onClose={onClose} />
         ) : tab === "run" ? (
           <RunTab input={input} canImplement={data.status === "ready"} tracker={data.location.kind} />
         ) : (

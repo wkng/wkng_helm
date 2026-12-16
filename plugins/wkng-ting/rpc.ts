@@ -17,11 +17,20 @@ const github = {
   githubUser: z.string().regex(/^[\w-]+$/, "A gh account name"),
 };
 
-/** Where one bb project keeps its specs and tickets. A local tracker names its GitHub repo only to show code. */
+/** A git branch name: no `..`, no leading `-` or `/`. */
+const branchName = z
+  .string()
+  .regex(/^[\w][\w./-]{0,199}$/, "A branch name, like main")
+  .refine((b) => !b.includes("..") && !b.endsWith("/") && !b.endsWith(".lock"), "A branch name, like main");
+
+/**
+ * Where one bb project keeps its specs and tickets. A local tracker's GitHub repo shows code, runs tickets,
+ * and is where its tickets are read: on `baseBranch`, or the repo's default branch when that is null.
+ */
 export const trackerConfig = z.discriminatedUnion("kind", [
   // `nightly`: the 02:00 run takes this project's eligible afk issues.
   z.object({ kind: z.literal("github"), ...github, nightly: z.boolean().default(false) }).strict(),
-  z.object({ kind: z.literal("local"), directory: relativeDir, code: z.object(github).strict().nullable() }).strict(),
+  z.object({ kind: z.literal("local"), directory: relativeDir, code: z.object({ ...github, baseBranch: branchName.nullable().default(null) }).strict().nullable() }).strict(),
 ]);
 export type TrackerConfig = z.infer<typeof trackerConfig>;
 
@@ -149,6 +158,11 @@ export const rpcContract = defineRpcContract({
   /** Run a failed ticket again with the human's notes; on GitHub, clears needs-human. */
   retry: {
     input: ticketInput.extend({ notes: z.string().max(4000) }).strict(),
+    output: z.null(),
+  },
+  /** Mark a failed markdown ticket's run resolved, for work that landed some other way; the ticket then reads done. */
+  markResolved: {
+    input: ticketInput,
     output: z.null(),
   },
   /** Stop a ticket's run, or take it off the queue. */

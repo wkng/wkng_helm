@@ -98,12 +98,23 @@ export function createCodeReader(repo: string, token: string, signal: AbortSigna
     return { files, truncated: true };
   }
 
+  /** The PR's state and size, in one request. */
+  async function pullState(n: number) {
+    const p = await get<RawPull & { changed_files: number; additions: number; deletions: number }>(`/pulls/${n}`);
+    const { number, url, state } = toPr(p);
+    return { pr: { number, url, state }, size: { files: p.changed_files, additions: p.additions, deletions: p.deletions } };
+  }
+
   return {
-    /** The PR's state and size, in one request. */
-    async pullState(n: number) {
-      const p = await get<RawPull & { changed_files: number; additions: number; deletions: number }>(`/pulls/${n}`);
-      const { number, url, state } = toPr(p);
-      return { pr: { number, url, state }, size: { files: p.changed_files, additions: p.additions, deletions: p.deletions } };
+    pullState,
+
+    /** The PR whose head is this repository's `branch` (a merged one first, then an open one), with its state and size; null when there is none. */
+    async pullForHead(branch: string) {
+      const owner = repo.split("/")[0];
+      // shortcut: the 30 newest PRs from one branch; a branch reused for more PRs than that may miss a merged one.
+      const pulls = await get<RawPull[]>(`/pulls?state=all&head=${encodeURIComponent(`${owner}:${branch}`)}`);
+      const pick = pulls.find((p) => p.merged_at) ?? pulls.find((p) => p.state === "open") ?? pulls[0];
+      return pick ? pullState(pick.number) : null;
     },
 
     async pullRequest(number: number) {

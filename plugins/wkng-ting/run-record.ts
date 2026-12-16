@@ -70,6 +70,8 @@ export const runRecordShape = z.object({
   latest: implementerLatest.nullable().default(null),
   /** How the implementer's last test command ended. */
   tests: z.enum(["passed", "failed"]).nullable().default(null),
+  /** When a human marked this failed run resolved: its work landed some other way. */
+  resolvedAt: z.string().nullable().default(null),
 });
 export type RunRecord = z.infer<typeof runRecordShape>;
 
@@ -109,7 +111,13 @@ export function queuedRecord(project: string, t: RunTicket, notes: string | null
     baseCommit: null,
     latest: null,
     tests: null,
+    resolvedAt: null,
   };
+}
+
+/** A human says the failed run's work landed some other way; its outcome stays as the review left it. */
+export function markResolved(r: RunRecord, now: string): RunRecord {
+  return { ...r, resolvedAt: now };
 }
 
 export function applyEvent(r: RunRecord, e: RunEvent, now: string): RunRecord {
@@ -203,6 +211,22 @@ export function latestLines(l: ImplementerLatest | null): string[] {
 /** Close the streamed message: its lines join the finished ones. */
 function settle(l: ImplementerLatest): ImplementerLatest {
   return l.message ? { ...l, done: latestLines(l), message: null } : l;
+}
+
+/** bb refuses a thread events request for more than this many. */
+const EVENTS_PER_REQUEST = 100;
+
+/**
+ * Fold every implementer event after the last one folded in, read a page at a time: `list` is
+ * `bb.sdk.threads.events.list` (ascending, filtered to IMPLEMENTER_EVENT_TYPES). Pages until an
+ * empty page: the server may return fewer than asked, so a short page doesn't mean the end.
+ */
+export async function readImplementerEvents(r: RunRecord, list: (q: { afterSeq: string; limit: string }) => Promise<ThreadEventLike[]>): Promise<RunRecord> {
+  for (;;) {
+    const rows = await list({ afterSeq: String(r.latest?.seq ?? 0), limit: String(EVENTS_PER_REQUEST) });
+    if (rows.length === 0) return r;
+    r = applyImplementerEvents(r, rows);
+  }
 }
 
 /** Fold the implementer thread's new events (in seq order) into the run's rolling summary and test result. */

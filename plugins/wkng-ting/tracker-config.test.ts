@@ -6,3 +6,11 @@ test("a GitHub tracker saved before nightly existed reads as not nightly", () =>
   const saved = { kind: "github", repository: "wkng/wkng_helm", githubUser: "wkng" };
   assert.deepEqual(trackerConfig.parse(saved), { ...saved, nightly: false });
 });
+
+test("a markdown tracker saved before the base branch setting reads its tickets from the repository's default branch", () => {
+  const saved = { kind: "local", directory: ".scratch", code: { repository: "wkng/cloud_ctrl", githubUser: "wkng" } };
+  assert.deepEqual(trackerConfig.parse(saved), { ...saved, code: { ...saved.code, baseBranch: null } });
+  const set = { ...saved, code: { ...saved.code, baseBranch: "feat/drop-agentcore" } };
+  assert.deepEqual(trackerConfig.parse(set), set);
+  assert.throws(() => trackerConfig.parse({ ...saved, code: { ...saved.code, baseBranch: "../x" } }));
+});

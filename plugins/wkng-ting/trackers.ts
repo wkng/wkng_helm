@@ -6,6 +6,7 @@ import { createCodeReader, resolvedSiblings, type TicketCode } from "./code.ts";
 import { parseGhAccounts, type GhAccount } from "./gh-accounts.ts";
 import { githubRepository, originUrl } from "./git.ts";
 import { limit } from "./limit.ts";
+import { createRemoteFiles } from "./remote-files.ts";
 import { createLocalBoard, type ProjectFiles } from "./local-board.ts";
 import { trackerConfig, type TrackerConfig } from "./rpc.ts";
 import { withRuns } from "./run-board.ts";
@@ -130,19 +131,43 @@ export function createTrackers(
     return { kind: "local", source: tracker.directory, read: await localBoard(projectId, tracker, signal) };
   }
 
-  async function localBoard(projectId: string, tracker: Extract<TrackerConfig, { kind: "local" }>, signal: AbortSignal, token?: string) {
-    const folder = await projectFolder(projectId, signal);
-    const local = createLocalBoard(projectFiles(folder, signal), tracker.directory);
-    const runs = async () =>
-      (await projectRuns(projectId)).flatMap((r) => (r.spec === null ? [] : [{ spec: r.spec, ticket: r.ticket, active: r.phase !== "done" && isBusy(projectId, r), outcome: r.outcome }]));
+  // Ticket file text by blob hash, shared by every board read.
+  const blobs = new Map<string, string>();
+
+  /**
+   * A markdown tracker's files: on GitHub at its base branch when it names a code repository, so the board
+   * matches what has merged rather than the local checkout; without one, the checkout is all there is.
+   */
+  async function trackerFiles(projectId: string, tracker: Extract<TrackerConfig, { kind: "local" }>, signal: AbortSignal, token?: string): Promise<ProjectFiles> {
+    const local = projectFiles(await projectFolder(projectId, signal), signal);
     const code = tracker.code;
+    if (!code) return local;
+    return createRemoteFiles({
+      repository: code.repository,
+      token: token ?? (await ghToken(code.githubUser)),
+      baseBranch: code.baseBranch,
+      signal,
+      locate: local.locate,
+      blobs,
+    });
+  }
+
+  async function localBoard(projectId: string, tracker: Extract<TrackerConfig, { kind: "local" }>, signal: AbortSignal, token?: string) {
+    const local = createLocalBoard(await trackerFiles(projectId, tracker, signal, token), tracker.directory);
+    const runs = async () =>
+      (await projectRuns(projectId)).flatMap((r) => (r.spec === null ? [] : [{ spec: r.spec, ticket: r.ticket, active: r.phase !== "done" && isBusy(projectId, r), outcome: r.outcome, branch: r.branch, resolved: r.resolvedAt !== null }]));
+    return withRuns(local, runs, tracker.code ? codePulls(tracker.code, signal, token) : null);
+  }
+
+  /** PR lookups on a markdown tracker's code repository, at most 8 at once; the token is read on first use. */
+  function codePulls(code: NonNullable<Extract<TrackerConfig, { kind: "local" }>["code"]>, signal: AbortSignal, token?: string) {
     let auth: Promise<string> | undefined;
     const read = limit(8, signal);
-    const pull = code ? (n: number) => read(async () => {
-      const githubToken = token ?? await (auth ??= ghToken(code.githubUser));
-      return createCodeReader(code.repository, githubToken, signal).pullState(n);
-    }) : null;
-    return withRuns(local, runs, pull);
+    const reader = async () => createCodeReader(code.repository, token ?? (await (auth ??= ghToken(code.githubUser))), signal);
+    return {
+      byNumber: (n: number) => read(async () => (await reader()).pullState(n)),
+      byHead: (branch: string) => read(async () => (await reader()).pullForHead(branch)),
+    };
   }
 
   async function ticketCodeFor(key: TicketKey, signal: AbortSignal): Promise<TicketCode> {
@@ -198,10 +223,12 @@ export function createTrackers(
     return { ...github, kind: "local" as const, directory };
   }
 
-  /** A markdown ticket as the implementer reads it, from the project's checkout. */
+  /** A markdown ticket as the implementer reads it, from where the board reads it. */
   async function markdownTicket(project: string, directory: string, t: RunTicket, signal: AbortSignal): Promise<MarkdownTicket> {
     if (t.spec === null) throw new Error(`markdown ticket ${t.ticket} has no spec`);
-    const files = projectFiles(await projectFolder(project, signal), signal);
+    const tracker = await requireTracker(project);
+    if (tracker.kind !== "local") throw new Error(`${project} no longer keeps its tickets in markdown files`);
+    const files = await trackerFiles(project, { ...tracker, directory }, signal);
     const board = createLocalBoard(files, directory);
     const [ticket, spec] = await Promise.all([board.getTicket(t.spec, t.ticket), board.getSpec(t.spec)]);
     if (ticket.location.kind !== "local" || spec.location.kind !== "local") throw new Error("a local tracker returned a GitHub ticket");

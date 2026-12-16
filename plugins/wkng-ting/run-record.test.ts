@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import { applyEvent, applyImplementerEvents, latestLines, queuedRecord, runKey, runRecord, type RunEvent } from "./run-record.ts";
+import { applyEvent, applyImplementerEvents, latestLines, queuedRecord, markResolved, readImplementerEvents, runKey, runRecord, type RunEvent } from "./run-record.ts";
 
 const gh3 = { ticket: "3", spec: null };
 
@@ -186,4 +186,29 @@ test("commands running side by side are each followed to their end", () => {
   r = applyImplementerEvents(r, [done(4, "t", "npm test", "ℹ pass 2\nℹ fail 1\n", 1)]);
   assert.equal(r.tests, "failed");
   assert.deepEqual(r.latest?.commands, []);
+});
+
+test("new implementer events are read 100 at a time, after the last one folded in, until a page comes back empty", async () => {
+  // bb refuses more than 100 events per request (HTTP 400).
+  const all = Array.from({ length: 250 }, (_, i) => msg(i + 1, `m${i + 1}`, `step ${i + 1}`));
+  const asked: { afterSeq: number; limit: number }[] = [];
+  const list = async (q: { afterSeq: string; limit: string }) => {
+    const p = { afterSeq: Number(q.afterSeq), limit: Number(q.limit) };
+    asked.push(p);
+    if (p.limit > 100) throw new Error("HTTP 400: limit cannot exceed 100 events per request");
+    return all.filter((e) => e.seq > p.afterSeq).slice(0, p.limit);
+  };
+  const r = await readImplementerEvents(applyImplementerEvents(implementing(), all.slice(0, 20)), list);
+  assert.equal(r.latest?.seq, 250);
+  assert.deepEqual(latestLines(r.latest), ["step 247", "step 248", "step 249", "step 250"]);
+  assert.deepEqual(asked.map((a) => a.afterSeq), [20, 120, 220, 250]);
+});
+
+test("marking a failed run resolved is saved on its record; a record saved before that reads as not resolved", () => {
+  const failed = applyEvent(queuedRecord("proj_a", { ticket: "02", spec: "answers" }, null, "q"), { type: "done", outcome: { kind: "fail", reason: "x" } }, "a");
+  const { resolvedAt: _, ...older } = failed;
+  assert.equal(runRecord.parse(older).resolvedAt, null);
+  const marked = markResolved(failed, "b");
+  assert.equal(runRecord.parse(JSON.parse(JSON.stringify(marked))).resolvedAt, "b");
+  assert.deepEqual(marked.outcome, failed.outcome, "the review's verdict stays on record");
 });
