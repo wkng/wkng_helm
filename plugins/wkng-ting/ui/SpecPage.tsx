@@ -169,6 +169,11 @@ function Spec({ route, list }: {
             </div>
             {data && (
               <div className="flex shrink-0 items-center gap-2">
+                {data.specThreadId && (
+                  <Button variant="secondary" onClick={() => navigate.toThread(data.specThreadId!)}>
+                    Open spec thread
+                  </Button>
+                )}
                 {tab !== "spec" && (
                   <Button variant="secondary" onClick={() => setTab("spec")}>
                     Read spec

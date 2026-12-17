@@ -8,8 +8,8 @@ export type ProjectFiles = {
   list(dir: string): Promise<string[]>;
   /** The file's text, or null when it does not exist. */
   read(path: string): Promise<string | null>;
-  /** Where the file is on its host, for bb to open it. */
-  locate(path: string): { hostId: string; path: string };
+  /** The exact revision read by the board. */
+  locate(path: string): { commit: string; url: string };
 };
 
 type Doc = { title: string | null; status: string | null; blockedBy: number[]; body: string };

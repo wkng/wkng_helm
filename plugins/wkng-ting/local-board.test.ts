@@ -39,7 +39,7 @@ function fakeFiles(files: Record<string, string>): ProjectFiles {
       return files[path] ?? null;
     },
     locate(path) {
-      return { hostId: "host_test", path: `/repo/${path}` };
+      return { commit: "tip", url: `/repo/${path}` };
     },
   };
 }
@@ -90,7 +90,7 @@ test("local board: a resolved blocker frees a ticket, an open or missing one hol
   assert.deepEqual(second.location, {
     kind: "local",
     path: ".scratch/feat/issues/02-second.md",
-    file: { hostId: "host_test", path: "/repo/.scratch/feat/issues/02-second.md" },
+    file: { commit: "tip", url: "/repo/.scratch/feat/issues/02-second.md" },
   });
 });
 

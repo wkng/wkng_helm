@@ -19,16 +19,23 @@ export type SpecKey = Pick<SpecState, "project" | "spec">;
 const storageKey = ({ project, spec }: SpecKey) => `spec:${project}:${spec}`;
 
 export function createSpecStore(kv: {
+  list(prefix: string): Promise<string[]>;
   get(key: string): Promise<unknown>;
   set(key: string, value: SpecState): Promise<void>;
   delete(key: string): Promise<void>;
 }) {
+  async function load(key: string) {
+    const raw = await kv.get(key);
+    return raw == null ? null : specState.parse(raw);
+  }
+
   return {
-    remove: (key: SpecKey) => kv.delete(storageKey(key)),
-    async read(key: SpecKey): Promise<SpecState | null> {
-      const raw = await kv.get(storageKey(key));
-      return raw == null ? null : specState.parse(raw);
+    async list(project: string) {
+      const keys = await kv.list(`spec:${project}:`);
+      return (await Promise.all(keys.map(load))).filter(s => s !== null);
     },
+    remove: (key: SpecKey) => kv.delete(storageKey(key)),
+    read: (key: SpecKey) => load(storageKey(key)),
     async save(state: SpecState) {
       await kv.set(storageKey(state), state);
     },

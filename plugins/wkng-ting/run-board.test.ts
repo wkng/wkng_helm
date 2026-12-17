@@ -10,7 +10,7 @@ function row(id: string, status: TicketStatus): TicketRow {
 /** One open spec, `billing`, with the given ticket statuses, as a markdown file board would read it. */
 function fakeBoard(statuses: Record<string, TicketStatus>): Board & { specReads: number } {
   const tickets = Object.entries(statuses).map(([id, s]) => row(id, s));
-  const location = { kind: "local" as const, path: ".scratch/billing/spec.md", file: { hostId: "h", path: "/p" } };
+  const location = { kind: "local" as const, path: ".scratch/billing/spec.md", file: { commit: "tip", url: "/p" } };
   const board = {
     specReads: 0,
     async listSpecs() {

@@ -77,7 +77,7 @@ export function DraftRow({ threadId }: ExperimentalThreadHeaderRowProps) {
   const build = spec && d.stage === "build" ? buildSummary(spec.tickets) : null;
   const stageMarks = marks(d, build?.done ?? false);
   const step = () => advance.mutate({ threadId }).catch(() => undefined);
-  const openInTing = () => navigate.toPluginPanel(PANEL_PATH, { subPath: routePath({ project: d.project, spec: String(d.spec), ticket: null }) });
+  const openInTing = () => navigate.toPluginPanel(PANEL_PATH, { subPath: routePath({ project: d.project, spec: d.markdown?.slug ?? String(d.spec), ticket: null }) });
 
   return (
     <TingRoot className="flex h-11 items-center gap-2 border-b border-border bg-[var(--ting-stage-row,color-mix(in_oklab,var(--muted)_40%,transparent))] pr-3.5 pl-4">
@@ -133,8 +133,6 @@ export function DraftRow({ threadId }: ExperimentalThreadHeaderRowProps) {
             Make tickets
           </Button>
         </span>
-      ) : d.stage === "build" && d.markdown ? (
-        <span className="text-xs text-muted-foreground">Tickets published</span>
       ) : d.stage === "build" ? (
         <span className="flex items-center gap-2.5">
           {build && (

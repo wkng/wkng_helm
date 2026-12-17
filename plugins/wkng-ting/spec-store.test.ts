@@ -5,6 +5,7 @@ import { createSpecStore, type SpecState } from "./spec-store.ts";
 test("specs survive a restart and are isolated by project and spec", async () => {
   const values = new Map<string, unknown>();
   const kv = {
+    async list(prefix: string) { return [...values.keys()].filter(k => k.startsWith(prefix)); },
     async delete(key: string) { values.delete(key); },
     async get(key: string) { return values.get(key); },
     async set(key: string, value: unknown) { values.set(key, structuredClone(value)); },
@@ -24,6 +25,7 @@ test("specs survive a restart and are isolated by project and spec", async () =>
   await store.save(updated);
 
   const restarted = createSpecStore(kv);
+  assert.deepEqual(await restarted.list("app"), [updated, otherSpec]);
   for (const spec of [updated, otherProject, otherSpec]) {
     assert.deepEqual(await restarted.read(spec), spec);
   }

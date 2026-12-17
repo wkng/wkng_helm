@@ -2,7 +2,9 @@
 // what the project's local checkout has checked out or how far behind origin it is.
 import { githubRest } from "./github.ts";
 import { limit } from "./limit.ts";
-import type { ProjectFiles } from "./local-board.ts";
+import type { Board } from "./board.ts";
+import type { SpecState } from "./spec-store.ts";
+import { createLocalBoard, type ProjectFiles } from "./local-board.ts";
 
 const LIMIT = 5000;
 
@@ -12,8 +14,6 @@ type Options = {
   /** null: the repository's default branch. */
   baseBranch: string | null;
   signal: AbortSignal;
-  /** Where bb opens a file: the project's checkout. */
-  locate: ProjectFiles["locate"];
   /** File text by blob hash, kept across board reads: a blob never changes. */
   blobs: Map<string, string>;
 };
@@ -28,7 +28,8 @@ export async function defaultBranch(repository: string, token: string, signal: A
 }
 
 /** Every read is pinned to the base branch's commit at the time of this call. */
-export async function createRemoteFiles({ repository, token, baseBranch, signal, locate, blobs }: Options): Promise<ProjectFiles> {
+export async function createRemoteFiles(options: Options): Promise<ProjectFiles> {
+  const { repository, token, baseBranch, signal } = options;
   const get = <T>(path: string) => githubRest(token, signal, `/repos/${repository}`)<T>("GET", path);
   const branch = baseBranch ?? (await defaultBranch(repository, token, signal));
   let commit: string;
@@ -45,14 +46,25 @@ export async function createRemoteFiles({ repository, token, baseBranch, signal,
     }
     throw new Error(`${branch.slice(0, 100)} is not on GitHub (${repository}). Push it, then retry.`);
   }
-  // A spec folder can hold hundreds of tickets; unbounded parallel reads hit GitHub's secondary rate limits.
-  const read = limit(8, signal);
+  return filesAt(options, commit, limit(8, signal));
+}
+
+function filesAt({ repository, token, signal, blobs }: Options, commit: string, read: ReturnType<typeof limit>): ProjectFiles {
+  const get = <T>(path: string) => githubRest(token, signal, `/repos/${repository}`)<T>("GET", path);
   /** Blob hash by path, from the folders listed so far. */
   const listed = new Map<string, string>();
 
   return {
     async list(dir) {
-      const res = await get<{ tree: { path: string; type: string; sha: string }[]; truncated: boolean }>(`/git/trees/${commit}:${encodePath(dir)}?recursive=1`);
+      type Tree = { tree: { path: string; type: string; sha: string }[]; truncated: boolean };
+      let res: Tree;
+      try {
+        res = await read(() => get<Tree>(`/git/trees/${commit}:${encodePath(dir)}?recursive=1`));
+      } catch (error) {
+        // The first spec may be the first file in the tracker directory.
+        if (isNotFound(error)) return [];
+        throw error;
+      }
       const files = res.tree.filter((e) => e.type === "blob");
       if (res.truncated || files.length > LIMIT) throw new Error(`${dir} has more than ${LIMIT} files; the Ting page reads at most ${LIMIT}`);
       for (const f of files) listed.set(`${dir}/${f.path}`, f.sha);
@@ -70,13 +82,81 @@ export async function createRemoteFiles({ repository, token, baseBranch, signal,
       }
       try {
         const file = await read(() => get<{ type: string; content?: string }>(`/contents/${encodePath(path)}?ref=${commit}`));
-        if (file.type !== "file" || file.content === undefined) throw new Error(`${path} is not a file on ${branch.slice(0, 100)}`);
+        if (file.type !== "file" || file.content === undefined) throw new Error(`${path} is not a file at ${commit}`);
         return decode(file.content);
       } catch (error) {
         if (isNotFound(error)) return null;
         throw error;
       }
     },
-    locate,
+    locate: path => ({ commit, url: `https://github.com/${repository}/blob/${commit}/${encodePath(path)}` }),
+  };
+}
+
+/** One board snapshot. Each managed spec owns only its folder, even on a stacked branch. */
+export function createRemoteBoard(options: Options, directory: string, specs: SpecState[]): Board {
+  const { token, signal, repository } = options;
+  const call = githubRest(token, signal, `/repos/${repository}`);
+  const read = limit(8, signal);
+  const managed = new Map(specs.filter(s => s.repository.toLowerCase() === repository.toLowerCase() && s.prNumber !== null).map(s => [s.spec, s]));
+
+  async function fromPull(s: SpecState) {
+    type Pull = { state: string; head: { ref: string; sha: string; repo: { full_name: string } | null } };
+    let pr: Pull;
+    try {
+      pr = await read(() => call<Pull>("GET", `/pulls/${s.prNumber}`));
+    } catch (error) {
+      if (isNotFound(error)) return;
+      throw error;
+    }
+    if (pr.state !== "open" || pr.head.ref !== s.branch || pr.head.repo?.full_name.toLowerCase() !== repository.toLowerCase()) return;
+    const files = filesAt(options, pr.head.sha, read);
+    const paths = await files.list(`${directory}/${s.spec}`);
+    if (!paths.length) return;
+    const board = createLocalBoard({
+      ...files,
+      list: async () => paths.map(path => `${s.spec}/${path}`),
+    }, directory);
+    return { board, threadId: s.specThreadId, slug: s.spec };
+  }
+
+  // Resolve only the requested PR on detail reads. Reuse its head when run counts need another read.
+  const heads = new Map<string, ReturnType<typeof fromPull>>();
+  function head(id: string) {
+    const spec = managed.get(id);
+    if (!spec) return;
+    if (!heads.has(id)) heads.set(id, fromPull(spec));
+    return heads.get(id);
+  }
+
+  let baseFiles: Promise<ProjectFiles> | undefined;
+  async function base(exclude = new Set<string>()) {
+    const files = await (baseFiles ??= createRemoteFiles(options));
+    return createLocalBoard({
+      ...files,
+      async list(dir) {
+        return (await files.list(dir)).filter(path => !exclude.has(path.split("/")[0]));
+      },
+    }, directory);
+  }
+
+  async function boards() {
+    const active = (await Promise.all([...managed.keys()].map(head))).filter(s => s !== undefined);
+    const other = await base(new Set(active.map(s => s.slug)));
+    return [other, ...active.map(s => s.board)];
+  }
+
+  return {
+    async listSpecs() { return (await Promise.all((await boards()).map(b => b.listSpecs()))).flat(); },
+    async search(query) { return (await Promise.all((await boards()).map(b => b.search(query)))).flat(); },
+    async getSpec(id) {
+      const current = await head(id);
+      if (!current) return (await base()).getSpec(id);
+      return { ...await current.board.getSpec(id), specThreadId: current.threadId };
+    },
+    async getTicket(id, ticket) {
+      const current = await head(id);
+      return (current?.board ?? await base()).getTicket(id, ticket);
+    },
   };
 }

@@ -214,11 +214,12 @@ function listItems(text: string): UserStory[] {
 /** Where the item lives: a GitHub link, or a path inside the project for a local tracker. */
 const location = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("github"), url: z.string() }),
-  /** `path` is relative to the project; `file` is the absolute path on the host that holds it. */
-  z.object({ kind: z.literal("local"), path: z.string(), file: z.object({ hostId: z.string(), path: z.string() }) }),
+  /** `path` is relative to the project; `file` is the matching revision on GitHub. */
+  z.object({ kind: z.literal("local"), path: z.string(), file: z.object({ commit: z.string(), url: z.string() }) }),
 ]);
 
 export const specDetail = z.object({
+  specThreadId: z.string().optional(),
   id: z.string(),
   label: z.string(),
   title: z.string(),

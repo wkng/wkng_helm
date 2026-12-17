@@ -265,8 +265,8 @@ export default async function plugin(bb: BbPluginApi) {
   }
   async function saveDraft(d: Draft) {
     await bb.storage.kv.set(draftKey(d.threadId), d);
-    // Reaching Build: the row's counts read the board, which may still hold the spec from before its tickets.
-    bb.rpc.experimental_invalidate([...draftTag(d), ...draftsTag(d), ...(d.stage === "build" ? boardTag(d) : [])]);
+    // The first planning push can put the spec on the board before it has tickets.
+    bb.rpc.experimental_invalidate([...draftTag(d), ...draftsTag(d), ...(d.stage === "build" || d.markdown?.published ? boardTag(d) : [])]);
   }
 
   const plans = createSpecThreads(bb, {

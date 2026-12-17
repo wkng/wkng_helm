@@ -1,7 +1,6 @@
 import {
   Markdown,
   UrlLink,
-  experimental_FileLink as FileLink,
   experimental_useRpcMutation,
   experimental_useRpcQuery,
   useBbNavigate,
@@ -335,7 +334,7 @@ function ChevronRight() {
   );
 }
 
-/** "Edit on GitHub", or for a markdown tracker the file itself, opened in bb. */
+/** "Edit on GitHub", or for a markdown tracker the file itself, at its displayed revision. */
 export function LocationButton({ location, className }: { location: Detail["location"]; className?: string }) {
   if (location.kind === "github") {
     return (
@@ -345,8 +344,8 @@ export function LocationButton({ location, className }: { location: Detail["loca
     );
   }
   return (
-    <FileLink target={{ kind: "host", hostId: location.file.hostId, path: location.file.path }} title={location.path} className={buttonClass({ variant: "secondary" }, className)}>
+    <UrlLink href={location.file.url} title={location.path} className={buttonClass({ variant: "secondary" }, className)}>
       Open file
-    </FileLink>
+    </UrlLink>
   );
 }

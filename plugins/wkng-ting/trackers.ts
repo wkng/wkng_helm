@@ -6,8 +6,9 @@ import { createCodeReader, resolvedSiblings, type TicketCode } from "./code.ts";
 import { parseGhAccounts, type GhAccount } from "./gh-accounts.ts";
 import { githubRepository, originUrl } from "./git.ts";
 import { limit } from "./limit.ts";
-import { createRemoteFiles, defaultBranch } from "./remote-files.ts";
-import { createLocalBoard, type ProjectFiles } from "./local-board.ts";
+import { createSpecStore } from "./spec-store.ts";
+import { createRemoteBoard, createRemoteFiles, defaultBranch } from "./remote-files.ts";
+import { createLocalBoard } from "./local-board.ts";
 import { trackerConfig, type TrackerConfig } from "./rpc.ts";
 import { withRuns } from "./run-board.ts";
 import type { Target } from "./run-queue.ts";
@@ -78,43 +79,7 @@ export function createTrackers(
     return raw === null || raw === undefined ? null : trackerConfig.parse(raw);
   }
 
-  async function projectFolder(projectId: string, signal: AbortSignal) {
-    const project = await bb.sdk.projects.get({ projectId, signal });
-    const source = project.sources.find((src) => src.isDefault);
-    if (!source) throw new Error(`project ${project.name} has no default folder`);
-    return { project, hostId: source.hostId, root: source.path };
-  }
-
-  function projectFiles(folder: { hostId: string; root: string }, signal: AbortSignal): ProjectFiles {
-    const inside = (relativePath: string) => {
-      const path = experimental_joinHostPath({ rootPath: folder.root, relativePath });
-      if (path === null) throw new Error(`${relativePath.slice(0, 100)} is outside the project`);
-      return path;
-    };
-    const LIMIT = 5000;
-    // A spec folder can hold hundreds of tickets; unbounded parallel reads exhaust bb's loopback connections.
-    const read = limit(8, signal);
-    return {
-      async list(dir) {
-        const res = await bb.sdk.files.list({ hostId: folder.hostId, path: inside(dir), limit: LIMIT, signal });
-        if (res.truncated) throw new Error(`${dir} has more than ${LIMIT} files; the Ting page reads at most ${LIMIT}`);
-        return res.files.map((f) => f.path);
-      },
-      async read(relativePath) {
-        try {
-          // `rootPath` is the symlink guard: bb refuses a read whose real path leaves the project
-          // ("escapes read root"), and `files.list` skips symlinks. Keep it on every read.
-          const res = await read(() => bb.sdk.files.read({ hostId: folder.hostId, rootPath: folder.root, path: inside(relativePath), signal }));
-          if (res.contentEncoding !== "utf8") throw new Error(`${relativePath} is not a text file`);
-          return res.content;
-        } catch (error) {
-          if (error instanceof experimental_BbHttpError && error.status === 404) return null;
-          throw error;
-        }
-      },
-      locate: (relativePath) => ({ hostId: folder.hostId, path: inside(relativePath) }),
-    };
-  }
+  const specs = createSpecStore(bb.storage.kv);
 
   async function requireTracker(projectId: string): Promise<TrackerConfig> {
     const tracker = await savedTracker(projectId);
@@ -136,41 +101,28 @@ export function createTrackers(
   // Ticket file text by blob hash, shared by every board read.
   const blobs = new Map<string, string>();
 
-  /**
-   * A markdown tracker's files: on GitHub at its base branch (`branch`, else the tracker's Base branch, else the
-   * repository's default branch) when it names a code repository, so the board matches what the runs build on
-   * rather than the local checkout; without one, the checkout is all there is.
-   */
-  async function trackerFiles(projectId: string, tracker: LocalTracker, signal: AbortSignal, token?: string, branch?: string): Promise<ProjectFiles> {
-    const folder = await projectFolder(projectId, signal);
-    const local = projectFiles(folder, signal);
-    const code = tracker.code;
-    if (!code) return local;
-    return createRemoteFiles({
-      repository: code.repository,
-      token: token ?? (await ghToken(code.githubUser)),
-      baseBranch: branch ?? code.baseBranch,
-      signal,
-      locate: local.locate,
-      blobs,
-    });
-  }
-
   async function localBoard(projectId: string, tracker: LocalTracker, signal: AbortSignal, token?: string, branch?: string) {
-    const local = createLocalBoard(await trackerFiles(projectId, tracker, signal, token, branch), tracker.directory);
+    if (!tracker.code) {
+      throw new experimental_PluginRpcRefusal({ code: "invalid", message: "Set a GitHub repository and account in project settings to read markdown specs." });
+    }
+    const auth = token ?? await ghToken(tracker.code.githubUser);
+    // A queued run explicitly selects one branch. The page combines the base with managed PR heads.
+    const options = { repository: tracker.code.repository, token: auth, baseBranch: branch ?? tracker.code.baseBranch, signal, blobs };
+    const local = branch
+      ? createLocalBoard(await createRemoteFiles(options), tracker.directory)
+      : createRemoteBoard(options, tracker.directory, await specs.list(projectId));
     const runs = async () =>
       (await projectRuns(projectId)).flatMap((r) => (r.spec === null ? [] : [{ spec: r.spec, ticket: r.ticket, active: r.phase !== "done" && isBusy(projectId, r), outcome: r.outcome, branch: r.branch, resolved: r.resolvedAt !== null }]));
-    return withRuns(local, runs, tracker.code ? codePulls(tracker.code, signal, token) : null);
+    return withRuns(local, runs, codePulls(tracker.code, signal, auth));
   }
 
-  /** PR lookups on a markdown tracker's code repository, at most 8 at once; the token is read on first use. */
-  function codePulls(code: NonNullable<Extract<TrackerConfig, { kind: "local" }>["code"]>, signal: AbortSignal, token?: string) {
-    let auth: Promise<string> | undefined;
+  /** PR lookups on a markdown tracker's code repository, at most 8 at once. */
+  function codePulls(code: NonNullable<Extract<TrackerConfig, { kind: "local" }>["code"]>, signal: AbortSignal, token: string) {
     const read = limit(8, signal);
-    const reader = async () => createCodeReader(code.repository, token ?? (await (auth ??= ghToken(code.githubUser))), signal);
+    const reader = createCodeReader(code.repository, token, signal);
     return {
-      byNumber: (n: number) => read(async () => (await reader()).pullState(n)),
-      byHead: (branch: string) => read(async () => (await reader()).pullForHead(branch)),
+      byNumber: (n: number) => read(() => reader.pullState(n)),
+      byHead: (branch: string) => read(() => reader.pullForHead(branch)),
     };
   }
 
@@ -191,7 +143,7 @@ export function createTrackers(
     if (!tracker.code) return none("Add this project's GitHub repository to its tracker settings to see code.");
     if (ticket.location.kind !== "local") throw new Error("a local tracker returned a GitHub ticket");
     const code = createCodeReader(tracker.code.repository, await ghToken(tracker.code.githubUser), signal);
-    const found = await code.resolvingCommit(ticket.location.path, tracker.code.baseBranch);
+    const found = await code.resolvingCommit(ticket.location.path, ticket.location.file.commit);
     // Until its PR merges, a ticket Ting passed shows that PR (see run-board.ts).
     if (!found && ticket.status === "review" && ticket.pr) return { ...(await code.pullRequest(ticket.pr.number)), reason: null, alsoResolves: [] };
     if (!found) {
@@ -219,9 +171,18 @@ export function createTrackers(
     const remote = source ? await originUrl(source.path) : project.gitRemoteUrl;
     const repository = (remote && githubRepository(remote)) ?? "";
     const github = { kind: "github" as const, repository, githubUser: (await activeGhUser()) ?? "", directory: ".scratch" };
-    const doc = source
-      ? await projectFiles({ hostId: source.hostId, root: source.path }, signal).read("docs/agents/issue-tracker.md")
-      : null;
+    if (!source) return github;
+    const path = experimental_joinHostPath({ rootPath: source.path, relativePath: "docs/agents/issue-tracker.md" });
+    if (!path) return github;
+    let doc: string;
+    try {
+      const file = await bb.sdk.files.read({ hostId: source.hostId, rootPath: source.path, path, signal });
+      if (file.contentEncoding !== "utf8") return github;
+      doc = file.content;
+    } catch (error) {
+      if (error instanceof experimental_BbHttpError && error.status === 404) return github;
+      throw error;
+    }
     if (!doc || !/^#.*local markdown/im.test(doc)) return github;
     const directory = doc.match(/markdown files in `([\w./-]+?)\/?`/i)?.[1] ?? ".scratch";
     return { ...github, kind: "local" as const, directory };
@@ -236,7 +197,7 @@ export function createTrackers(
     if (tracker.code?.repository !== repository) throw new Error(`${project}'s tracker no longer points at ${repository}; queue the ticket again`);
     // shortcut: tickets are read at the branch's tip a moment before the implementer fetches it, so a push in
     // between gives it newer code than ticket; pin both to one commit if that ever bites.
-    const files = await trackerFiles(project, { ...tracker, directory }, signal, undefined, baseBranch);
+    const files = await createRemoteFiles({ repository, token: await ghToken(tracker.code.githubUser), baseBranch, signal, blobs });
     const board = createLocalBoard(files, directory);
     const [ticket, spec] = await Promise.all([board.getTicket(t.spec, t.ticket), board.getSpec(t.spec)]);
     if (ticket.location.kind !== "local" || spec.location.kind !== "local") throw new Error("a local tracker returned a GitHub ticket");

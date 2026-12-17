@@ -41,11 +41,10 @@ function TrackerFields({ project, onDone, suggested, accounts }: FormProps & {
 
   async function submit() {
     const gh = { repository: repository.trim(), githubUser: githubUser.trim() };
-    // A local tracker's GitHub repo is optional: both fields blank means no Code tab.
     const tracker =
       kind === "github"
         ? { kind, ...gh, nightly, pullRequests }
-        : { kind, directory: directory.trim(), code: gh.repository || gh.githubUser ? { ...gh, baseBranch: baseBranch.trim() || null } : null, pullRequests };
+        : { kind, directory: directory.trim(), code: { ...gh, baseBranch: baseBranch.trim() || null }, pullRequests };
     await save.mutate({ project: project.id, tracker });
     onDone?.();
   }
@@ -67,7 +66,7 @@ function TrackerFields({ project, onDone, suggested, accounts }: FormProps & {
           {(
             [
               ["github", "GitHub issues", "A spec is an issue with sub-issues."],
-              ["local", "Markdown files in the project", "<folder>/<spec>/spec.md and <folder>/<spec>/issues/NN-*.md."],
+              ["local", "Markdown files on GitHub", "<folder>/<spec>/spec.md and <folder>/<spec>/issues/NN-*.md."],
             ] as const
           ).map(([value, label, hint]) => (
             <label
@@ -109,14 +108,14 @@ function TrackerFields({ project, onDone, suggested, accounts }: FormProps & {
                 <input id={ids.dir} required value={directory} onChange={(e) => setDirectory(e.target.value)} placeholder=".scratch" className={input} />
               </Field>
               <p className="border-t border-border-hairline px-4 pt-3 pb-1 text-xs text-muted-foreground">
-                Optional: the GitHub repo, to show the code that resolved each ticket and to run tickets. With it, tickets are read and runs build on its base branch on GitHub (the repo's default branch unless set below), never on this Mac's checkout.
+                Ting reads markdown specs from GitHub. Open spec PRs supply their own tickets. Other specs come from the base branch, which defaults to the repository’s default branch.
               </p>
             </>
           )}
           <Field label="Repository" htmlFor={ids.repo} first={kind === "github"}>
             <input
               id={ids.repo}
-              required={kind === "github"}
+              required
               value={repository}
               onChange={(e) => setRepository(e.target.value)}
               placeholder="owner/name"
@@ -126,7 +125,7 @@ function TrackerFields({ project, onDone, suggested, accounts }: FormProps & {
           <Field label="gh account" htmlFor={ids.user}>
             <select
               id={ids.user}
-              required={kind === "github" || repository.trim() !== ""}
+              required
               value={githubUser}
               onChange={(e) => setGithubUser(e.target.value)}
               className={input}
@@ -180,7 +179,7 @@ function TrackerFields({ project, onDone, suggested, accounts }: FormProps & {
           {showPrs && pullRequests === "spec" && (
             <p className="px-4 pb-3.5 text-xs leading-[17px] text-muted-foreground">
               Each ticket of a spec is pushed to ting/spec-&lt;spec&gt; and adds to that branch's PR. A spec's tickets run one at a time.
-              {kind === "local" && " The PR targets the branch checked out in the project folder when you queue tickets. Push that branch first."}
+              {kind === "local" && " The PR targets the base branch."}
             </p>
           )}
         </Card>
