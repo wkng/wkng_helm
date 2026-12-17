@@ -136,3 +136,27 @@ test("one PR per spec serializes the same branch while unrelated tickets proceed
   assert.deepEqual(started, ["1", "3", "2"]);
   await queue.dispose();
 });
+
+test("markdown reserves a spec even during admission and refuses a second ticket until completion", async () => {
+  const started: string[] = [];
+  const queue = createRunQueue({
+    async save() {},
+    async execute(job, signal) {
+      started.push(job.spec!);
+      await new Promise<void>(resolve => signal.addEventListener("abort", () => resolve()));
+    },
+    slotsChanged() {},
+    onError: assert.fail,
+  });
+  const md = (spec: string, ticket: string): Job => ({
+    ...job(ticket), spec, tracker: { kind: "markdown", directory: "plans", baseBranch: spec },
+    pullRequests: "spec", specPr: { branch: spec, base: "main", title: spec },
+  });
+  const first = queue.enqueue(md("billing", "01"));
+  await assert.rejects(queue.enqueue(md("billing", "02")), /billing.*already/);
+  await first;
+  await assert.rejects(queue.enqueue(md("billing", "03")), /billing.*already/);
+  await queue.enqueue(md("search", "01"));
+  assert.deepEqual(started, ["billing", "search"]);
+  await queue.dispose();
+});

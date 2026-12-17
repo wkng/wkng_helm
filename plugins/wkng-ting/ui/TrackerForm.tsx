@@ -44,12 +44,12 @@ function TrackerFields({ project, onDone, suggested, accounts }: FormProps & {
     const tracker =
       kind === "github"
         ? { kind, ...gh, nightly, pullRequests }
-        : { kind, directory: directory.trim(), code: { ...gh, baseBranch: baseBranch.trim() || null }, pullRequests };
+        : { kind, directory: directory.trim(), code: { ...gh, baseBranch: baseBranch.trim() || null }, pullRequests: "spec" as const };
     await save.mutate({ project: project.id, tracker });
     onDone?.();
   }
 
-  const showPrs = kind === "github" || repository.trim() !== "";
+  const showPrs = kind === "github";
   const input =
     "h-8 min-w-0 flex-1 rounded-sm border border-[var(--ting-control-border,var(--border))] bg-popover px-2.5 font-mono text-xs text-foreground outline-none placeholder:text-subtle-foreground focus:border-[var(--ting-accent-border,var(--ring))]";
   return (
@@ -108,7 +108,7 @@ function TrackerFields({ project, onDone, suggested, accounts }: FormProps & {
                 <input id={ids.dir} required value={directory} onChange={(e) => setDirectory(e.target.value)} placeholder=".scratch" className={input} />
               </Field>
               <p className="border-t border-border-hairline px-4 pt-3 pb-1 text-xs text-muted-foreground">
-                Ting reads markdown specs from GitHub. Open spec PRs supply their own tickets. Other specs come from the base branch, which defaults to the repository’s default branch.
+                Ting reads markdown specs from GitHub. Open spec PRs supply their own tickets. Other specs come from the base branch, which defaults to the repository’s default branch. Each spec has one PR.
               </p>
             </>
           )}
@@ -179,7 +179,6 @@ function TrackerFields({ project, onDone, suggested, accounts }: FormProps & {
           {showPrs && pullRequests === "spec" && (
             <p className="px-4 pb-3.5 text-xs leading-[17px] text-muted-foreground">
               Each ticket of a spec is pushed to ting/spec-&lt;spec&gt; and adds to that branch's PR. A spec's tickets run one at a time.
-              {kind === "local" && " The PR targets the base branch."}
             </p>
           )}
         </Card>

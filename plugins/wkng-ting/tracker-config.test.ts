@@ -7,15 +7,16 @@ test("a GitHub tracker saved before nightly existed reads as not nightly", () =>
   assert.deepEqual(trackerConfig.parse(saved), { ...saved, nightly: false, pullRequests: "ticket" });
 });
 
-test("a tracker saved before the pull request setting existed opens one PR per ticket", () => {
+test("markdown trackers always use one PR per spec, including legacy ticket mode", () => {
   const saved = { kind: "local", directory: ".scratch", code: null };
-  assert.equal(trackerConfig.parse(saved).pullRequests, "ticket");
+  assert.equal(trackerConfig.parse(saved).pullRequests, "spec");
+  assert.equal(trackerConfig.parse({ ...saved, pullRequests: "ticket" }).pullRequests, "spec");
 });
 
 test("a markdown tracker saved before the base branch setting has none, so it builds on the repo's default branch", () => {
   const saved = { kind: "local", directory: ".scratch", code: { repository: "wkng/cloud_ctrl", githubUser: "wkng" } };
-  assert.deepEqual(trackerConfig.parse(saved), { ...saved, code: { ...saved.code, baseBranch: null }, pullRequests: "ticket" });
-  const set = { ...saved, code: { ...saved.code, baseBranch: "feat/drop-agentcore" }, pullRequests: "ticket" };
+  assert.deepEqual(trackerConfig.parse(saved), { ...saved, code: { ...saved.code, baseBranch: null }, pullRequests: "spec" });
+  const set = { ...saved, code: { ...saved.code, baseBranch: "feat/drop-agentcore" }, pullRequests: "spec" };
   assert.deepEqual(trackerConfig.parse(set), set);
   assert.throws(() => trackerConfig.parse({ ...saved, code: { ...saved.code, baseBranch: "../x" } }));
 });

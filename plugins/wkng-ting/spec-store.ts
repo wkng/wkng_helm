@@ -11,6 +11,8 @@ const specState = z.object({
   // True across a lost GitHub response or a failed PR number write.
   openingPr: z.boolean().optional(),
   prNumber: z.number().int().positive().nullable(),
+  /** Most recent planning or ticket commit published by Ting. */
+  expectedTip: z.string().min(1).optional(),
   lastTicketCommit: z.string().min(1).nullable(),
 });
 export type SpecState = z.infer<typeof specState>;

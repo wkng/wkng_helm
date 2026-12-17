@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import assert from "node:assert/strict";
 import test from "node:test";
-import { createGit, fetchBranch, githubRepository, isAllowedConfigKey, originUrl, planningCommit } from "./git.ts";
+import { createGit, fastForwardSpec, fetchBranch, githubRepository, isAllowedConfigKey, originUrl, planningCommit } from "./git.ts";
 
 const env = { ...process.env, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null" };
 const sh = (cwd: string, ...args: string[]) => execFileSync("git", args, { cwd, env }).toString().trim();
@@ -172,4 +172,39 @@ test("planning reads only committed work on the assigned branch, leaving the che
   assert.equal(sh(dir, "rev-parse", "HEAD"), base);
   sh(path, "switch", "-qc", "another");
   await assert.rejects(read, /bb\/idea/);
+});
+
+test("the guarded push refuses a remote rewind even when git could fast-forward it", async () => {
+  const { dir, remote } = cloneWithBranch(2);
+  const commit = sh(dir, "rev-parse", "HEAD");
+  const expected = sh(dir, "rev-parse", "HEAD~1");
+  sh(remote, "branch", "spec", "main");
+  await assert.rejects(git(remote).push(dir, commit, "spec", expected), /moved/);
+  assert.equal(sh(remote, "rev-parse", "spec"), sh(remote, "rev-parse", "main"));
+  await git(remote).push(dir, expected, "spec");
+  await git(remote).push(dir, commit, "spec", expected);
+  assert.equal(sh(remote, "rev-parse", "spec"), commit);
+});
+
+test("the held spec worktree fast-forwards only when clean and never overwrites local commits", async () => {
+  const dir = repo();
+  const ticket = join(tmpdir(), "ticket-" + dir.split("/").pop());
+  sh(dir, "worktree", "add", "-qb", "ticket", ticket);
+  writeFileSync(join(ticket, "a.txt"), "reviewed");
+  sh(ticket, "commit", "-qam", "reviewed");
+  const commit = sh(ticket, "rev-parse", "HEAD");
+  const start = sh(dir, "rev-parse", "HEAD");
+  writeFileSync(join(dir, "a.txt"), "editing");
+  assert.match(await fastForwardSpec(dir, "main", commit) ?? "", /uncommitted/);
+  assert.equal(sh(dir, "rev-parse", "HEAD"), start);
+  assert.match(sh(dir, "diff"), /editing/);
+  sh(dir, "restore", "a.txt");
+  assert.equal(await fastForwardSpec(dir, "main", commit), null);
+  assert.equal(sh(dir, "rev-parse", "HEAD"), commit);
+  assert.equal(sh(dir, "status", "--porcelain"), "");
+  sh(dir, "commit", "--allow-empty", "-qm", "planning");
+  const local = sh(dir, "rev-parse", "HEAD");
+  sh(ticket, "commit", "--allow-empty", "-qm", "another ticket");
+  await assert.rejects(fastForwardSpec(dir, "main", sh(ticket, "rev-parse", "HEAD")));
+  assert.equal(sh(dir, "rev-parse", "HEAD"), local);
 });

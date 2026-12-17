@@ -36,7 +36,7 @@ export const pullRequestMode = z.enum(["ticket", "spec"]);
 export const trackerConfig = z.discriminatedUnion("kind", [
   // `nightly`: the 02:00 run takes this project's eligible afk issues.
   z.object({ kind: z.literal("github"), ...github, nightly: z.boolean().default(false), pullRequests: pullRequestMode.default("ticket") }).strict(),
-  z.object({ kind: z.literal("local"), directory: relativeDir, code: z.object({ ...github, baseBranch: branchName.nullable().default(null) }).strict().nullable(), pullRequests: pullRequestMode.default("ticket") }).strict(),
+  z.object({ kind: z.literal("local"), directory: relativeDir, code: z.object({ ...github, baseBranch: branchName.nullable().default(null) }).strict().nullable(), pullRequests: pullRequestMode.optional().transform(() => "spec" as const) }).strict(),
 ]);
 export type TrackerConfig = z.infer<typeof trackerConfig>;
 

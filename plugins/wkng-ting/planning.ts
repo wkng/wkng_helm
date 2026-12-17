@@ -28,7 +28,7 @@ export async function publishPlan(
     .map(path => ticketNumber(path.slice(folder.length))).filter(n => n !== null);
   const stage = !files.includes(folder + "spec.md") ? "grilling" : tickets.length ? "build" : "tickets";
   return {
-    spec: { ...spec, prNumber, openingPr: false },
+    spec: { ...spec, prNumber, openingPr: false, expectedTip: commit },
     draft: { ...draft, stage, running: false, tickets, markdown: { ...plan, published: commit, error: null } },
   };
 }

@@ -7,7 +7,7 @@ import { parseGhAccounts, type GhAccount } from "./gh-accounts.ts";
 import { githubRepository, originUrl } from "./git.ts";
 import { limit } from "./limit.ts";
 import { createSpecStore } from "./spec-store.ts";
-import { createRemoteBoard, createRemoteFiles, defaultBranch } from "./remote-files.ts";
+import { createRemoteBoard, createRemoteFiles } from "./remote-files.ts";
 import { createLocalBoard } from "./local-board.ts";
 import { trackerConfig, type TrackerConfig } from "./rpc.ts";
 import { withRuns } from "./run-board.ts";
@@ -101,16 +101,13 @@ export function createTrackers(
   // Ticket file text by blob hash, shared by every board read.
   const blobs = new Map<string, string>();
 
-  async function localBoard(projectId: string, tracker: LocalTracker, signal: AbortSignal, token?: string, branch?: string) {
+  async function localBoard(projectId: string, tracker: LocalTracker, signal: AbortSignal, token?: string) {
     if (!tracker.code) {
       throw new experimental_PluginRpcRefusal({ code: "invalid", message: "Set a GitHub repository and account in project settings to read markdown specs." });
     }
     const auth = token ?? await ghToken(tracker.code.githubUser);
-    // A queued run explicitly selects one branch. The page combines the base with managed PR heads.
-    const options = { repository: tracker.code.repository, token: auth, baseBranch: branch ?? tracker.code.baseBranch, signal, blobs };
-    const local = branch
-      ? createLocalBoard(await createRemoteFiles(options), tracker.directory)
-      : createRemoteBoard(options, tracker.directory, await specs.list(projectId));
+    const options = { repository: tracker.code.repository, token: auth, baseBranch: tracker.code.baseBranch, signal, blobs };
+    const local = createRemoteBoard(options, tracker.directory, await specs.list(projectId));
     const runs = async () =>
       (await projectRuns(projectId)).flatMap((r) => (r.spec === null ? [] : [{ spec: r.spec, ticket: r.ticket, active: r.phase !== "done" && isBusy(projectId, r), outcome: r.outcome, branch: r.branch, resolved: r.resolvedAt !== null }]));
     return withRuns(local, runs, codePulls(tracker.code, signal, auth));
@@ -206,7 +203,7 @@ export function createTrackers(
     return { kind: "markdown", spec: t.spec, ticket: ticket.id, title: ticket.title, text, path: ticket.location.path, specPath: spec.location.path, specText };
   }
 
-  /** Use the same tracker and login for validation and execution. A markdown run builds on its base branch on GitHub. */
+  /** Validate and execute against the same tracker, account and spec branch. */
   async function runContext(project: string, spec: string, signal: AbortSignal) {
     const tracker = await requireTracker(project);
     const specPr = async (board: Board, base: string) =>
@@ -220,13 +217,27 @@ export function createTrackers(
       throw new experimental_PluginRpcRefusal({ code: "invalid", message: "Add this project's GitHub repository to its tracker settings to run tickets." });
     }
     const githubToken = await ghToken(tracker.code.githubUser);
-    const baseBranch = tracker.code.baseBranch ?? (await defaultBranch(tracker.code.repository, githubToken, signal));
+    const state = await specs.read({ project, spec });
+    if (!state?.prNumber || state.repository.toLowerCase() !== tracker.code.repository.toLowerCase()) {
+      throw new experimental_PluginRpcRefusal({ code: "invalid", message: "This ticket needs a managed spec with an open PR. Start it with New idea." });
+    }
+    const board = await localBoard(project, tracker, signal, githubToken);
+    const detail = await board.getSpec(spec);
+    if (detail.specThreadId !== state.specThreadId || detail.location.kind !== "local") {
+      throw new experimental_PluginRpcRefusal({ code: "conflict", message: `Spec ${spec} no longer has its open PR #${state.prNumber}.` });
+    }
     const target: Target = {
-      project, repository: tracker.code.repository, githubToken, pullRequests: tracker.pullRequests,
-      tracker: { kind: "markdown", directory: tracker.directory, baseBranch },
+      project, repository: tracker.code.repository, githubToken, pullRequests: "spec",
+      tracker: { kind: "markdown", directory: tracker.directory, baseBranch: state.branch },
     };
-    const board = await localBoard(project, tracker, signal, githubToken, baseBranch);
-    return { target, specPr: await specPr(board, baseBranch), summary: (id: string) => board.getTicket(spec, id) };
+    return {
+      target,
+      specPr: {
+        branch: state.branch, base: state.base, title: detail.title,
+        managed: { number: state.prNumber, threadId: state.specThreadId, expected: state.expectedTip ?? state.lastTicketCommit ?? detail.location.file.commit },
+      },
+      summary: (id: string) => board.getTicket(spec, id),
+    };
   }
 
   const issueNumber = (ticket: string) => {

@@ -131,7 +131,8 @@ function Spec({ route, list }: {
   const remaining = implementable(tickets, runs);
   // Slots are Ting's, shared by every project.
   const { data: slots } = experimental_useRpcQuery({ contract: rpcContract, method: "slots", input: null });
-  const actions: RowActions = { runs, onImplement: (id) => runIt([id]) };
+  const canImplement = data?.location.kind === "github" || (!!data?.specThreadId && ![...runs.values()].some(isActive));
+  const actions: RowActions = { runs, onImplement: canImplement ? (id) => runIt([id]) : undefined };
 
   const panel =
     route.ticket === null ? null : (
@@ -139,6 +140,7 @@ function Spec({ route, list }: {
         key={route.ticket}
         input={{ project: route.project, spec: route.spec, ticket: route.ticket }}
         specLabel={data?.label ?? route.spec}
+        canImplement={canImplement}
         tab={panelTab}
         onTab={setPanelTab}
         onOpen={(ref) => go({ ...route, spec: ref.spec ?? route.spec, ticket: ref.id })}
@@ -179,7 +181,7 @@ function Spec({ route, list }: {
                     Read spec
                   </Button>
                 )}
-                {remaining.length > 0 && (
+                {data.location.kind === "github" && remaining.length > 0 && (
                   <Button variant="primary" onClick={() => runIt(remaining)} disabled={implement.isPending}>
                     Implement remaining {remaining.length}
                   </Button>
@@ -227,7 +229,7 @@ function Spec({ route, list }: {
 type Legend = Segment & { label: string; text: string };
 
 /** What the rows need to show and start Ting runs. */
-type RowActions = { runs: Map<string, Run>; onImplement: (id: string) => void };
+type RowActions = { runs: Map<string, Run>; onImplement?: (id: string) => void };
 
 /** Ting's run slots in use, of its limit; null until loaded. */
 type Slots = { used: number; max: number } | null;
@@ -352,8 +354,8 @@ function TicketRows({
             <Button variant="primary" size="sm" onClick={() => onOpen(t.id, "code")}>
               Review PR #{t.pr.number}
             </Button>
-          ) : t.status === "ready" && !isActive(run) ? (
-            <Button variant="secondary" size="sm" onClick={() => actions.onImplement(t.id)} className="pr-2.75 pl-2.25">
+          ) : t.status === "ready" && actions.onImplement && !isActive(run) ? (
+            <Button variant="secondary" size="sm" onClick={() => actions.onImplement?.(t.id)} className="pr-2.75 pl-2.25">
               <PlayGlyph />
               Implement
             </Button>

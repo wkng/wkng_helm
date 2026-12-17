@@ -26,6 +26,7 @@ type Key = { project: string; spec: string; ticket: string };
 export function TicketPanel({
   input,
   specLabel,
+  canImplement,
   tab,
   onTab,
   onOpen,
@@ -34,6 +35,7 @@ export function TicketPanel({
 }: {
   input: Key;
   specLabel: string;
+  canImplement: boolean;
   tab: PanelTab;
   onTab: (tab: PanelTab) => void;
   onOpen: (ref: Ref) => void;
@@ -111,9 +113,9 @@ export function TicketPanel({
         ) : tab === "review" ? (
           <ReviewTab input={input} pr={data.pr} canRetry={data.status === "failed"} canResolve={data.status === "failed" && data.location.kind === "local"} onClose={onClose} />
         ) : tab === "run" ? (
-          <RunTab input={input} canImplement={data.status === "ready"} tracker={data.location.kind} />
+          <RunTab input={input} canImplement={canImplement && data.status === "ready"} tracker={data.location.kind} />
         ) : (
-          <Details data={data} input={input} canImplement={data.status === "ready" && !isActive(run)} onOpen={onOpen} onOpenSpec={onOpenSpec} />
+          <Details data={data} input={input} canImplement={canImplement && data.status === "ready" && !isActive(run)} onOpen={onOpen} onOpenSpec={onOpenSpec} />
         ))}
     </aside>
   );

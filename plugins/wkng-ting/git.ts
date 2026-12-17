@@ -195,7 +195,7 @@ export function createGit(remoteUrl: string, token: () => Promise<string>, signa
       ]);
       return out.split("\0").filter(Boolean);
     },
-    async push(path, commit, branch) {
+    async push(path, commit, branch, expected) {
       if (!/^[0-9a-f]{40}([0-9a-f]{24})?$/.test(commit)) throw new Error("push: commit is not a full hash");
       if (!/^[\w][\w./-]*$/.test(branch) || branch.includes("..")) throw new Error("push: unexpected branch name");
       const objects = join(
@@ -206,9 +206,21 @@ export function createGit(remoteUrl: string, token: () => Promise<string>, signa
       try {
         await runGit(["init", "--bare", "-q", bare]);
         await writeFile(join(bare, "objects", "info", "alternates"), `${objects}\n`);
-        // Hooks are pinned off, so the repo's pre-push guard does not run; ting.ts refuses
-        // protected branches itself.
-        await runGit(["--git-dir", bare, "push", remoteUrl, `${commit}:refs/heads/${branch}`], authEnv(await token()), signal);
+        // Only our temporary bare repo may supply a hook. Check the advertised old
+        // id in the push itself, including deletion or rewind after the REST check.
+        const guard: string[] = [];
+        if (expected !== undefined) {
+          if (!/^[0-9a-f]{40}([0-9a-f]{24})?$/.test(expected)) throw new Error("push: invalid expected commit");
+          await writeFile(join(bare, "pre-push"), `#!/bin/sh
+read -r local_ref local_sha remote_ref remote_sha
+if [ "$remote_sha" != "${expected}" ]; then
+  echo "Remote spec branch moved. Expected ${expected}, found $remote_sha." >&2
+  exit 1
+fi
+`, { mode: 0o700 });
+          guard.push("-c", `core.hooksPath=${bare}`);
+        }
+        await runGit([...guard, "--git-dir", bare, "push", remoteUrl, `${commit}:refs/heads/${branch}`], authEnv(await token()), signal);
       } finally {
         await rm(bare, { recursive: true, force: true });
       }
@@ -225,4 +237,15 @@ export async function planningCommit(path: string, branch: string, base: string)
   await git(path, ["merge-base", "--is-ancestor", base, commit]);
   const names = await git(path, ["diff", "--name-only", "-z", "--no-renames", "--diff-filter=AM", base, commit]);
   return { commit, files: names.split("\0").filter(Boolean) };
+}
+
+/** After publication, update only the assigned branch. Never stash, discard, or merge local work. */
+export async function fastForwardSpec(path: string, branch: string, commit: string): Promise<string | null> {
+  const ref = (await git(path, ["symbolic-ref", "HEAD"])).trim();
+  if (ref !== `refs/heads/${branch}`) throw new Error(`Expected spec branch ${branch}, found ${ref}`);
+  if ((await git(path, ["status", "--porcelain", "--untracked-files=all"])).trim()) {
+    return "Skipped worktree update because it has uncommitted edits.";
+  }
+  await git(path, ["merge", "--ff-only", "--no-overwrite-ignore", "--no-stat", commit]);
+  return null;
 }

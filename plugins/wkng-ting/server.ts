@@ -92,6 +92,7 @@ export default async function plugin(bb: BbPluginApi) {
     }
     return {
       tracker: trackerFor(target, github, signal),
+      landed: plans.landed,
       pulls: github,
       git: createGit(remoteUrl, async () => target.githubToken, signal),
       log,
@@ -103,6 +104,8 @@ export default async function plugin(bb: BbPluginApi) {
           // The full ref skips bb's host fetch, which the host's git login may not be allowed to make,
           // so Ting fetches with its own token first.
           const base = await fetchBranch((await defaultSource()).path, remoteUrl, target.githubToken, from, signal);
+          const expected = target.specPr?.managed?.expected;
+          if (expected && base !== expected) throw new Error(`Remote ${from} moved. Expected ${expected}, fetched ${base}.`);
           record(ticketRun(ticket), { type: "base", commit: base });
           started(from);
           const threadId = await spawn(`Ting ${runLabel(ticketRun(ticket))}: ${ticket.title}`.slice(0, 80), prompt, s.implementerModel, s.implementerReasoning, `refs/remotes/origin/${from}`);
@@ -209,7 +212,6 @@ export default async function plugin(bb: BbPluginApi) {
     try {
       const result = await runIssue(
         buildDeps(job, signal, record, (from) => { job.from = from; }),
-        // A markdown run builds on, and opens its PR against, its tracker's base branch.
         { maxIssues: MAX_ISSUES_CAP, baseBranch: job.tracker.kind === "markdown" ? job.tracker.baseBranch : BASE_BRANCH, implementerTimeoutMs: 2 * 60 * 60_000, fixTimeoutMs: 60 * 60_000, reviewerTimeoutMs: 45 * 60_000 },
         { ticket: job.ticket, spec: job.spec },
         signal,
@@ -347,6 +349,27 @@ export default async function plugin(bb: BbPluginApi) {
   }
 
   const readSignal = (signal: AbortSignal, ms = 30_000) => AbortSignal.any([signal, AbortSignal.timeout(ms)]);
+
+  async function implement({ project, spec, tickets }: { project: string; spec: string; tickets: string[] }) {
+    const { target, summary, specPr } = await runContext(project, spec, AbortSignal.timeout(60_000));
+    if (target.tracker.kind === "markdown" && tickets.length !== 1) {
+      throw new experimental_PluginRpcRefusal({ code: "invalid", message: "Choose one ticket at a time for a markdown spec." });
+    }
+    const ready: RunTicket[] = [];
+    for (const id of tickets) {
+      const run = ticketRunId(target.tracker.kind, spec, id);
+      if (isBusy(project, run)) {
+        if (run.spec !== null) throw new experimental_PluginRpcRefusal({ code: "conflict", message: `${runLabel(run)} is already queued or running` });
+        continue;
+      }
+      const t = await summary(id);
+      if (t.status !== "ready") throw new experimental_PluginRpcRefusal({ code: "invalid", message: `${t.label} is ${t.status}, not ready` });
+      if (t.labels.includes("blocked")) throw new experimental_PluginRpcRefusal({ code: "invalid", message: `${t.label} is labelled blocked` });
+      ready.push(run);
+    }
+    for (const run of ready) await enqueue({ ...target, ...run, notes: null, specPr });
+    return { queued: ready.length };
+  }
 
   bb.rpc.register(rpcContract, {
     async ideaBase({ project }) {
@@ -492,20 +515,7 @@ export default async function plugin(bb: BbPluginApi) {
       if (!working || !r.implementer) return { ...base, record, live: null };
       return { ...base, record, live: { files: await touchedFiles(r.implementer.threadId, running.job.from ?? BASE_BRANCH, AbortSignal.timeout(20_000)) } };
     },
-    async implement({ project, spec, tickets }) {
-      const { target, summary, specPr } = await runContext(project, spec, AbortSignal.timeout(60_000));
-      const ready: RunTicket[] = [];
-      for (const id of tickets) {
-        const run = ticketRunId(target.tracker.kind, spec, id);
-        if (isBusy(project, run)) continue;
-        const t = await summary(id);
-        if (t.status !== "ready") throw new experimental_PluginRpcRefusal({ code: "invalid", message: `${t.label} is ${t.status}, not ready` });
-        if (t.labels.includes("blocked")) throw new experimental_PluginRpcRefusal({ code: "invalid", message: `${t.label} is labelled blocked` });
-        ready.push(run);
-      }
-      for (const run of ready) await enqueue({ ...target, ...run, notes: null, specPr });
-      return { queued: ready.length };
-    },
+    implement,
     async retry({ project, spec, ticket, notes }) {
       const signal = AbortSignal.timeout(60_000);
       const { target, summary, specPr } = await runContext(project, spec, signal);
@@ -569,13 +579,23 @@ export default async function plugin(bb: BbPluginApi) {
       summary: "Turn afk GitHub issues into reviewed PRs with Claude Code threads",
       commands: {
         run: cliCommand({
-          summary: `Queue eligible afk issues of every project set up with GitHub issues, or one; at most ${MAX_ISSUES_CAP} run at once`,
+          summary: "Queue a markdown ticket from its spec thread or eligible afk GitHub issues",
           options: {
             project: { type: "string", description: "Only this bb project (proj_…), with the repo and gh account saved on the Ting page" },
+            ticket: { type: "string", description: "Markdown ticket number in the current spec thread (e.g. 02)" },
             issue: { type: "integer", min: 1, max: 1_000_000, description: "Only this issue number, if it is eligible; needs --project" },
           },
-          async run(input) {
-            const { project, issue } = input.options;
+          async run(input, ctx) {
+            const { project, issue, ticket } = input.options;
+            if (ticket !== undefined) {
+              if (issue !== undefined) throw new PluginCliError("Choose either --ticket or --issue", { code: "invalid_value" });
+              const draft = ctx.threadId && await readDraft(ctx.threadId);
+              if (!draft || !draft.markdown || (project && project !== draft.project) || (ctx.projectId && ctx.projectId !== draft.project)) {
+                throw new PluginCliError("Run --ticket in the markdown spec thread for this project.", { code: "invalid_value" });
+              }
+              await implement({ project: draft.project, spec: draft.markdown.slug, tickets: [ticket] });
+              return { exitCode: 0, stdout: `Queued ${draft.markdown.slug}/${ticket}. Ting will report here.` };
+            }
             if (issue !== undefined && !project) throw new PluginCliError("--issue needs --project", { code: "invalid_value" });
             let queued = 0;
             for (const p of await githubProjects(project)) queued += await queueProject(p, issue === undefined ? undefined : Number(issue));

@@ -1,3 +1,4 @@
+import { canStartRun } from "./spec-rules.ts";
 import { applyEvent, queuedRecord, runKey, runLabel, type RunRecord, type RunTicket } from "./run-record.ts";
 import { MAX_ISSUES_CAP, type SpecPr } from "./ting.ts";
 
@@ -27,6 +28,13 @@ export function createRunQueue(ops: Operations) {
     if (disposed) throw new Error("Run queue disposed");
     const key = jobKey(job.project, job);
     if (isBusy(job.project, job)) throw new Error(`${runLabel(job)} is already queued or running`);
+    if (job.spec !== null) {
+      const reserved = [...pending.values(), ...active.values()].flatMap(({ job: other }) =>
+        other.spec === null ? [] : [{ project: other.project, spec: other.spec }]);
+      if (!canStartRun({ project: job.project, spec: job.spec }, reserved)) {
+        throw new Error(`Spec ${job.spec} already has a ticket queued or running`);
+      }
+    }
     const record = queuedRecord(job.project, job, job.notes, new Date().toISOString());
     // A GitHub retry must keep needs-human until its notes have been saved.
     const saved = ops.save(record).then(async () => {

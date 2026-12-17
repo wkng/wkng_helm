@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import { startDraft, type Draft } from "./drafts.ts";
-import { createGit, fetchBranch, githubRepository, originUrl, planningCommit } from "./git.ts";
+import { createGit, fastForwardSpec, fetchBranch, githubRepository, originUrl, planningCommit } from "./git.ts";
 import { closeDraft, createGitHub } from "./github.ts";
 import { dropPlan, publishPlan } from "./planning.ts";
 import { defaultBranch } from "./remote-files.ts";
@@ -12,7 +12,7 @@ import { specBase } from "./spec-rules.ts";
 import { createSpecStore } from "./spec-store.ts";
 import { ghToken } from "./trackers.ts";
 
-const instructions = "Work only in this spec worktree. Commit your planning files here, including ignored tracker files if necessary. Never push or open a PR. Ting handles publication.";
+const instructions = "Work only in this spec worktree. Commit your planning files here, including ignored tracker files if necessary. Never push or open a PR. Ting handles publication. When asked to implement a ticket, run `bb wkng-ting run --ticket NN` here and wait for Ting to report the result.";
 
 export function createSpecThreads(bb: BbPluginApi, ops: {
   requireTracker(project: string): Promise<TrackerConfig>;
@@ -122,7 +122,7 @@ export function createSpecThreads(bb: BbPluginApi, ops: {
         if (!env.isWorktree || !env.path || env.status !== "ready") throw new Error("Spec worktree unavailable");
         const path = env.path;
         const change = await planningCommit(path, spec.branch, plan.baseCommit);
-        if (!change || change.commit === plan.published) {
+        if (!change || change.commit === plan.published || change.commit === spec.expectedTip) {
           if (d.running || plan.error) await ops.saveDraft({ ...d, running: false, markdown: { ...plan, error: null } });
           return;
         }
@@ -139,6 +139,21 @@ export function createSpecThreads(bb: BbPluginApi, ops: {
         await ops.saveDraft({ ...d, running: false, markdown: { ...plan, error: String(error) } });
       }
     });
+  }
+
+  async function landed(id: string, commit: string) {
+    let notice: string | null = null;
+    await schedule(id, async () => {
+      const d = await ops.readDraft(id);
+      if (!d?.markdown) throw new Error("Missing markdown draft");
+      const spec = await state(d);
+      await store.save({ ...spec, expectedTip: commit, lastTicketCommit: commit });
+      const env = await environments.get({ environmentId: spec.environmentId });
+      if (!env.isWorktree || !env.path || env.status !== "ready") throw new Error("Spec worktree unavailable");
+      notice = await fastForwardSpec(env.path, spec.branch, commit);
+      if (!notice) await ops.saveDraft({ ...d, markdown: { ...d.markdown, published: commit } });
+    });
+    return notice;
   }
 
   function drop(id: string) {
@@ -174,7 +189,7 @@ export function createSpecThreads(bb: BbPluginApi, ops: {
   }
 
   return {
-    start, publish, drop, advance,
+    start, publish, drop, advance, landed,
     async baseFor(project: string) { return resolveBase(await trackerFor(project), null); },
     isPending: (id: string) => pending.has(id),
   };

@@ -73,6 +73,7 @@ function fake(opts: FakeOpts = {}) {
   };
   const md = opts.markdown;
   const deps: TingDeps = {
+    landed: async () => null,
     log: () => {},
     record: (t, e) => void events.push(`${runLabel(t)} ${e.type}${"round" in e ? ` ${e.round}` : ""}${e.type === "done" ? ` ${e.outcome.kind}` : ""}`),
     tracker: md ? markdownTracker(async () => md) : githubTracker(github),
@@ -458,8 +459,64 @@ test("GitHub receives and returns the spec PR base", async (t) => {
       assert.equal(JSON.parse(String(init.body)).base, base);
       return Response.json({ number: 42 });
     }
-    return Response.json([{ number: 42, body: null, base: { ref: base } }]);
+    return Response.json([{ number: 42, body: null, head: { sha: "tip" }, base: { ref: base } }]);
   });
   await github.openPullRequest({ head: specPr.branch, base, title: specPr.title, body: "" });
   assert.equal((await github.findOpenPullRequest(specPr.branch))?.base, base);
+});
+
+const managed = {
+  branch: "bb/export", base: "dev", title: "Export",
+  managed: { number: 42, expected: "base-of-bb/export", threadId: "thr_spec" },
+};
+const draftPr = { number: 42, base: "dev", body: "Planning", sha: managed.managed.expected };
+
+test("a reviewed markdown ticket advances only its registered draft PR from the expected tip", async () => {
+  const { deps, calls, edits, prs } = fake({ markdown: mdTicket, branches: [managed.branch], openPrs: { [managed.branch]: draftPr } });
+  const pushes: unknown[] = [];
+  deps.git.push = async (_path, commit, branch, expected) => { pushes.push({ commit, branch, expected }); };
+  const result = await runIssue(deps, cfg, md, live(), { specPr: managed });
+  assert.equal(result.outcome, "pass");
+  assert.ok(calls.includes("spawn impl Export as CSV from bb/export"));
+  assert.deepEqual(pushes, [{ commit: "abc123", branch: "bb/export", expected: "base-of-bb/export" }]);
+  assert.equal(edits[0].pr, 42);
+  assert.match(edits[0].body, /Planning[\s\S]*bulk-export\/09/);
+  assert.equal(prs.length, 0);
+});
+
+test("remote movement before or during review and PR replacement block a managed push", async () => {
+  for (const [before, after] of [
+    [{ ...draftPr, sha: "moved" }, draftPr],
+    [draftPr, { ...draftPr, sha: "moved" }],
+    [{ ...draftPr, number: 44 }, draftPr],
+    [draftPr, null],
+  ] as const) {
+    const { deps, calls } = fake({ markdown: mdTicket, branches: [managed.branch] });
+    let checked = false;
+    deps.pulls.findOpenPullRequest = async () => {
+      if (checked) return after;
+      checked = true;
+      return before;
+    };
+    const result = await runIssue(deps, cfg, md, live(), { specPr: managed });
+    assert.ok(result.outcome === "fail");
+    assert.match(result.reason, /moved|PR #42/);
+    assert.ok(!calls.some(c => c.startsWith("push")));
+  }
+});
+
+test("the spec thread gets one line after landing, including a skipped worktree update, or after failure", async () => {
+  for (const fail of [false, true]) {
+    const { deps } = fake({ markdown: mdTicket, openPrs: { [managed.branch]: draftPr } });
+    const messages: string[] = [];
+    deps.agents.send = async (id, text) => { if (id === "thr_spec") messages.push(text); };
+    deps.landed = async (id, commit) => {
+      assert.equal(id, "thr_spec");
+      assert.equal(commit, "abc123");
+      return "Skipped worktree update because it has uncommitted edits.";
+    };
+    if (fail) deps.tracker.getTicket = async () => { throw new Error("Missing file\ncontext"); };
+    await runIssue(deps, cfg, md, live(), { specPr: managed });
+    assert.deepEqual(messages, [fail ? "09 failed: Missing file" : "09 merged at abc123. Skipped worktree update because it has uncommitted edits."]);
+  }
 });

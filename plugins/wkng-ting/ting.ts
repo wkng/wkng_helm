@@ -1,6 +1,7 @@
 // Ting's loop: pure control flow over injected tracker, pull-request, agent-thread and
 // git operations, so every rule here is enforced by code and covered by tests.
 import { commitNudgePrompt, fixPrompt, implementerPrompt, reviewerPrompt } from "./prompts.ts";
+import { canMerge } from "./spec-rules.ts";
 import { runLabel, type LookLine, type RunEvent, type RunTicket } from "./run-record.ts";
 
 export const MAX_ISSUES_CAP = 3;
@@ -72,7 +73,7 @@ export type Tracker = {
   stopped(t: RunTicket): Promise<void>;
 };
 
-type OpenPullRequest = { number: number; base: string; body: string };
+type OpenPullRequest = { sha?: string; number: number; base: string; body: string };
 
 export type PullRequests = {
   /** Returns the PR number. */
@@ -84,7 +85,7 @@ export type PullRequests = {
 };
 
 /** One PR per spec: each of the spec's tickets is pushed to `branch`, and the PR from it is titled `title`. */
-export type SpecPr = { branch: string; base: string; title: string };
+export type SpecPr = { branch: string; base: string; title: string; managed?: { number: number; expected: string; threadId: string } };
 
 /** GitHub issues carry a run's state as labels: in-progress while it runs, needs-human and a comment when it fails. */
 export function githubTracker(github: GitHubClient): Tracker {
@@ -132,8 +133,10 @@ export type TingDeps = {
     commitsAhead(path: string, base: string): Promise<number>;
     changedFiles(path: string, base: string): Promise<string[]>;
     // Pushes exactly `commit` (the reviewed HEAD), not whatever the worktree points at now.
-    push(path: string, commit: string, branch: string): Promise<void>;
+    push(path: string, commit: string, branch: string, expected?: string): Promise<void>;
   };
+  /** Record a published ticket and update its held worktree. Return any notice for the spec thread. */
+  landed(threadId: string, commit: string): Promise<string | null>;
   log(line: string): void;
   /** Each step of a ticket's run, for the Ting page's Run and Review tabs. */
   record(ticket: RunTicket, event: RunEvent): void;
@@ -217,6 +220,24 @@ export async function runIssue(
   } = {},
 ): Promise<RunResult> {
   const result = await runIssueSteps(deps, cfg, id, signal, opts.notes, opts.specPr ?? null);
+  const managed = opts.specPr?.managed;
+  if (managed) {
+    const notes: string[] = [];
+    if (result.pushed) {
+      notes.push(`${id.ticket} merged at ${result.pushed.slice(0, 7)}.`);
+      try {
+        const notice = await deps.landed(managed.threadId, result.pushed);
+        if (notice) notes.push(notice);
+      } catch (error) {
+        notes.push(`Spec sync failed: ${String(error)}`);
+      }
+    }
+    if (result.outcome === "fail") notes.push(`${id.ticket} failed: ${result.reason}`);
+    if (result.outcome === "stopped") notes.push(`${id.ticket} stopped`);
+    const line = notes.join(" ").replace(/\s+/g, " ").slice(0, 500);
+    deps.log(line);
+    await deps.agents.send(managed.threadId, line).catch(error => deps.log(`Could not notify ${managed.threadId}: ${error}`));
+  }
   deps.record(
     id,
     {
@@ -234,7 +255,9 @@ async function runIssueSteps(
   signal: AbortSignal,
   notes: string | undefined,
   specPr: SpecPr | null,
-): Promise<RunResult> {
+): Promise<RunResult & { pushed?: string }> {
+  // A later PR edit or archive failure cannot undo a successful push.
+  let pushed: string | undefined;
   const { tracker, agents, git } = deps;
   const label = runLabel(n);
   let rounds = 0;
@@ -251,7 +274,7 @@ async function runIssueSteps(
     if (specPr) {
       if (specPr.branch === specPr.base) throw new IssueFailure("The spec PR head and base must be different branches.");
       from = specPr.base;
-      if (await deps.pulls.branchExists(specPr.branch)) {
+      if (specPr.managed || await deps.pulls.branchExists(specPr.branch)) {
         existing = await matchingSpecPr(deps.pulls, specPr);
         if (!existing) {
           throw new IssueFailure(`${specPr.branch} exists without an open PR. Verify its base and open a PR to ${specPr.base} before retrying.`);
@@ -309,7 +332,8 @@ async function runIssueSteps(
           throw new IssueFailure(`PR #${existing.number} changed or closed during review. Refusing to push ${head}.`);
         }
         // Not forced: on a spec branch that moved since `from` was fetched, the push fails.
-        await git.push(ws.path, implHead, head);
+        await git.push(ws.path, implHead, head, specPr?.managed?.expected);
+        if (specPr?.managed) pushed = implHead;
         const implSummary = await agents.output(implId);
         const pr = specPr
           ? await addToSpecPr(deps.pulls, specPr, open, ticketSection(ticket, implSummary, verdict.findings, round))
@@ -321,7 +345,7 @@ async function runIssueSteps(
             });
         await tracker.passed(n);
         await agents.archive(implId);
-        return { id: n, outcome: "pass", pr, rounds };
+        return { ...(pushed && { pushed }), id: n, outcome: "pass", pr, rounds };
       }
 
       findings = verdict.findings;
@@ -336,12 +360,12 @@ async function runIssueSteps(
     if (signal.aborted) {
       for (const id of [revId, implId]) if (id) await agents.stop(id).catch(() => {});
       await tracker.stopped(n);
-      return { id: n, outcome: "stopped", rounds };
+      return { ...(pushed && { pushed }), id: n, outcome: "stopped", rounds };
     }
     const message = error instanceof Error ? error.message : String(error);
     const [reason] = message.split("\n");
     await tracker.failed(n, failComment(message, rounds, implId));
-    return { id: n, outcome: "fail", reason, rounds };
+    return { ...(pushed && { pushed }), id: n, outcome: "fail", reason, rounds };
   }
 
   async function ensureCommitted(threadId: string, ws: Workspace, base: string): Promise<void> {
@@ -410,6 +434,13 @@ function ticketSection(ticket: Ticket, implSummary: string, findings: string, ro
 
 async function matchingSpecPr(pulls: PullRequests, specPr: SpecPr) {
   const open = await pulls.findOpenPullRequest(specPr.branch);
+  if (specPr.managed) {
+    const { number, expected } = specPr.managed;
+    if (open?.number !== number) throw new IssueFailure(`PR #${number} changed or closed. Refusing to push ${specPr.branch}.`);
+    if (!canMerge(expected, open.sha ?? null)) {
+      throw new IssueFailure(`Remote ${specPr.branch} moved. Expected ${expected}, found ${open.sha ?? "no tip"}. Refusing to merge.`);
+    }
+  }
   if (open && open.base !== specPr.base) {
     throw new IssueFailure(`PR #${open.number} targets ${open.base}, expected ${specPr.base}. Refusing to push ${specPr.branch}.`);
   }
