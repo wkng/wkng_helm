@@ -138,7 +138,7 @@ export function DraftRow({ threadId }: ExperimentalThreadHeaderRowProps) {
         <span className="flex items-center gap-2.5">
           {build && (
             <span className="text-xs whitespace-pre text-muted-foreground">
-              {build.running} running · <span className={cn("font-medium", accentText)}>{build.merged}</span> of {build.total} merged
+              {build.running} running · <span className={cn("font-medium", accentText)}>{build.merged}</span> of {build.total} {d.markdown ? "resolved" : "merged"}
             </span>
           )}
           <Button variant="secondary" size="sm" onClick={openInTing}>
