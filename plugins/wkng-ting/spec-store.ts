@@ -32,8 +32,8 @@ export function createSpecStore(kv: {
   }
 
   return {
-    async list(project: string) {
-      const keys = await kv.list(`spec:${project}:`);
+    async list(project?: string) {
+      const keys = await kv.list(project === undefined ? "spec:" : `spec:${project}:`);
       return (await Promise.all(keys.map(load))).filter(s => s !== null);
     },
     remove: (key: SpecKey) => kv.delete(storageKey(key)),

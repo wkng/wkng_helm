@@ -38,9 +38,11 @@ export async function dropPlan(spec: SpecState, ops: {
   close(pr: number): Promise<void>;
   archive(threadId: string): Promise<void>;
   remove(environmentId: string): Promise<void>;
-}) {
-  const number = spec.prNumber ?? (spec.openingPr ? await ops.findDraft(spec.branch) : null);
-  if (number !== null) await ops.close(number);
+}, reason: "drop" | "merged" = "drop") {
+  if (reason === "drop") {
+    const number = spec.prNumber ?? (spec.openingPr ? await ops.findDraft(spec.branch) : null);
+    if (number !== null) await ops.close(number);
+  }
   await ops.archive(spec.specThreadId);
   await ops.remove(spec.environmentId);
 }

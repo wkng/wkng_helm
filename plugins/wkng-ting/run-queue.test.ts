@@ -178,3 +178,29 @@ test("stopping a queued managed ticket reports it once without starting a worker
   await Promise.all([queued, stop(), stop()]);
   assert.deepEqual(messages, ["thr_spec: 01"]);
 });
+
+test("spec stop cancels only its own active or pending run and stays silent", async () => {
+  const running: AbortSignal[] = [];
+  const queue = createRunQueue({
+    async save() {},
+    async execute(_, signal) {
+      running.push(signal);
+      await new Promise<void>(resolve => signal.addEventListener("abort", () => resolve()));
+    },
+    async notifyStopped() { assert.fail("would wake stopped spec"); },
+    slotsChanged() {},
+    onError: assert.fail,
+  });
+  const ticket = (spec: string): Job => ({
+    ...job("01"), spec, tracker: { kind: "markdown", directory: "plans", baseBranch: spec },
+    specPr: { branch: spec, base: "main", title: spec, managed: { number: 42, expected: "abc", threadId: spec } },
+  });
+  await queue.enqueue(ticket("one"));
+  const admission = queue.enqueue(ticket("two"));
+  await Promise.all([admission, queue.stopSpec("two")]);
+  assert.equal(running.length, 1);
+  assert.equal(running[0]?.aborted, false);
+  await queue.stopSpec("one");
+  assert.equal(running[0]?.reason, "spec-stopped");
+  await queue.dispose();
+});

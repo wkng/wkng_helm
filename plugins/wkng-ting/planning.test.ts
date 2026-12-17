@@ -59,3 +59,14 @@ test("Drop recovers a draft whose creation response was lost", async () => {
   });
   assert.deepEqual(closed, [17]);
 });
+
+test("merged cleanup retires the held resources without trying to close the PR", async () => {
+  const events: string[] = [];
+  await dropPlan({ ...spec, prNumber: 12 }, {
+    async findDraft() { assert.fail(); },
+    async close() { assert.fail(); },
+    async archive(id) { events.push(`archive ${id}`); },
+    async remove(id) { events.push(`delete ${id}`); },
+  }, "merged");
+  assert.deepEqual(events, ["archive thr", "delete env"]);
+});

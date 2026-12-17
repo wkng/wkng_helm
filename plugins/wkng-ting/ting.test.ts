@@ -520,3 +520,16 @@ test("the spec thread gets one line after landing, including a skipped worktree 
     assert.deepEqual(messages, [fail ? "09 failed: Missing file" : "09 merged at abc123. Skipped worktree update because it has uncommitted edits."]);
   }
 });
+
+test("stopping a spec during review stops both workers without waking the parent", async () => {
+  const controller = new AbortController();
+  const { deps, calls } = fake({
+    markdown: mdTicket, openPrs: { [managed.branch]: draftPr },
+    onWait(id) { if (id.startsWith("rev-")) controller.abort("spec-stopped"); },
+  });
+  const result = await runIssue(deps, cfg, md, controller.signal, { specPr: managed });
+  assert.equal(result.outcome, "stopped");
+  assert.deepEqual(calls.filter(c => c.startsWith("stop ")).sort(), ["stop impl-1", "stop rev-2"]);
+  assert.ok(calls.indexOf("archive rev-2") > calls.indexOf("stop rev-2"));
+  assert.ok(!calls.some(c => c.startsWith("push ") || c === "send thr_spec"));
+});

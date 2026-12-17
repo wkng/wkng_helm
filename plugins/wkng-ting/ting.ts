@@ -236,7 +236,9 @@ export async function runIssue(
     if (result.outcome === "stopped") notes.push(`${id.ticket} stopped`);
     const line = notes.join(" ").replace(/\s+/g, " ").slice(0, 500);
     deps.log(line);
-    await deps.agents.send(managed.threadId, line).catch(error => deps.log(`Could not notify ${managed.threadId}: ${error}`));
+    if (signal.reason !== "spec-stopped") {
+      await deps.agents.send(managed.threadId, line).catch(error => deps.log(`Could not notify ${managed.threadId}: ${error}`));
+    }
   }
   deps.record(
     id,
@@ -282,12 +284,14 @@ async function runIssueSteps(
         from = specPr.branch;
       }
     }
+    signal.throwIfAborted();
     const impl = await agents.spawnImplementer(ticket, implementerPrompt(ticket, notes), from);
     implId = impl.threadId;
     const base = impl.base;
     deps.record(n, { type: "implementer", threadId: implId });
     deps.log(`${label} implementer ${implId} started`);
     await agents.waitIdle(implId, cfg.implementerTimeoutMs);
+    signal.throwIfAborted();
     const ws = await agents.workspace(implId);
     deps.record(n, { type: "worktree", branch: ws.branch });
     await ensureCommitted(implId, ws, base);
@@ -296,6 +300,7 @@ async function runIssueSteps(
     for (let round = 1; round <= MAX_REVIEW_ROUNDS; round++) {
       rounds = round;
       const implHead = await git.head(ws.path);
+      signal.throwIfAborted();
       revId = await agents.spawnReviewer(
         ticket,
         ws.branch,
@@ -307,6 +312,7 @@ async function runIssueSteps(
       let verdict: Verdict;
       try {
         await agents.waitIdle(revId, cfg.reviewerTimeoutMs);
+        signal.throwIfAborted();
         const out = await agents.output(revId);
         const revWs = await agents.workspace(revId);
         const untouched =
@@ -315,10 +321,13 @@ async function runIssueSteps(
           ? parseVerdict(out)
           : { pass: false, findings: "The reviewer modified files; its review was discarded.", look: [] };
       } finally {
-        await agents.archive(revId);
-        revId = undefined;
+        if (!signal.aborted) {
+          await agents.archive(revId);
+          revId = undefined;
+        }
       }
 
+      signal.throwIfAborted();
       deps.record(n, { type: "review", round, pass: verdict.pass, findings: verdict.findings, look: verdict.look });
 
       if (verdict.pass) {
@@ -332,6 +341,7 @@ async function runIssueSteps(
           throw new IssueFailure(`PR #${existing.number} changed or closed during review. Refusing to push ${head}.`);
         }
         // Not forced: on a spec branch that moved since `from` was fetched, the push fails.
+        signal.throwIfAborted();
         await git.push(ws.path, implHead, head, specPr?.managed?.expected);
         if (specPr?.managed) pushed = implHead;
         const implSummary = await agents.output(implId);
@@ -351,14 +361,17 @@ async function runIssueSteps(
       findings = verdict.findings;
       if (round === MAX_REVIEW_ROUNDS) break;
       deps.record(n, { type: "fixing" });
+      signal.throwIfAborted();
       await agents.send(implId, fixPrompt(findings));
       await agents.waitIdle(implId, cfg.fixTimeoutMs);
+      signal.throwIfAborted();
       await ensureCommitted(implId, ws, base);
     }
     throw new IssueFailure(`review failed after ${MAX_REVIEW_ROUNDS} rounds\n\n${findings}`);
   } catch (error) {
     if (signal.aborted) {
-      for (const id of [revId, implId]) if (id) await agents.stop(id).catch(() => {});
+      await Promise.all([revId, implId].map(id => id && agents.stop(id).catch(error => deps.log(`Could not stop ${id}: ${error}`))));
+      if (revId) await agents.archive(revId).catch(error => deps.log(String(error)));
       await tracker.stopped(n);
       return { ...(pushed && { pushed }), id: n, outcome: "stopped", rounds };
     }

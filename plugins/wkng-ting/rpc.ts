@@ -189,6 +189,10 @@ export const rpcContract = defineRpcContract({
     output: z.string(),
     tags: () => [trackersTag],
   },
+  stopSpec: {
+    input: z.object({ threadId: z.string().min(1).max(100) }).strict(),
+    output: z.null(),
+  },
   dropSpec: {
     input: z.object({ threadId: z.string().min(1).max(100) }).strict(),
     output: z.null(),

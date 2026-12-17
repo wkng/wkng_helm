@@ -25,6 +25,7 @@ test("specs survive a restart and are isolated by project and spec", async () =>
   await store.save(updated);
 
   const restarted = createSpecStore(kv);
+  assert.deepEqual(await restarted.list(), [updated, otherProject, otherSpec]);
   assert.deepEqual(await restarted.list("app"), [updated, otherSpec]);
   for (const spec of [updated, otherProject, otherSpec]) {
     assert.deepEqual(await restarted.read(spec), spec);

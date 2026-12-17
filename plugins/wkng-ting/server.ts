@@ -172,7 +172,7 @@ export default async function plugin(bb: BbPluginApi) {
 
   const BASE_BRANCH = "main";
   const { projectRuns, readRecord, writeRecord, saveRecord, invalidateRunsSoon, implementer } = createRunStore(bb);
-  const { active, queued, enqueue, isBusy, stopJob, stopAll, dispose } = createRunQueue({
+  const { active, queued, enqueue, isBusy, specRun, stopSpec, stopJob, stopAll, dispose } = createRunQueue({
     async save(r) {
       await saveRecord(r);
       bb.rpc.experimental_invalidate(boardTag(r));
@@ -230,6 +230,21 @@ export default async function plugin(bb: BbPluginApi) {
     }
   }
 
+  // A fast Stop can reach idle before bb delivers the debounced event.
+  bb.events.on("experimental_thread.events", async ({ thread }) => {
+    const threadId = String(thread.id);
+    if (!specRun(threadId)) return;
+    if (thread.status === "stopping") return stopSpec(threadId);
+    if (thread.status !== "idle") return;
+    const [last] = await bb.sdk.threads.events.list({
+      threadId, order: "desc", limit: "1", types: ["system/thread/interrupted", "turn/completed"],
+    });
+    if ((last?.type === "system/thread/interrupted" && last.data.reason === "manual-stop") ||
+        (last?.type === "turn/completed" && last.data.status === "interrupted")) {
+      await stopSpec(threadId, last.createdAt);
+    }
+  });
+
   // Follow each working implementer's thread: bb announces new events at most once a second per
   // thread; the new ones are folded into the run's rolling summary and the Run tab re-reads.
   bb.events.on("experimental_thread.events", ({ thread, sequence }) => {
@@ -274,7 +289,7 @@ export default async function plugin(bb: BbPluginApi) {
   }
 
   const plans = createSpecThreads(bb, {
-    requireTracker, readDraft, saveDraft,
+    requireTracker, readDraft, saveDraft, stopSpec, log,
     async forgetDraft(d) {
       await bb.storage.kv.delete(draftKey(d.threadId));
       bb.rpc.experimental_invalidate([...draftTag(d), ...draftsTag(d), ...boardTag(d)]);
@@ -284,7 +299,8 @@ export default async function plugin(bb: BbPluginApi) {
   // shortcut: reads every draft record on each call; index by project if drafts pile up into the hundreds.
   async function allDrafts(): Promise<Draft[]> {
     const keys = await bb.storage.kv.list(draftKey(""));
-    return Promise.all(keys.map(async (key) => draft.parse(await bb.storage.kv.get<unknown>(key))));
+    const rows = await Promise.all(keys.map(key => bb.storage.kv.get<unknown>(key)));
+    return rows.filter(row => row != null).map(row => draft.parse(row));
   }
 
   /** A thread's user and assistant messages in order, full text, read 20 at a time. */
@@ -399,6 +415,11 @@ export default async function plugin(bb: BbPluginApi) {
   bb.rpc.register(rpcContract, {
     async ideaBase({ project }) {
       return plans.baseFor(project);
+    },
+    async stopSpec({ threadId }) {
+      if (!(await readDraft(threadId))?.markdown) throw new Error("No markdown spec for this thread");
+      await Promise.all([stopSpec(threadId), bb.sdk.threads.stop({ threadId })]);
+      return null;
     },
     async dropSpec({ threadId }) {
       await plans.drop(threadId);
@@ -667,6 +688,8 @@ export default async function plugin(bb: BbPluginApi) {
       },
     }),
   );
+
+  bb.background.schedule("spec-cleanup", "*/5 * * * *", plans.reconcile);
 
   bb.background.schedule("nightly", "0 2 * * *", async () => {
     for (const p of (await githubProjects()).filter((p) => p.tracker.nightly)) {

@@ -8,13 +8,16 @@ import { dropPlan, publishPlan } from "./planning.ts";
 import { defaultBranch } from "./remote-files.ts";
 import type { TrackerConfig } from "./rpc.ts";
 import { COMMAND, PROVIDER } from "./skill-thread.ts";
-import { specBase } from "./spec-rules.ts";
+import { createCodeReader } from "./code.ts";
+import { specAction, specBase } from "./spec-rules.ts";
 import { createSpecStore } from "./spec-store.ts";
 import { ghToken } from "./trackers.ts";
 
 const instructions = "Work only in this spec worktree. Commit your planning files here, including ignored tracker files if necessary. Never push or open a PR. Ting handles publication. When asked to implement a ticket, run `bb wkng-ting run --ticket NN` here and wait for Ting to report the result.";
 
 export function createSpecThreads(bb: BbPluginApi, ops: {
+  stopSpec(id: string): Promise<void>;
+  log(message: string): void;
   requireTracker(project: string): Promise<TrackerConfig>;
   readDraft(id: string): Promise<Draft | null>;
   saveDraft(d: Draft): Promise<void>;
@@ -158,11 +161,29 @@ export function createSpecThreads(bb: BbPluginApi, ops: {
     return notice;
   }
 
-  function drop(id: string) {
+  async function reconcile() {
+    for (const spec of await store.list()) {
+      if (spec.prNumber === null) continue;
+      try {
+        const token = await tokenFor(spec.project, spec.repository);
+        const reader = createCodeReader(spec.repository, token, AbortSignal.timeout(30_000));
+        const { pr } = await reader.pullState(spec.prNumber);
+        if (pr.number === spec.prNumber && specAction(pr.state) === "archive-and-delete-worktree") {
+          await drop(spec.specThreadId, pr.number);
+        }
+      } catch (error) {
+        ops.log(`Could not reconcile ${spec.repository}#${spec.prNumber}: ${error}`);
+      }
+    }
+  }
+
+  function drop(id: string, mergedPr?: number) {
     return schedule(id, async () => {
       const d = await ops.readDraft(id);
       if (!d?.markdown) throw new Error("No markdown spec for this thread");
       const spec = await state(d);
+      if (mergedPr !== undefined && spec.prNumber !== mergedPr) return;
+      await ops.stopSpec(id);
       await dropPlan(spec, {
         async findDraft(branch) {
           const token = await tokenFor(d.project, spec.repository);
@@ -172,7 +193,7 @@ export function createSpecThreads(bb: BbPluginApi, ops: {
         close: async n => closeDraft(spec.repository, await tokenFor(d.project, spec.repository), n, spec.branch),
         async archive(threadId) { await threads.archive({ threadId }); },
         async remove(environmentId) { await environments.delete({ environmentId }); },
-      });
+      }, mergedPr === undefined ? "drop" : "merged");
       await ops.forgetDraft(d);
       await store.remove(spec);
     });
@@ -209,7 +230,7 @@ export function createSpecThreads(bb: BbPluginApi, ops: {
   }
 
   return {
-    start, publish, drop, advance, landed, message,
+    start, publish, reconcile, drop, advance, landed, message,
     async baseFor(project: string) { return resolveBase(await trackerFor(project), null); },
     isPending: (id: string) => pending.has(id),
   };

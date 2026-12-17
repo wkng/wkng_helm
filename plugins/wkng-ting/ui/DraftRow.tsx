@@ -70,6 +70,7 @@ export function DraftRow({ threadId }: ExperimentalThreadHeaderRowProps) {
     return () => clearInterval(every);
   }, [building, refetchSpec]);
   const advance = experimental_useRpcMutation({ contract: rpcContract, method: "advanceDraft" });
+  const stop = experimental_useRpcMutation({ contract: rpcContract, method: "stopSpec" });
   const drop = experimental_useRpcMutation({ contract: rpcContract, method: "dropSpec" });
   const retry = experimental_useRpcMutation({ contract: rpcContract, method: "retryPlan" });
   const [confirmDrop, setConfirmDrop] = useState(false);
@@ -98,13 +99,14 @@ export function DraftRow({ threadId }: ExperimentalThreadHeaderRowProps) {
       {advance.error && <span className="truncate text-xs text-destructive">{advance.error.message}</span>}
       {d.markdown && (
         <>
-          {(drop.error || retry.error) && <span className="truncate text-xs text-destructive">{(drop.error ?? retry.error)?.message}</span>}
+          {(stop.error || drop.error || retry.error) && <span className="truncate text-xs text-destructive">{(stop.error ?? drop.error ?? retry.error)?.message}</span>}
           {d.markdown.error && (
             <>
               <span className="truncate text-xs text-destructive" title={d.markdown.error}>{d.markdown.error}</span>
               <Button variant="secondary" size="sm" disabled={retry.isPending} onClick={() => retry.mutate({ threadId }).catch(() => undefined)}>Retry push</Button>
             </>
           )}
+          {!confirmDrop && <Button variant="ghost" size="sm" disabled={stop.isPending} onClick={() => stop.mutate({ threadId }).catch(() => undefined)}>Stop spec</Button>}
           {confirmDrop ? (
             <>
               <span className="text-xs">Delete worktree and close draft PR?</span>
