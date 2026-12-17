@@ -364,6 +364,18 @@ export default async function plugin(bb: BbPluginApi) {
       const threadId = await startSkillThread({ project, skill: "grill-me", argument: `the ticket "${t.title}" in ${whereIs(t)}`, title: `Grill: ${t.title.slice(0, 60)}` });
       return { threadId };
     },
+    async triageTicket({ project, spec, ticket }) {
+      const t = await (await boardFor(project)).read.getTicket(spec, ticket);
+      if (t.location.kind !== "local" || t.status !== "triage") throw new experimental_PluginRpcRefusal({ code: "invalid", message: `${t.label} does not need triage` });
+      const threadId = await startSkillThread({
+        project,
+        skill: "triage",
+        // /triage speaks GitHub labels and comments; a markdown ticket keeps its state in its Status line.
+        argument: `the ticket "${t.title}" in ${whereIs(t)}. It is a markdown ticket, not a GitHub issue: record the outcome by setting its Status line (and triage notes in the file), then commit the file. Ting runs it once that commit is on GitHub.`,
+        title: `Triage: ${t.title.slice(0, 60)}`,
+      });
+      return { threadId };
+    },
     async splitTicket({ project, spec, ticket }) {
       const t = await (await boardFor(project)).read.getTicket(spec, ticket);
       const where = t.parent ? ` Each new ticket belongs to the same spec (${t.parent.title}).` : "";

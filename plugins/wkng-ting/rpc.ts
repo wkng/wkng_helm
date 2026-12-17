@@ -222,6 +222,11 @@ export const rpcContract = defineRpcContract({
     input: ticketInput,
     output: z.object({ threadId: z.string() }),
   },
+  /** Start a Claude Code thread that triages one needs-triage or needs-info markdown ticket (/triage). */
+  triageTicket: {
+    input: ticketInput,
+    output: z.object({ threadId: z.string() }),
+  },
   /** Start a Claude Code thread that splits one ticket into smaller ones (/to-tickets). */
   splitTicket: {
     input: ticketInput,
