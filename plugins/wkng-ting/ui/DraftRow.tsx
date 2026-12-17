@@ -58,11 +58,12 @@ const labelTone: Record<Mark, string> = {
 export function DraftRow({ threadId }: ExperimentalThreadHeaderRowProps) {
   const navigate = useBbNavigate();
   const { data: d } = experimental_useRpcQuery({ contract: rpcContract, method: "draft", input: { threadId } });
-  const specInput = { project: d?.project ?? "", spec: String(d?.spec ?? "") };
-  const { data: spec, refetch: refetchSpec } = experimental_useRpcQuery({ contract: rpcContract, method: "spec", input: specInput, enabled: d?.spec != null });
+  const specInput = { project: d?.project ?? "", spec: d?.markdown?.slug ?? String(d?.spec ?? "") };
+  const published = d?.markdown ? d.stage === "build" : d?.spec != null;
+  const { data: spec, refetch: refetchSpec } = experimental_useRpcQuery({ contract: rpcContract, method: "spec", input: specInput, enabled: published });
   // The board is only re-read when a run starts or ends, so a PR merged on GitHub would never show:
   // while Build runs, the counts are read again every 30 s.
-  const building = !d?.markdown && d?.stage === "build" && !(spec && buildSummary(spec.tickets).done);
+  const building = d?.stage === "build" && !(spec && buildSummary(spec.tickets).done);
   useEffect(() => {
     if (!building) return;
     const every = setInterval(() => void refetchSpec(), 30_000);
@@ -77,7 +78,7 @@ export function DraftRow({ threadId }: ExperimentalThreadHeaderRowProps) {
   const build = spec && d.stage === "build" ? buildSummary(spec.tickets) : null;
   const stageMarks = marks(d, build?.done ?? false);
   const step = () => advance.mutate({ threadId }).catch(() => undefined);
-  const openInTing = () => navigate.toPluginPanel(PANEL_PATH, { subPath: routePath({ project: d.project, spec: d.markdown?.slug ?? String(d.spec), ticket: null }) });
+  const openInTing = () => navigate.toPluginPanel(PANEL_PATH, { subPath: routePath({ ...specInput, ticket: null }) });
 
   return (
     <TingRoot className="flex h-11 items-center gap-2 border-b border-border bg-[var(--ting-stage-row,color-mix(in_oklab,var(--muted)_40%,transparent))] pr-3.5 pl-4">

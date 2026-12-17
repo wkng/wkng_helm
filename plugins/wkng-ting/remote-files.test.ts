@@ -186,3 +186,13 @@ test("opening a managed ticket reads only its PR and links the displayed revisio
   });
   assert.deepEqual(requests.filter(r => r.startsWith("/pulls/") || r.startsWith("/branches/")), ["/pulls/7"]);
 });
+
+test("notes alone in a PR folder do not hide the base spec", async () => {
+  fakeGitHub({
+    defaultBranch: "trunk", branches: { trunk: "base" }, pulls: { 7: open },
+    commits: { base: { ".scratch/answers/spec.md": "# Base" }, tip: { ".scratch/answers/notes.md": "Notes" } },
+  });
+  const board = createRemoteBoard(options(), ".scratch", [managed]);
+  assert.deepEqual((await board.listSpecs()).map(s => s.title), ["Base"]);
+  assert.equal((await board.getSpec("answers")).specThreadId, undefined);
+});

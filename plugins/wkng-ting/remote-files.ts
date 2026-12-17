@@ -4,7 +4,7 @@ import { githubRest } from "./github.ts";
 import { limit } from "./limit.ts";
 import type { Board } from "./board.ts";
 import type { SpecState } from "./spec-store.ts";
-import { createLocalBoard, type ProjectFiles } from "./local-board.ts";
+import { createLocalBoard, ticketNumber, type ProjectFiles } from "./local-board.ts";
 
 const LIMIT = 5000;
 
@@ -112,7 +112,7 @@ export function createRemoteBoard(options: Options, directory: string, specs: Sp
     if (pr.state !== "open" || pr.head.ref !== s.branch || pr.head.repo?.full_name.toLowerCase() !== repository.toLowerCase()) return;
     const files = filesAt(options, pr.head.sha, read);
     const paths = await files.list(`${directory}/${s.spec}`);
-    if (!paths.length) return;
+    if (!paths.some(path => path === "spec.md" || ticketNumber(path) !== null)) return;
     const board = createLocalBoard({
       ...files,
       list: async () => paths.map(path => `${s.spec}/${path}`),
