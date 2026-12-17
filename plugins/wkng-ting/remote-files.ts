@@ -116,8 +116,8 @@ export function createRemoteBoard(options: Options, directory: string, specs: Sp
     const board = createLocalBoard({
       ...files,
       list: async () => paths.map(path => `${s.spec}/${path}`),
-    }, directory);
-    return { board, threadId: s.specThreadId, slug: s.spec };
+    }, directory, s.specThreadId);
+    return { board, slug: s.spec };
   }
 
   // Resolve only the requested PR on detail reads. Reuse its head when run counts need another read.
@@ -151,8 +151,7 @@ export function createRemoteBoard(options: Options, directory: string, specs: Sp
     async search(query) { return (await Promise.all((await boards()).map(b => b.search(query)))).flat(); },
     async getSpec(id) {
       const current = await head(id);
-      if (!current) return (await base()).getSpec(id);
-      return { ...await current.board.getSpec(id), specThreadId: current.threadId };
+      return (current?.board ?? await base()).getSpec(id);
     },
     async getTicket(id, ticket) {
       const current = await head(id);

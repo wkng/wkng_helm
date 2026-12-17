@@ -9,7 +9,6 @@ import {
 } from "@get-bb/plugin-sdk";
 import { z } from "zod";
 import { MAX_ISSUES_CAP, formatResult, type SpecPr, githubTracker, markdownTracker, runIssue, selectIssues, ticketRun, type TingDeps, type Tracker } from "./ting.ts";
-import type { TicketDetail } from "./board.ts";
 import { createGit, fetchBranch } from "./git.ts";
 import { createGitHub } from "./github.ts";
 import { afterDispatch, afterIdle, draft, draftForSpec, grillingLog, makeTickets, openDrafts, specLinks, startDraft, withPublishedSpec, withTickets, writeSpec, type Draft } from "./drafts.ts";
@@ -338,9 +337,32 @@ export default async function plugin(bb: BbPluginApi) {
     if (next !== d) await saveDraft(next);
   });
 
-  /** Where a skill thread finds a spec or ticket: its GitHub issue, or its markdown file. */
-  const whereIs = (item: { label: string; location: TicketDetail["location"] }) =>
-    item.location.kind === "github" ? `GitHub issue ${item.label.replace(/^spec /, "")} (${item.location.url})` : `the file ${item.location.path}`;
+  async function planTicket({ project, spec, ticket }: TicketKey, action: "grill" | "triage" | "split") {
+    const t = await (await boardFor(project)).read.getTicket(spec, ticket);
+    if (action === "triage" && !t.canTriage) {
+      throw new experimental_PluginRpcRefusal({ code: "invalid", message: `Ticket ${t.label} is not awaiting triage or information in an open spec.` });
+    }
+    const split = action === "split";
+    if (t.location.kind === "local") {
+      if (!t.specThreadId) throw new experimental_PluginRpcRefusal({ code: "invalid", message: "This ticket has no open spec thread." });
+      const target = `markdown ticket ${t.label} in ${t.location.path}`;
+      const commands = {
+        grill: `/grill-me Grill ${target} and record agreed changes in the ticket.`,
+        triage: `/triage Triage ${target}. Record the outcome by updating its Status: line using the project's triage labels. Keep triage notes in the file.`,
+        split: `/to-tickets Split ${target} into smaller tickets that replace it in the same spec's issues folder. Update dependencies.`,
+      };
+      return plans.message(project, spec, t.specThreadId, commands[action]);
+    }
+
+    const target = `the ticket "${t.title}" in GitHub issue ${t.label} (${t.location.url})`;
+    const where = t.parent ? ` Each new ticket belongs to the same spec (${t.parent.title}).` : "";
+    const threadId = await startSkillThread({
+      project, skill: split ? "to-tickets" : "grill-me",
+      argument: split ? `${target}: split it into smaller tickets that together replace it.${where}` : target,
+      title: `${split ? "Split" : "Grill"}: ${t.title.slice(0, 60)}`,
+    });
+    return { threadId };
+  }
 
   /** Start a Claude Code thread in the project's default checkout that runs `skill` on `argument`. */
   async function startSkillThread(p: { project: string; skill: Skill; argument: string; title: string }): Promise<string> {
@@ -405,25 +427,19 @@ export default async function plugin(bb: BbPluginApi) {
     },
     async grillAgain({ project, spec }) {
       const s = await (await boardFor(project)).read.getSpec(spec);
-      const threadId = await startSkillThread({ project, skill: "grill-me", argument: `the spec "${s.title}" in ${whereIs(s)}`, title: `Grill again: ${s.title.slice(0, 60)}` });
-      return { threadId };
-    },
-    async grillTicket({ project, spec, ticket }) {
-      const t = await (await boardFor(project)).read.getTicket(spec, ticket);
-      const threadId = await startSkillThread({ project, skill: "grill-me", argument: `the ticket "${t.title}" in ${whereIs(t)}`, title: `Grill: ${t.title.slice(0, 60)}` });
-      return { threadId };
-    },
-    async splitTicket({ project, spec, ticket }) {
-      const t = await (await boardFor(project)).read.getTicket(spec, ticket);
-      const where = t.parent ? ` Each new ticket belongs to the same spec (${t.parent.title}).` : "";
+      if (s.location.kind === "local") {
+        if (!s.specThreadId) throw new experimental_PluginRpcRefusal({ code: "invalid", message: "This spec has no open spec thread." });
+        return plans.message(project, spec, s.specThreadId, `/grill-me Grill the spec in ${s.location.path} and record agreed changes there.`);
+      }
       const threadId = await startSkillThread({
-        project,
-        skill: "to-tickets",
-        argument: `the ticket "${t.title}" in ${whereIs(t)}: split it into smaller tickets that together replace it.${where}`,
-        title: `Split: ${t.title.slice(0, 60)}`,
+        project, skill: "grill-me", title: `Grill again: ${s.title.slice(0, 60)}`,
+        argument: `the spec "${s.title}" in GitHub issue ${s.label.replace(/^spec /, "")} (${s.location.url})`,
       });
       return { threadId };
     },
+    grillTicket: input => planTicket(input, "grill"),
+    triageTicket: input => planTicket(input, "triage"),
+    splitTicket: input => planTicket(input, "split"),
     async advanceDraft({ threadId }) {
       const d = await readDraft(threadId);
       if (!d) throw new experimental_PluginRpcRefusal({ code: "not_found", message: "This thread is not grilling an idea" });

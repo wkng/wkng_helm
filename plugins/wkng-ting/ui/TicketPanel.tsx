@@ -1,9 +1,7 @@
 import {
   Markdown,
   UrlLink,
-  experimental_useRpcMutation,
   experimental_useRpcQuery,
-  useBbNavigate,
   type PluginRpcResult,
 } from "@get-bb/plugin-sdk/app";
 import type { ReactNode } from "react";
@@ -14,7 +12,8 @@ import { CodeView } from "./CodeView";
 import { isActive } from "./run";
 import { ImplementButton, ReviewTab, RunTab, useRun } from "./RunTabs";
 import { ago, statusText } from "./status";
-import { Button, Card, Chip, CloseGlyph, RegrillGlyph, SectionLabel, StatusIcon, Tabs, buttonClass } from "./ui";
+import { TicketPlanningButton } from "./TicketPlanningButton";
+import { Card, Chip, CloseGlyph, SectionLabel, StatusIcon, Tabs, buttonClass } from "./ui";
 
 // Layout and type follow the Paper designs "B3 · Ticket details" and "B4 · Code review", in bb's own colours.
 
@@ -109,7 +108,7 @@ export function TicketPanel({
       {error && <p className="px-5 py-4 text-sm text-destructive">{error.message}</p>}
       {data &&
         (tab === "code" ? (
-          <CodeView input={input} />
+          <CodeView input={input} canSplit={data.location.kind === "github" || !!data.specThreadId} />
         ) : tab === "review" ? (
           <ReviewTab input={input} pr={data.pr} canRetry={data.status === "failed"} canResolve={data.status === "failed" && data.location.kind === "local"} onClose={onClose} />
         ) : tab === "run" ? (
@@ -137,8 +136,6 @@ function Details({
   onOpen: (ref: Ref) => void;
   onOpenSpec: (spec: string) => void;
 }) {
-  const navigate = useBbNavigate();
-  const grill = experimental_useRpcMutation({ contract: rpcContract, method: "grillTicket" });
   const sections = ticketSections(data.body);
   const stories = storiesOf(data.body);
   return (
@@ -195,26 +192,11 @@ function Details({
       </div>
       <div className="flex flex-wrap items-center gap-2 border-t border-border px-5 py-4">
         {canImplement && <ImplementButton input={input} />}
-        <Button
-          variant="secondary"
-          disabled={grill.isPending}
-          onClick={() =>
-            grill
-              .mutate(input)
-              .then(({ threadId }) => navigate.toThread(threadId))
-              .catch(() => undefined)
-          }
-        >
-          <RegrillGlyph />
-          Grill this ticket
-        </Button>
+        {data.canTriage && <TicketPlanningButton method="triageTicket" input={input} />}
+        {(data.location.kind === "github" || data.specThreadId) && <TicketPlanningButton method="grillTicket" input={input} />}
+        {data.specThreadId && <TicketPlanningButton method="splitTicket" input={input} />}
         <span className="flex-1" />
         <LocationButton location={data.location} className="border-transparent bg-transparent px-2.5 text-muted-foreground shadow-none [box-shadow:none]" />
-        {grill.error && (
-          <p role="alert" className="w-full text-xs text-destructive">
-            {grill.error.message}
-          </p>
-        )}
       </div>
     </>
   );

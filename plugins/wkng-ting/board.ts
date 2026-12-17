@@ -235,6 +235,8 @@ export const specDetail = z.object({
 export type SpecDetail = z.infer<typeof specDetail>;
 
 export const ticketDetail = z.object({
+  specThreadId: z.string().optional(),
+  canTriage: z.boolean().optional(),
   id: z.string(),
   label: z.string(),
   title: z.string(),

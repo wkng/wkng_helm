@@ -123,20 +123,22 @@ function SideCard({ spec, source, input }: { spec: SpecData; source: string | nu
         </div>
       )}
       <div className="flex gap-2">
-        <Button
-          variant="secondary"
-          className="h-8.5 flex-1 justify-center text-[12.5px] font-medium"
-          disabled={grill.isPending}
-          onClick={() =>
-            grill
-              .mutate(input)
-              .then(({ threadId }) => navigate.toThread(threadId))
-              .catch(() => undefined)
-          }
-        >
-          <RegrillGlyph />
-          Grill again
-        </Button>
+        {(spec.location.kind === "github" || spec.specThreadId) && (
+          <Button
+            variant="secondary"
+            className="h-8.5 flex-1 justify-center text-[12.5px] font-medium"
+            disabled={grill.isPending}
+            onClick={() =>
+              grill
+                .mutate(input)
+                .then(({ threadId }) => navigate.toThread(threadId))
+                .catch(() => undefined)
+            }
+          >
+            <RegrillGlyph />
+            Grill again
+          </Button>
+        )}
         <LocationButton location={spec.location} className="h-8.5 flex-1 justify-center text-[12.5px] font-medium" />
       </div>
       {grill.error && (

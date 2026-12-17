@@ -208,17 +208,19 @@ export const rpcContract = defineRpcContract({
     output: z.object({ threadId: z.string(), idea: z.string(), createdAt: z.string(), entries: z.array(grillingEntry) }).nullable(),
     tags: draftsTag,
   },
-  /** Start a Claude Code thread that grills an existing spec again. */
+  /** Markdown planning uses the spec thread. GitHub issues use a new skill thread. */
   grillAgain: {
     input: z.object({ project: projectId, spec: itemId }).strict(),
     output: z.object({ threadId: z.string() }),
   },
-  /** Start a Claude Code thread that grills one ticket. */
   grillTicket: {
     input: ticketInput,
     output: z.object({ threadId: z.string() }),
   },
-  /** Start a Claude Code thread that splits one ticket into smaller ones (/to-tickets). */
+  triageTicket: {
+    input: ticketInput,
+    output: z.object({ threadId: z.string() }),
+  },
   splitTicket: {
     input: ticketInput,
     output: z.object({ threadId: z.string() }),

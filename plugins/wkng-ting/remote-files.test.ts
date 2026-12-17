@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import assert from "node:assert/strict";
 import { afterEach, test } from "node:test";
 import { createLocalBoard } from "./local-board.ts";
@@ -6,7 +7,7 @@ import { createRemoteBoard, createRemoteFiles } from "./remote-files.ts";
 // A fake api.github.com for one repository, `o/r`, whose branches point at commits holding these files.
 type Commit = Record<string, string>;
 const b64 = (s: string) => Buffer.from(s).toString("base64");
-const blobSha = (s: string) => Buffer.from(s).toString("hex").padEnd(40, "0").slice(0, 40);
+const blobSha = (s: string) => createHash("sha1").update(s).digest("hex");
 
 function fakeGitHub(repo: { defaultBranch: string; branches: Record<string, string>; commits: Record<string, Commit>; pulls?: Record<string, unknown>; truncated?: boolean }) {
   const requests: string[] = [];
@@ -195,4 +196,31 @@ test("notes alone in a PR folder do not hide the base spec", async () => {
   const board = createRemoteBoard(options(), ".scratch", [managed]);
   assert.deepEqual((await board.listSpecs()).map(s => s.title), ["Base"]);
   assert.equal((await board.getSpec("answers")).specThreadId, undefined);
+});
+
+test("only managed tickets needing triage or information offer Triage, including mapped labels", async () => {
+  fakeGitHub({
+    defaultBranch: "trunk", branches: { trunk: "base" }, pulls: { 7: open },
+    commits: {
+      base: { ".scratch/other/issues/01-old.md": ticket("needs-info") },
+      tip: {
+        "docs/agents/triage-labels.md": "| `needs-info` | `ask-owner` | |",
+        ".scratch/answers/issues/01-new.md": ticket("needs-triage"),
+        ".scratch/answers/issues/02-info.md": ticket("needs-info"),
+        ".scratch/answers/issues/03-custom.md": ticket("ask-owner"),
+        ".scratch/answers/issues/04-ready.md": ticket("ready-for-agent"),
+        ".scratch/answers/issues/05-unknown.md": ticket("unknown"),
+        ".scratch/answers/issues/06-missing.md": "# Missing",
+      },
+    },
+  });
+  const board = createRemoteBoard(options(), ".scratch", [managed]);
+  for (const id of ["01", "02", "03", "04", "05", "06"]) {
+    const detail = await board.getTicket("answers", id);
+    assert.equal(detail.specThreadId, "thr_answers");
+    assert.equal(detail.canTriage, Number(id) <= 3, id);
+  }
+  const old = await board.getTicket("other", "01");
+  assert.equal(old.specThreadId, undefined);
+  assert.ok(!old.canTriage);
 });

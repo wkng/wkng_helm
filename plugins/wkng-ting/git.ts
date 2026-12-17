@@ -229,11 +229,15 @@ fi
   };
 }
 
-/** Pin the exact commit we inspect and push, even if the spec thread resumes. */
-export async function planningCommit(path: string, branch: string, base: string) {
+export async function requireSpecBranch(path: string, branch: string) {
   const ref = (await git(path, ["symbolic-ref", "HEAD"])).trim();
   if (ref !== `refs/heads/${branch}`) throw new Error(`Expected spec branch ${branch}, found ${ref}`);
-  const commit = (await git(path, ["rev-parse", "--verify", `${ref}^{commit}`])).trim();
+}
+
+/** Pin the exact commit we inspect and push, even if the spec thread resumes. */
+export async function planningCommit(path: string, branch: string, base: string) {
+  await requireSpecBranch(path, branch);
+  const commit = (await git(path, ["rev-parse", "--verify", `refs/heads/${branch}^{commit}`])).trim();
   if (commit === base) return null;
   await git(path, ["merge-base", "--is-ancestor", base, commit]);
   const names = await git(path, ["diff", "--name-only", "-z", "--no-renames", "--diff-filter=AM", base, commit]);
@@ -242,8 +246,7 @@ export async function planningCommit(path: string, branch: string, base: string)
 
 /** After publication, update only the assigned branch. Never stash, discard, or merge local work. */
 export async function fastForwardSpec(path: string, branch: string, commit: string): Promise<string | null> {
-  const ref = (await git(path, ["symbolic-ref", "HEAD"])).trim();
-  if (ref !== `refs/heads/${branch}`) throw new Error(`Expected spec branch ${branch}, found ${ref}`);
+  await requireSpecBranch(path, branch);
   if ((await git(path, ["status", "--porcelain", "--untracked-files=all"])).trim()) {
     return "Skipped worktree update because it has uncommitted edits.";
   }

@@ -56,7 +56,7 @@ export function ticketNumber(path: string): number | null {
   return match ? Number(match[1]) : null;
 }
 
-export function createLocalBoard(files: ProjectFiles, dir: string): Board {
+export function createLocalBoard(files: ProjectFiles, dir: string, specThreadId?: string): Board {
   async function layout() {
     const specs = new Map<string, { spec: boolean; issues: Map<number, string> }>();
     for (const path of await files.list(dir)) {
@@ -173,6 +173,7 @@ export function createLocalBoard(files: ProjectFiles, dir: string): Board {
     async getSpec(slug): Promise<SpecDetail> {
       const s = await spec(slug);
       return {
+        specThreadId,
         id: s.slug,
         label: `${dir}/${s.slug}`,
         title: s.specDoc?.title ?? s.slug,
@@ -191,7 +192,10 @@ export function createLocalBoard(files: ProjectFiles, dir: string): Board {
       const t = s.tickets.find((x) => x.n === n);
       if (!t) throw new Error(`no ticket ${id.slice(0, 10)} in ${dir}/${slug.slice(0, 60)}`);
       const row = toRow(t, s.tickets);
+      const status = await role(t.doc.status);
       return {
+        specThreadId,
+        canTriage: !!specThreadId && (status === "needs-triage" || status === "needs-info"),
         id: row.id,
         label: row.label,
         title: row.title,
