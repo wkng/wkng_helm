@@ -428,6 +428,13 @@ test("a missing or misdirected markdown spec PR stops the run before implementat
   }
 });
 
+test("a GitHub ticket never builds on a spec branch that has no open PR", async () => {
+  const { deps, calls } = fake({ branches: [specPr.branch] });
+  const result = await runIssue(deps, cfg, one, live(), { specPr });
+  assert.equal(result.outcome, "fail");
+  assert.ok(!calls.some((c) => c.startsWith("spawn impl")), calls.join(", "));
+});
+
 test("a spec PR retargeted to main during review receives no push", async () => {
   const base = "feat/drop-agentcore";
   const { deps, calls } = fake({ markdown: mdTicket, branches: [specPr.branch] });

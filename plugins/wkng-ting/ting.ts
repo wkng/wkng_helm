@@ -253,7 +253,7 @@ async function runIssueSteps(
       from = specPr.base;
       if (await deps.pulls.branchExists(specPr.branch)) {
         existing = await matchingSpecPr(deps.pulls, specPr);
-        if (!existing && ticket.kind === "markdown") {
+        if (!existing) {
           throw new IssueFailure(`${specPr.branch} exists without an open PR. Verify its base and open a PR to ${specPr.base} before retrying.`);
         }
         from = specPr.branch;
