@@ -177,12 +177,15 @@ export const rpcContract = defineRpcContract({
    */
   branchSync: {
     input: z.object({ project: projectId }).strict(),
-    output: z.object({ branch: z.string(), reasons: z.array(z.string()), pushable: z.boolean(), pushRefusal: z.string().nullable() }).nullable(),
+    output: z.object({ branch: z.string(), tip: z.string().nullable(), reasons: z.array(z.string()), pushable: z.boolean(), pushRefusal: z.string().nullable() }).nullable(),
     tags: boardTag,
   },
-  /** Push the checkout's base branch tip to GitHub with Ting's token: only on a click, never forced, never main or master. */
+  /**
+   * Push the checkout's base branch to GitHub with Ting's token: only on a click, never forced, never main or
+   * master. `tip` is the commit the page showed; the push is refused if the branch has moved since.
+   */
   pushBase: {
-    input: z.object({ project: projectId }).strict(),
+    input: z.object({ project: projectId, tip: z.string().regex(/^[0-9a-f]{40}([0-9a-f]{24})?$/) }).strict(),
     output: z.null(),
   },
   /** Stop a ticket's run, or take it off the queue. */

@@ -506,10 +506,10 @@ export default async function plugin(bb: BbPluginApi) {
     },
     async branchSync({ project }, ctx) {
       const s = await branchSync(project, readSignal(ctx.experimental_signal));
-      return s && { branch: s.branch, reasons: syncReasons(s), pushable: pushable(s), pushRefusal: pushRefusal(s) };
+      return s && { branch: s.branch, tip: s.tip, reasons: syncReasons(s), pushable: pushable(s), pushRefusal: pushRefusal(s) };
     },
-    async pushBase({ project }) {
-      const { branch, commit } = await pushBase(project, AbortSignal.timeout(120_000));
+    async pushBase({ project, tip }) {
+      const { branch, commit } = await pushBase(project, tip, AbortSignal.timeout(120_000));
       log(`${project}: pushed ${branch} at ${commit.slice(0, 12)} on request`);
       bb.rpc.experimental_invalidate(boardTag({ project }));
       return null;

@@ -293,8 +293,11 @@ export function createTrackers(
     return localSync(projectId, tracker.directory, tracker.code, signal, await ghToken(tracker.code.githubUser));
   }
 
-  /** Push the checkout's base branch tip to GitHub with Ting's token, only on a person's click; never forced. */
-  async function pushBase(projectId: string, signal: AbortSignal): Promise<{ branch: string; commit: string }> {
+  /**
+   * Push the checkout's base branch to GitHub with Ting's token, only on a person's click; never forced.
+   * `seen` is the tip the page showed: agent worktrees share the checkout's refs, so the branch may have moved.
+   */
+  async function pushBase(projectId: string, seen: string, signal: AbortSignal): Promise<{ branch: string; commit: string }> {
     const tracker = await requireTracker(projectId);
     if (tracker.kind !== "local" || !tracker.code) {
       throw new experimental_PluginRpcRefusal({ code: "invalid", message: "Only a markdown tracker with a GitHub repository builds on a base branch." });
@@ -303,6 +306,9 @@ export function createTrackers(
     const sync = await localSync(projectId, tracker.directory, tracker.code, signal, token);
     const refusal = pushRefusal(sync);
     if (refusal) throw new experimental_PluginRpcRefusal({ code: "conflict", message: refusal });
+    if (sync.tip !== seen) {
+      throw new experimental_PluginRpcRefusal({ code: "conflict", message: `${sync.branch} moved to ${sync.tip!.slice(0, 12)} since the page showed ${seen.slice(0, 12)}. Check it, then push again.` });
+    }
     const { root } = await projectFolder(projectId, signal);
     await createGit(`https://github.com/${sync.repository}.git`, async () => token, signal).push(root, sync.tip!, sync.branch);
     return { branch: sync.branch, commit: sync.tip! };

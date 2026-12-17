@@ -29,6 +29,7 @@ export function BranchNotice({ project }: { project: string }) {
     <div role="status" className="flex items-start gap-3 rounded-xl border border-warning/25 bg-warning/[0.07] px-3.5 py-3">
       <div className="flex min-w-0 flex-1 flex-col gap-0.5">
         <span className="text-[12.5px] leading-4 font-medium text-warning">Implement is off until GitHub has {data.branch}</span>
+        {data.pushable && data.tip && <span className="font-mono text-[11px] leading-4 text-warning/70">Push sends {data.branch} at {data.tip.slice(0, 12)}</span>}
         {data.reasons.map((r) => (
           <span key={r} className="text-xs leading-4.25 text-warning/70">
             {r}
@@ -42,9 +43,9 @@ export function BranchNotice({ project }: { project: string }) {
           variant="secondary"
           size="sm"
           className="shrink-0"
-          disabled={push.isPending || data.pushRefusal !== null}
+          disabled={push.isPending || data.pushRefusal !== null || data.tip === null}
           title={data.pushRefusal ?? `Push this checkout's ${data.branch} to GitHub`}
-          onClick={() => push.mutate({ project }).catch(() => undefined)}
+          onClick={() => data.tip && push.mutate({ project, tip: data.tip }).catch(() => undefined)}
         >
           {push.isPending ? "Pushing…" : `Push ${data.branch}`}
         </Button>
