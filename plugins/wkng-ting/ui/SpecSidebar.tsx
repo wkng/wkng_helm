@@ -357,7 +357,7 @@ type DraftItem = PluginRpcResult<(typeof rpcContract)["drafts"]>[number];
 const stageText = (d: DraftItem) =>
   d.stage === "grilling" ? "grilling" : d.stage === "spec" ? "writing spec" : d.stage === "tickets" ? (d.running ? "making tickets" : "spec written") : "tickets";
 
-/** New idea threads that haven't reached tickets; each opens its thread. */
+/** Managed markdown specs and unfinished GitHub ideas; each opens its thread. */
 function DraftList({ drafts, error }: { drafts: DraftItem[] | undefined; error: Error | null }) {
   const navigate = useBbNavigate();
   return (

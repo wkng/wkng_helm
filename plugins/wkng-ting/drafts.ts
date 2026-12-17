@@ -156,9 +156,9 @@ export function buildSummary(tickets: readonly Pick<TicketRow, "status">[]) {
   return { running, merged, total: counted.length, done: counted.length > 0 && merged === counted.length };
 }
 
-/** The project's ideas still on their way to tickets, newest first: the sidebar's Drafts tab. */
+/** Managed markdown threads and GitHub ideas still on their way to tickets, newest first: the sidebar's Drafts tab. */
 export const openDrafts = (drafts: readonly Draft[], project: string): Draft[] =>
-  drafts.filter((d) => d.project === project && d.stage !== "build").sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+  drafts.filter((d) => d.project === project && (d.markdown || d.stage !== "build")).sort((a, b) => b.createdAt.localeCompare(a.createdAt));
 
 /** The draft whose thread grilled and published GitHub spec `spec`: its Grilling log. */
 export const draftForSpec = (drafts: readonly Draft[], project: string, spec: string): Draft | null =>

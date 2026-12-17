@@ -24,7 +24,7 @@ test("the first planning push opens a draft on the chosen base, later commits sh
   });
   const github = createGitHub(spec.repository, "token", AbortSignal.timeout(1000));
   const push = async (commit: string, branch: string) => { events.push([commit, branch]); };
-  const files = [".scratch/search/spec.md"];
+  const files = [".scratch/search/spec.md", ".scratch/search/issues/01-group/notes.md"];
   const first = await publishPlan(idea, spec, { commit: "a", files }, push, github);
   assert.equal(first.spec.prNumber, 12);
   assert.equal(first.draft.stage, "tickets");
@@ -36,15 +36,26 @@ test("the first planning push opens a draft on the chosen base, later commits sh
   assert.deepEqual(events, [["a", "bb/search"], { head: "bb/search", base: "dev", draft: true }, ["b", "bb/search"]]);
 });
 
-
 test("Drop spec closes an existing draft and always retires the thread and worktree", async () => {
   for (const prNumber of [null, 12]) {
     const events: string[] = [];
     await dropPlan({ ...spec, prNumber }, {
+      async findDraft() { throw new Error("No uncertain PR to recover"); },
       async close(n) { events.push(`close ${n}`); },
       async archive(id) { events.push(`archive ${id}`); },
       async remove(id) { events.push(`delete ${id}`); },
     });
     assert.deepEqual(events, [...(prNumber ? ["close 12"] : []), "archive thr", "delete env"]);
   }
+});
+
+test("Drop recovers a draft whose creation response was lost", async () => {
+  const closed: number[] = [];
+  await dropPlan({ ...spec, openingPr: true }, {
+    async findDraft(branch) { assert.equal(branch, "bb/search"); return 17; },
+    async close(n) { closed.push(n); },
+    async archive() {},
+    async remove() {},
+  });
+  assert.deepEqual(closed, [17]);
 });

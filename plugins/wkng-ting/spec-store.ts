@@ -8,6 +8,8 @@ const specState = z.object({
   branch: z.string(),
   environmentId: z.string(),
   specThreadId: z.string(),
+  // True across a lost GitHub response or a failed PR number write.
+  openingPr: z.boolean().optional(),
   prNumber: z.number().int().positive().nullable(),
   lastTicketCommit: z.string().min(1).nullable(),
 });

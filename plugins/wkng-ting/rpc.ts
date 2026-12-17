@@ -229,7 +229,7 @@ export const rpcContract = defineRpcContract({
     output: draft.nullable(),
     tags: draftTag,
   },
-  /** The project's ideas still being grilled or written up, newest first. */
+  /** Managed markdown specs and unfinished GitHub ideas, newest first. */
   drafts: {
     input: z.object({ project: projectId }).strict(),
     output: z.array(draft),

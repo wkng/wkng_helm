@@ -1,3 +1,4 @@
+import { ticketNumber } from "./local-board.ts";
 import type { Draft } from "./drafts.ts";
 import type { SpecState } from "./spec-store.ts";
 import type { GitHubClient } from "./ting.ts";
@@ -24,20 +25,22 @@ export async function publishPlan(
 
   const folder = `${plan.directory}/${plan.slug}/`;
   const tickets = files.filter(path => path.startsWith(folder))
-    .flatMap(path => /^issues\/(\d{1,3})-.*\.md$/.exec(path.slice(folder.length))?.[1] ?? []).map(Number);
+    .map(path => ticketNumber(path.slice(folder.length))).filter(n => n !== null);
   const stage = !files.includes(folder + "spec.md") ? "grilling" : tickets.length ? "build" : "tickets";
   return {
-    spec: { ...spec, prNumber },
+    spec: { ...spec, prNumber, openingPr: false },
     draft: { ...draft, stage, running: false, tickets, markdown: { ...plan, published: commit, error: null } },
   };
 }
 
 export async function dropPlan(spec: SpecState, ops: {
+  findDraft(branch: string): Promise<number | null>;
   close(pr: number): Promise<void>;
   archive(threadId: string): Promise<void>;
   remove(environmentId: string): Promise<void>;
 }) {
-  if (spec.prNumber !== null) await ops.close(spec.prNumber);
+  const number = spec.prNumber ?? (spec.openingPr ? await ops.findDraft(spec.branch) : null);
+  if (number !== null) await ops.close(number);
   await ops.archive(spec.specThreadId);
   await ops.remove(spec.environmentId);
 }

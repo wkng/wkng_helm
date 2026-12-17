@@ -129,7 +129,10 @@ export function createSpecThreads(bb: BbPluginApi, ops: {
         const token = await tokenFor(d.project, spec.repository);
         const signal = AbortSignal.timeout(60_000);
         const git = createGit(`https://github.com/${spec.repository}.git`, async () => token, signal);
-        const result = await publishPlan(d, spec, change, (commit, branch) => git.push(path, commit, branch), createGitHub(spec.repository, token, signal));
+        const result = await publishPlan(d, spec, change, async (commit, branch) => {
+          await git.push(path, commit, branch);
+          if (spec.prNumber === null) await store.save({ ...spec, openingPr: true });
+        }, createGitHub(spec.repository, token, signal));
         await store.save(result.spec);
         await ops.saveDraft(result.draft);
       } catch (error) {
@@ -144,6 +147,11 @@ export function createSpecThreads(bb: BbPluginApi, ops: {
       if (!d?.markdown) throw new Error("No markdown spec for this thread");
       const spec = await state(d);
       await dropPlan(spec, {
+        async findDraft(branch) {
+          const token = await tokenFor(d.project, spec.repository);
+          const github = createGitHub(spec.repository, token, AbortSignal.timeout(30_000));
+          return (await github.findOpenPullRequest(branch))?.number ?? null;
+        },
         close: async n => closeDraft(spec.repository, await tokenFor(d.project, spec.repository), n, spec.branch),
         async archive(threadId) { await threads.archive({ threadId }); },
         async remove(environmentId) { await environments.delete({ environmentId }); },

@@ -50,6 +50,12 @@ const pad = (n: number) => String(n).padStart(2, "0");
 
 type Ticket = { n: number; path: string; doc: Doc; status: TicketStatus; note: string | null; blockedBy: number[] };
 
+/** Path relative to a spec folder. Nested notes are not tickets. */
+export function ticketNumber(path: string): number | null {
+  const match = /^issues\/(\d{1,3})-[^/]*\.md$/.exec(path);
+  return match ? Number(match[1]) : null;
+}
+
 export function createLocalBoard(files: ProjectFiles, dir: string): Board {
   async function layout() {
     const specs = new Map<string, { spec: boolean; issues: Map<number, string> }>();
@@ -57,8 +63,8 @@ export function createLocalBoard(files: ProjectFiles, dir: string): Board {
       const [slug, ...rest] = path.split("/");
       const entry = specs.get(slug) ?? { spec: false, issues: new Map<number, string>() };
       if (rest.length === 1 && rest[0] === "spec.md") entry.spec = true;
-      const issue = rest.length === 2 && rest[0] === "issues" ? rest[1].match(/^(\d{1,3})-.*\.md$/) : null;
-      if (issue) entry.issues.set(Number(issue[1]), `${dir}/${path}`);
+      const issue = ticketNumber(rest.join("/"));
+      if (issue !== null) entry.issues.set(issue, `${dir}/${path}`);
       if (entry.spec || entry.issues.size) specs.set(slug, entry);
     }
     return specs;
