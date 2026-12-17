@@ -215,3 +215,14 @@ export function createGit(remoteUrl: string, token: () => Promise<string>, signa
     },
   };
 }
+
+/** Pin the exact commit we inspect and push, even if the spec thread resumes. */
+export async function planningCommit(path: string, branch: string, base: string) {
+  const ref = (await git(path, ["symbolic-ref", "HEAD"])).trim();
+  if (ref !== `refs/heads/${branch}`) throw new Error(`Expected spec branch ${branch}, found ${ref}`);
+  const commit = (await git(path, ["rev-parse", "--verify", `${ref}^{commit}`])).trim();
+  if (commit === base) return null;
+  await git(path, ["merge-base", "--is-ancestor", base, commit]);
+  const names = await git(path, ["diff", "--name-only", "-z", "--no-renames", "--diff-filter=AM", base, commit]);
+  return { commit, files: names.split("\0").filter(Boolean) };
+}

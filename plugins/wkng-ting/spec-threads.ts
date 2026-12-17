@@ -1,0 +1,173 @@
+import { randomUUID } from "node:crypto";
+import { setTimeout as delay } from "node:timers/promises";
+import type { BbPluginApi } from "@get-bb/plugin-sdk";
+import { startDraft, type Draft } from "./drafts.ts";
+import { createGit, fetchBranch, githubRepository, originUrl, planningCommit } from "./git.ts";
+import { closeDraft, createGitHub } from "./github.ts";
+import { dropPlan, publishPlan } from "./planning.ts";
+import { defaultBranch } from "./remote-files.ts";
+import type { TrackerConfig } from "./rpc.ts";
+import { COMMAND, PROVIDER } from "./skill-thread.ts";
+import { specBase } from "./spec-rules.ts";
+import { createSpecStore } from "./spec-store.ts";
+import { ghToken } from "./trackers.ts";
+
+const instructions = "Work only in this spec worktree. Commit your planning files here, including ignored tracker files if necessary. Never push or open a PR. Ting handles publication.";
+
+export function createSpecThreads(bb: BbPluginApi, ops: {
+  requireTracker(project: string): Promise<TrackerConfig>;
+  readDraft(id: string): Promise<Draft | null>;
+  saveDraft(d: Draft): Promise<void>;
+  forgetDraft(d: Draft): Promise<void>;
+}) {
+  const store = createSpecStore(bb.storage.kv);
+  const { environments, threads } = bb.sdk;
+
+  async function trackerFor(project: string) {
+    const tracker = await ops.requireTracker(project);
+    if (tracker.kind !== "local" || !tracker.code) throw new Error("Configure a GitHub repository and account for this markdown tracker first.");
+    return { ...tracker.code, directory: tracker.directory };
+  }
+
+  async function resolveBase(tracker: Awaited<ReturnType<typeof trackerFor>>, chosen: string | null) {
+    return specBase(chosen, tracker.baseBranch ?? "", "") ||
+      defaultBranch(tracker.repository, await ghToken(tracker.githubUser), AbortSignal.timeout(30_000));
+  }
+
+  // Keep idle notifications, retries and Drop in order for each thread.
+  const pending = new Map<string, Promise<void>>();
+  function schedule(id: string, action: () => Promise<void>) {
+    const task = (pending.get(id) ?? Promise.resolve()).catch(() => {}).then(action);
+    pending.set(id, task);
+    return task.finally(() => {
+      if (pending.get(id) === task) pending.delete(id);
+    });
+  }
+
+  async function start(project: string, idea: string, skill: "grill-me" | "grill-with-docs", chosen: string | null) {
+    const tracker = await trackerFor(project);
+    const { directory, repository, githubUser } = tracker;
+    const base = await resolveBase(tracker, chosen);
+    const source = (await bb.sdk.projects.get({ projectId: project })).sources.find(s => s.isDefault);
+    if (!source || githubRepository(await originUrl(source.path) ?? "")?.toLowerCase() !== repository.toLowerCase()) {
+      throw new Error(`The project's default checkout must have ${repository} as its GitHub origin.`);
+    }
+    const token = await ghToken(githubUser);
+    const remote = `https://github.com/${repository}.git`;
+    const baseCommit = await fetchBranch(source.path, remote, token, base, AbortSignal.timeout(60_000));
+    const slug = (idea.toLowerCase().slice(0, 48).replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "idea") + "-" + randomUUID().slice(0, 8);
+    let env = await environments.experimental_create({
+      projectId: project, hostId: source.hostId, hold: "user", name: slug,
+      provider: { id: "git-worktree", inputs: { branch: { kind: "named", name: `refs/remotes/origin/${base}` } } },
+    });
+    const environmentId = env.id;
+    let threadId: string | undefined;
+    try {
+      const signal = AbortSignal.timeout(180_000);
+      while (env.status === "creating" || env.status === "provisioning") {
+        await delay(500, undefined, { signal });
+        env = await environments.get({ environmentId, signal });
+      }
+      const branch = env.branchName;
+      if (env.status !== "ready" || !env.isWorktree || !env.path || !branch || [base, "main", "master"].includes(branch)) {
+        throw new Error(env.statusMessage || "bb did not create a separate spec worktree");
+      }
+      if (await createGit(remote, async () => token).head(env.path) !== baseCommit) throw new Error(`Spec worktree did not start at origin/${base}`);
+      const thread = await threads.spawn({
+        projectId: project, providerId: PROVIDER, permissionMode: "auto",
+        title: `Idea: ${idea.slice(0, 60)}`,
+        environment: { type: "reuse", environmentId }, pluginMetadata: { specId: slug },
+        prompt: `${COMMAND[skill]} ${idea}\n\nThis thread owns markdown spec ${directory}/${slug}/spec.md and its issues/ folder. ${instructions}`,
+      });
+      const id = String(thread.id);
+      threadId = id;
+      await schedule(id, async () => {
+        await store.save({ project, spec: slug, repository, base, branch, environmentId, specThreadId: id, prNumber: null, lastTicketCommit: null });
+        await ops.saveDraft({
+          ...startDraft({ threadId: id, idea, project }, new Date().toISOString()),
+          markdown: { directory, slug, baseCommit, published: null, error: null },
+        });
+      });
+      return { threadId: id };
+    } catch (error) {
+      if (threadId) {
+        await threads.archive({ threadId });
+        await store.remove({ project, spec: slug });
+      }
+      await environments.delete({ environmentId });
+      throw error;
+    }
+  }
+
+  async function state(d: Draft) {
+    const spec = await store.read({ project: d.project, spec: d.markdown!.slug });
+    if (!spec || spec.specThreadId !== d.threadId) throw new Error("Spec thread registration missing");
+    return spec;
+  }
+
+  async function tokenFor(project: string, repository: string) {
+    const tracker = await trackerFor(project);
+    if (tracker.repository !== repository) throw new Error(`Restore the tracker repository to ${repository} first.`);
+    return ghToken(tracker.githubUser);
+  }
+
+  function publish(id: string) {
+    return schedule(id, async () => {
+      const d = await ops.readDraft(id);
+      if (!d?.markdown) return;
+      const plan = d.markdown;
+      try {
+        const spec = await state(d);
+        const env = await environments.get({ environmentId: spec.environmentId });
+        if (!env.isWorktree || !env.path || env.status !== "ready") throw new Error("Spec worktree unavailable");
+        const path = env.path;
+        const change = await planningCommit(path, spec.branch, plan.baseCommit);
+        if (!change || change.commit === plan.published) {
+          if (d.running || plan.error) await ops.saveDraft({ ...d, running: false, markdown: { ...plan, error: null } });
+          return;
+        }
+        const token = await tokenFor(d.project, spec.repository);
+        const signal = AbortSignal.timeout(60_000);
+        const git = createGit(`https://github.com/${spec.repository}.git`, async () => token, signal);
+        const result = await publishPlan(d, spec, change, (commit, branch) => git.push(path, commit, branch), createGitHub(spec.repository, token, signal));
+        await store.save(result.spec);
+        await ops.saveDraft(result.draft);
+      } catch (error) {
+        await ops.saveDraft({ ...d, running: false, markdown: { ...plan, error: String(error) } });
+      }
+    });
+  }
+
+  function drop(id: string) {
+    return schedule(id, async () => {
+      const d = await ops.readDraft(id);
+      if (!d?.markdown) throw new Error("No markdown spec for this thread");
+      const spec = await state(d);
+      await dropPlan(spec, {
+        close: async n => closeDraft(spec.repository, await tokenFor(d.project, spec.repository), n, spec.branch),
+        async archive(threadId) { await threads.archive({ threadId }); },
+        async remove(environmentId) { await environments.delete({ environmentId }); },
+      });
+      await ops.forgetDraft(d);
+      await store.remove(spec);
+    });
+  }
+
+  function advance(id: string) {
+    return schedule(id, async () => {
+      const d = await ops.readDraft(id);
+      if (!d?.markdown || d.running || d.stage === "build") throw new Error("No pending planning step");
+      const path = `${d.markdown.directory}/${d.markdown.slug}`;
+      const command = d.stage === "grilling" ? `/to-spec Write ${path}/spec.md` : `/to-tickets Split ${path}/spec.md into ${path}/issues/NN-title.md files`;
+      const text = `${command}. Follow the skill's checks with me. ${instructions}`;
+      await threads.send({ threadId: id, mode: "auto", input: [{ type: "text", text, mentions: [] }] });
+      await ops.saveDraft({ ...d, running: true });
+    });
+  }
+
+  return {
+    start, publish, drop, advance,
+    async baseFor(project: string) { return resolveBase(await trackerFor(project), null); },
+    isPending: (id: string) => pending.has(id),
+  };
+}

@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import assert from "node:assert/strict";
 import test from "node:test";
-import { createGit, fetchBranch, githubRepository, isAllowedConfigKey, originUrl } from "./git.ts";
+import { createGit, fetchBranch, githubRepository, isAllowedConfigKey, originUrl, planningCommit } from "./git.ts";
 
 const env = { ...process.env, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null" };
 const sh = (cwd: string, ...args: string[]) => execFileSync("git", args, { cwd, env }).toString().trim();
@@ -155,4 +155,21 @@ test("a fetch that fails for another reason is not reported as a missing branch,
     assert.match(e.message, /^git fetch failed: /);
     return true;
   });
+});
+
+
+test("planning reads only committed work on the assigned branch, leaving the checkout alone", async () => {
+  const dir = repo();
+  const base = sh(dir, "rev-parse", "HEAD");
+  const path = join(dir, "linked");
+  sh(dir, "worktree", "add", "-qb", "bb/idea", path);
+  const read = () => planningCommit(path, "bb/idea", base);
+  writeFileSync(join(path, "spec.md"), "# Idea");
+  assert.equal(await read(), null);
+  sh(path, "add", "spec.md");
+  sh(path, "commit", "-qm", "plan");
+  assert.deepEqual(await read(), { commit: sh(path, "rev-parse", "HEAD"), files: ["spec.md"] });
+  assert.equal(sh(dir, "rev-parse", "HEAD"), base);
+  sh(path, "switch", "-qc", "another");
+  await assert.rejects(read, /bb\/idea/);
 });

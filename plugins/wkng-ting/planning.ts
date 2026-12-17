@@ -1,0 +1,43 @@
+import type { Draft } from "./drafts.ts";
+import type { SpecState } from "./spec-store.ts";
+import type { GitHubClient } from "./ting.ts";
+
+export async function publishPlan(
+  draft: Draft,
+  spec: SpecState,
+  { commit, files }: { commit: string; files: string[] },
+  push: (commit: string, branch: string) => Promise<void>,
+  github: GitHubClient,
+): Promise<{ draft: Draft; spec: SpecState }> {
+  const plan = draft.markdown!;
+  await push(commit, spec.branch);
+  let prNumber = spec.prNumber;
+  if (prNumber === null) {
+    // A previous attempt may have opened the PR before the store write failed.
+    const existing = await github.findOpenPullRequest(spec.branch);
+    if (existing && existing.base !== spec.base) throw new Error(`PR #${existing.number} targets ${existing.base}, expected ${spec.base}`);
+    prNumber = existing?.number ?? await github.openPullRequest({
+      head: spec.branch, base: spec.base, draft: true,
+      title: draft.idea.split("\n")[0].slice(0, 120), body: `Ting spec: ${plan.directory}/${plan.slug}/spec.md`,
+    });
+  }
+
+  const folder = `${plan.directory}/${plan.slug}/`;
+  const tickets = files.filter(path => path.startsWith(folder))
+    .flatMap(path => /^issues\/(\d{1,3})-.*\.md$/.exec(path.slice(folder.length))?.[1] ?? []).map(Number);
+  const stage = !files.includes(folder + "spec.md") ? "grilling" : tickets.length ? "build" : "tickets";
+  return {
+    spec: { ...spec, prNumber },
+    draft: { ...draft, stage, running: false, tickets, markdown: { ...plan, published: commit, error: null } },
+  };
+}
+
+export async function dropPlan(spec: SpecState, ops: {
+  close(pr: number): Promise<void>;
+  archive(threadId: string): Promise<void>;
+  remove(environmentId: string): Promise<void>;
+}) {
+  if (spec.prNumber !== null) await ops.close(spec.prNumber);
+  await ops.archive(spec.specThreadId);
+  await ops.remove(spec.environmentId);
+}

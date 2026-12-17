@@ -106,9 +106,10 @@ export function createGitHub(
     async comment(n, body) {
       await call("POST", `/issues/${n}/comments`, { body });
     },
-    async openPullRequest({ head, base, title, body }) {
+    async openPullRequest({ head, base, title, body, draft }) {
       const pr = await call<{ number: number }>("POST", "/pulls", {
         head,
+        draft,
         base,
         title,
         body,
@@ -146,4 +147,13 @@ export function createGitHub(
       }
     },
   };
+}
+
+export async function closeDraft(repository: string, token: string, number: number, branch: string) {
+  const call = githubRest(token, AbortSignal.timeout(30_000), `/repos/${repository}`);
+  const path = `/pulls/${number}`;
+  const pr = await call<{ state: string; draft: boolean; head: { ref: string } }>("GET", path);
+  if (pr.state === "closed") return;
+  if (!pr.draft || pr.head.ref !== branch) throw new Error(`PR #${number} is no longer a draft for ${branch}. Close it before dropping the spec.`);
+  await call("PATCH", path, { state: "closed" });
 }

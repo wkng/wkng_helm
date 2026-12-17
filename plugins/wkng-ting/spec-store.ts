@@ -19,8 +19,10 @@ const storageKey = ({ project, spec }: SpecKey) => `spec:${project}:${spec}`;
 export function createSpecStore(kv: {
   get(key: string): Promise<unknown>;
   set(key: string, value: SpecState): Promise<void>;
+  delete(key: string): Promise<void>;
 }) {
   return {
+    remove: (key: SpecKey) => kv.delete(storageKey(key)),
     async read(key: SpecKey): Promise<SpecState | null> {
       const raw = await kv.get(storageKey(key));
       return raw == null ? null : specState.parse(raw);

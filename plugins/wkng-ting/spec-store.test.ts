@@ -5,6 +5,7 @@ import { createSpecStore, type SpecState } from "./spec-store.ts";
 test("specs survive a restart and are isolated by project and spec", async () => {
   const values = new Map<string, unknown>();
   const kv = {
+    async delete(key: string) { values.delete(key); },
     async get(key: string) { return values.get(key); },
     async set(key: string, value: unknown) { values.set(key, structuredClone(value)); },
   };

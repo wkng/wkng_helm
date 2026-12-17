@@ -36,6 +36,13 @@ export const draft = z.preprocess(
     typedAt: z.string().nullable(),
     spec: z.number().nullable(),
     tickets: z.array(z.number()),
+    markdown: z.object({
+      directory: z.string(),
+      slug: z.string(),
+      baseCommit: z.string(),
+      published: z.string().nullable(),
+      error: z.string().nullable(),
+    }).optional(),
   }),
 );
 export type Draft = z.infer<typeof draft>;

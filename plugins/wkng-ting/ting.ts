@@ -76,7 +76,7 @@ type OpenPullRequest = { number: number; base: string; body: string };
 
 export type PullRequests = {
   /** Returns the PR number. */
-  openPullRequest(args: { head: string; base: string; title: string; body: string }): Promise<number>;
+  openPullRequest(args: { draft?: boolean; head: string; base: string; title: string; body: string }): Promise<number>;
   /** The open PR from `head` in this repository, or null. */
   findOpenPullRequest(head: string): Promise<OpenPullRequest | null>;
   editPullRequestBody(pr: number, body: string): Promise<void>;

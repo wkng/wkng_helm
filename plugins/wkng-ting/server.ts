@@ -19,6 +19,7 @@ import { createRunQueue, jobKey, type Job, type Target } from "./run-queue.ts";
 import { createRunStore } from "./run-store.ts";
 import { createTrackers, ghAccounts, switchAccount, type GithubProject, type TicketKey } from "./trackers.ts";
 import { serial } from "./serial.ts";
+import { createSpecThreads } from "./spec-threads.ts";
 import { PROVIDER, skillThread, type Skill } from "./skill-thread.ts";
 import { versionLine } from "./version.ts";
 
@@ -268,6 +269,14 @@ export default async function plugin(bb: BbPluginApi) {
     bb.rpc.experimental_invalidate([...draftTag(d), ...draftsTag(d), ...(d.stage === "build" ? boardTag(d) : [])]);
   }
 
+  const plans = createSpecThreads(bb, {
+    requireTracker, readDraft, saveDraft,
+    async forgetDraft(d) {
+      await bb.storage.kv.delete(draftKey(d.threadId));
+      bb.rpc.experimental_invalidate([...draftTag(d), ...draftsTag(d), ...boardTag(d)]);
+    },
+  });
+
   // shortcut: reads every draft record on each call; index by project if drafts pile up into the hundreds.
   async function allDrafts(): Promise<Draft[]> {
     const keys = await bb.storage.kv.list(draftKey(""));
@@ -294,6 +303,7 @@ export default async function plugin(bb: BbPluginApi) {
     const threadId = String(thread.id);
     void (async () => {
       const d = await readDraft(threadId);
+      if (d?.markdown) return;
       if (!d && (await savedTracker(String(project.id)))?.kind !== "github") return;
       const idea = thread.title ?? thread.titleFallback ?? "";
       const next = afterDispatch(d, input.blocks, { threadId, project: String(project.id), idea }, new Date().toISOString());
@@ -303,7 +313,10 @@ export default async function plugin(bb: BbPluginApi) {
   });
 
   bb.events.on("thread.idle", async ({ thread, lastAssistantText }) => {
-    const d = await readDraft(String(thread.id));
+    const id = String(thread.id);
+    if (plans.isPending(id)) return plans.publish(id);
+    const d = await readDraft(id);
+    if (d?.markdown) return plans.publish(id);
     if (!d) return;
     const text = lastAssistantText ?? "";
     let next = afterIdle(d, text);
@@ -336,8 +349,19 @@ export default async function plugin(bb: BbPluginApi) {
   const readSignal = (signal: AbortSignal, ms = 30_000) => AbortSignal.any([signal, AbortSignal.timeout(ms)]);
 
   bb.rpc.register(rpcContract, {
-    async newIdea({ project, idea, skill }) {
-      await requireTracker(project); // the spec and tickets land in the project's tracker
+    async ideaBase({ project }) {
+      return plans.baseFor(project);
+    },
+    async dropSpec({ threadId }) {
+      await plans.drop(threadId);
+      return null;
+    },
+    async retryPlan({ threadId }) {
+      await plans.publish(threadId);
+      return null;
+    },
+    async newIdea({ project, idea, skill, base }) {
+      if ((await requireTracker(project)).kind === "local") return plans.start(project, idea, skill, base ?? null);
       const threadId = await startSkillThread({ project, skill, argument: idea, title: `Idea: ${idea.slice(0, 60)}` });
       await saveDraft(startDraft({ threadId, project, idea }, new Date().toISOString()));
       return { threadId };
@@ -377,6 +401,10 @@ export default async function plugin(bb: BbPluginApi) {
     async advanceDraft({ threadId }) {
       const d = await readDraft(threadId);
       if (!d) throw new experimental_PluginRpcRefusal({ code: "not_found", message: "This thread is not grilling an idea" });
+      if (d.markdown) {
+        await plans.advance(threadId);
+        return null;
+      }
       let step: { draft: Draft; prompt: string };
       try {
         step = d.stage === "grilling" ? writeSpec(d) : makeTickets(d);

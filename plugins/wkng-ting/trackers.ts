@@ -18,7 +18,7 @@ const run = promisify(execFile);
 
 // The token comes from the user's own gh login, read fresh for each run, so there is
 // no second credential to store. It is never logged or given to an agent.
-async function ghToken(user: string): Promise<string> {
+export async function ghToken(user: string): Promise<string> {
   try {
     const { stdout } = await run("gh", ["auth", "token", "--hostname", "github.com", "--user", user]);
     const token = stdout.trim();

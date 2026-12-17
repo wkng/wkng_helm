@@ -74,13 +74,15 @@ export function SpecSidebar({ subPath }: PluginNavPanelProps) {
       </div>
       {error && <p className="px-3 text-xs text-destructive">{error.message}</p>}
       {project?.tracker && <SpecList key={project.id} project={project.id} selected={route.spec} />}
-      {project?.tracker && <NewIdea key={`idea-${project.id}`} project={project.id} />}
+      {project?.tracker && <NewIdea key={`idea-${project.id}`} project={project.id} markdown={project.tracker.kind === "local"} />}
     </TingRoot>
   );
 }
 
 /** Start a thread that grills an idea (design B10); its header row then turns it into a spec and tickets. */
-function NewIdea({ project }: { project: string }) {
+function NewIdea({ project, markdown }: { project: string; markdown: boolean }) {
+  const [base, setBase] = useState<string>();
+  const defaultBase = experimental_useRpcQuery({ contract: rpcContract, method: "ideaBase", input: { project }, enabled: markdown });
   const navigate = useBbNavigate();
   const [idea, setIdea] = useState("");
   const [withDocs, setWithDocs] = useState(false);
@@ -88,8 +90,9 @@ function NewIdea({ project }: { project: string }) {
   const start = experimental_useRpcMutation({ contract: rpcContract, method: "newIdea" });
   const ready = idea.trim() !== "" && !start.isPending;
   const submit = async () => {
-    const { threadId } = await start.mutate({ project, idea: idea.trim(), skill: withDocs ? "grill-with-docs" : "grill-me" });
+    const { threadId } = await start.mutate({ project, base: markdown ? base?.trim() || undefined : undefined, idea: idea.trim(), skill: withDocs ? "grill-with-docs" : "grill-me" });
     setIdea("");
+    setBase(undefined);
     navigate.toThread(threadId);
   };
   const send = () => {
@@ -107,6 +110,15 @@ function NewIdea({ project }: { project: string }) {
         New idea
       </label>
       <div className="flex flex-col rounded-[12px] border border-border bg-popover [box-shadow:var(--ting-card-shadow,none)] focus-within:border-[var(--ting-accent-border,var(--ring))] focus-within:[box-shadow:0_0_0_3px_#ab9ff214,var(--ting-card-shadow,none)]">
+        {markdown && (
+          <label className="flex items-center gap-2 border-b border-border px-3 py-1.5 text-xs text-muted-foreground">
+            Base
+            <input className="min-w-0 flex-1 bg-transparent text-foreground" maxLength={200} readOnly={start.isPending}
+              value={base ?? defaultBase.data ?? ""} placeholder={defaultBase.data ?? "Repository default"}
+              onChange={event => setBase(event.target.value)} />
+          </label>
+        )}
+        {markdown && defaultBase.error && <p className="px-3 text-xs text-destructive">{defaultBase.error.message}</p>}
         <textarea
           id={inputId}
           value={idea}
@@ -360,7 +372,7 @@ function DraftList({ drafts, error }: { drafts: DraftItem[] | undefined; error: 
               <span className={cn("shrink-0 text-[11px]", accentText)}>{stageText(d)}</span>
             </span>
             <span className="text-[11px] text-muted-foreground">
-              {d.spec === null ? "Idea" : `Spec #${d.spec}`} · started {new Date(d.createdAt).toLocaleDateString()}
+              {d.markdown?.slug ?? (d.spec === null ? "Idea" : `Spec #${d.spec}`)} · started {new Date(d.createdAt).toLocaleDateString()}
             </span>
           </button>
         ))}

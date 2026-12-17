@@ -184,9 +184,22 @@ export const rpcContract = defineRpcContract({
     }),
     output: z.null(),
   },
+  ideaBase: {
+    input: z.object({ project: projectId }).strict(),
+    output: z.string(),
+    tags: () => [trackersTag],
+  },
+  dropSpec: {
+    input: z.object({ threadId: z.string().min(1).max(100) }).strict(),
+    output: z.null(),
+  },
+  retryPlan: {
+    input: z.object({ threadId: z.string().min(1).max(100) }).strict(),
+    output: z.null(),
+  },
   /** Start a Claude Code thread that grills a new idea; the thread header then walks it to a spec and tickets. */
   newIdea: {
-    input: z.object({ project: projectId, idea: z.string().trim().min(1).max(4000), skill: grillSkill }).strict(),
+    input: z.object({ project: projectId, idea: z.string().trim().min(1).max(4000), skill: grillSkill, base: branchName.optional() }).strict(),
     output: z.object({ threadId: z.string() }),
   },
   /** The grilling behind a spec made from New idea: its thread's questions and answers; null for any other spec. */

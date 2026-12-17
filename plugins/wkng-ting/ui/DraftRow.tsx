@@ -1,7 +1,7 @@
 // The row under the header of a thread that ran /to-spec: spec → tickets → build, and the one next step.
 // Layout follows the Paper design "B9 · Stage row · Buildable".
 import { UrlLink, experimental_useRpcMutation, experimental_useRpcQuery, useBbNavigate, type ExperimentalThreadHeaderRowProps } from "@get-bb/plugin-sdk/app";
-import { Fragment, useEffect, type ReactNode } from "react";
+import { Fragment, useEffect, useState, type ReactNode } from "react";
 import { cn } from "@/lib/utils";
 import { buildSummary, type Draft } from "../drafts";
 import { rpcContract } from "../rpc";
@@ -62,19 +62,22 @@ export function DraftRow({ threadId }: ExperimentalThreadHeaderRowProps) {
   const { data: spec, refetch: refetchSpec } = experimental_useRpcQuery({ contract: rpcContract, method: "spec", input: specInput, enabled: d?.spec != null });
   // The board is only re-read when a run starts or ends, so a PR merged on GitHub would never show:
   // while Build runs, the counts are read again every 30 s.
-  const building = d?.stage === "build" && !(spec && buildSummary(spec.tickets).done);
+  const building = !d?.markdown && d?.stage === "build" && !(spec && buildSummary(spec.tickets).done);
   useEffect(() => {
     if (!building) return;
     const every = setInterval(() => void refetchSpec(), 30_000);
     return () => clearInterval(every);
   }, [building, refetchSpec]);
   const advance = experimental_useRpcMutation({ contract: rpcContract, method: "advanceDraft" });
+  const drop = experimental_useRpcMutation({ contract: rpcContract, method: "dropSpec" });
+  const retry = experimental_useRpcMutation({ contract: rpcContract, method: "retryPlan" });
+  const [confirmDrop, setConfirmDrop] = useState(false);
   if (!d) return null;
 
   const build = spec && d.stage === "build" ? buildSummary(spec.tickets) : null;
   const stageMarks = marks(d, build?.done ?? false);
   const step = () => advance.mutate({ threadId }).catch(() => undefined);
-  const openInTing = () => navigate.toPluginPanel(PANEL_PATH, { subPath: routePath({ project: d.project, spec: String(d.spec), ticket: null }) });
+  const openInTing = () => navigate.toPluginPanel(PANEL_PATH, { subPath: routePath({ project: d.project, spec: d.markdown?.slug ?? String(d.spec), ticket: null }) });
 
   return (
     <TingRoot className="flex h-11 items-center gap-2 border-b border-border bg-[var(--ting-stage-row,color-mix(in_oklab,var(--muted)_40%,transparent))] pr-3.5 pl-4">
@@ -92,7 +95,25 @@ export function DraftRow({ threadId }: ExperimentalThreadHeaderRowProps) {
       ))}
       <span className="flex-1" />
       {advance.error && <span className="truncate text-xs text-destructive">{advance.error.message}</span>}
-      {d.running ? (
+      {d.markdown && (
+        <>
+          {(drop.error || retry.error) && <span className="truncate text-xs text-destructive">{(drop.error ?? retry.error)?.message}</span>}
+          {d.markdown.error && (
+            <>
+              <span className="truncate text-xs text-destructive" title={d.markdown.error}>{d.markdown.error}</span>
+              <Button variant="secondary" size="sm" disabled={retry.isPending} onClick={() => retry.mutate({ threadId }).catch(() => undefined)}>Retry push</Button>
+            </>
+          )}
+          {confirmDrop ? (
+            <>
+              <span className="text-xs">Delete worktree and close draft PR?</span>
+              <Button variant="ghost" size="sm" onClick={() => setConfirmDrop(false)}>Cancel</Button>
+              <Button variant="secondary" size="sm" disabled={drop.isPending} onClick={() => drop.mutate({ threadId }).catch(() => undefined)}>Confirm drop</Button>
+            </>
+          ) : <Button variant="ghost" size="sm" onClick={() => setConfirmDrop(true)}>Drop spec</Button>}
+        </>
+      )}
+      {confirmDrop || d.markdown?.error ? null : d.running ? (
         <span className="text-xs text-muted-foreground">Writing…</span>
       ) : d.stage === "grilling" ? (
         <Button variant="primary" size="sm" onClick={step} disabled={advance.isPending}>
