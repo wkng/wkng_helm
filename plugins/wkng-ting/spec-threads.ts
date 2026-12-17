@@ -10,7 +10,7 @@ import type { TrackerConfig } from "./rpc.ts";
 import { COMMAND, PROVIDER } from "./skill-thread.ts";
 import { createCodeReader } from "./code.ts";
 import { specAction, specBase } from "./spec-rules.ts";
-import { createSpecStore } from "./spec-store.ts";
+import { createSpecStore, type SpecState } from "./spec-store.ts";
 import { ghToken } from "./trackers.ts";
 
 const instructions = "Work only in this spec worktree. Commit your planning files here, including ignored tracker files if necessary. Never push or open a PR. Ting handles publication. When asked to implement a ticket, run `bb wkng-ting run --ticket NN` here and wait for Ting to report the result.";
@@ -169,7 +169,7 @@ export function createSpecThreads(bb: BbPluginApi, ops: {
         const reader = createCodeReader(spec.repository, token, AbortSignal.timeout(30_000));
         const { pr } = await reader.pullState(spec.prNumber);
         if (pr.number === spec.prNumber && specAction(pr.state) === "archive-and-delete-worktree") {
-          await drop(spec.specThreadId, pr.number);
+          await drop(spec.specThreadId, spec);
         }
       } catch (error) {
         ops.log(`Could not reconcile ${spec.repository}#${spec.prNumber}: ${error}`);
@@ -177,12 +177,18 @@ export function createSpecThreads(bb: BbPluginApi, ops: {
     }
   }
 
-  function drop(id: string, mergedPr?: number) {
+  function drop(id: string, merged?: SpecState) {
     return schedule(id, async () => {
       const d = await ops.readDraft(id);
+      // A previous cleanup may have deleted the draft before its final store write failed.
+      if (merged && !d) {
+        const current = await store.read(merged);
+        if (current?.specThreadId === id && current.prNumber === merged.prNumber) await store.remove(current);
+        return;
+      }
       if (!d?.markdown) throw new Error("No markdown spec for this thread");
       const spec = await state(d);
-      if (mergedPr !== undefined && spec.prNumber !== mergedPr) return;
+      if (merged && spec.prNumber !== merged.prNumber) return;
       await ops.stopSpec(id);
       await dropPlan(spec, {
         async findDraft(branch) {
@@ -193,7 +199,7 @@ export function createSpecThreads(bb: BbPluginApi, ops: {
         close: async n => closeDraft(spec.repository, await tokenFor(d.project, spec.repository), n, spec.branch),
         async archive(threadId) { await threads.archive({ threadId }); },
         async remove(environmentId) { await environments.delete({ environmentId }); },
-      }, mergedPr === undefined ? "drop" : "merged");
+      }, merged ? "merged" : "drop");
       await ops.forgetDraft(d);
       await store.remove(spec);
     });

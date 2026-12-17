@@ -1,6 +1,6 @@
 import { canStartRun } from "./spec-rules.ts";
 import { applyEvent, queuedRecord, runKey, runLabel, type RunRecord, type RunTicket } from "./run-record.ts";
-import { MAX_ISSUES_CAP, type SpecPr } from "./ting.ts";
+import { MAX_ISSUES_CAP, SPEC_STOPPED, type SpecPr } from "./ting.ts";
 
 export type Target = { pullRequests: "spec" | "ticket"; project: string; repository: string; githubToken: string; tracker: { kind: "github" } | { kind: "markdown"; directory: string; baseBranch: string } };
 export type Job = Target & RunTicket & { notes: string | null; specPr: SpecPr | null; from?: string };
@@ -89,10 +89,10 @@ export function createRunQueue(ops: Operations) {
 
   async function stopSpec(threadId: string, stoppedAt = Infinity) {
     const run = specRun(threadId);
-    if (run && run.queuedAt <= stoppedAt) await stopJob(run.job.project, run.job, "spec-stopped");
+    if (run && run.queuedAt <= stoppedAt) await stopJob(run.job.project, run.job, SPEC_STOPPED);
   }
 
-  async function stopJob(project: string, ticket: RunTicket, reason?: "spec-stopped") {
+  async function stopJob(project: string, ticket: RunTicket, reason?: typeof SPEC_STOPPED) {
     const key = jobKey(project, ticket);
     const entry = pending.get(key);
     if (!entry) return active.get(key)?.controller.abort(reason);

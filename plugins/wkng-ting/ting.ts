@@ -4,6 +4,7 @@ import { commitNudgePrompt, fixPrompt, implementerPrompt, reviewerPrompt } from 
 import { canMerge } from "./spec-rules.ts";
 import { runLabel, type LookLine, type RunEvent, type RunTicket } from "./run-record.ts";
 
+export const SPEC_STOPPED = "spec-stopped";
 export const MAX_ISSUES_CAP = 3;
 export const MAX_REVIEW_ROUNDS = 2;
 const SKIP_LABELS = ["in-progress", "needs-human", "blocked"];
@@ -236,7 +237,7 @@ export async function runIssue(
     if (result.outcome === "stopped") notes.push(`${id.ticket} stopped`);
     const line = notes.join(" ").replace(/\s+/g, " ").slice(0, 500);
     deps.log(line);
-    if (signal.reason !== "spec-stopped") {
+    if (signal.reason !== SPEC_STOPPED) {
       await deps.agents.send(managed.threadId, line).catch(error => deps.log(`Could not notify ${managed.threadId}: ${error}`));
     }
   }
