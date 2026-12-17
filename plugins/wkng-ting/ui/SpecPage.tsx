@@ -9,7 +9,6 @@ import { ago, changeNote, groupTickets, implementable, isQuiet, statusText, stat
 import { TicketPanel, type PanelTab } from "./TicketPanel";
 import { GrillingLogTab, SpecTab } from "./SpecDetails";
 import { TrackerForm } from "./TrackerForm";
-import { BranchNotice, useImplementBlock } from "./BranchNotice";
 import { isActive, runNote, runsOnSpec, type Run } from "./run";
 import { Button, Card, CardHeader, Chevron, TingRoot, ProgressBar, Row, StatusIcon, Tabs, accentText, type Segment } from "./ui";
 
@@ -86,24 +85,11 @@ function ProjectPage({ project, route }: { project: Project; route: Route & { pr
     return <SettingsPage project={project} onDone={project.tracker ? toSpecs : undefined} />;
   }
   if (route.spec === null) {
-    // A base branch missing on GitHub fails the board read too; the notice says so and offers Push.
-    if (!list.data && list.error) {
-      return (
-        <div className="flex h-full flex-col items-center justify-center gap-3 p-6 text-sm text-muted-foreground">
-          <div className="w-full max-w-[560px]">
-            <BranchNotice project={project.id} />
-          </div>
-          <p>{list.error.message}</p>
-        </div>
-      );
-    }
+    if (!list.data && list.error) return <Empty>{list.error.message}</Empty>;
     if (!list.data) return <BoardLoading>Loading specs and tickets…</BoardLoading>;
     const t = project.tracker;
     return (
       <div className="flex h-full flex-col items-center justify-center gap-3 p-6 text-sm text-muted-foreground">
-        <div className="w-full max-w-[560px]">
-          <BranchNotice project={project.id} />
-        </div>
         <p>{list.data.specs.length ? "Pick a spec on the left." : "No specs found."}</p>
         <p>
           Tickets come from{" "}
@@ -145,8 +131,7 @@ function Spec({ route, list }: {
   const remaining = implementable(tickets, runs);
   // Slots are Ting's, shared by every project.
   const { data: slots } = experimental_useRpcQuery({ contract: rpcContract, method: "slots", input: null });
-  const blocked = useImplementBlock(route.project);
-  const actions: RowActions = { runs, onImplement: (id) => runIt([id]), blocked };
+  const actions: RowActions = { runs, onImplement: (id) => runIt([id]) };
 
   const panel =
     route.ticket === null ? null : (
@@ -167,7 +152,6 @@ function Spec({ route, list }: {
   return (
     <div className="flex h-full min-h-0">
       <div className={cn("flex min-w-0 flex-1 flex-col gap-4.5 overflow-y-auto py-7", panel ? "px-8" : "px-8 xl:px-14")}>
-        <BranchNotice project={route.project} />
         {error && <p role="alert" className="text-sm text-destructive">{error.message}</p>}
         {!heading && !error && <BoardLoading>Loading specs and tickets…</BoardLoading>}
         {heading && (
@@ -191,7 +175,7 @@ function Spec({ route, list }: {
                   </Button>
                 )}
                 {remaining.length > 0 && (
-                  <Button variant="primary" onClick={() => runIt(remaining)} disabled={implement.isPending || blocked !== null} title={blocked ?? undefined}>
+                  <Button variant="primary" onClick={() => runIt(remaining)} disabled={implement.isPending}>
                     Implement remaining {remaining.length}
                   </Button>
                 )}
@@ -238,8 +222,7 @@ function Spec({ route, list }: {
 type Legend = Segment & { label: string; text: string };
 
 /** What the rows need to show and start Ting runs. */
-/** `blocked`: why Implement is off for the project now (see BranchNotice), or null. */
-type RowActions = { runs: Map<string, Run>; onImplement: (id: string) => void; blocked: string | null };
+type RowActions = { runs: Map<string, Run>; onImplement: (id: string) => void };
 
 /** Ting's run slots in use, of its limit; null until loaded. */
 type Slots = { used: number; max: number } | null;
@@ -365,7 +348,7 @@ function TicketRows({
               Review PR #{t.pr.number}
             </Button>
           ) : t.status === "ready" && !isActive(run) ? (
-            <Button variant="secondary" size="sm" onClick={() => actions.onImplement(t.id)} disabled={actions.blocked !== null} title={actions.blocked ?? undefined} className="pr-2.75 pl-2.25">
+            <Button variant="secondary" size="sm" onClick={() => actions.onImplement(t.id)} className="pr-2.75 pl-2.25">
               <PlayGlyph />
               Implement
             </Button>

@@ -111,45 +111,6 @@ async function git(path: string, args: string[]): Promise<string> {
   return runGit(["-C", path, ...args]);
 }
 
-/** The branch the checkout has checked out: a markdown tracker's base branch when the tracker names none. */
-export async function checkoutBranch(path: string): Promise<string> {
-  const branch = (await git(path, ["branch", "--show-current"])).trim();
-  if (!branch) throw new Error("The project's checkout has a detached HEAD. Check out the spec branch, or set the tracker's Base branch.");
-  return branch;
-}
-
-/**
- * How the checkout's `branch` stands against GitHub's tip of it (`remoteTip`, null when GitHub has no such
- * branch). `tip`: the local branch's commit, null when the checkout has no such branch. `ahead`: local
- * commits GitHub lacks (0 while `remoteTip` is null). `behind`: GitHub has commits the checkout lacks.
- * `uncommitted`: changed or new files under `directory`, counted only while `branch` is checked out.
- */
-export async function branchState(repoPath: string, branch: string, remoteTip: string | null, directory: string) {
-  if (!/^[\w][\w./-]*$/.test(branch) || branch.includes("..")) throw new Error("branch state: unexpected branch name");
-  let tip: string | null = null;
-  try {
-    tip = (await git(repoPath, ["rev-parse", "--verify", "--quiet", `refs/heads/${branch}^{commit}`])).trim();
-  } catch (e) {
-    if ((e as GitError).code !== 1) throw e; // 1: no such branch
-  }
-  const current = (await git(repoPath, ["branch", "--show-current"])).trim();
-  const status = current === branch
-    ? await git(repoPath, ["status", "--porcelain", "-z", "--untracked-files=all", "--ignore-submodules=all", "--", directory])
-    : "";
-  const uncommitted = status.split("\0").filter((entry) => /^.. /.test(entry)).length;
-  if (!tip || !remoteTip) return { tip, ahead: 0, behind: false, uncommitted };
-  let known = true;
-  try {
-    await git(repoPath, ["cat-file", "-e", `${remoteTip}^{commit}`]);
-  } catch (e) {
-    if (!(e instanceof GitError)) throw e;
-    known = false; // GitHub's tip was never fetched here: the checkout lacks it
-  }
-  if (!known) return { tip, ahead: 0, behind: true, uncommitted };
-  const [ahead, behind] = (await git(repoPath, ["rev-list", "--left-right", "--count", `${tip}...${remoteTip}`])).trim().split(/\s+/).map(Number);
-  return { tip, ahead: ahead!, behind: behind! > 0, uncommitted };
-}
-
 /**
  * The checkout's `origin` URL, or null when it has no `origin`. Reading one config value runs no
  * program (no hooks, filters or fsmonitor), so this skips the allowlist: a user's own checkout

@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import assert from "node:assert/strict";
 import test from "node:test";
-import { branchState, checkoutBranch, createGit, fetchBranch, githubRepository, isAllowedConfigKey, originUrl } from "./git.ts";
+import { createGit, fetchBranch, githubRepository, isAllowedConfigKey, originUrl } from "./git.ts";
 
 const env = { ...process.env, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null" };
 const sh = (cwd: string, ...args: string[]) => execFileSync("git", args, { cwd, env }).toString().trim();
@@ -127,14 +127,6 @@ test("stopped runs cannot start a fetch or push", async () => {
   await assert.rejects(client.push(dir, sh(dir, "rev-parse", "HEAD"), "feature"), { name: "AbortError" });
 });
 
-test("the checkout's branch is its current one, and a detached HEAD says what to do", async () => {
-  const dir = repo();
-  sh(dir, "switch", "-q", "-c", "feat/drop-agentcore");
-  assert.equal(await checkoutBranch(dir), "feat/drop-agentcore");
-  sh(dir, "switch", "-q", "--detach");
-  await assert.rejects(checkoutBranch(dir), /detached HEAD.*Base branch/);
-});
-
 /** A checkout cloned from `remote`, on a new local branch `dialer` with `commits` commits of its own. */
 function cloneWithBranch(commits: number) {
   const remote = repo();
@@ -163,40 +155,4 @@ test("a fetch that fails for another reason is not reported as a missing branch,
     assert.match(e.message, /^git fetch failed: /);
     return true;
   });
-});
-
-test("branchState: a local-only branch has a tip and nothing to compare", async () => {
-  const { dir } = cloneWithBranch(2);
-  const s = await branchState(dir, "dialer", null, ".scratch");
-  assert.equal(s.tip, sh(dir, "rev-parse", "dialer"));
-  assert.deepEqual({ ahead: s.ahead, behind: s.behind, uncommitted: s.uncommitted }, { ahead: 0, behind: false, uncommitted: 0 });
-  assert.equal((await branchState(dir, "nope", null, ".scratch")).tip, null);
-});
-
-test("branchState counts the commits the checkout is ahead of GitHub's tip", async () => {
-  const { dir } = cloneWithBranch(3);
-  const githubTip = sh(dir, "rev-parse", "dialer~3");
-  assert.deepEqual(await branchState(dir, "dialer", githubTip, ".scratch"), { tip: sh(dir, "rev-parse", "dialer"), ahead: 3, behind: false, uncommitted: 0 });
-});
-
-test("branchState sees GitHub ahead: a tip the checkout lacks, or one off its history", async () => {
-  const { dir } = cloneWithBranch(1);
-  assert.equal((await branchState(dir, "dialer", "f".repeat(40), ".scratch")).behind, true);
-  sh(dir, "branch", "other", "dialer~1");
-  sh(dir, "switch", "-q", "other");
-  writeFileSync(join(dir, "o.txt"), "o\n");
-  sh(dir, "add", ".");
-  sh(dir, "-c", "user.email=t@example.com", "-c", "user.name=t", "commit", "-q", "-m", "other");
-  const s = await branchState(dir, "dialer", sh(dir, "rev-parse", "other"), ".scratch");
-  assert.deepEqual({ ahead: s.ahead, behind: s.behind }, { ahead: 1, behind: true });
-});
-
-test("branchState counts uncommitted files in the tracker folder only while the branch is checked out", async () => {
-  const { dir } = cloneWithBranch(0);
-  mkdirSync(join(dir, ".scratch", "dialer-salj", "issues"), { recursive: true });
-  writeFileSync(join(dir, ".scratch", "dialer-salj", "spec.md"), "# Dialer\n");
-  writeFileSync(join(dir, ".scratch", "dialer-salj", "issues", "02-call.md"), "Status: ready-for-agent\n");
-  writeFileSync(join(dir, "elsewhere.txt"), "x\n");
-  assert.equal((await branchState(dir, "dialer", null, ".scratch")).uncommitted, 2);
-  assert.equal((await branchState(dir, "main", null, ".scratch")).uncommitted, 0);
 });

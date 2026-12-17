@@ -6,7 +6,6 @@ import { rpcContract } from "../rpc";
 import { latestLines } from "../run-record";
 import { elapsed, isActive, liveCommand, reviewSummary, runSteps, type Run, type StepState } from "./run";
 import { Button, Card, RegrillGlyph, RingGlyph, SectionLabel, accentText } from "./ui";
-import { useImplementBlock } from "./BranchNotice";
 
 // The ticket panel's Run and Review tabs, laid out as the Paper designs "B6 · Running
 // ticket" and "B5 · Failed review", in bb's own colours.
@@ -272,14 +271,12 @@ export function ReviewTab({ input, pr, canRetry, canResolve, onClose }: { input:
 
 export function ImplementButton({ input, className }: { input: Key; className?: string }) {
   const implement = experimental_useRpcMutation({ contract: rpcContract, method: "implement" });
-  const blocked = useImplementBlock(input.project);
   return (
     <>
       <Button
         variant="primary"
         onClick={() => implement.mutate({ project: input.project, spec: input.spec, tickets: [input.ticket] }).catch(() => undefined)}
-        disabled={implement.isPending || blocked !== null}
-        title={blocked ?? undefined}
+        disabled={implement.isPending}
         className={className}
       >
         <svg width="12" height="12" viewBox="0 0 12 12" aria-hidden className="shrink-0">

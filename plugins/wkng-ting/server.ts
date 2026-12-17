@@ -21,7 +21,6 @@ import { createTrackers, ghAccounts, switchAccount, type GithubProject, type Tic
 import { serial } from "./serial.ts";
 import { PROVIDER, skillThread, type Skill } from "./skill-thread.ts";
 import { versionLine } from "./version.ts";
-import { pushable, pushRefusal, syncReasons } from "./branch-sync.ts";
 
 const REASONING = ["low", "medium", "high", "xhigh", "max"];
 const LOG_LIMIT = 500;
@@ -187,7 +186,7 @@ export default async function plugin(bb: BbPluginApi) {
 
   const {
     trackerKey, savedTracker, requireTracker, boardFor, ticketCodeFor, suggestTracker, markdownTicket,
-    runContext, pageRun, ticketRunId, githubProjects, projectTarget, branchSync, pushBase, markdownProjects,
+    runContext, pageRun, ticketRunId, githubProjects, projectTarget,
   } = createTrackers(bb, projectRuns, isBusy);
 
   /** Each active run's record changes, one at a time and in order, so it is never written out of order. */
@@ -516,16 +515,6 @@ export default async function plugin(bb: BbPluginApi) {
       bb.rpc.experimental_invalidate(boardTag({ project }));
       return null;
     },
-    async branchSync({ project }, ctx) {
-      const s = await branchSync(project, readSignal(ctx.experimental_signal));
-      return s && { branch: s.branch, tip: s.tip, reasons: syncReasons(s), pushable: pushable(s), pushRefusal: pushRefusal(s) };
-    },
-    async pushBase({ project, tip }) {
-      const { branch, commit } = await pushBase(project, tip, AbortSignal.timeout(120_000));
-      log(`${project}: pushed ${branch} at ${commit.slice(0, 12)} on request`);
-      bb.rpc.experimental_invalidate(boardTag({ project }));
-      return null;
-    },
     async stopRun({ project, spec, ticket }) {
       await stopJob(project, await pageRun(project, spec, ticket));
       return null;
@@ -581,32 +570,19 @@ export default async function plugin(bb: BbPluginApi) {
           },
         }),
         plan: cliCommand({
-          summary: "List the issues a run would pick now, per project, and whether markdown projects' base branches are on GitHub, without changing anything",
+          summary: "List the issues a run would pick now, per project, without changing anything",
           options: {
             project: { type: "string", description: "Only this bb project (proj_…)" },
           },
           async run(input) {
             const { maxIssues } = await settings.get();
             const lines: string[] = [];
-            const only = input.options.project;
-            const markdown = await markdownProjects(only);
-            for (const p of only && markdown.length ? [] : await githubProjects(only)) {
+            for (const p of await githubProjects(input.options.project)) {
               const picked = await selectIssues(afkQueue(await projectTarget(p)), maxIssues);
               lines.push(`${p.name} (${p.tracker.repository} as ${p.tracker.githubUser}${p.tracker.nightly ? ", nightly" : ""}${p.tracker.pullRequests === "spec" ? ", one PR per spec" : ""}):`);
               lines.push(...(picked.length ? picked.map((c) => `  #${c.number} ${c.title}`) : ["  no eligible afk issues"]));
             }
-            // Markdown tickets run from the Ting page; plan says whether GitHub has what those runs build on.
-            for (const p of markdown) {
-              try {
-                const s = (await branchSync(p.project, AbortSignal.timeout(30_000)))!;
-                const reasons = syncReasons(s);
-                lines.push(`${p.name} (markdown tickets, ${s.repository} on ${s.branch}):`);
-                lines.push(...(reasons.length ? reasons.map((r) => `  Implement is off: ${r}`) : ["  GitHub has everything this checkout has on the branch"]));
-              } catch (error) {
-                lines.push(`${p.name} (markdown tickets):`, `  could not compare with GitHub: ${error instanceof Error ? error.message : String(error)}`);
-              }
-            }
-            return { exitCode: 0, stdout: lines.join("\n") || "No project is set up with GitHub issues or markdown tickets with a GitHub repository." };
+            return { exitCode: 0, stdout: lines.join("\n") || "No project is set up with GitHub issues." };
           },
         }),
         status: cliCommand({

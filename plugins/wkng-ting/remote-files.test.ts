@@ -65,6 +65,12 @@ test("markdown tickets read as they are on the base branch on GitHub, not as the
   assert.equal(t.status, "done");
 });
 
+test("with no base branch set, tickets are read from the repository's default branch", async () => {
+  fakeGitHub({ defaultBranch: "trunk", branches: { trunk: "c1" }, commits: { c1: { ".scratch/s/issues/01-a.md": ticket("ready-for-agent") } } });
+  const files = await createRemoteFiles({ repository: "o/r", token: "t", baseBranch: null, signal: AbortSignal.timeout(5000), locate, blobs: new Map() });
+  assert.deepEqual(await files.list(".scratch"), ["s/issues/01-a.md"]);
+});
+
 test("an unchanged ticket file is fetched once across board reads: blobs are cached by their hash", async () => {
   const requests = fakeGitHub({ defaultBranch: "main", branches: { main: "c1" }, commits: { c1: { ".scratch/s/issues/01-a.md": ticket("ready-for-agent") } } });
   const blobs = new Map<string, string>();

@@ -4,8 +4,7 @@ its PR goes to the tracker's code repository, and merging it resolves the ticket
 
 ## What you get
 
-- `bb wkng-ting plan | run | status | stop | version` (GitHub `afk` issues only; `plan` also says, per
-  markdown project, what its base branch has that GitHub lacks).
+- `bb wkng-ting plan | run | status | stop | version` (GitHub `afk` issues only).
 - For each eligible issue (at most 3 at once, the rest queued): a fresh Claude Code thread implements
   it test-first in its own worktree (from a remote branch, which Ting fetches with its
   own token first, so local unpushed commits never reach a PR), a fresh Claude Code thread reviews it (up to 2
@@ -19,14 +18,9 @@ its PR goes to the tracker's code repository, and merging it resolves the ticket
   spec still gets its own PR.
   Ting stops if the shared PR targets a different branch than the spec's base.
 - Markdown runs build on the tracker's base branch on GitHub, and their PRs target it: the form's
-  Base branch, else the branch checked out in the project folder when you press Implement. Code comes
-  from GitHub and goes back to GitHub; tickets are read there too, never from the checkout. While the
-  checkout has something on that branch GitHub lacks (the branch itself, N commits, or uncommitted
-  ticket or spec files under the tracker folder), the Ting page says so and Implement is off. Beside
-  that notice, **Push** sends the checkout's branch tip with Ting's token, only on that click: never
-  `main` or `master`, never forced (refused when GitHub's branch has commits the checkout lacks).
-  A run whose branch is gone from GitHub fails with "<branch> is not on GitHub (<owner/repo>). Push
-  it, then retry." GitHub issues target `main`.
+  Base branch, else the repo's default branch. Code comes from GitHub and goes back to GitHub;
+  tickets are read there too, never from the checkout. A run whose branch is not on GitHub fails
+  with "<branch> is not on GitHub (<owner/repo>). Push it, then retry." GitHub issues target `main`.
 - An optional nightly run at 02:00, switched on per project.
 - In the plugin's settings, the gh accounts logged in on this Mac, with the active one marked and
   a button to make another active (`gh auth switch`, for the whole Mac).
