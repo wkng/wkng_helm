@@ -31,7 +31,7 @@ export const pullRequestMode = z.enum(["ticket", "spec"]);
 
 /**
  * Where one bb project keeps its specs and tickets. A local tracker's GitHub repo shows code, runs tickets,
- * and is where its tickets are read: on `baseBranch`, or the repo's default branch when that is null.
+ * and is where its tickets are read and runs build: on `baseBranch`, or the checkout's current branch when that is null.
  */
 export const trackerConfig = z.discriminatedUnion("kind", [
   // `nightly`: the 02:00 run takes this project's eligible afk issues.
@@ -169,6 +169,20 @@ export const rpcContract = defineRpcContract({
   /** Mark a failed markdown ticket's run resolved, for work that landed some other way; the ticket then reads done. */
   markResolved: {
     input: ticketInput,
+    output: z.null(),
+  },
+  /**
+   * A markdown tracker's base branch in the checkout against GitHub: `reasons` Implement is refused, `pushable`
+   * when Push would bring GitHub up to date, `pushRefusal` why Push won't. Null for a tracker with no base branch.
+   */
+  branchSync: {
+    input: z.object({ project: projectId }).strict(),
+    output: z.object({ branch: z.string(), reasons: z.array(z.string()), pushable: z.boolean(), pushRefusal: z.string().nullable() }).nullable(),
+    tags: boardTag,
+  },
+  /** Push the checkout's base branch tip to GitHub with Ting's token: only on a click, never forced, never main or master. */
+  pushBase: {
+    input: z.object({ project: projectId }).strict(),
     output: z.null(),
   },
   /** Stop a ticket's run, or take it off the queue. */

@@ -4,7 +4,8 @@ its PR goes to the tracker's code repository, and merging it resolves the ticket
 
 ## What you get
 
-- `bb wkng-ting plan | run | status | stop | version` (GitHub `afk` issues only).
+- `bb wkng-ting plan | run | status | stop | version` (GitHub `afk` issues only; `plan` also says, per
+  markdown project, what its base branch has that GitHub lacks).
 - For each eligible issue (at most 3 at once, the rest queued): a fresh Claude Code thread implements
   it test-first in its own worktree (from a remote branch, which Ting fetches with its
   own token first, so local unpushed commits never reach a PR), a fresh Claude Code thread reviews it (up to 2
@@ -16,10 +17,16 @@ its PR goes to the tracker's code repository, and merging it resolves the ticket
   to it while it is open. A spec's tickets run one at a time, each starting from the branch's tip and
   reviewed on its own commits only. To start a spec's PR over, delete its branch. A ticket outside any
   spec still gets its own PR.
-  For markdown specs, Ting targets the branch checked out in the project folder when you queue
-  the run. Push that branch first. The first ticket starts at its remote tip. Ting stops if the
-  checkout switches branches before the ticket starts or the shared PR targets a different branch.
-  GitHub issues and one-PR-per-ticket runs continue to target `main`.
+  Ting stops if the shared PR targets a different branch than the spec's base.
+- Markdown runs build on the tracker's base branch on GitHub, and their PRs target it: the form's
+  Base branch, else the branch checked out in the project folder when you press Implement. Code comes
+  from GitHub and goes back to GitHub; tickets are read there too, never from the checkout. While the
+  checkout has something on that branch GitHub lacks (the branch itself, N commits, or uncommitted
+  ticket or spec files under the tracker folder), the Ting page says so and Implement is off. Beside
+  that notice, **Push** sends the checkout's branch tip with Ting's token, only on that click: never
+  `main` or `master`, never forced (refused when GitHub's branch has commits the checkout lacks).
+  A run whose branch is gone from GitHub fails with "<branch> is not on GitHub (<owner/repo>). Push
+  it, then retry." GitHub issues target `main`.
 - An optional nightly run at 02:00, switched on per project.
 - In the plugin's settings, the gh accounts logged in on this Mac, with the active one marked and
   a button to make another active (`gh auth switch`, for the whole Mac).
@@ -29,8 +36,7 @@ its PR goes to the tracker's code repository, and merging it resolves the ticket
   blockers and PR beside them. Each project says once where its tickets live:
   GitHub issues (a spec is an issue with sub-issues) or markdown files in the
   project (`<folder>/<spec>/spec.md` and `issues/NN-*.md`, status from `Status:`); with its GitHub repo
-  set, markdown tickets are read on GitHub at its base branch (the repo's default branch unless the form
-  names one), not from the local checkout.
+  set, markdown tickets are read on GitHub at its base branch (above), not from the local checkout.
   A ticket's Code tab takes the page: the reviewer's Where to look (up to 5 `file:line — note`
   lines from the last review round; each opens its file at that line), its changed files as a
   folder tree under flagged (the files Where to look names), source, tests ("all pass" when the

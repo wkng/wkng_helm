@@ -45,21 +45,49 @@ export function isAllowedConfigKey(key: string): boolean {
   return SAFE_KEY.test(key) || SAFE_CHECKOUT_KEY.test(key);
 }
 
+/** A failed git call: git's own first error line, never the command line. `code` is git's exit code. */
+export class GitError extends Error {
+  readonly code: number | string | undefined;
+  readonly stderr: string;
+  constructor(subcommand: string, code: number | string | undefined, stderr: string) {
+    const line = stderr.split("\n").find((l) => l.trim())?.trim().slice(0, 200);
+    super(`git ${subcommand} failed${line ? `: ${line}` : ""}`);
+    this.code = code;
+    this.stderr = stderr;
+  }
+}
+
+/** The git subcommand in `args`, past `-C <path>`, `--git-dir <dir>` and other options. */
+function subcommand(args: string[]): string {
+  for (let i = 0; i < args.length; i++) {
+    if (args[i] === "-C" || args[i] === "--git-dir") i++;
+    else if (!args[i]!.startsWith("-")) return args[i]!;
+  }
+  return "";
+}
+
 async function runGit(args: string[], extraEnv: Record<string, string> = {}, signal?: AbortSignal): Promise<string> {
   signal?.throwIfAborted();
-  const { stdout } = await run("git", [...PINNED, ...args], {
-    signal,
-    // Not process.env: no inherited GIT_* or credential helpers reach these calls.
-    env: {
-      PATH: process.env.PATH ?? "/usr/bin:/bin",
-      GIT_CONFIG_NOSYSTEM: "1",
-      GIT_CONFIG_GLOBAL: "/dev/null",
-      GIT_TERMINAL_PROMPT: "0",
-      ...extraEnv,
-    },
-    maxBuffer: 16 * 1024 * 1024,
-  });
-  return stdout;
+  try {
+    const { stdout } = await run("git", [...PINNED, ...args], {
+      signal,
+      // Not process.env: no inherited GIT_* or credential helpers reach these calls.
+      env: {
+        PATH: process.env.PATH ?? "/usr/bin:/bin",
+        GIT_CONFIG_NOSYSTEM: "1",
+        GIT_CONFIG_GLOBAL: "/dev/null",
+        GIT_TERMINAL_PROMPT: "0",
+        ...extraEnv,
+      },
+      maxBuffer: 16 * 1024 * 1024,
+    });
+    return stdout;
+  } catch (error) {
+    // execFile's message is the whole command line; callers and logs get git's own error instead.
+    if ((error as Error).name === "AbortError") throw error;
+    const { code, stderr } = error as { code?: number | string; stderr?: string };
+    throw new GitError(subcommand(args), code, stderr ?? "");
+  }
 }
 
 async function assertSafeConfig(path: string): Promise<void> {
@@ -83,14 +111,43 @@ async function git(path: string, args: string[]): Promise<string> {
   return runGit(["-C", path, ...args]);
 }
 
-/** Markdown specs are read from this checkout. Only its remote branch supplies commits. */
-export async function checkoutBranch(path: string, expected?: string): Promise<string> {
+/** The branch the checkout has checked out: a markdown tracker's base branch when the tracker names none. */
+export async function checkoutBranch(path: string): Promise<string> {
   const branch = (await git(path, ["branch", "--show-current"])).trim();
-  if (!branch) throw new Error("Cannot determine the spec base from a detached HEAD. Check out the spec branch first.");
-  if (expected && branch !== expected) {
-    throw new Error(`The checkout changed after queueing. Switch back to ${expected} before retrying.`);
-  }
+  if (!branch) throw new Error("The project's checkout has a detached HEAD. Check out the spec branch, or set the tracker's Base branch.");
   return branch;
+}
+
+/**
+ * How the checkout's `branch` stands against GitHub's tip of it (`remoteTip`, null when GitHub has no such
+ * branch). `tip`: the local branch's commit, null when the checkout has no such branch. `ahead`: local
+ * commits GitHub lacks (0 while `remoteTip` is null). `behind`: GitHub has commits the checkout lacks.
+ * `uncommitted`: changed or new files under `directory`, counted only while `branch` is checked out.
+ */
+export async function branchState(repoPath: string, branch: string, remoteTip: string | null, directory: string) {
+  if (!/^[\w][\w./-]*$/.test(branch) || branch.includes("..")) throw new Error("branch state: unexpected branch name");
+  let tip: string | null = null;
+  try {
+    tip = (await git(repoPath, ["rev-parse", "--verify", "--quiet", `refs/heads/${branch}^{commit}`])).trim();
+  } catch (e) {
+    if ((e as GitError).code !== 1) throw e; // 1: no such branch
+  }
+  const current = (await git(repoPath, ["branch", "--show-current"])).trim();
+  const status = current === branch
+    ? await git(repoPath, ["status", "--porcelain", "-z", "--untracked-files=all", "--ignore-submodules=all", "--", directory])
+    : "";
+  const uncommitted = status.split("\0").filter((entry) => /^.. /.test(entry)).length;
+  if (!tip || !remoteTip) return { tip, ahead: 0, behind: false, uncommitted };
+  let known = true;
+  try {
+    await git(repoPath, ["cat-file", "-e", `${remoteTip}^{commit}`]);
+  } catch (e) {
+    if (!(e instanceof GitError)) throw e;
+    known = false; // GitHub's tip was never fetched here: the checkout lacks it
+  }
+  if (!known) return { tip, ahead: 0, behind: true, uncommitted };
+  const [ahead, behind] = (await git(repoPath, ["rev-list", "--left-right", "--count", `${tip}...${remoteTip}`])).trim().split(/\s+/).map(Number);
+  return { tip, ahead: ahead!, behind: behind! > 0, uncommitted };
 }
 
 /**
@@ -139,7 +196,15 @@ export async function fetchBranch(repoPath: string, remoteUrl: string, token: st
   try {
     await runGit(["init", "--bare", "-q", bare]);
     await writeFile(join(bare, "objects", "info", "alternates"), `${objects}\n`);
-    await runGit(["--git-dir", bare, "fetch", "--quiet", "--no-tags", remoteUrl, `+refs/heads/${branch}:refs/heads/fetched`], authEnv(token), signal);
+    try {
+      await runGit(["--git-dir", bare, "fetch", "--quiet", "--no-tags", remoteUrl, `+refs/heads/${branch}:refs/heads/fetched`], authEnv(token), signal);
+    } catch (error) {
+      // Only git's own "no such ref" means the branch is missing; auth and network failures say what they are.
+      if (error instanceof GitError && /couldn't find remote ref/i.test(error.stderr)) {
+        throw new Error(`${branch} is not on GitHub (${githubRepository(remoteUrl) ?? remoteUrl}). Push it, then retry.`);
+      }
+      throw error;
+    }
     const tip = (await runGit(["--git-dir", bare, "rev-parse", "--verify", "refs/heads/fetched^{commit}"])).trim();
     const ref = `refs/remotes/origin/${branch}`;
     await git(repoPath, ["fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "--no-recurse-submodules", bare, `+refs/heads/fetched:${ref}`]);

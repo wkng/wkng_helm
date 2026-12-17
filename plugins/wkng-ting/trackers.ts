@@ -4,9 +4,10 @@ import { promisify } from "node:util";
 import { createGitHubBoard, type Board } from "./board.ts";
 import { createCodeReader, resolvedSiblings, type TicketCode } from "./code.ts";
 import { parseGhAccounts, type GhAccount } from "./gh-accounts.ts";
-import { checkoutBranch, githubRepository, originUrl } from "./git.ts";
+import { pushRefusal, syncReasons, type BranchSync } from "./branch-sync.ts";
+import { branchState, checkoutBranch, createGit, githubRepository, originUrl } from "./git.ts";
 import { limit } from "./limit.ts";
-import { createRemoteFiles } from "./remote-files.ts";
+import { branchTip, createRemoteFiles } from "./remote-files.ts";
 import { createLocalBoard, type ProjectFiles } from "./local-board.ts";
 import { trackerConfig, type TrackerConfig } from "./rpc.ts";
 import { withRuns } from "./run-board.ts";
@@ -59,6 +60,13 @@ export async function switchAccount(login: string) {
   }
   await run("gh", ["auth", "switch", "--hostname", "github.com", "--user", login]);
 }
+
+/** A markdown tracker's base branch: the one its settings name, else the branch the project's checkout has checked out. */
+export async function markdownBase(code: { baseBranch: string | null }, checkout: string): Promise<string> {
+  return code.baseBranch ?? (await checkoutBranch(checkout));
+}
+
+type LocalTracker = Extract<TrackerConfig, { kind: "local" }>;
 
 export type GithubProject = { project: string; name: string; tracker: Extract<TrackerConfig, { kind: "github" }> };
 export type TicketKey = { project: string; spec: string; ticket: string };
@@ -135,25 +143,27 @@ export function createTrackers(
   const blobs = new Map<string, string>();
 
   /**
-   * A markdown tracker's files: on GitHub at its base branch when it names a code repository, so the board
-   * matches what has merged rather than the local checkout; without one, the checkout is all there is.
+   * A markdown tracker's files: on GitHub at its base branch (`branch`, else `markdownBase`) when it names a code
+   * repository, so the board matches what the runs build on rather than the local checkout; without one, the
+   * checkout is all there is.
    */
-  async function trackerFiles(projectId: string, tracker: Extract<TrackerConfig, { kind: "local" }>, signal: AbortSignal, token?: string): Promise<ProjectFiles> {
-    const local = projectFiles(await projectFolder(projectId, signal), signal);
+  async function trackerFiles(projectId: string, tracker: LocalTracker, signal: AbortSignal, token?: string, branch?: string): Promise<ProjectFiles> {
+    const folder = await projectFolder(projectId, signal);
+    const local = projectFiles(folder, signal);
     const code = tracker.code;
     if (!code) return local;
     return createRemoteFiles({
       repository: code.repository,
       token: token ?? (await ghToken(code.githubUser)),
-      baseBranch: code.baseBranch,
+      baseBranch: branch ?? (await markdownBase(code, folder.root)),
       signal,
       locate: local.locate,
       blobs,
     });
   }
 
-  async function localBoard(projectId: string, tracker: Extract<TrackerConfig, { kind: "local" }>, signal: AbortSignal, token?: string) {
-    const local = createLocalBoard(await trackerFiles(projectId, tracker, signal, token), tracker.directory);
+  async function localBoard(projectId: string, tracker: LocalTracker, signal: AbortSignal, token?: string, branch?: string) {
+    const local = createLocalBoard(await trackerFiles(projectId, tracker, signal, token, branch), tracker.directory);
     const runs = async () =>
       (await projectRuns(projectId)).flatMap((r) => (r.spec === null ? [] : [{ spec: r.spec, ticket: r.ticket, active: r.phase !== "done" && isBusy(projectId, r), outcome: r.outcome, branch: r.branch, resolved: r.resolvedAt !== null }]));
     return withRuns(local, runs, tracker.code ? codePulls(tracker.code, signal, token) : null);
@@ -224,41 +234,89 @@ export function createTrackers(
   }
 
   /** A markdown ticket as the implementer reads it, from where the board reads it. */
-  async function markdownTicket(project: string, directory: string, t: RunTicket, signal: AbortSignal, expectedBase?: string): Promise<MarkdownTicket> {
+  async function markdownTicket(project: string, directory: string, baseBranch: string, t: RunTicket, signal: AbortSignal): Promise<MarkdownTicket> {
     if (t.spec === null) throw new Error(`markdown ticket ${t.ticket} has no spec`);
     const tracker = await requireTracker(project);
     if (tracker.kind !== "local") throw new Error(`${project} no longer keeps its tickets in markdown files`);
-    const folder = await projectFolder(project, signal);
-    const files = await trackerFiles(project, { ...tracker, directory }, signal);
+    // shortcut: tickets are read at the branch's tip a moment before the implementer fetches it, so a push in
+    // between gives it newer code than ticket; pin both to one commit if that ever bites.
+    const files = await trackerFiles(project, { ...tracker, directory }, signal, undefined, baseBranch);
     const board = createLocalBoard(files, directory);
     const [ticket, spec] = await Promise.all([board.getTicket(t.spec, t.ticket), board.getSpec(t.spec)]);
     if (ticket.location.kind !== "local" || spec.location.kind !== "local") throw new Error("a local tracker returned a GitHub ticket");
     const [text, specText] = await Promise.all([files.read(ticket.location.path), files.read(`${directory}/${t.spec}/spec.md`)]);
     if (text === null) throw new Error(`${ticket.location.path} disappeared while reading`);
-    if (expectedBase) await checkoutBranch(folder.root, expectedBase);
     return { kind: "markdown", spec: t.spec, ticket: ticket.id, title: ticket.title, text, path: ticket.location.path, specPath: spec.location.path, specText };
   }
 
-  /** Use the same tracker and login for validation and execution. */
+  /**
+   * Use the same tracker and login for validation and execution. A markdown run builds on its base branch on
+   * GitHub, so it is refused while the checkout has tickets or commits on that branch that GitHub lacks.
+   */
   async function runContext(project: string, spec: string, signal: AbortSignal) {
     const tracker = await requireTracker(project);
-    const specPr = async (board: Board) => {
-      if (tracker.pullRequests !== "spec") return null;
-      const base = tracker.kind === "local" ? await checkoutBranch((await projectFolder(project, signal)).root) : "main";
-      return { branch: `ting/spec-${spec}`, title: (await board.getSpec(spec)).title, base };
-    };
+    const specPr = async (board: Board, base: string) =>
+      tracker.pullRequests === "spec" ? { branch: `ting/spec-${spec}`, title: (await board.getSpec(spec)).title, base } : null;
     if (tracker.kind === "github") {
       const target = await projectTarget({ project, tracker });
       const board = createGitHubBoard(target.repository, target.githubToken, signal, tracker.githubUser);
-      return { target, specPr: await specPr(board), summary: board.getTicketSummary };
+      return { target, specPr: await specPr(board, "main"), summary: board.getTicketSummary };
     }
     if (!tracker.code) {
       throw new experimental_PluginRpcRefusal({ code: "invalid", message: "Add this project's GitHub repository to its tracker settings to run tickets." });
     }
     const githubToken = await ghToken(tracker.code.githubUser);
-    const target: Target = { project, repository: tracker.code.repository, githubToken, pullRequests: tracker.pullRequests, tracker: { kind: "markdown", directory: tracker.directory } };
-    const board = await localBoard(project, tracker, signal, githubToken);
-    return { target, specPr: await specPr(board), summary: (id: string) => board.getTicket(spec, id) };
+    const sync = await localSync(project, tracker.directory, tracker.code, signal, githubToken);
+    const reasons = syncReasons(sync);
+    if (reasons.length) throw new experimental_PluginRpcRefusal({ code: "conflict", message: reasons.join(" ") });
+    const target: Target = {
+      project, repository: tracker.code.repository, githubToken, pullRequests: tracker.pullRequests,
+      tracker: { kind: "markdown", directory: tracker.directory, baseBranch: sync.branch },
+    };
+    const board = await localBoard(project, tracker, signal, githubToken, sync.branch);
+    return { target, specPr: await specPr(board, sync.branch), summary: (id: string) => board.getTicket(spec, id) };
+  }
+
+  /** The checkout's base branch against GitHub's, for a markdown tracker with a code repository. */
+  async function localSync(projectId: string, directory: string, code: NonNullable<LocalTracker["code"]>, signal: AbortSignal, token: string): Promise<BranchSync> {
+    const { root } = await projectFolder(projectId, signal);
+    const branch = await markdownBase(code, root);
+    const remote = await branchTip(code.repository, token, branch, signal);
+    const local = await branchState(root, branch, remote, directory);
+    return { branch, repository: code.repository, directory, onGitHub: remote !== null, ...local };
+  }
+
+  /** What the Ting page says about the base branch; null for a tracker that doesn't build on one. */
+  async function branchSync(projectId: string, signal: AbortSignal): Promise<BranchSync | null> {
+    const tracker = await requireTracker(projectId);
+    if (tracker.kind !== "local" || !tracker.code) return null;
+    return localSync(projectId, tracker.directory, tracker.code, signal, await ghToken(tracker.code.githubUser));
+  }
+
+  /** Push the checkout's base branch tip to GitHub with Ting's token, only on a person's click; never forced. */
+  async function pushBase(projectId: string, signal: AbortSignal): Promise<{ branch: string; commit: string }> {
+    const tracker = await requireTracker(projectId);
+    if (tracker.kind !== "local" || !tracker.code) {
+      throw new experimental_PluginRpcRefusal({ code: "invalid", message: "Only a markdown tracker with a GitHub repository builds on a base branch." });
+    }
+    const token = await ghToken(tracker.code.githubUser);
+    const sync = await localSync(projectId, tracker.directory, tracker.code, signal, token);
+    const refusal = pushRefusal(sync);
+    if (refusal) throw new experimental_PluginRpcRefusal({ code: "conflict", message: refusal });
+    const { root } = await projectFolder(projectId, signal);
+    await createGit(`https://github.com/${sync.repository}.git`, async () => token, signal).push(root, sync.tip!, sync.branch);
+    return { branch: sync.branch, commit: sync.tip! };
+  }
+
+  /** Projects whose tickets are markdown files with a GitHub repository to build on. */
+  async function markdownProjects(only?: string) {
+    const projects = await bb.sdk.projects.list({ signal: AbortSignal.timeout(30_000) });
+    const found: { project: string; name: string; tracker: LocalTracker }[] = [];
+    for (const p of projects.filter((p) => !only || p.id === only)) {
+      const tracker = await savedTracker(p.id);
+      if (tracker?.kind === "local" && tracker.code) found.push({ project: p.id, name: p.name, tracker });
+    }
+    return found;
   }
 
   const issueNumber = (ticket: string) => {
@@ -306,6 +364,6 @@ export function createTrackers(
 
   return {
     trackerKey, savedTracker, requireTracker, boardFor, ticketCodeFor, suggestTracker, markdownTicket,
-    runContext, pageRun, ticketRunId, githubProjects, projectTarget,
+    runContext, pageRun, ticketRunId, githubProjects, projectTarget, branchSync, pushBase, markdownProjects,
   };
 }

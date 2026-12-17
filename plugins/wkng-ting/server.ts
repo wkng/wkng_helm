@@ -21,6 +21,7 @@ import { createTrackers, ghAccounts, switchAccount, type GithubProject, type Tic
 import { serial } from "./serial.ts";
 import { PROVIDER, skillThread, type Skill } from "./skill-thread.ts";
 import { versionLine } from "./version.ts";
+import { pushable, pushRefusal, syncReasons } from "./branch-sync.ts";
 
 const REASONING = ["low", "medium", "high", "xhigh", "max"];
 const LOG_LIMIT = 500;
@@ -53,8 +54,8 @@ export default async function plugin(bb: BbPluginApi) {
 
   function trackerFor(target: Job, github: ReturnType<typeof createGitHub>, signal: AbortSignal): Tracker {
     if (target.tracker.kind === "github") return githubTracker(github);
-    const { directory } = target.tracker;
-    return markdownTracker((t) => markdownTicket(target.project, directory, t, signal, target.specPr?.base));
+    const { directory, baseBranch } = target.tracker;
+    return markdownTracker((t) => markdownTicket(target.project, directory, baseBranch, t, signal));
   }
 
   /** `started(from)`: the implementer starts from `origin/<from>`. */
@@ -186,7 +187,7 @@ export default async function plugin(bb: BbPluginApi) {
 
   const {
     trackerKey, savedTracker, requireTracker, boardFor, ticketCodeFor, suggestTracker, markdownTicket,
-    runContext, pageRun, ticketRunId, githubProjects, projectTarget,
+    runContext, pageRun, ticketRunId, githubProjects, projectTarget, branchSync, pushBase, markdownProjects,
   } = createTrackers(bb, projectRuns, isBusy);
 
   /** Each active run's record changes, one at a time and in order, so it is never written out of order. */
@@ -208,7 +209,8 @@ export default async function plugin(bb: BbPluginApi) {
     try {
       const result = await runIssue(
         buildDeps(job, signal, record, (from) => { job.from = from; }),
-        { maxIssues: MAX_ISSUES_CAP, baseBranch: BASE_BRANCH, implementerTimeoutMs: 2 * 60 * 60_000, fixTimeoutMs: 60 * 60_000, reviewerTimeoutMs: 45 * 60_000 },
+        // A markdown run builds on, and opens its PR against, its tracker's base branch.
+        { maxIssues: MAX_ISSUES_CAP, baseBranch: job.tracker.kind === "markdown" ? job.tracker.baseBranch : BASE_BRANCH, implementerTimeoutMs: 2 * 60 * 60_000, fixTimeoutMs: 60 * 60_000, reviewerTimeoutMs: 45 * 60_000 },
         { ticket: job.ticket, spec: job.spec },
         signal,
         { notes: job.notes ?? undefined, specPr: job.specPr },
@@ -502,6 +504,16 @@ export default async function plugin(bb: BbPluginApi) {
       bb.rpc.experimental_invalidate(boardTag({ project }));
       return null;
     },
+    async branchSync({ project }, ctx) {
+      const s = await branchSync(project, readSignal(ctx.experimental_signal));
+      return s && { branch: s.branch, reasons: syncReasons(s), pushable: pushable(s), pushRefusal: pushRefusal(s) };
+    },
+    async pushBase({ project }) {
+      const { branch, commit } = await pushBase(project, AbortSignal.timeout(120_000));
+      log(`${project}: pushed ${branch} at ${commit.slice(0, 12)} on request`);
+      bb.rpc.experimental_invalidate(boardTag({ project }));
+      return null;
+    },
     async stopRun({ project, spec, ticket }) {
       await stopJob(project, await pageRun(project, spec, ticket));
       return null;
@@ -557,19 +569,32 @@ export default async function plugin(bb: BbPluginApi) {
           },
         }),
         plan: cliCommand({
-          summary: "List the issues a run would pick now, per project, without changing anything",
+          summary: "List the issues a run would pick now, per project, and whether markdown projects' base branches are on GitHub, without changing anything",
           options: {
             project: { type: "string", description: "Only this bb project (proj_…)" },
           },
           async run(input) {
             const { maxIssues } = await settings.get();
             const lines: string[] = [];
-            for (const p of await githubProjects(input.options.project)) {
+            const only = input.options.project;
+            const markdown = await markdownProjects(only);
+            for (const p of only && markdown.length ? [] : await githubProjects(only)) {
               const picked = await selectIssues(afkQueue(await projectTarget(p)), maxIssues);
               lines.push(`${p.name} (${p.tracker.repository} as ${p.tracker.githubUser}${p.tracker.nightly ? ", nightly" : ""}${p.tracker.pullRequests === "spec" ? ", one PR per spec" : ""}):`);
               lines.push(...(picked.length ? picked.map((c) => `  #${c.number} ${c.title}`) : ["  no eligible afk issues"]));
             }
-            return { exitCode: 0, stdout: lines.join("\n") || "No project is set up with GitHub issues." };
+            // Markdown tickets run from the Ting page; plan says whether GitHub has what those runs build on.
+            for (const p of markdown) {
+              try {
+                const s = (await branchSync(p.project, AbortSignal.timeout(30_000)))!;
+                const reasons = syncReasons(s);
+                lines.push(`${p.name} (markdown tickets, ${s.repository} on ${s.branch}):`);
+                lines.push(...(reasons.length ? reasons.map((r) => `  Implement is off: ${r}`) : ["  GitHub has everything this checkout has on the branch"]));
+              } catch (error) {
+                lines.push(`${p.name} (markdown tickets):`, `  could not compare with GitHub: ${error instanceof Error ? error.message : String(error)}`);
+              }
+            }
+            return { exitCode: 0, stdout: lines.join("\n") || "No project is set up with GitHub issues or markdown tickets with a GitHub repository." };
           },
         }),
         status: cliCommand({

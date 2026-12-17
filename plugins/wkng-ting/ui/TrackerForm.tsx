@@ -109,7 +109,7 @@ function TrackerFields({ project, onDone, suggested, accounts }: FormProps & {
                 <input id={ids.dir} required value={directory} onChange={(e) => setDirectory(e.target.value)} placeholder=".scratch" className={input} />
               </Field>
               <p className="border-t border-border-hairline px-4 pt-3 pb-1 text-xs text-muted-foreground">
-                Optional: the GitHub repo, to show the code that resolved each ticket and to run tickets. With it, tickets are read from its base branch on GitHub, not from this Mac's checkout.
+                Optional: the GitHub repo, to show the code that resolved each ticket and to run tickets. With it, tickets are read and runs build on its base branch on GitHub (the checkout's current branch unless set below), never on this Mac's unpushed commits.
               </p>
             </>
           )}
@@ -145,7 +145,7 @@ function TrackerFields({ project, onDone, suggested, accounts }: FormProps & {
                 id={ids.branch}
                 value={baseBranch}
                 onChange={(e) => setBaseBranch(e.target.value)}
-                placeholder="The repo's default branch"
+                placeholder="The checkout's current branch"
                 className={input}
               />
             </Field>

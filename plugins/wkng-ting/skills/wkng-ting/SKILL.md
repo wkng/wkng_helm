@@ -13,7 +13,8 @@ issue `needs-human` with a comment. It never merges and never pushes `main`.
 ## Commands
 
 - `bb wkng-ting plan [--project <proj_id>]` — list the issues a run would pick now,
-  per project. Changes nothing.
+  per project, and for each markdown project whether GitHub lacks its base branch, commits on it,
+  or uncommitted ticket files (each turns Implement off). Changes nothing.
 - `bb wkng-ting run [--project <proj_id> [--issue <n>]]` — queue the eligible issues of
   every project set up with GitHub issues on the Ting page, or just one.
   At most 3 run at once; the rest wait in the queue.
@@ -34,7 +35,10 @@ For a GitHub tracker the page also starts work: **Implement** on a ready ticket 
 project's repo and gh account. A ticket's Run tab shows the steps, the implementer's
 latest output and the files it touched; its Review tab shows each review round and,
 for a failed ticket, **Retry** with notes for the implementer (removes
-`needs-human`). Markdown trackers stay read-only. The same form has **Run nightly
+`needs-human`). A markdown tracker with a GitHub repo runs from the page too, on its base branch
+on GitHub (the form's Base branch, else the checkout's current branch); Ting never writes the
+checkout and pushes that branch only when someone clicks **Push** beside the page's notice. A run
+that fails with "<branch> is not on GitHub" needs that branch pushed, then a retry. The same form has **Run nightly
 at 02:00** for a GitHub tracker; it is off by default.
 
 ## Eligible issues

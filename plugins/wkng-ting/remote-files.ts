@@ -9,8 +9,7 @@ const LIMIT = 5000;
 type Options = {
   repository: string;
   token: string;
-  /** null: the repository's default branch. */
-  baseBranch: string | null;
+  baseBranch: string;
   signal: AbortSignal;
   /** Where bb opens a file: the project's checkout. */
   locate: ProjectFiles["locate"];
@@ -22,17 +21,21 @@ const isNotFound = (error: unknown) => error instanceof Error && error.message.i
 const decode = (content: string) => Buffer.from(content, "base64").toString("utf8");
 const encodePath = (path: string) => path.split("/").map(encodeURIComponent).join("/");
 
-/** Every read is pinned to the base branch's commit at the time of this call. */
-export async function createRemoteFiles({ repository, token, baseBranch, signal, locate, blobs }: Options): Promise<ProjectFiles> {
-  const get = <T>(path: string) => githubRest(token, signal, `/repos/${repository}`)<T>("GET", path);
-  const branch = baseBranch ?? (await get<{ default_branch: string }>("")).default_branch;
-  let commit: string;
+/** The commit GitHub's `branch` of `repository` points at, or null when GitHub has no such branch. */
+export async function branchTip(repository: string, token: string, branch: string, signal: AbortSignal): Promise<string | null> {
   try {
-    commit = (await get<{ commit: { sha: string } }>(`/branches/${encodePath(branch)}`)).commit.sha;
+    return (await githubRest(token, signal, `/repos/${repository}`)<{ commit: { sha: string } }>("GET", `/branches/${encodePath(branch)}`)).commit.sha;
   } catch (error) {
-    if (isNotFound(error)) throw new Error(`${repository} has no branch ${branch.slice(0, 100)} on GitHub`);
+    if (isNotFound(error)) return null;
     throw error;
   }
+}
+
+/** Every read is pinned to the base branch's commit at the time of this call. */
+export async function createRemoteFiles({ repository, token, baseBranch: branch, signal, locate, blobs }: Options): Promise<ProjectFiles> {
+  const get = <T>(path: string) => githubRest(token, signal, `/repos/${repository}`)<T>("GET", path);
+  const commit = await branchTip(repository, token, branch, signal);
+  if (commit === null) throw new Error(`${branch.slice(0, 100)} is not on GitHub (${repository}). Push it to read its tickets.`);
   // A spec folder can hold hundreds of tickets; unbounded parallel reads hit GitHub's secondary rate limits.
   const read = limit(8, signal);
   /** Blob hash by path, from the folders listed so far. */
