@@ -138,8 +138,6 @@ function Details({
 }) {
   const navigate = useBbNavigate();
   const grill = experimental_useRpcMutation({ contract: rpcContract, method: "grillTicket" });
-  const triage = experimental_useRpcMutation({ contract: rpcContract, method: "triageTicket" });
-  const startError = grill.error ?? triage.error;
   const sections = ticketSections(data.body);
   const stories = storiesOf(data.body);
   return (
@@ -196,20 +194,6 @@ function Details({
       </div>
       <div className="flex flex-wrap items-center gap-2 border-t border-border px-5 py-4">
         {canImplement && <ImplementButton input={input} />}
-        {data.status === "triage" && data.location.kind === "local" && (
-          <Button
-            variant="primary"
-            disabled={triage.isPending}
-            onClick={() =>
-              triage
-                .mutate(input)
-                .then(({ threadId }) => navigate.toThread(threadId))
-                .catch(() => undefined)
-            }
-          >
-            Triage this ticket
-          </Button>
-        )}
         <Button
           variant="secondary"
           disabled={grill.isPending}
@@ -225,9 +209,9 @@ function Details({
         </Button>
         <span className="flex-1" />
         <LocationButton location={data.location} className="border-transparent bg-transparent px-2.5 text-muted-foreground shadow-none [box-shadow:none]" />
-        {startError && (
+        {grill.error && (
           <p role="alert" className="w-full text-xs text-destructive">
-            {startError.message}
+            {grill.error.message}
           </p>
         )}
       </div>

@@ -48,10 +48,7 @@ its PR goes to the tracker's code repository, and merging it resolves the ticket
   A ticket's Details tab shows its status and labels, What to build, its acceptance criteria as a
   read-only checklist with how many are done, links to its spec (and story), the tickets it blocks and
   waits on, and its history from the GitHub timeline (gate labels, PR opened, closed), with Implement,
-  Grill this ticket (a new `/grill-me` thread on the ticket) and Edit on GitHub. A markdown ticket
-  that needs triage (`needs-triage`, `needs-info` or an unknown Status) also offers Triage this
-  ticket: a new `/triage` thread that settles it, grilling if needed, and records the outcome in the
-  ticket's Status line as a commit, which runs once it is on GitHub.
+  Grill this ticket (a new `/grill-me` thread on the ticket) and Edit on GitHub.
   Implement queues ready tickets through the same implement → review → PR run. A markdown
   ticket's implementer commits the change with the ticket's `Status: resolved` and its PR names the
   ticket file; Ting writes nothing to the checkout, and the page reads the ticket's run
