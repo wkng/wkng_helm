@@ -6,6 +6,7 @@ import { createCodeReader, resolvedSiblings, type TicketCode } from "./code.ts";
 import { parseGhAccounts, type GhAccount } from "./gh-accounts.ts";
 import { githubRepository, originUrl } from "./git.ts";
 import { limit } from "./limit.ts";
+import type { Draft } from "./drafts.ts";
 import { createSpecStore } from "./spec-store.ts";
 import { createRemoteBoard, createRemoteFiles } from "./remote-files.ts";
 import { createLocalBoard } from "./local-board.ts";
@@ -70,6 +71,7 @@ export function createTrackers(
   bb: BbPluginApi,
   projectRuns: (project: string) => Promise<RunRecord[]>,
   isBusy: (project: string, ticket: RunTicket) => boolean,
+  readDraft: (id: string) => Promise<Draft | null>,
 ) {
   // The Ting page: each bb project picks where its specs and tickets live (rpc.ts trackerConfig).
   const trackerKey = (project: string) => `tracker:${project}`;
@@ -221,6 +223,11 @@ export function createTrackers(
     if (!state?.prNumber || state.repository.toLowerCase() !== tracker.code.repository.toLowerCase()) {
       throw new experimental_PluginRpcRefusal({ code: "invalid", message: "This ticket needs a managed spec with an open PR. Start it with New idea." });
     }
+    // Older specs only recorded the planning push in the draft. Never adopt the remote tip as our expectation.
+    const expected = state.expectedTip ?? state.lastTicketCommit ?? (await readDraft(state.specThreadId))?.markdown?.published;
+    if (!expected) {
+      throw new experimental_PluginRpcRefusal({ code: "conflict", message: `No published commit recorded for ${spec}. Publish the plan before running a ticket.` });
+    }
     const board = await localBoard(project, tracker, signal, githubToken);
     const detail = await board.getSpec(spec);
     if (detail.specThreadId !== state.specThreadId || detail.location.kind !== "local") {
@@ -234,7 +241,7 @@ export function createTrackers(
       target,
       specPr: {
         branch: state.branch, base: state.base, title: detail.title,
-        managed: { number: state.prNumber, threadId: state.specThreadId, expected: state.expectedTip ?? state.lastTicketCommit ?? detail.location.file.commit },
+        managed: { number: state.prNumber, threadId: state.specThreadId, expected },
       },
       summary: (id: string) => board.getTicket(spec, id),
     };

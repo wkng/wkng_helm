@@ -111,6 +111,12 @@ export function createSpecThreads(bb: BbPluginApi, ops: {
     return ghToken(tracker.githubUser);
   }
 
+  async function worktreePath(environmentId: string) {
+    const env = await environments.get({ environmentId });
+    if (!env.isWorktree || !env.path || env.status !== "ready") throw new Error("Spec worktree unavailable");
+    return env.path;
+  }
+
   function publish(id: string) {
     return schedule(id, async () => {
       const d = await ops.readDraft(id);
@@ -118,9 +124,7 @@ export function createSpecThreads(bb: BbPluginApi, ops: {
       const plan = d.markdown;
       try {
         const spec = await state(d);
-        const env = await environments.get({ environmentId: spec.environmentId });
-        if (!env.isWorktree || !env.path || env.status !== "ready") throw new Error("Spec worktree unavailable");
-        const path = env.path;
+        const path = await worktreePath(spec.environmentId);
         const change = await planningCommit(path, spec.branch, plan.baseCommit);
         if (!change || change.commit === plan.published || change.commit === spec.expectedTip) {
           if (d.running || plan.error) await ops.saveDraft({ ...d, running: false, markdown: { ...plan, error: null } });
@@ -148,9 +152,7 @@ export function createSpecThreads(bb: BbPluginApi, ops: {
       if (!d?.markdown) throw new Error("Missing markdown draft");
       const spec = await state(d);
       await store.save({ ...spec, expectedTip: commit, lastTicketCommit: commit });
-      const env = await environments.get({ environmentId: spec.environmentId });
-      if (!env.isWorktree || !env.path || env.status !== "ready") throw new Error("Spec worktree unavailable");
-      notice = await fastForwardSpec(env.path, spec.branch, commit);
+      notice = await fastForwardSpec(await worktreePath(spec.environmentId), spec.branch, commit);
       if (!notice) await ops.saveDraft({ ...d, markdown: { ...d.markdown, published: commit } });
     });
     return notice;

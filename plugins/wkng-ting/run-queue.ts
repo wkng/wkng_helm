@@ -9,6 +9,7 @@ export const jobKey = (project: string, t: RunTicket) => `${project}:${runKey(t)
 type Operations = {
   save(record: RunRecord): Promise<void>;
   execute(job: Job, signal: AbortSignal): Promise<void>;
+  notifyStopped?(threadId: string, ticket: string): Promise<void>;
   slotsChanged(): void;
   onError(error: unknown): void;
 };
@@ -86,9 +87,11 @@ export function createRunQueue(ops: Operations) {
     const entry = pending.get(key);
     if (!entry) return active.get(key)?.controller.abort();
     // Reserve the key until the stopped record is durable, including during an initial save.
-    return entry.stopping ??= entry.saved.then((r) =>
-      ops.save(applyEvent(r, { type: "done", outcome: { kind: "stopped" } }, new Date().toISOString())),
-    ).finally(() => pending.delete(key));
+    return entry.stopping ??= entry.saved.then(async (r) => {
+      await ops.save(applyEvent(r, { type: "done", outcome: { kind: "stopped" } }, new Date().toISOString()));
+      const managed = entry.job.specPr?.managed;
+      if (managed) await ops.notifyStopped?.(managed.threadId, entry.job.ticket);
+    }).finally(() => pending.delete(key));
   }
 
   async function stopAll() {

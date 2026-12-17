@@ -179,6 +179,9 @@ export default async function plugin(bb: BbPluginApi) {
       bb.rpc.experimental_invalidate(boardTag(r));
     },
     execute: executeJob,
+    async notifyStopped(threadId, ticket) {
+      await bb.sdk.threads.send({ threadId, mode: "auto", input: [{ type: "text", text: `${ticket} stopped`, mentions: [] }] });
+    },
     slotsChanged: () => bb.rpc.experimental_invalidate([slotsTag]),
     onError: (error) => log(`Run failed: ${String(error)}`),
   });
@@ -191,7 +194,7 @@ export default async function plugin(bb: BbPluginApi) {
   const {
     trackerKey, savedTracker, requireTracker, boardFor, ticketCodeFor, suggestTracker, markdownTicket,
     runContext, pageRun, ticketRunId, githubProjects, projectTarget,
-  } = createTrackers(bb, projectRuns, isBusy);
+  } = createTrackers(bb, projectRuns, isBusy, readDraft);
 
   /** Each active run's record changes, one at a time and in order, so it is never written out of order. */
   const recordQueues = new Map<string, ReturnType<typeof serial>>();

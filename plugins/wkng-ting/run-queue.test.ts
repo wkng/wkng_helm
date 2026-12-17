@@ -160,3 +160,21 @@ test("markdown reserves a spec even during admission and refuses a second ticket
   assert.deepEqual(started, ["billing", "search"]);
   await queue.dispose();
 });
+
+test("stopping a queued managed ticket reports it once without starting a worker", async () => {
+  const messages: string[] = [];
+  const queue = createRunQueue({
+    async save() {},
+    async execute() { assert.fail("unexpected start"); },
+    async notifyStopped(threadId, ticket) { messages.push(`${threadId}: ${ticket}`); },
+    slotsChanged() {},
+    onError: assert.fail,
+  });
+  const queued = queue.enqueue({
+    ...job("01"), spec: "billing", tracker: { kind: "markdown", directory: "plans", baseBranch: "bb/billing" },
+    specPr: { branch: "bb/billing", base: "main", title: "Billing", managed: { number: 42, expected: "abc", threadId: "thr_spec" } },
+  });
+  const stop = () => queue.stopJob("proj_test", { spec: "billing", ticket: "01" });
+  await Promise.all([queued, stop(), stop()]);
+  assert.deepEqual(messages, ["thr_spec: 01"]);
+});

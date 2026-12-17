@@ -19,6 +19,7 @@ import type { TingDeps } from "./ting.ts";
 
 const run = promisify(execFile);
 
+const FULL_HASH = /^[0-9a-f]{40}([0-9a-f]{24})?$/;
 const EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
 
 const PINNED = [
@@ -196,7 +197,7 @@ export function createGit(remoteUrl: string, token: () => Promise<string>, signa
       return out.split("\0").filter(Boolean);
     },
     async push(path, commit, branch, expected) {
-      if (!/^[0-9a-f]{40}([0-9a-f]{24})?$/.test(commit)) throw new Error("push: commit is not a full hash");
+      if (!FULL_HASH.test(commit)) throw new Error("push: commit is not a full hash");
       if (!/^[\w][\w./-]*$/.test(branch) || branch.includes("..")) throw new Error("push: unexpected branch name");
       const objects = join(
         (await git(path, ["rev-parse", "--path-format=absolute", "--git-common-dir"])).trim(),
@@ -210,7 +211,7 @@ export function createGit(remoteUrl: string, token: () => Promise<string>, signa
         // id in the push itself, including deletion or rewind after the REST check.
         const guard: string[] = [];
         if (expected !== undefined) {
-          if (!/^[0-9a-f]{40}([0-9a-f]{24})?$/.test(expected)) throw new Error("push: invalid expected commit");
+          if (!FULL_HASH.test(expected)) throw new Error("push: invalid expected commit");
           await writeFile(join(bare, "pre-push"), `#!/bin/sh
 read -r local_ref local_sha remote_ref remote_sha
 if [ "$remote_sha" != "${expected}" ]; then
