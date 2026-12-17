@@ -11,7 +11,7 @@ import { rpcContract } from "../rpc";
 import { CodeView } from "./CodeView";
 import { isActive } from "./run";
 import { ImplementButton, ReviewTab, RunTab, useRun } from "./RunTabs";
-import { ago, statusText } from "./status";
+import { ago, canPlan, statusText } from "./status";
 import { TicketPlanningButton } from "./TicketPlanningButton";
 import { Card, Chip, CloseGlyph, SectionLabel, StatusIcon, Tabs, buttonClass } from "./ui";
 
@@ -108,7 +108,7 @@ export function TicketPanel({
       {error && <p className="px-5 py-4 text-sm text-destructive">{error.message}</p>}
       {data &&
         (tab === "code" ? (
-          <CodeView input={input} canSplit={data.location.kind === "github" || !!data.specThreadId} />
+          <CodeView input={input} canSplit={canPlan(data)} />
         ) : tab === "review" ? (
           <ReviewTab input={input} pr={data.pr} canRetry={data.status === "failed"} canResolve={data.status === "failed" && data.location.kind === "local"} onClose={onClose} />
         ) : tab === "run" ? (
@@ -193,7 +193,7 @@ function Details({
       <div className="flex flex-wrap items-center gap-2 border-t border-border px-5 py-4">
         {canImplement && <ImplementButton input={input} />}
         {data.canTriage && <TicketPlanningButton method="triageTicket" input={input} />}
-        {(data.location.kind === "github" || data.specThreadId) && <TicketPlanningButton method="grillTicket" input={input} />}
+        {canPlan(data) && <TicketPlanningButton method="grillTicket" input={input} />}
         {data.specThreadId && <TicketPlanningButton method="splitTicket" input={input} />}
         <span className="flex-1" />
         <LocationButton location={data.location} className="border-transparent bg-transparent px-2.5 text-muted-foreground shadow-none [box-shadow:none]" />

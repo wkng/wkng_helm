@@ -229,7 +229,7 @@ fi
   };
 }
 
-export async function requireSpecBranch(path: string, branch: string) {
+async function requireSpecBranch(path: string, branch: string) {
   const ref = (await git(path, ["symbolic-ref", "HEAD"])).trim();
   if (ref !== `refs/heads/${branch}`) throw new Error(`Expected spec branch ${branch}, found ${ref}`);
 }
@@ -252,4 +252,18 @@ export async function fastForwardSpec(path: string, branch: string, commit: stri
   }
   await git(path, ["merge", "--ff-only", "--no-overwrite-ignore", "--no-stat", commit]);
   return null;
+}
+
+/** A ticket may have landed while the spec thread had uncommitted edits. */
+export async function ensurePlanningTip(path: string, branch: string, expected?: string | null) {
+  await requireSpecBranch(path, branch);
+  if (!expected) return;
+  try {
+    await git(path, ["merge-base", "--is-ancestor", expected, "HEAD"]);
+    return;
+  } catch (error) {
+    if (!(error instanceof GitError && error.code === 1)) throw error;
+  }
+  const notice = await fastForwardSpec(path, branch, expected);
+  if (notice) throw new Error(`The spec worktree is behind. Save the uncommitted edits on ${branch} and sync it before retrying.`);
 }

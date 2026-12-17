@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import { startDraft, type Draft } from "./drafts.ts";
-import { createGit, fastForwardSpec, fetchBranch, githubRepository, originUrl, planningCommit, requireSpecBranch } from "./git.ts";
+import { createGit, fastForwardSpec, fetchBranch, githubRepository, originUrl, planningCommit, ensurePlanningTip } from "./git.ts";
 import { closeDraft, createGitHub } from "./github.ts";
 import { dropPlan, publishPlan } from "./planning.ts";
 import { defaultBranch } from "./remote-files.ts";
@@ -178,7 +178,12 @@ export function createSpecThreads(bb: BbPluginApi, ops: {
     });
   }
 
-  async function sendPlanningCommand(id: string, command: string) {
+  async function sendPlanningCommand(draft: Draft, command: string) {
+    const id = draft.threadId;
+    const spec = await state(draft);
+    const thread = await threads.get({ threadId: id });
+    if (thread.environmentId !== spec.environmentId) throw new Error("The spec thread has moved out of its worktree.");
+    await ensurePlanningTip(await worktreePath(spec.environmentId), spec.branch, spec.expectedTip ?? spec.lastTicketCommit ?? draft.markdown?.published);
     const text = `${command} Follow the skill's checks with me. ${instructions}`;
     await threads.send({ threadId: id, mode: "auto", input: [{ type: "text", text, mentions: [] }] });
   }
@@ -187,11 +192,7 @@ export function createSpecThreads(bb: BbPluginApi, ops: {
     await schedule(id, async () => {
       const draft = await ops.readDraft(id);
       if (draft?.project !== project || draft.markdown?.slug !== slug) throw new Error("Spec thread registration missing");
-      const spec = await state(draft);
-      const thread = await threads.get({ threadId: id });
-      if (thread.environmentId !== spec.environmentId) throw new Error("The spec thread has moved out of its worktree.");
-      await requireSpecBranch(await worktreePath(spec.environmentId), spec.branch);
-      await sendPlanningCommand(id, command);
+      await sendPlanningCommand(draft, command);
     });
     return { threadId: id };
   }
@@ -202,8 +203,7 @@ export function createSpecThreads(bb: BbPluginApi, ops: {
       if (!d?.markdown || d.running || d.stage === "build") throw new Error("No pending planning step");
       const path = `${d.markdown.directory}/${d.markdown.slug}`;
       const command = d.stage === "grilling" ? `/to-spec Write ${path}/spec.md` : `/to-tickets Split ${path}/spec.md into ${path}/issues/NN-title.md files`;
-      const text = `${command}. Follow the skill's checks with me. ${instructions}`;
-      await threads.send({ threadId: id, mode: "auto", input: [{ type: "text", text, mentions: [] }] });
+      await sendPlanningCommand(d, `${command}.`);
       await ops.saveDraft({ ...d, running: true });
     });
   }

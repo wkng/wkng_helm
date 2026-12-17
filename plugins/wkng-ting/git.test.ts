@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import assert from "node:assert/strict";
 import test from "node:test";
-import { createGit, fastForwardSpec, fetchBranch, githubRepository, isAllowedConfigKey, originUrl, planningCommit } from "./git.ts";
+import { createGit, ensurePlanningTip, fastForwardSpec, fetchBranch, githubRepository, isAllowedConfigKey, originUrl, planningCommit } from "./git.ts";
 
 const env = { ...process.env, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null" };
 const sh = (cwd: string, ...args: string[]) => execFileSync("git", args, { cwd, env }).toString().trim();
@@ -207,4 +207,21 @@ test("the held spec worktree fast-forwards only when clean and never overwrites 
   sh(ticket, "commit", "--allow-empty", "-qm", "another ticket");
   await assert.rejects(fastForwardSpec(dir, "main", sh(ticket, "rev-parse", "HEAD")));
   assert.equal(sh(dir, "rev-parse", "HEAD"), local);
+});
+
+test("planning catches up after a skipped landing without disturbing edits on a current branch", async () => {
+  const { dir } = cloneWithBranch(1);
+  const tip = sh(dir, "rev-parse", "HEAD");
+  sh(dir, "switch", "-qc", "bb/spec", "HEAD~1");
+  const before = sh(dir, "rev-parse", "HEAD");
+  writeFileSync(join(dir, "a.txt"), "editing");
+  await assert.rejects(ensurePlanningTip(dir, "bb/spec", tip), /uncommitted/);
+  assert.equal(sh(dir, "rev-parse", "HEAD"), before);
+  assert.match(sh(dir, "diff"), /editing/);
+  sh(dir, "restore", "a.txt");
+  await ensurePlanningTip(dir, "bb/spec", tip);
+  assert.equal(sh(dir, "rev-parse", "HEAD"), tip);
+  writeFileSync(join(dir, "a.txt"), "editing");
+  await ensurePlanningTip(dir, "bb/spec", tip);
+  assert.match(sh(dir, "diff"), /editing/);
 });
