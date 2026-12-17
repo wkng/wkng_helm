@@ -97,6 +97,14 @@ test("a base branch missing on GitHub is an error naming it", async () => {
   fakeGitHub({ defaultBranch: "main", branches: { main: "c1" }, commits: { c1: {} } });
   await assert.rejects(
     createRemoteFiles({ repository: "o/r", token: "t", baseBranch: "dialer", signal: AbortSignal.timeout(5000), locate, blobs: new Map() }),
-    /^Error: dialer is not on GitHub \(o\/r\)\. Push it/,
+    /^Error: dialer is not on GitHub \(o\/r\)\. Push it, then retry\.$/,
+  );
+});
+
+test("a repository the account can't see is not reported as a missing branch", async () => {
+  globalThis.fetch = (async () => new Response(JSON.stringify({ message: "Not Found" }), { status: 404, headers: { "content-type": "application/json" } })) as typeof fetch;
+  await assert.rejects(
+    createRemoteFiles({ repository: "o/r", token: "t", baseBranch: "dialer", signal: AbortSignal.timeout(5000), locate, blobs: new Map() }),
+    /^Error: GitHub shows no repository o\/r to this account\./,
   );
 });

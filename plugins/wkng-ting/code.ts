@@ -125,9 +125,10 @@ export function createCodeReader(repo: string, token: string, signal: AbortSigna
       return { source: { kind: "pr" as const, pr: toPr(pull) }, files: files.map(toFile), truncated };
     },
 
-    /** The newest commit that set `ticketPath`'s status to resolved, or null if none of the recent ones did. */
-    async resolvingCommit(ticketPath: string) {
-      const commits = await get<RawCommit[]>(`/commits?path=${encodeURIComponent(ticketPath)}&per_page=${MAX_COMMITS}`);
+    /** The newest commit on `branch` (null: the default branch) that set `ticketPath`'s status to resolved, or null if none of the recent ones did. */
+    async resolvingCommit(ticketPath: string, branch: string | null) {
+      const on = branch === null ? "" : `&sha=${encodeURIComponent(branch)}`;
+      const commits = await get<RawCommit[]>(`/commits?path=${encodeURIComponent(ticketPath)}${on}&per_page=${MAX_COMMITS}`);
       for (const c of commits) {
         const { files, truncated } = await pagedFiles(`/commits/${c.sha}`, (p) => (p as RawCommit).files ?? []);
         const own = files.find((f) => f.filename === ticketPath);

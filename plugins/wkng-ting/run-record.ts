@@ -65,7 +65,7 @@ export const runRecordShape = z.object({
   fixingSince: z.string().nullable(),
   rounds: z.array(runRound),
   outcome: runOutcome.nullable(),
-  /** The origin/main commit the implementer's worktree started from. */
+  /** The base branch commit the implementer's worktree started from. */
   baseCommit: z.string().nullable().default(null),
   latest: implementerLatest.nullable().default(null),
   /** How the implementer's last test command ended. */

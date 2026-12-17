@@ -46,7 +46,7 @@ export function isAllowedConfigKey(key: string): boolean {
 }
 
 /** A failed git call: git's own first error line, never the command line. `code` is git's exit code. */
-export class GitError extends Error {
+class GitError extends Error {
   readonly code: number | string | undefined;
   readonly stderr: string;
   constructor(subcommand: string, code: number | string | undefined, stderr: string) {

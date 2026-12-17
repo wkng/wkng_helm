@@ -35,8 +35,15 @@ export async function createRemoteFiles({ repository, token, baseBranch, signal,
   try {
     commit = (await get<{ commit: { sha: string } }>(`/branches/${encodePath(branch)}`)).commit.sha;
   } catch (error) {
-    if (isNotFound(error)) throw new Error(`${branch.slice(0, 100)} is not on GitHub (${repository}). Push it to read its tickets.`);
-    throw error;
+    if (!isNotFound(error)) throw error;
+    // GitHub answers 404 for a repository this account can't see too; only a visible one can lack the branch.
+    try {
+      await get("");
+    } catch (repoError) {
+      if (isNotFound(repoError)) throw new Error(`GitHub shows no repository ${repository} to this account. Check the tracker's repository and account.`);
+      throw repoError;
+    }
+    throw new Error(`${branch.slice(0, 100)} is not on GitHub (${repository}). Push it, then retry.`);
   }
   // A spec folder can hold hundreds of tickets; unbounded parallel reads hit GitHub's secondary rate limits.
   const read = limit(8, signal);

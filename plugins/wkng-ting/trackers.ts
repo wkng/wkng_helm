@@ -191,7 +191,7 @@ export function createTrackers(
     if (!tracker.code) return none("Add this project's GitHub repository to its tracker settings to see code.");
     if (ticket.location.kind !== "local") throw new Error("a local tracker returned a GitHub ticket");
     const code = createCodeReader(tracker.code.repository, await ghToken(tracker.code.githubUser), signal);
-    const found = await code.resolvingCommit(ticket.location.path);
+    const found = await code.resolvingCommit(ticket.location.path, tracker.code.baseBranch);
     // Until its PR merges, a ticket Ting passed shows that PR (see run-board.ts).
     if (!found && ticket.status === "review" && ticket.pr) return { ...(await code.pullRequest(ticket.pr.number)), reason: null, alsoResolves: [] };
     if (!found) {
@@ -228,10 +228,12 @@ export function createTrackers(
   }
 
   /** A markdown ticket as the implementer reads it, from where the board reads it. */
-  async function markdownTicket(project: string, directory: string, baseBranch: string, t: RunTicket, signal: AbortSignal): Promise<MarkdownTicket> {
+  async function markdownTicket(project: string, repository: string, directory: string, baseBranch: string, t: RunTicket, signal: AbortSignal): Promise<MarkdownTicket> {
     if (t.spec === null) throw new Error(`markdown ticket ${t.ticket} has no spec`);
     const tracker = await requireTracker(project);
     if (tracker.kind !== "local") throw new Error(`${project} no longer keeps its tickets in markdown files`);
+    // The job was queued against `repository`; reading tickets from another one would run them on the wrong code.
+    if (tracker.code?.repository !== repository) throw new Error(`${project}'s tracker no longer points at ${repository}; queue the ticket again`);
     // shortcut: tickets are read at the branch's tip a moment before the implementer fetches it, so a push in
     // between gives it newer code than ticket; pin both to one commit if that ever bites.
     const files = await trackerFiles(project, { ...tracker, directory }, signal, undefined, baseBranch);

@@ -399,7 +399,7 @@ test("one PR per spec: a markdown ticket's section names its file and closes no 
   assert.doesNotMatch(prs[0]!.body, /Closes #/);
 });
 
-test("markdown spec PR starts from and targets the project checkout branch", async () => {
+test("markdown spec PR starts from and targets the tracker's base branch", async () => {
   const { deps, calls, prs } = fake({ markdown: mdTicket });
   await runIssue(deps, cfg, md, live(), { specPr: { ...specPr, base: "feat/drop-agentcore" } });
   assert.ok(calls.includes("spawn impl Export as CSV from feat/drop-agentcore"), calls.join(", "));

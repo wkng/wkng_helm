@@ -54,7 +54,7 @@ export default async function plugin(bb: BbPluginApi) {
   function trackerFor(target: Job, github: ReturnType<typeof createGitHub>, signal: AbortSignal): Tracker {
     if (target.tracker.kind === "github") return githubTracker(github);
     const { directory, baseBranch } = target.tracker;
-    return markdownTracker((t) => markdownTicket(target.project, directory, baseBranch, t, signal));
+    return markdownTracker((t) => markdownTicket(target.project, target.repository, directory, baseBranch, t, signal));
   }
 
   /** `started(from)`: the implementer starts from `origin/<from>`. */
