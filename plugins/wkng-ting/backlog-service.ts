@@ -5,6 +5,8 @@ import { defaultBranch } from "./remote-files.ts";
 import type { TrackerConfig } from "./rpc.ts";
 import type { Job } from "./run-queue.ts";
 import type { RunRecord, RunTicket } from "./run-record.ts";
+import { importScratch } from "./scratch.ts";
+import { scratchSource } from "./scratch-source.ts";
 import { PROVIDER } from "./skill-thread.ts";
 import { ghToken } from "./trackers.ts";
 
@@ -87,6 +89,7 @@ export function backlogService(bb: BbPluginApi, ops: {
       environment: { type: "host", hostId: source.hostId, workspace: { type: "managed-worktree", baseBranch: { kind: "default" } } },
       title: `Plan S-${id} · ${spec.title.slice(0, 60)}`,
       prompt: `Help me refine this shared Ting spec and split it into tickets. Ask questions first.
+Use /grill-me, /to-spec and /to-tickets when requested. This thread already owns S-${id}. The Ting CLI below is its tracker even when the repo uses GitHub or legacy markdown. If tracker setup is missing, offer /setup-matt-pocock-skills in a separate project thread.
 Keep planning in bb only. Do not write files, commit, push or create issues. After agreement, use
 bb wkng-ting save-plan --body 'full spec text'
 bb wkng-ting add-ticket --title 'title' --body 'description and acceptance criteria'
@@ -109,6 +112,34 @@ ${spec.body}`,
   }
 
   const commands = {
+    "import-scratch": cliCommand({
+      summary: "Preview this project's .scratch plans or apply a reviewed preview to the shared Ting backlog",
+      options: { apply: { type: "string", description: "Exact digest from the preview" } },
+      async run(input, ctx) {
+        if (!ctx.projectId) throw new Error("Run import-scratch in a bb thread in the source project.");
+        const { files, labels, skipped } = await scratchSource(bb, ctx.projectId, ctx.signal);
+        const { apply } = input.options;
+        const { digest, summary } = importScratch(db, ctx.projectId, files, apply, labels);
+        if (apply) changed();
+        const lines = [`${ctx.projectId} · default checkout · ${apply ? "Import" : "Preview only"}`, summary];
+        if (skipped.length) lines.push("Skipped unrelated paths", ...skipped);
+        if (!apply && Object.keys(files).length) lines.push("After approval, run", `bb wkng-ting import-scratch --apply ${digest}`);
+        return { exitCode: 0, stdout: lines.join("\n") };
+      },
+    }),
+    "create-plan": cliCommand({
+      summary: "Create a shared Ting spec linked to this bb thread",
+      options: {
+        title: { type: "string", required: true, description: "Spec title" },
+        body: { type: "string", required: true, description: "Full spec text" },
+      },
+      async run(input, ctx) {
+        if (!ctx.threadId) throw new Error("Run create-plan in a bb thread.");
+        const spec = store.createPlan(ctx.threadId, input.options);
+        changed();
+        return { exitCode: 0, stdout: `Created S-${spec.id}` };
+      },
+    }),
     "show-plan": cliCommand({
       summary: "Show this planning thread's Ting spec and tickets",
       async run(_, ctx) {
@@ -130,6 +161,7 @@ ${spec.body}`,
       options: {
         title: { type: "string", required: true, description: "Ticket title" },
         body: { type: "string", required: true, description: "Ticket text" },
+        after: { type: "integer", min: 1, max: 1000000000, description: "Prerequisite ticket number in this spec" },
       },
       async run(input, ctx) {
         const spec = store.forThread(ctx.threadId ?? "");

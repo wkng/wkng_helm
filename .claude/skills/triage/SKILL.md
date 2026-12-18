@@ -8,6 +8,8 @@ disable-model-invocation: true
 
 Move issues on the project issue tracker through a small state machine of triage roles.
 
+For Ting, use the shared board and the mapping in `docs/agents/triage-labels.md`. Read the linked spec with `bb wkng-ting show-plan`. Record roles, reasons and comments in the ticket body through Edit. Use Ting status and dependencies in place of GitHub label, comment and close operations. Keep existing human gates.
+
 If this repo treats external pull requests as a request surface (see the issue-tracker config), triage covers them too: **a PR is an issue with attached code**, using the same roles, same states, and same machine, with a few deltas marked "for a PR" below. Resolve a bare `#42` to an issue or PR per the tracker config.
 
 Every comment or issue posted to the issue tracker during triage **must** start with this disclaimer:

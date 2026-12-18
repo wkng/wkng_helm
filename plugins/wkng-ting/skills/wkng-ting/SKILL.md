@@ -52,3 +52,15 @@ no open blocking issues, no open sub-issues. Oldest first.
 `bb plugin config wkng-ting` shows the shared ones: `maxIssues` (1–3) and
 implementer/reviewer model and reasoning. Each project's repo, gh account and nightly
 run are set on the Ting page, not here.
+
+## Setup and migration
+
+Use **Set up skills and import .scratch** on the shared board for the project-specific
+`/setup-matt-pocock-skills` prompt. In the source project's bb thread, run
+`bb wkng-ting import-scratch` to preview the default checkout. Review skipped paths,
+private content and ambiguous blockers. Ask before sharing data across the bb server.
+Only after approval run the printed `--apply` command. Preserve the source and verify the S- and T- IDs.
+
+For a new spec in an unlinked bb thread, use `bb wkng-ting create-plan --title … --body …`.
+For a single dependency use `add-ticket --after N` with the numeric part of the prerequisite ID.
+For multiple blockers record all IDs in the body and leave the ticket in To do until reviewed.

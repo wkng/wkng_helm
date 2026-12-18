@@ -2,6 +2,7 @@ import { Markdown, UrlLink, experimental_useRpcMutation, experimental_useRpcQuer
 import { useState } from "react";
 import { exportPlan } from "../backlog";
 import { rpcContract } from "../rpc";
+import { setupPrompt } from "./setup-prompt";
 import { PANEL_PATH } from "./route";
 import { Button, Card } from "./ui";
 
@@ -59,6 +60,15 @@ export function SharedBoard({ project, projects, path }: Context & { path: strin
         <span className={label}>Ting / {spec ? `S-${spec.id}` : "Shared backlog"}</span>
         <span className="text-xs text-muted-foreground">All projects on this bb server</span>
       </div>
+      <details className="rounded-lg border border-border px-4 py-3">
+        <summary className="cursor-pointer font-medium">Set up skills and import .scratch</summary>
+        <p className="my-3 text-xs leading-5 text-muted-foreground">
+          Copy this prompt into a project thread in {current?.name}. It previews local plans before sharing them across this bb server.
+          Existing files stay in place.
+        </p>
+        <textarea readOnly aria-label="Setup and migration prompt" className={field} rows={9}
+          value={setupPrompt(project)} onFocus={e => e.currentTarget.select()} />
+      </details>
       {(error || save.error || plan.error) && <p role="alert" className="text-destructive">{(error ?? save.error ?? plan.error)?.message}</p>}
       {!data ? <p>Loading backlog…</p> : selected === "new" || editing ? (
         <Editor initial={editing ?? undefined} pending={save.isPending} cancel={spec ? () => edit(null) : undefined}

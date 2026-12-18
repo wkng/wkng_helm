@@ -95,3 +95,20 @@ Terraform state. A reviewer that changes files has its verdict discarded.
 Open the Ting page, pick a project and choose Ting or GitHub Issues in settings.
 Set the repository and gh account. GitHub access uses your `gh` login for that account, read fresh each run;
 the token stays on the server and is never given to an agent.
+
+## Move a markdown project to Ting
+
+Open **Shared backlog → Set up skills and import .scratch**. Copy the prompt into a bb thread in
+the source project. It calls `/setup-matt-pocock-skills` and asks for a preview before any import.
+If the repo uses an older copy of the skill, choose **Other** and supply the workflow in the prompt.
+
+`bb wkng-ting import-scratch` previews the default checkout, including local files. It reads
+`.scratch/<slug>/spec.md` (or `map.md`) and `issues/NN-name.md`. Review the output and the source
+for material you don't want shared. Apply the printed command only after approval. Changes to the
+source or project invalidate the preview. Each project and slug imports once. Repeating the import
+skips previous copies, including edited specs. Compare subsequent changes manually.
+
+The import keeps the original text, assigns tickets to the source project, maps a single dependency
+to the new ID and leaves ambiguous open tickets in To do. Review multiple or missing dependencies
+before marking Ready. Duplicate ticket numbers, cycles and validation errors roll back the batch.
+Ting never deletes source files. Other checkout branches and notes outside this layout stay separate.

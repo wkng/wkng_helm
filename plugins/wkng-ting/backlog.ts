@@ -25,9 +25,13 @@ export const migrations = [
     title TEXT NOT NULL, body TEXT NOT NULL, status TEXT NOT NULL, pr TEXT, revision INTEGER NOT NULL DEFAULT 1
   )`,
   "ALTER TABLE tickets ADD COLUMN [after] INTEGER REFERENCES tickets(id)",
+  `CREATE TABLE scratch_imports (
+    project TEXT NOT NULL, slug TEXT NOT NULL, fingerprint TEXT NOT NULL,
+    spec INTEGER NOT NULL REFERENCES specs(id), PRIMARY KEY(project, slug)
+  )`,
 ];
 
-type Database = { prepare(sql: string): {
+export type Database = { prepare(sql: string): {
   get(...args: (string | number | null)[]): unknown;
   all(): unknown[];
 } };
@@ -53,6 +57,13 @@ export function createBacklog(db: Database, busy: (ticket: StoredTicket) => bool
       const s = storedSpec.parse(row);
       return { ...s, tickets: tickets.get(s.id) ?? [] };
     });
+  }
+  function createPlan(thread: string, input: { title: string; body: string }) {
+    const { title, body } = specInput.parse(input);
+    const row = db.prepare("INSERT INTO specs(title,body,thread) VALUES(?,?,?) ON CONFLICT(thread) DO NOTHING RETURNING *")
+      .get(title, body, thread);
+    if (!row) throw new Error("This thread already has a plan. Use show-plan before editing it.");
+    return storedSpec.parse(row);
   }
   function saveSpec(input: z.input<typeof specInput>) {
     const { id, revision, title, body } = specInput.parse(input);
@@ -107,7 +118,7 @@ export function createBacklog(db: Database, busy: (ticket: StoredTicket) => bool
     if (!row) throw new Error("Use this command in a Ting planning thread.");
     return storedSpec.parse(row);
   }
-  return { list, spec, ticket, saveSpec, saveTicket, prepareRun, passed, attach, forThread };
+  return { list, spec, ticket, createPlan, saveSpec, saveTicket, prepareRun, passed, attach, forThread };
 }
 
 export function exportPlan(spec: StoredSpec & { tickets: StoredTicket[] }) {
