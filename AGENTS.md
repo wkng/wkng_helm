@@ -4,11 +4,11 @@
 
 ### Issue tracker
 
-GitHub Issues on wkng/wkng_helm, via `gh`. See `docs/agents/issue-tracker.md`.
+Use Ting’s shared bb backlog for new specs and tickets. Use GitHub for code, PRs and existing `#` references. See `docs/agents/issue-tracker.md`.
 
 ### Triage labels
 
-Skill defaults (`ready-for-agent`, `ready-for-human`, …) plus manager gates: `afk` (human-approved for unattended runs), `needs-human`, `blocked`, `in-progress`. See `docs/agents/triage-labels.md`.
+Keep the five default roles and manager gates `afk` (human-approved for unattended runs), `needs-human`, `blocked`, `in-progress`. See `docs/agents/triage-labels.md`.
 
 ### Domain docs
 

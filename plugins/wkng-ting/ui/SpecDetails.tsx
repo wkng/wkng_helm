@@ -4,7 +4,7 @@ import type { ReactNode } from "react";
 import { cn } from "@/lib/utils";
 import { specSections, staleTickets, type UserStory } from "../board";
 import { rpcContract } from "../rpc";
-import { ago, isQuiet, statusText, type Ticket } from "./status";
+import { ago, canPlan, isQuiet, statusText, type Ticket } from "./status";
 import { LocationButton } from "./TicketPanel";
 import { Button, Card, RegrillGlyph, SectionLabel, StatusIcon } from "./ui";
 
@@ -123,20 +123,22 @@ function SideCard({ spec, source, input }: { spec: SpecData; source: string | nu
         </div>
       )}
       <div className="flex gap-2">
-        <Button
-          variant="secondary"
-          className="h-8.5 flex-1 justify-center text-[12.5px] font-medium"
-          disabled={grill.isPending}
-          onClick={() =>
-            grill
-              .mutate(input)
-              .then(({ threadId }) => navigate.toThread(threadId))
-              .catch(() => undefined)
-          }
-        >
-          <RegrillGlyph />
-          Grill again
-        </Button>
+        {canPlan(spec) && (
+          <Button
+            variant="secondary"
+            className="h-8.5 flex-1 justify-center text-[12.5px] font-medium"
+            disabled={grill.isPending}
+            onClick={() =>
+              grill
+                .mutate(input)
+                .then(({ threadId }) => navigate.toThread(threadId))
+                .catch(() => undefined)
+            }
+          >
+            <RegrillGlyph />
+            Grill again
+          </Button>
+        )}
         <LocationButton location={spec.location} className="h-8.5 flex-1 justify-center text-[12.5px] font-medium" />
       </div>
       {grill.error && (

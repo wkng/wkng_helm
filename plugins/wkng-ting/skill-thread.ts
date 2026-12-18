@@ -4,7 +4,7 @@ import { z } from "zod";
 
 // grill-me is the repo's own skill; grill-with-docs comes from the mattpocock-skills plugin
 // and also writes the glossary and ADRs as decisions land. to-tickets (the repo's own) splits a ticket.
-const COMMAND = {
+export const COMMAND = {
   "grill-me": "/grill-me",
   "grill-with-docs": "/mattpocock-skills:grill-with-docs",
   "to-tickets": "/to-tickets",

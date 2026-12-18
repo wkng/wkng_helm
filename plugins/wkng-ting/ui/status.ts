@@ -5,6 +5,11 @@ import { isActive, type Run } from "./run.ts";
 export type Ticket = PluginRpcResult<(typeof rpcContract)["spec"]>["tickets"][number];
 export type Status = Ticket["status"];
 
+/** Markdown planning needs a live spec thread. GitHub issues use a new thread. */
+export function canPlan(item: { location: { kind: "github" | "local" }; specThreadId?: string }) {
+  return item.location.kind === "github" || !!item.specThreadId;
+}
+
 export function statusText(t: Pick<Ticket, "status" | "pr" | "waitsOn" | "note">): string {
   switch (t.status) {
     case "merged":

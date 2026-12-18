@@ -177,3 +177,11 @@ test("the Build stage counts the spec's tickets running and merged, leaving out 
   assert.deepEqual(buildSummary(t("merged", "done")), { running: 0, merged: 2, total: 2, done: true });
   assert.deepEqual(buildSummary([]), { running: 0, merged: 0, total: 0, done: false });
 });
+
+test("the markdown spec thread remains reachable for Drop after publishing tickets", () => {
+  const d: Draft = {
+    ...fresh(), stage: "build",
+    markdown: { directory: "plans", slug: "search", baseCommit: "a", published: "b", error: null },
+  };
+  assert.deepEqual(openDrafts([d], d.project), [d]);
+});

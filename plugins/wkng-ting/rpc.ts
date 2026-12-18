@@ -1,5 +1,6 @@
 // RPC contract between the Ting page (app.tsx) and the server. The app imports only its type.
 import { defineRpcContract } from "@get-bb/plugin-sdk";
+import { specInput, ticketInput as sharedTicketInput, storedSpec, storedTicket } from "./backlog.ts";
 import { draft, grillSkill, grillingEntry } from "./drafts.ts";
 import { z } from "zod";
 import { searchHit, specDetail, specSummary, ticketDetail } from "./board.ts";
@@ -17,11 +18,27 @@ const github = {
   githubUser: z.string().regex(/^[\w-]+$/, "A gh account name"),
 };
 
-/** Where one bb project keeps its specs and tickets. A local tracker names its GitHub repo only to show code. */
+/** A git branch name: no `..`, no leading `-` or `/`. */
+const branchName = z
+  .string()
+  .regex(/^[\w][\w./-]{0,199}$/, "A branch name, like main")
+  .refine((b) => !b.includes("..") && !b.endsWith("/") && !b.endsWith(".lock"), "A branch name, like main");
+
+/**
+ * `spec`: each ticket of a spec is pushed to one branch, `ting/spec-<spec>`, and adds to that branch's PR;
+ * a spec's tickets run one at a time. `ticket`: each ticket opens its own PR.
+ */
+export const pullRequestMode = z.enum(["ticket", "spec"]);
+
+/**
+ * Where one bb project keeps its specs and tickets. A local tracker's GitHub repo shows code, runs tickets,
+ * and is where its tickets are read and runs build: on `baseBranch`, or the repo's default branch when that is null.
+ */
 export const trackerConfig = z.discriminatedUnion("kind", [
+  z.object({ kind: z.literal("ting"), code: z.object({ ...github, baseBranch: branchName.nullable() }).nullable(), pullRequests: z.literal("spec") }).strict(),
   // `nightly`: the 02:00 run takes this project's eligible afk issues.
-  z.object({ kind: z.literal("github"), ...github, nightly: z.boolean().default(false) }).strict(),
-  z.object({ kind: z.literal("local"), directory: relativeDir, code: z.object(github).strict().nullable() }).strict(),
+  z.object({ kind: z.literal("github"), ...github, nightly: z.boolean().default(false), pullRequests: pullRequestMode.default("ticket") }).strict(),
+  z.object({ kind: z.literal("local"), directory: relativeDir, code: z.object({ ...github, baseBranch: branchName.nullable().default(null) }).strict().nullable(), pullRequests: pullRequestMode.optional().transform(() => "spec" as const) }).strict(),
 ]);
 export type TrackerConfig = z.infer<typeof trackerConfig>;
 
@@ -49,6 +66,16 @@ const fileStat = z.object({ path: z.string(), additions: z.number(), deletions: 
 
 export const rpcContract = defineRpcContract({
   /** The gh accounts logged in on this Mac; the active one is what gh and git over HTTPS use. */
+  backlog: {
+    input: z.null(),
+    output: z.array(storedSpec.extend({ tickets: z.array(storedTicket.extend({ running: z.boolean(), result: z.string().nullable() })) })),
+    tags: () => ["backlog"],
+  },
+  saveSpec: { input: specInput, output: storedSpec },
+  saveTicket: { input: sharedTicketInput, output: storedTicket },
+  planSpec: { input: z.object({ id: z.number().int().positive(), project: projectId }), output: z.string() },
+  runTicket: { input: z.object({ id: z.number().int().positive(), revision: z.number().int().positive() }), output: z.null() },
+  stopTicket: { input: z.object({ id: z.number().int().positive() }), output: z.null() },
   githubAccounts: {
     input: z.null(),
     output: z.array(ghAccount),
@@ -74,10 +101,8 @@ export const rpcContract = defineRpcContract({
   suggestTracker: {
     input: z.object({ project: projectId }).strict(),
     output: z.object({
-      kind: z.enum(["github", "local"]),
       repository: z.string(),
       githubUser: z.string(),
-      directory: z.string(),
     }),
     tags: () => [ghAccountsTag],
   },
@@ -151,6 +176,11 @@ export const rpcContract = defineRpcContract({
     input: ticketInput.extend({ notes: z.string().max(4000) }).strict(),
     output: z.null(),
   },
+  /** Mark a failed markdown ticket's run resolved, for work that landed some other way; the ticket then reads done. */
+  markResolved: {
+    input: ticketInput,
+    output: z.null(),
+  },
   /** Stop a ticket's run, or take it off the queue. */
   stopRun: {
     input: ticketInput,
@@ -164,6 +194,18 @@ export const rpcContract = defineRpcContract({
     }),
     output: z.null(),
   },
+  stopSpec: {
+    input: z.object({ threadId: z.string().min(1).max(100) }).strict(),
+    output: z.null(),
+  },
+  dropSpec: {
+    input: z.object({ threadId: z.string().min(1).max(100) }).strict(),
+    output: z.null(),
+  },
+  retryPlan: {
+    input: z.object({ threadId: z.string().min(1).max(100) }).strict(),
+    output: z.null(),
+  },
   /** Start a Claude Code thread that grills a new idea; the thread header then walks it to a spec and tickets. */
   newIdea: {
     input: z.object({ project: projectId, idea: z.string().trim().min(1).max(4000), skill: grillSkill }).strict(),
@@ -175,17 +217,19 @@ export const rpcContract = defineRpcContract({
     output: z.object({ threadId: z.string(), idea: z.string(), createdAt: z.string(), entries: z.array(grillingEntry) }).nullable(),
     tags: draftsTag,
   },
-  /** Start a Claude Code thread that grills an existing spec again. */
+  /** Markdown planning uses the spec thread. GitHub issues use a new skill thread. */
   grillAgain: {
     input: z.object({ project: projectId, spec: itemId }).strict(),
     output: z.object({ threadId: z.string() }),
   },
-  /** Start a Claude Code thread that grills one ticket. */
   grillTicket: {
     input: ticketInput,
     output: z.object({ threadId: z.string() }),
   },
-  /** Start a Claude Code thread that splits one ticket into smaller ones (/to-tickets). */
+  triageTicket: {
+    input: ticketInput,
+    output: z.object({ threadId: z.string() }),
+  },
   splitTicket: {
     input: ticketInput,
     output: z.object({ threadId: z.string() }),
@@ -196,7 +240,7 @@ export const rpcContract = defineRpcContract({
     output: draft.nullable(),
     tags: draftTag,
   },
-  /** The project's ideas still being grilled or written up, newest first. */
+  /** Managed markdown specs and unfinished GitHub ideas, newest first. */
   drafts: {
     input: z.object({ project: projectId }).strict(),
     output: z.array(draft),

@@ -19,6 +19,7 @@ import type { TingDeps } from "./ting.ts";
 
 const run = promisify(execFile);
 
+const FULL_HASH = /^[0-9a-f]{40}([0-9a-f]{24})?$/;
 const EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
 
 const PINNED = [
@@ -45,21 +46,49 @@ export function isAllowedConfigKey(key: string): boolean {
   return SAFE_KEY.test(key) || SAFE_CHECKOUT_KEY.test(key);
 }
 
+/** A failed git call: git's own first error line, never the command line. `code` is git's exit code. */
+class GitError extends Error {
+  readonly code: number | string | undefined;
+  readonly stderr: string;
+  constructor(subcommand: string, code: number | string | undefined, stderr: string) {
+    const line = stderr.split("\n").find((l) => l.trim())?.trim().slice(0, 200);
+    super(`git ${subcommand} failed${line ? `: ${line}` : ""}`);
+    this.code = code;
+    this.stderr = stderr;
+  }
+}
+
+/** The git subcommand in `args`, past `-C <path>`, `--git-dir <dir>` and other options. */
+function subcommand(args: string[]): string {
+  for (let i = 0; i < args.length; i++) {
+    if (args[i] === "-C" || args[i] === "--git-dir") i++;
+    else if (!args[i]!.startsWith("-")) return args[i]!;
+  }
+  return "";
+}
+
 async function runGit(args: string[], extraEnv: Record<string, string> = {}, signal?: AbortSignal): Promise<string> {
   signal?.throwIfAborted();
-  const { stdout } = await run("git", [...PINNED, ...args], {
-    signal,
-    // Not process.env: no inherited GIT_* or credential helpers reach these calls.
-    env: {
-      PATH: process.env.PATH ?? "/usr/bin:/bin",
-      GIT_CONFIG_NOSYSTEM: "1",
-      GIT_CONFIG_GLOBAL: "/dev/null",
-      GIT_TERMINAL_PROMPT: "0",
-      ...extraEnv,
-    },
-    maxBuffer: 16 * 1024 * 1024,
-  });
-  return stdout;
+  try {
+    const { stdout } = await run("git", [...PINNED, ...args], {
+      signal,
+      // Not process.env: no inherited GIT_* or credential helpers reach these calls.
+      env: {
+        PATH: process.env.PATH ?? "/usr/bin:/bin",
+        GIT_CONFIG_NOSYSTEM: "1",
+        GIT_CONFIG_GLOBAL: "/dev/null",
+        GIT_TERMINAL_PROMPT: "0",
+        ...extraEnv,
+      },
+      maxBuffer: 16 * 1024 * 1024,
+    });
+    return stdout;
+  } catch (error) {
+    // execFile's message is the whole command line; callers and logs get git's own error instead.
+    if ((error as Error).name === "AbortError") throw error;
+    const { code, stderr } = error as { code?: number | string; stderr?: string };
+    throw new GitError(subcommand(args), code, stderr ?? "");
+  }
 }
 
 async function assertSafeConfig(path: string): Promise<void> {
@@ -129,7 +158,15 @@ export async function fetchBranch(repoPath: string, remoteUrl: string, token: st
   try {
     await runGit(["init", "--bare", "-q", bare]);
     await writeFile(join(bare, "objects", "info", "alternates"), `${objects}\n`);
-    await runGit(["--git-dir", bare, "fetch", "--quiet", "--no-tags", remoteUrl, `+refs/heads/${branch}:refs/heads/fetched`], authEnv(token), signal);
+    try {
+      await runGit(["--git-dir", bare, "fetch", "--quiet", "--no-tags", remoteUrl, `+refs/heads/${branch}:refs/heads/fetched`], authEnv(token), signal);
+    } catch (error) {
+      // Only git's own "no such ref" means the branch is missing; auth and network failures say what they are.
+      if (error instanceof GitError && /couldn't find remote ref/i.test(error.stderr)) {
+        throw new Error(`${branch} is not on GitHub (${githubRepository(remoteUrl) ?? remoteUrl}). Push it, then retry.`);
+      }
+      throw error;
+    }
     const tip = (await runGit(["--git-dir", bare, "rev-parse", "--verify", "refs/heads/fetched^{commit}"])).trim();
     const ref = `refs/remotes/origin/${branch}`;
     await git(repoPath, ["fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "--no-recurse-submodules", bare, `+refs/heads/fetched:${ref}`]);
@@ -159,8 +196,8 @@ export function createGit(remoteUrl: string, token: () => Promise<string>, signa
       ]);
       return out.split("\0").filter(Boolean);
     },
-    async push(path, commit, branch) {
-      if (!/^[0-9a-f]{40}([0-9a-f]{24})?$/.test(commit)) throw new Error("push: commit is not a full hash");
+    async push(path, commit, branch, expected) {
+      if (!FULL_HASH.test(commit)) throw new Error("push: commit is not a full hash");
       if (!/^[\w][\w./-]*$/.test(branch) || branch.includes("..")) throw new Error("push: unexpected branch name");
       const objects = join(
         (await git(path, ["rev-parse", "--path-format=absolute", "--git-common-dir"])).trim(),
@@ -170,12 +207,63 @@ export function createGit(remoteUrl: string, token: () => Promise<string>, signa
       try {
         await runGit(["init", "--bare", "-q", bare]);
         await writeFile(join(bare, "objects", "info", "alternates"), `${objects}\n`);
-        // Hooks are pinned off, so the repo's pre-push guard does not run; ting.ts refuses
-        // protected branches itself.
-        await runGit(["--git-dir", bare, "push", remoteUrl, `${commit}:refs/heads/${branch}`], authEnv(await token()), signal);
+        // Only our temporary bare repo may supply a hook. Check the advertised old
+        // id in the push itself, including deletion or rewind after the REST check.
+        const guard: string[] = [];
+        if (expected !== undefined) {
+          if (!FULL_HASH.test(expected)) throw new Error("push: invalid expected commit");
+          await writeFile(join(bare, "pre-push"), `#!/bin/sh
+read -r local_ref local_sha remote_ref remote_sha
+if [ "$remote_sha" != "${expected}" ]; then
+  echo "Remote spec branch moved. Expected ${expected}, found $remote_sha." >&2
+  exit 1
+fi
+`, { mode: 0o700 });
+          guard.push("-c", `core.hooksPath=${bare}`);
+        }
+        await runGit([...guard, "--git-dir", bare, "push", remoteUrl, `${commit}:refs/heads/${branch}`], authEnv(await token()), signal);
       } finally {
         await rm(bare, { recursive: true, force: true });
       }
     },
   };
+}
+
+async function requireSpecBranch(path: string, branch: string) {
+  const ref = (await git(path, ["symbolic-ref", "HEAD"])).trim();
+  if (ref !== `refs/heads/${branch}`) throw new Error(`Expected spec branch ${branch}, found ${ref}`);
+}
+
+/** Pin the exact commit we inspect and push, even if the spec thread resumes. */
+export async function planningCommit(path: string, branch: string, base: string) {
+  await requireSpecBranch(path, branch);
+  const commit = (await git(path, ["rev-parse", "--verify", `refs/heads/${branch}^{commit}`])).trim();
+  if (commit === base) return null;
+  await git(path, ["merge-base", "--is-ancestor", base, commit]);
+  const names = await git(path, ["diff", "--name-only", "-z", "--no-renames", "--diff-filter=AM", base, commit]);
+  return { commit, files: names.split("\0").filter(Boolean) };
+}
+
+/** After publication, update only the assigned branch. Never stash, discard, or merge local work. */
+export async function fastForwardSpec(path: string, branch: string, commit: string): Promise<string | null> {
+  await requireSpecBranch(path, branch);
+  if ((await git(path, ["status", "--porcelain", "--untracked-files=all"])).trim()) {
+    return "Skipped worktree update because it has uncommitted edits.";
+  }
+  await git(path, ["merge", "--ff-only", "--no-overwrite-ignore", "--no-stat", commit]);
+  return null;
+}
+
+/** A ticket may have landed while the spec thread had uncommitted edits. */
+export async function ensurePlanningTip(path: string, branch: string, expected?: string | null) {
+  await requireSpecBranch(path, branch);
+  if (!expected) return;
+  try {
+    await git(path, ["merge-base", "--is-ancestor", expected, "HEAD"]);
+    return;
+  } catch (error) {
+    if (!(error instanceof GitError && error.code === 1)) throw error;
+  }
+  const notice = await fastForwardSpec(path, branch, expected);
+  if (notice) throw new Error(`The spec worktree is behind. Save the uncommitted edits on ${branch} and sync it before retrying.`);
 }

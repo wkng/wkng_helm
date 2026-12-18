@@ -1,8 +1,10 @@
 // Ting's loop: pure control flow over injected tracker, pull-request, agent-thread and
 // git operations, so every rule here is enforced by code and covered by tests.
 import { commitNudgePrompt, fixPrompt, implementerPrompt, reviewerPrompt } from "./prompts.ts";
+import { canMerge } from "./spec-rules.ts";
 import { runLabel, type LookLine, type RunEvent, type RunTicket } from "./run-record.ts";
 
+export const SPEC_STOPPED = "spec-stopped";
 export const MAX_ISSUES_CAP = 3;
 export const MAX_REVIEW_ROUNDS = 2;
 const SKIP_LABELS = ["in-progress", "needs-human", "blocked"];
@@ -16,8 +18,9 @@ export type Issue = {
   comments: string[];
 };
 
-/** A ticket as an agent reads it: a GitHub issue, or a markdown file in the project's local tracker. */
-export type Ticket = ({ kind: "github" } & Issue) | MarkdownTicket;
+/** The ticket and planning context supplied to both workers. */
+export type Ticket = ({ kind: "github" } & Issue) | MarkdownTicket | TingTicket;
+export type TingTicket = { kind: "ting"; spec: string; ticket: string; title: string; text: string; specText: string };
 export type MarkdownTicket = {
   kind: "markdown";
   spec: string;
@@ -47,6 +50,11 @@ export type GitHubClient = AfkQueue & {
   removeLabel(issue: number, label: string): Promise<void>;
   comment(issue: number, body: string): Promise<void>;
   openPullRequest: PullRequests["openPullRequest"];
+  findOpenPullRequest: PullRequests["findOpenPullRequest"];
+  editPullRequestBody: PullRequests["editPullRequestBody"];
+  branchExists: PullRequests["branchExists"];
+  /** The spec an issue is a sub-issue of, or null. */
+  parentIssue(issue: number): Promise<{ number: number; title: string } | null>;
 };
 
 /** The nightly and CLI runs' source of GitHub issues. */
@@ -67,10 +75,19 @@ export type Tracker = {
   stopped(t: RunTicket): Promise<void>;
 };
 
+type OpenPullRequest = { sha?: string; number: number; base: string; body: string };
+
 export type PullRequests = {
   /** Returns the PR number. */
-  openPullRequest(args: { head: string; title: string; body: string }): Promise<number>;
+  openPullRequest(args: { draft?: boolean; head: string; base: string; title: string; body: string }): Promise<number>;
+  /** The open PR from `head` in this repository, or null. */
+  findOpenPullRequest(head: string): Promise<OpenPullRequest | null>;
+  editPullRequestBody(pr: number, body: string): Promise<void>;
+  branchExists(branch: string): Promise<boolean>;
 };
+
+/** One PR per spec: each of the spec's tickets is pushed to `branch`, and the PR from it is titled `title`. */
+export type SpecPr = { branch: string; base: string; title: string; managed?: { number: number; expected: string; threadId: string } };
 
 /** GitHub issues carry a run's state as labels: in-progress while it runs, needs-human and a comment when it fails. */
 export function githubTracker(github: GitHubClient): Tracker {
@@ -91,8 +108,8 @@ export function githubTracker(github: GitHubClient): Tracker {
   };
 }
 
-/** Markdown tickets live in the user's checkout, which Ting never writes: the run record is the run's state. */
-export function markdownTracker(getTicket: (t: RunTicket) => Promise<MarkdownTicket>): Tracker {
+/** Board runs report progress via the run store and never change GitHub issue labels. */
+export function boardTracker(getTicket: (t: RunTicket) => Promise<MarkdownTicket | TingTicket>): Tracker {
   const nothing = async () => {};
   return { getTicket, started: nothing, failed: nothing, passed: nothing, stopped: nothing };
 }
@@ -101,8 +118,9 @@ export type TingDeps = {
   tracker: Tracker;
   pulls: PullRequests;
   agents: {
-    spawnImplementer(ticket: Ticket, prompt: string): Promise<string>;
-    spawnReviewer(ticket: Ticket, baseBranch: string, round: number, prompt: string): Promise<string>;
+    /** Starts from `origin/<from>`, fetched fresh; `base` is the commit it starts at. */
+    spawnImplementer(ticket: Ticket, prompt: string, from: string): Promise<{ threadId: string; base: string }>;
+    spawnReviewer(ticket: Ticket, implementerId: string, baseBranch: string, round: number, prompt: string): Promise<string>;
     /** Resolves when the thread is idle; throws on timeout, error, or abort. */
     waitIdle(threadId: string, timeoutMs: number): Promise<void>;
     send(threadId: string, text: string): Promise<void>;
@@ -117,8 +135,10 @@ export type TingDeps = {
     commitsAhead(path: string, base: string): Promise<number>;
     changedFiles(path: string, base: string): Promise<string[]>;
     // Pushes exactly `commit` (the reviewed HEAD), not whatever the worktree points at now.
-    push(path: string, commit: string, branch: string): Promise<void>;
+    push(path: string, commit: string, branch: string, expected?: string): Promise<void>;
   };
+  /** Record a published ticket and update its held worktree. Return any notice for the spec thread. */
+  landed(threadId: string, commit: string): Promise<string | null>;
   log(line: string): void;
   /** Each step of a ticket's run, for the Ting page's Run and Review tabs. */
   record(ticket: RunTicket, event: RunEvent): void;
@@ -126,7 +146,8 @@ export type TingDeps = {
 
 export type TingConfig = {
   maxIssues: number;
-  baseRef: string;
+  /** The branch PRs merge into. */
+  baseBranch: string;
   implementerTimeoutMs: number;
   fixTimeoutMs: number;
   reviewerTimeoutMs: number;
@@ -193,10 +214,34 @@ export async function runIssue(
   cfg: TingConfig,
   id: RunTicket,
   signal: AbortSignal,
-  /** A human's notes for a retry, passed to the implementer. */
-  notes?: string,
+  opts: {
+    /** A human's notes for a retry, passed to the implementer. */
+    notes?: string;
+    /** Set: the run adds to its spec's PR instead of opening its own. */
+    specPr?: SpecPr | null;
+  } = {},
 ): Promise<RunResult> {
-  const result = await runIssueSteps(deps, cfg, id, signal, notes);
+  const result = await runIssueSteps(deps, cfg, id, signal, opts.notes, opts.specPr ?? null);
+  const managed = opts.specPr?.managed;
+  if (managed) {
+    const notes: string[] = [];
+    if (result.pushed) {
+      notes.push(`${id.ticket} merged at ${result.pushed.slice(0, 7)}.`);
+      try {
+        const notice = await deps.landed(managed.threadId, result.pushed);
+        if (notice) notes.push(notice);
+      } catch (error) {
+        notes.push(`Spec sync failed: ${String(error)}`);
+      }
+    }
+    if (result.outcome === "fail") notes.push(`${id.ticket} failed: ${result.reason}`);
+    if (result.outcome === "stopped") notes.push(`${id.ticket} stopped`);
+    const line = notes.join(" ").replace(/\s+/g, " ").slice(0, 500);
+    deps.log(line);
+    if (signal.reason !== SPEC_STOPPED) {
+      await deps.agents.send(managed.threadId, line).catch(error => deps.log(`Could not notify ${managed.threadId}: ${error}`));
+    }
+  }
   deps.record(
     id,
     {
@@ -213,7 +258,10 @@ async function runIssueSteps(
   n: RunTicket,
   signal: AbortSignal,
   notes: string | undefined,
-): Promise<RunResult> {
+  specPr: SpecPr | null,
+): Promise<RunResult & { pushed?: string }> {
+  // A later PR edit or archive failure cannot undo a successful push.
+  let pushed: string | undefined;
   const { tracker, agents, git } = deps;
   const label = runLabel(n);
   let rounds = 0;
@@ -224,29 +272,50 @@ async function runIssueSteps(
   await tracker.started(n);
   try {
     const ticket = await tracker.getTicket(n);
-    implId = await agents.spawnImplementer(ticket, implementerPrompt(ticket, notes));
+    // A spec's later tickets build on its earlier ones; its first starts from the base branch.
+    let from = cfg.baseBranch;
+    let existing: OpenPullRequest | null = null;
+    if (specPr) {
+      if (specPr.branch === specPr.base) throw new IssueFailure("The spec PR head and base must be different branches.");
+      from = specPr.base;
+      if (specPr.managed || await deps.pulls.branchExists(specPr.branch)) {
+        existing = await matchingSpecPr(deps.pulls, specPr);
+        if (!existing) {
+          throw new IssueFailure(`${specPr.branch} exists without an open PR. Verify its base and open a PR to ${specPr.base} before retrying.`);
+        }
+        from = specPr.branch;
+      }
+    }
+    signal.throwIfAborted();
+    const impl = await agents.spawnImplementer(ticket, implementerPrompt(ticket, notes), from);
+    implId = impl.threadId;
+    const base = impl.base;
     deps.record(n, { type: "implementer", threadId: implId });
     deps.log(`${label} implementer ${implId} started`);
     await agents.waitIdle(implId, cfg.implementerTimeoutMs);
+    signal.throwIfAborted();
     const ws = await agents.workspace(implId);
     deps.record(n, { type: "worktree", branch: ws.branch });
-    await ensureCommitted(implId, ws);
+    await ensureCommitted(implId, ws, base, ticket.kind);
 
     let findings = "";
     for (let round = 1; round <= MAX_REVIEW_ROUNDS; round++) {
       rounds = round;
       const implHead = await git.head(ws.path);
+      signal.throwIfAborted();
       revId = await agents.spawnReviewer(
         ticket,
+        implId,
         ws.branch,
         round,
-        reviewerPrompt(ticket, ws.branch, round, MAX_REVIEW_ROUNDS),
+        reviewerPrompt(ticket, ws.branch, base, round, MAX_REVIEW_ROUNDS),
       );
-      deps.record(n, { type: "review-started", round, threadId: revId, files: (await git.changedFiles(ws.path, cfg.baseRef)).length });
+      deps.record(n, { type: "review-started", round, threadId: revId, files: (await git.changedFiles(ws.path, base)).length });
       deps.log(`${label} reviewer ${revId} round ${round}`);
       let verdict: Verdict;
       try {
         await agents.waitIdle(revId, cfg.reviewerTimeoutMs);
+        signal.throwIfAborted();
         const out = await agents.output(revId);
         const revWs = await agents.workspace(revId);
         const untouched =
@@ -255,61 +324,80 @@ async function runIssueSteps(
           ? parseVerdict(out)
           : { pass: false, findings: "The reviewer modified files; its review was discarded.", look: [] };
       } finally {
-        await agents.archive(revId);
-        revId = undefined;
+        if (!signal.aborted) {
+          await agents.archive(revId);
+          revId = undefined;
+        }
       }
 
+      signal.throwIfAborted();
       deps.record(n, { type: "review", round, pass: verdict.pass, findings: verdict.findings, look: verdict.look });
 
       if (verdict.pass) {
         deps.record(n, { type: "pushing" });
-        if (PROTECTED_BRANCHES.includes(ws.branch)) {
-          throw new IssueFailure(`refusing to push protected branch ${ws.branch}`);
+        const head = specPr?.branch ?? ws.branch;
+        if (PROTECTED_BRANCHES.includes(head)) {
+          throw new IssueFailure(`refusing to push protected branch ${head}`);
         }
-        await git.push(ws.path, implHead, ws.branch);
+        const open = specPr ? await matchingSpecPr(deps.pulls, specPr) : null;
+        if (existing && open?.number !== existing.number) {
+          throw new IssueFailure(`PR #${existing.number} changed or closed during review. Refusing to push ${head}.`);
+        }
+        // Not forced: on a spec branch that moved since `from` was fetched, the push fails.
+        signal.throwIfAborted();
+        await git.push(ws.path, implHead, head, specPr?.managed?.expected);
+        if (specPr?.managed) pushed = implHead;
         const implSummary = await agents.output(implId);
-        const pr = await deps.pulls.openPullRequest({
-          head: ws.branch,
-          title: ticket.title,
-          body: prBody(ticket, implSummary, verdict.findings, round),
-        });
+        const pr = specPr
+          ? await addToSpecPr(deps.pulls, specPr, open, ticketSection(ticket, implSummary, verdict.findings, round))
+          : await deps.pulls.openPullRequest({
+              head,
+              base: cfg.baseBranch,
+              title: ticket.title,
+              body: prBody(ticket, implSummary, verdict.findings, round),
+            });
         await tracker.passed(n);
         await agents.archive(implId);
-        return { id: n, outcome: "pass", pr, rounds };
+        return { ...(pushed && { pushed }), id: n, outcome: "pass", pr, rounds };
       }
 
       findings = verdict.findings;
       if (round === MAX_REVIEW_ROUNDS) break;
       deps.record(n, { type: "fixing" });
+      signal.throwIfAborted();
       await agents.send(implId, fixPrompt(findings));
       await agents.waitIdle(implId, cfg.fixTimeoutMs);
-      await ensureCommitted(implId, ws);
+      signal.throwIfAborted();
+      await ensureCommitted(implId, ws, base, ticket.kind);
     }
     throw new IssueFailure(`review failed after ${MAX_REVIEW_ROUNDS} rounds\n\n${findings}`);
   } catch (error) {
     if (signal.aborted) {
-      for (const id of [revId, implId]) if (id) await agents.stop(id).catch(() => {});
+      await Promise.all([revId, implId].map(id => id && agents.stop(id).catch(error => deps.log(`Could not stop ${id}: ${error}`))));
+      if (revId) await agents.archive(revId).catch(error => deps.log(String(error)));
       await tracker.stopped(n);
-      return { id: n, outcome: "stopped", rounds };
+      return { ...(pushed && { pushed }), id: n, outcome: "stopped", rounds };
     }
     const message = error instanceof Error ? error.message : String(error);
     const [reason] = message.split("\n");
     await tracker.failed(n, failComment(message, rounds, implId));
-    return { id: n, outcome: "fail", reason, rounds };
+    return { ...(pushed && { pushed }), id: n, outcome: "fail", reason, rounds };
   }
 
-  async function ensureCommitted(threadId: string, ws: Workspace): Promise<void> {
+  async function ensureCommitted(threadId: string, ws: Workspace, base: string, kind: Ticket["kind"]): Promise<void> {
     const ok = async () =>
       (await deps.git.isClean(ws.path)) &&
-      (await deps.git.commitsAhead(ws.path, cfg.baseRef)) > 0;
+      (await deps.git.commitsAhead(ws.path, base)) > 0;
     if (!(await ok())) {
       await deps.agents.send(threadId, commitNudgePrompt());
       await deps.agents.waitIdle(threadId, cfg.fixTimeoutMs);
       if (!(await ok())) throw new IssueFailure("implementer left no clean commits");
     }
-    const forbidden = (await deps.git.changedFiles(ws.path, cfg.baseRef)).filter((f) =>
-      FORBIDDEN_PATH.test(f),
-    );
+    const files = await deps.git.changedFiles(ws.path, base);
+    if (kind === "ting" && files.some(path => path.startsWith(".scratch/"))) {
+      throw new IssueFailure("Shared tickets cannot publish .scratch files.");
+    }
+    const forbidden = files.filter(f => FORBIDDEN_PATH.test(f));
     if (forbidden.length) {
       throw new IssueFailure(`change touches infra/ or Terraform state: ${forbidden.join(", ")}`);
     }
@@ -317,9 +405,16 @@ async function runIssueSteps(
 }
 
 /** A GitHub issue's PR closes it; a markdown ticket's commit closes it by setting `Status: resolved`. */
+function closesLine(ticket: Ticket): string {
+  if (ticket.kind === "ting") return `Implements Ting ticket ${ticket.ticket}.`;
+  return ticket.kind === "github" ? `Closes #${ticket.number}` : `Implements \`${ticket.path}\` (${ticket.spec}/${ticket.ticket}); its commit sets the ticket \`Status: resolved\`.`;
+}
+
+const FOOTER = "_Opened by Ting. Not merged automatically._";
+
 function prBody(ticket: Ticket, implSummary: string, findings: string, rounds: number): string {
   return [
-    ticket.kind === "github" ? `Closes #${ticket.number}` : `Implements \`${ticket.path}\` (${ticket.spec}/${ticket.ticket}); its commit sets the ticket \`Status: resolved\`.`,
+    closesLine(ticket),
     "",
     "## Implementer summary",
     "",
@@ -329,8 +424,55 @@ function prBody(ticket: Ticket, implSummary: string, findings: string, rounds: n
     "",
     findings.trim() || "No findings.",
     "",
-    "_Opened by Ting. Not merged automatically._",
+    FOOTER,
   ].join("\n");
+}
+
+// shortcut: each part is cut to 4000 characters so a spec of ~6 tickets fits GitHub's 65536-character
+// PR body; move summaries into PR comments if specs grow past that.
+const SECTION_PART = 4000;
+const clip = (text: string) => (text.length > SECTION_PART ? `${text.slice(0, SECTION_PART)}\n\n(cut)` : text);
+
+/** One ticket's part of its spec's PR. */
+function ticketSection(ticket: Ticket, implSummary: string, findings: string, rounds: number): string {
+  const label = ticket.kind === "github" ? `#${ticket.number}` : `${ticket.spec}/${ticket.ticket}`;
+  return [
+    `## ${label}: ${ticket.title}`,
+    "",
+    closesLine(ticket),
+    "",
+    "### Implementer summary",
+    "",
+    clip(implSummary.trim()) || "(none)",
+    "",
+    `### Review (passed in round ${rounds})`,
+    "",
+    clip(findings.trim()) || "No findings.",
+  ].join("\n");
+}
+
+async function matchingSpecPr(pulls: PullRequests, specPr: SpecPr) {
+  const open = await pulls.findOpenPullRequest(specPr.branch);
+  if (specPr.managed) {
+    const { number, expected } = specPr.managed;
+    if (open?.number !== number) throw new IssueFailure(`PR #${number} changed or closed. Refusing to push ${specPr.branch}.`);
+    if (!canMerge(expected, open.sha ?? null)) {
+      throw new IssueFailure(`Remote ${specPr.branch} moved. Expected ${expected}, found ${open.sha ?? "no tip"}. Refusing to merge.`);
+    }
+  }
+  if (open && open.base !== specPr.base) {
+    throw new IssueFailure(`PR #${open.number} targets ${open.base}, expected ${specPr.base}. Refusing to push ${specPr.branch}.`);
+  }
+  return open;
+}
+
+async function addToSpecPr(pulls: PullRequests, specPr: SpecPr, open: OpenPullRequest | null, section: string): Promise<number> {
+  if (open) {
+    await pulls.editPullRequestBody(open.number, `${open.body.trimEnd()}\n\n${section}`);
+    return open.number;
+  }
+  const intro = `${FOOTER} One PR for this spec: each ticket Ting finishes adds its commits and a section below.`;
+  return pulls.openPullRequest({ head: specPr.branch, base: specPr.base, title: specPr.title, body: `${intro}\n\n${section}` });
 }
 
 function failComment(message: string, rounds: number, implId: string | undefined): string {

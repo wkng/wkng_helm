@@ -93,6 +93,7 @@ export function reviewSummary(
     return { tone: "pass", title: `The reviewer passed it in round ${r.rounds.length}. PR #${o.pr} ${after}.` };
   }
   if (o.kind === "stopped") return { tone: "quiet", title: "The run was stopped. Nothing was pushed." };
+  if (r.resolvedAt) return { tone: "quiet", title: "Marked resolved: the work landed outside this run." };
   const all = r.rounds.length === maxRounds && r.rounds.every((x) => x.pass === false);
   return {
     tone: "fail",

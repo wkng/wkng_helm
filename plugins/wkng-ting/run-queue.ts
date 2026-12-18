@@ -1,21 +1,23 @@
+import { canStartRun } from "./spec-rules.ts";
 import { applyEvent, queuedRecord, runKey, runLabel, type RunRecord, type RunTicket } from "./run-record.ts";
-import { MAX_ISSUES_CAP } from "./ting.ts";
+import { MAX_ISSUES_CAP, SPEC_STOPPED, type SpecPr, type TingTicket } from "./ting.ts";
 
-export type Target = { project: string; repository: string; githubToken: string; tracker: { kind: "github" } | { kind: "markdown"; directory: string } };
-export type Job = Target & RunTicket & { notes: string | null };
+export type Target = { pullRequests: "spec" | "ticket"; project: string; repository: string; githubToken: string; tracker: { kind: "ting"; item: TingTicket; id: number } | { kind: "github" } | { kind: "markdown"; directory: string; baseBranch: string } };
+export type Job = Target & RunTicket & { notes: string | null; specPr: SpecPr | null; from?: string };
 export const jobKey = (project: string, t: RunTicket) => `${project}:${runKey(t)}`;
 
 type Operations = {
   save(record: RunRecord): Promise<void>;
   execute(job: Job, signal: AbortSignal): Promise<void>;
+  notifyStopped?(threadId: string, ticket: string): Promise<void>;
   slotsChanged(): void;
   onError(error: unknown): void;
 };
 
 export function createRunQueue(ops: Operations) {
   let disposed = false;
-  const active = new Map<string, { job: Job; controller: AbortController; done: Promise<void> }>();
-  type Entry = { job: Job; ready: boolean; saved: Promise<RunRecord>; stopping?: Promise<void> };
+  const active = new Map<string, { job: Job; queuedAt: number; controller: AbortController; done: Promise<void> }>();
+  type Entry = { job: Job; queuedAt: number; ready: boolean; saved: Promise<RunRecord>; stopping?: Promise<void> };
   const pending = new Map<string, Entry>();
 
   function isBusy(project: string, t: RunTicket) {
@@ -27,7 +29,15 @@ export function createRunQueue(ops: Operations) {
     if (disposed) throw new Error("Run queue disposed");
     const key = jobKey(job.project, job);
     if (isBusy(job.project, job)) throw new Error(`${runLabel(job)} is already queued or running`);
-    const record = queuedRecord(job.project, job, job.notes, new Date().toISOString());
+    if (job.spec !== null) {
+      const reserved = [...pending.values(), ...active.values()].flatMap(({ job: other }) =>
+        other.spec === null ? [] : [{ project: other.project, spec: other.spec }]);
+      if (!canStartRun({ project: job.project, spec: job.spec }, reserved)) {
+        throw new Error(`Spec ${job.spec} already has a ticket queued or running`);
+      }
+    }
+    const queuedAt = Date.now();
+    const record = queuedRecord(job.project, job, job.notes, new Date(queuedAt).toISOString());
     // A GitHub retry must keep needs-human until its notes have been saved.
     const saved = ops.save(record).then(async () => {
       if (releaseGate && !disposed && !entry.stopping) {
@@ -41,7 +51,7 @@ export function createRunQueue(ops: Operations) {
       }
       return record;
     });
-    const entry: Entry = { job, ready: false, saved };
+    const entry: Entry = { job, queuedAt, ready: false, saved };
     pending.set(key, entry);
     try {
       await entry.saved;
@@ -56,9 +66,11 @@ export function createRunQueue(ops: Operations) {
 
   function pump() {
     // Keep insertion order even if concurrent saves finish out of order.
-    for (const [key, { job, ready, stopping }] of pending) {
+    for (const [key, { job, queuedAt, ready, stopping }] of pending) {
       if (stopping) continue;
       if (!ready || active.size >= MAX_ISSUES_CAP) break;
+      if (job.specPr && [...active.values()].some(({ job: other }) =>
+        other.repository === job.repository && other.specPr?.branch === job.specPr?.branch)) continue;
       pending.delete(key);
       const controller = new AbortController();
       const done = ops.execute(job, controller.signal).catch(ops.onError).finally(() => {
@@ -66,19 +78,30 @@ export function createRunQueue(ops: Operations) {
         ops.slotsChanged();
         pump();
       });
-      active.set(key, { job, controller, done });
+      active.set(key, { job, queuedAt, controller, done });
       ops.slotsChanged();
     }
   }
 
-  async function stopJob(project: string, ticket: RunTicket) {
+  function specRun(threadId: string) {
+    return [...pending.values(), ...active.values()].find(({ job }) => job.specPr?.managed?.threadId === threadId);
+  }
+
+  async function stopSpec(threadId: string, stoppedAt = Infinity) {
+    const run = specRun(threadId);
+    if (run && run.queuedAt <= stoppedAt) await stopJob(run.job.project, run.job, SPEC_STOPPED);
+  }
+
+  async function stopJob(project: string, ticket: RunTicket, reason?: typeof SPEC_STOPPED) {
     const key = jobKey(project, ticket);
     const entry = pending.get(key);
-    if (!entry) return active.get(key)?.controller.abort();
+    if (!entry) return active.get(key)?.controller.abort(reason);
     // Reserve the key until the stopped record is durable, including during an initial save.
-    return entry.stopping ??= entry.saved.then((r) =>
-      ops.save(applyEvent(r, { type: "done", outcome: { kind: "stopped" } }, new Date().toISOString())),
-    ).finally(() => pending.delete(key));
+    return entry.stopping ??= entry.saved.then(async (r) => {
+      await ops.save(applyEvent(r, { type: "done", outcome: { kind: "stopped" } }, new Date().toISOString()));
+      const managed = entry.job.specPr?.managed;
+      if (managed && !reason) await ops.notifyStopped?.(managed.threadId, entry.job.ticket);
+    }).finally(() => pending.delete(key));
   }
 
   async function stopAll() {
@@ -97,5 +120,5 @@ export function createRunQueue(ops: Operations) {
   }
 
   const queued = () => [...pending.values()].map((entry) => entry.job);
-  return { enqueue, isBusy, active, queued, stopJob, stopAll, dispose };
+  return { enqueue, isBusy, active, queued, specRun, stopSpec, stopJob, stopAll, dispose };
 }

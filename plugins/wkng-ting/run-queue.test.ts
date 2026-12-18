@@ -4,7 +4,7 @@ import { createRunQueue, type Job } from "./run-queue.ts";
 
 const job = (ticket: string): Job => ({
   project: "proj_test", repository: "o/r", githubToken: "fixture", tracker: { kind: "github" },
-  spec: null, ticket, notes: null,
+  spec: null, ticket, notes: null, pullRequests: "ticket", specPr: null,
 });
 
 test("a failed save releases the ticket and a later submission cannot start it", async () => {
@@ -112,4 +112,95 @@ test("retry keeps its human gate until saved and cannot start if releasing the g
   }), /GitHub offline/);
   assert.deepEqual(events, ["queued", "release", "fail"]);
   assert.equal(queue.isBusy("proj_test", job("1")), false);
+});
+
+test("one PR per spec serializes the same branch while unrelated tickets proceed", async () => {
+  const started: string[] = [];
+  let release!: () => void;
+  const queue = createRunQueue({
+    async save() {},
+    async execute(job) {
+      started.push(job.ticket);
+      if (job.ticket === "1") await new Promise<void>((resolve) => { release = resolve; });
+    },
+    slotsChanged() {},
+    onError: assert.fail,
+  });
+  const shared = { pullRequests: "spec" as const, specPr: { branch: "ting/spec-7", base: "main", title: "Test" } };
+  await queue.enqueue({ ...job("1"), ...shared });
+  await queue.enqueue({ ...job("2"), ...shared });
+  await queue.enqueue(job("3"));
+  assert.deepEqual(started, ["1", "3"]);
+  release();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(started, ["1", "3", "2"]);
+  await queue.dispose();
+});
+
+test("markdown reserves a spec even during admission and refuses a second ticket until completion", async () => {
+  const started: string[] = [];
+  const queue = createRunQueue({
+    async save() {},
+    async execute(job, signal) {
+      started.push(job.spec!);
+      await new Promise<void>(resolve => signal.addEventListener("abort", () => resolve()));
+    },
+    slotsChanged() {},
+    onError: assert.fail,
+  });
+  const md = (spec: string, ticket: string): Job => ({
+    ...job(ticket), spec, tracker: { kind: "markdown", directory: "plans", baseBranch: spec },
+    pullRequests: "spec", specPr: { branch: spec, base: "main", title: spec },
+  });
+  const first = queue.enqueue(md("billing", "01"));
+  await assert.rejects(queue.enqueue(md("billing", "02")), /billing.*already/);
+  await first;
+  await assert.rejects(queue.enqueue(md("billing", "03")), /billing.*already/);
+  await queue.enqueue(md("search", "01"));
+  assert.deepEqual(started, ["billing", "search"]);
+  await queue.dispose();
+});
+
+test("stopping a queued managed ticket reports it once without starting a worker", async () => {
+  const messages: string[] = [];
+  const queue = createRunQueue({
+    async save() {},
+    async execute() { assert.fail("unexpected start"); },
+    async notifyStopped(threadId, ticket) { messages.push(`${threadId}: ${ticket}`); },
+    slotsChanged() {},
+    onError: assert.fail,
+  });
+  const queued = queue.enqueue({
+    ...job("01"), spec: "billing", tracker: { kind: "markdown", directory: "plans", baseBranch: "bb/billing" },
+    specPr: { branch: "bb/billing", base: "main", title: "Billing", managed: { number: 42, expected: "abc", threadId: "thr_spec" } },
+  });
+  const stop = () => queue.stopJob("proj_test", { spec: "billing", ticket: "01" });
+  await Promise.all([queued, stop(), stop()]);
+  assert.deepEqual(messages, ["thr_spec: 01"]);
+});
+
+test("spec stop cancels only its own active or pending run and stays silent", async () => {
+  const running: AbortSignal[] = [];
+  const queue = createRunQueue({
+    async save() {},
+    async execute(_, signal) {
+      running.push(signal);
+      await new Promise<void>(resolve => signal.addEventListener("abort", () => resolve()));
+    },
+    async notifyStopped() { assert.fail("would wake stopped spec"); },
+    slotsChanged() {},
+    onError: assert.fail,
+  });
+  const ticket = (spec: string): Job => ({
+    ...job("01"), spec, tracker: { kind: "markdown", directory: "plans", baseBranch: spec },
+    specPr: { branch: spec, base: "main", title: spec, managed: { number: 42, expected: "abc", threadId: spec } },
+  });
+  await queue.enqueue(ticket("one"));
+  const admission = queue.enqueue(ticket("two"));
+  await Promise.all([admission, queue.stopSpec("two")]);
+  assert.equal(running.length, 1);
+  assert.equal(running[0]?.aborted, false);
+  await queue.stopSpec("one");
+  assert.equal(running[0]?.reason, "spec-stopped");
+  await queue.dispose();
 });

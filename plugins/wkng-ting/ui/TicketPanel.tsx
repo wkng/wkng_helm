@@ -1,10 +1,7 @@
 import {
   Markdown,
   UrlLink,
-  experimental_FileLink as FileLink,
-  experimental_useRpcMutation,
   experimental_useRpcQuery,
-  useBbNavigate,
   type PluginRpcResult,
 } from "@get-bb/plugin-sdk/app";
 import type { ReactNode } from "react";
@@ -14,8 +11,9 @@ import { rpcContract } from "../rpc";
 import { CodeView } from "./CodeView";
 import { isActive } from "./run";
 import { ImplementButton, ReviewTab, RunTab, useRun } from "./RunTabs";
-import { ago, statusText } from "./status";
-import { Button, Card, Chip, CloseGlyph, RegrillGlyph, SectionLabel, StatusIcon, Tabs, buttonClass } from "./ui";
+import { ago, canPlan, statusText } from "./status";
+import { TicketPlanningButton } from "./TicketPlanningButton";
+import { Card, Chip, CloseGlyph, SectionLabel, StatusIcon, Tabs, buttonClass } from "./ui";
 
 // Layout and type follow the Paper designs "B3 · Ticket details" and "B4 · Code review", in bb's own colours.
 
@@ -27,6 +25,7 @@ type Key = { project: string; spec: string; ticket: string };
 export function TicketPanel({
   input,
   specLabel,
+  canImplement,
   tab,
   onTab,
   onOpen,
@@ -35,6 +34,7 @@ export function TicketPanel({
 }: {
   input: Key;
   specLabel: string;
+  canImplement: boolean;
   tab: PanelTab;
   onTab: (tab: PanelTab) => void;
   onOpen: (ref: Ref) => void;
@@ -108,13 +108,13 @@ export function TicketPanel({
       {error && <p className="px-5 py-4 text-sm text-destructive">{error.message}</p>}
       {data &&
         (tab === "code" ? (
-          <CodeView input={input} />
+          <CodeView input={input} canSplit={canPlan(data)} />
         ) : tab === "review" ? (
-          <ReviewTab input={input} pr={data.pr} canRetry={data.status === "failed"} onClose={onClose} />
+          <ReviewTab input={input} pr={data.pr} canRetry={data.status === "failed"} canResolve={data.status === "failed" && data.location.kind === "local"} onClose={onClose} />
         ) : tab === "run" ? (
-          <RunTab input={input} canImplement={data.status === "ready"} tracker={data.location.kind} />
+          <RunTab input={input} canImplement={canImplement && data.status === "ready"} tracker={data.location.kind} />
         ) : (
-          <Details data={data} input={input} canImplement={data.status === "ready" && !isActive(run)} onOpen={onOpen} onOpenSpec={onOpenSpec} />
+          <Details data={data} input={input} canImplement={canImplement && data.status === "ready" && !isActive(run)} onOpen={onOpen} onOpenSpec={onOpenSpec} />
         ))}
     </aside>
   );
@@ -136,8 +136,6 @@ function Details({
   onOpen: (ref: Ref) => void;
   onOpenSpec: (spec: string) => void;
 }) {
-  const navigate = useBbNavigate();
-  const grill = experimental_useRpcMutation({ contract: rpcContract, method: "grillTicket" });
   const sections = ticketSections(data.body);
   const stories = storiesOf(data.body);
   return (
@@ -194,26 +192,11 @@ function Details({
       </div>
       <div className="flex flex-wrap items-center gap-2 border-t border-border px-5 py-4">
         {canImplement && <ImplementButton input={input} />}
-        <Button
-          variant="secondary"
-          disabled={grill.isPending}
-          onClick={() =>
-            grill
-              .mutate(input)
-              .then(({ threadId }) => navigate.toThread(threadId))
-              .catch(() => undefined)
-          }
-        >
-          <RegrillGlyph />
-          Grill this ticket
-        </Button>
+        {data.canTriage && <TicketPlanningButton method="triageTicket" input={input} />}
+        {canPlan(data) && <TicketPlanningButton method="grillTicket" input={input} />}
+        {data.specThreadId && <TicketPlanningButton method="splitTicket" input={input} />}
         <span className="flex-1" />
         <LocationButton location={data.location} className="border-transparent bg-transparent px-2.5 text-muted-foreground shadow-none [box-shadow:none]" />
-        {grill.error && (
-          <p role="alert" className="w-full text-xs text-destructive">
-            {grill.error.message}
-          </p>
-        )}
       </div>
     </>
   );
@@ -335,7 +318,7 @@ function ChevronRight() {
   );
 }
 
-/** "Edit on GitHub", or for a markdown tracker the file itself, opened in bb. */
+/** "Edit on GitHub", or for a markdown tracker the file itself, at its displayed revision. */
 export function LocationButton({ location, className }: { location: Detail["location"]; className?: string }) {
   if (location.kind === "github") {
     return (
@@ -345,8 +328,8 @@ export function LocationButton({ location, className }: { location: Detail["loca
     );
   }
   return (
-    <FileLink target={{ kind: "host", hostId: location.file.hostId, path: location.file.path }} title={location.path} className={buttonClass({ variant: "secondary" }, className)}>
+    <UrlLink href={location.file.url} title={location.path} className={buttonClass({ variant: "secondary" }, className)}>
       Open file
-    </FileLink>
+    </UrlLink>
   );
 }

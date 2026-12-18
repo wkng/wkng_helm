@@ -9,7 +9,7 @@ type Suggested = PluginRpcResult<(typeof rpcContract)["suggestTracker"]>;
 
 type FormProps = { project: Project; onDone?: () => void };
 
-/** Where a project keeps its specs and tickets: GitHub issues, or markdown files in the project. */
+/** Where a project keeps its specs and tickets: GitHub Issues or the shared Ting backlog. */
 export function TrackerForm(props: FormProps) {
   const { data, error } = experimental_useRpcQuery({ contract: rpcContract, method: "suggestTracker", input: { project: props.project.id } });
   const { data: accounts } = experimental_useRpcQuery({ contract: rpcContract, method: "githubAccounts", input: null });
@@ -22,32 +22,29 @@ function TrackerFields({ project, onDone, suggested, accounts }: FormProps & {
   accounts: PluginRpcResult<(typeof rpcContract)["githubAccounts"]> | undefined;
 }) {
   const t = project.tracker;
-  const start: Suggested = !t
-    ? suggested
-    : t.kind === "github"
-      ? { ...suggested, ...t }
-      : { ...suggested, kind: "local", directory: t.directory, repository: t.code?.repository ?? "", githubUser: t.code?.githubUser ?? "" };
-  const [kind, setKind] = useState<Suggested["kind"]>(start.kind);
+  const start = t?.kind === "github" ? t : t?.code ?? suggested;
+  const [kind, setKind] = useState<"ting" | "github">(t?.kind === "github" ? "github" : "ting");
   const [repository, setRepository] = useState(start.repository);
   const [githubUser, setGithubUser] = useState(start.githubUser);
-  const [directory, setDirectory] = useState(start.directory);
+  const [baseBranch, setBaseBranch] = useState(t && t.kind !== "github" ? (t.code?.baseBranch ?? "") : "");
   const [nightly, setNightly] = useState(t?.kind === "github" && t.nightly);
+  const [pullRequests, setPullRequests] = useState<"ticket" | "spec">(t?.pullRequests ?? "ticket");
   const save = experimental_useRpcMutation({ contract: rpcContract, method: "setTracker" });
   // Logged-in accounts, plus the saved one if gh no longer has it, so the form shows what is stored.
   const logins = [...new Set([...(accounts ?? []).map((a) => a.login), ...(githubUser ? [githubUser] : [])])];
-  const ids = { repo: useId(), user: useId(), dir: useId() };
+  const ids = { repo: useId(), user: useId(), branch: useId(), prs: useId() };
 
   async function submit() {
     const gh = { repository: repository.trim(), githubUser: githubUser.trim() };
-    // A local tracker's GitHub repo is optional: both fields blank means no Code tab.
     const tracker =
       kind === "github"
-        ? { kind, ...gh, nightly }
-        : { kind, directory: directory.trim(), code: gh.repository || gh.githubUser ? gh : null };
+        ? { kind, ...gh, nightly, pullRequests }
+        : { kind, code: gh.repository ? { ...gh, baseBranch: baseBranch.trim() || null } : null, pullRequests: "spec" as const };
     await save.mutate({ project: project.id, tracker });
     onDone?.();
   }
 
+  const showPrs = kind === "github";
   const input =
     "h-8 min-w-0 flex-1 rounded-sm border border-[var(--ting-control-border,var(--border))] bg-popover px-2.5 font-mono text-xs text-foreground outline-none placeholder:text-subtle-foreground focus:border-[var(--ting-accent-border,var(--ring))]";
   return (
@@ -64,7 +61,7 @@ function TrackerFields({ project, onDone, suggested, accounts }: FormProps & {
           {(
             [
               ["github", "GitHub issues", "A spec is an issue with sub-issues."],
-              ["local", "Markdown files in the project", "<folder>/<spec>/spec.md and <folder>/<spec>/issues/NN-*.md."],
+              ["ting", "Ting", "Shared across bb projects. Assign a repository per ticket."],
             ] as const
           ).map(([value, label, hint]) => (
             <label
@@ -97,20 +94,10 @@ function TrackerFields({ project, onDone, suggested, accounts }: FormProps & {
 
       <section className="flex flex-col gap-2.5">
         <h2 className="text-[10.5px] leading-3.5 font-semibold tracking-[0.09em] text-muted-foreground uppercase">
-          {kind === "github" ? "GitHub" : "Files"}
+          {kind === "github" ? "GitHub" : "Implementation target (optional)"}
         </h2>
         <Card>
-          {kind === "local" && (
-            <>
-              <Field label="Folder" htmlFor={ids.dir} first>
-                <input id={ids.dir} required value={directory} onChange={(e) => setDirectory(e.target.value)} placeholder=".scratch" className={input} />
-              </Field>
-              <p className="border-t border-border-hairline px-4 pt-3 pb-1 text-xs text-muted-foreground">
-                Optional: the GitHub repo, to show the code that resolved each ticket.
-              </p>
-            </>
-          )}
-          <Field label="Repository" htmlFor={ids.repo} first={kind === "github"}>
+          <Field label="Repository" htmlFor={ids.repo} first>
             <input
               id={ids.repo}
               required={kind === "github"}
@@ -123,7 +110,7 @@ function TrackerFields({ project, onDone, suggested, accounts }: FormProps & {
           <Field label="gh account" htmlFor={ids.user}>
             <select
               id={ids.user}
-              required={kind === "github" || repository.trim() !== ""}
+              required={kind === "github" || !!repository.trim()}
               value={githubUser}
               onChange={(e) => setGithubUser(e.target.value)}
               className={input}
@@ -136,6 +123,49 @@ function TrackerFields({ project, onDone, suggested, accounts }: FormProps & {
               ))}
             </select>
           </Field>
+          {kind === "ting" && (
+            <Field label="Base branch" htmlFor={ids.branch}>
+              <input
+                id={ids.branch}
+                value={baseBranch}
+                onChange={(e) => setBaseBranch(e.target.value)}
+                placeholder="The repo's default branch"
+                className={input}
+              />
+            </Field>
+          )}
+          {showPrs && (
+            <Field label="Pull requests" labelId={ids.prs}>
+              <div role="radiogroup" aria-labelledby={ids.prs} className="flex h-8 flex-1 gap-0.5 rounded-[9px] border border-border bg-background p-[3px]">
+                {(
+                  [
+                    ["ticket", "One per ticket"],
+                    ["spec", "One per spec"],
+                  ] as const
+                ).map(([value, label]) => (
+                  <button
+                    key={value}
+                    type="button"
+                    role="radio"
+                    aria-checked={pullRequests === value}
+                    onClick={() => setPullRequests(value)}
+                    className={cn(
+                      "flex-1 basis-0 rounded-[6px] text-xs leading-4 font-medium text-muted-foreground hover:text-foreground",
+                      pullRequests === value &&
+                        "bg-[var(--ting-control-active,var(--accent))] text-foreground [box-shadow:var(--ting-control-shadow,none)]",
+                    )}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+            </Field>
+          )}
+          {showPrs && pullRequests === "spec" && (
+            <p className="px-4 pb-3.5 text-xs leading-[17px] text-muted-foreground">
+              Each ticket of a spec is pushed to ting/spec-&lt;spec&gt; and adds to that branch's PR. A spec's tickets run one at a time.
+            </p>
+          )}
         </Card>
       </section>
 
@@ -190,17 +220,19 @@ function TrackerFields({ project, onDone, suggested, accounts }: FormProps & {
 function Field({
   label,
   htmlFor,
+  labelId,
   first,
   children,
 }: {
   label: string;
   htmlFor?: string;
+  labelId?: string;
   first?: boolean;
   children: ReactNode;
 }) {
   return (
     <div className={cn("flex min-h-13 items-center gap-4 py-2.5 pr-2.5 pl-4", !first && "border-t border-border-hairline")}>
-      <label htmlFor={htmlFor} className="w-35 shrink-0 text-[13px] text-foreground/85">
+      <label htmlFor={htmlFor} id={labelId} className="w-35 shrink-0 text-[13px] text-foreground/85">
         {label}
       </label>
       {children}

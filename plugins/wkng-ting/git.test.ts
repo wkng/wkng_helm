@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import assert from "node:assert/strict";
 import test from "node:test";
-import { createGit, fetchBranch, githubRepository, isAllowedConfigKey, originUrl } from "./git.ts";
+import { createGit, ensurePlanningTip, fastForwardSpec, fetchBranch, githubRepository, isAllowedConfigKey, originUrl, planningCommit } from "./git.ts";
 
 const env = { ...process.env, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null" };
 const sh = (cwd: string, ...args: string[]) => execFileSync("git", args, { cwd, env }).toString().trim();
@@ -125,4 +125,103 @@ test("stopped runs cannot start a fetch or push", async () => {
   await assert.rejects(fetchBranch(dir, remote, "unused", "main", signal), { name: "AbortError" });
   const client = createGit(remote, async () => "unused", signal);
   await assert.rejects(client.push(dir, sh(dir, "rev-parse", "HEAD"), "feature"), { name: "AbortError" });
+});
+
+/** A checkout cloned from `remote`, on a new local branch `dialer` with `commits` commits of its own. */
+function cloneWithBranch(commits: number) {
+  const remote = repo();
+  const dir = mkdtempSync(join(tmpdir(), "ting-clone-"));
+  sh(dir, "clone", "-q", remote, ".");
+  sh(dir, "switch", "-q", "-c", "dialer");
+  for (let i = 0; i < commits; i++) {
+    writeFileSync(join(dir, `c${i}.txt`), `${i}\n`);
+    sh(dir, "add", ".");
+    sh(dir, "-c", "user.email=t@example.com", "-c", "user.name=t", "commit", "-q", "-m", `local ${i}`);
+  }
+  return { remote, dir };
+}
+
+test("a branch missing on the remote fails the run's fetch naming the branch, the repo and what to do", async () => {
+  const { remote, dir } = cloneWithBranch(1);
+  await assert.rejects(fetchBranch(dir, remote, "unused", "dialer"), { message: `dialer is not on GitHub (${remote}). Push it, then retry.` });
+});
+
+test("a fetch that fails for another reason is not reported as a missing branch, and shows no command line", async () => {
+  const { dir } = cloneWithBranch(0);
+  const nowhere = join(tmpdir(), "ting-no-such-remote");
+  await assert.rejects(fetchBranch(dir, nowhere, "secret-token", "main"), (e: Error) => {
+    assert.doesNotMatch(e.message, /not on GitHub/);
+    assert.doesNotMatch(e.message, /--attr-source|secret-token|AUTHORIZATION/);
+    assert.match(e.message, /^git fetch failed: /);
+    return true;
+  });
+});
+
+
+test("planning reads only committed work on the assigned branch, leaving the checkout alone", async () => {
+  const dir = repo();
+  const base = sh(dir, "rev-parse", "HEAD");
+  const path = join(dir, "linked");
+  sh(dir, "worktree", "add", "-qb", "bb/idea", path);
+  const read = () => planningCommit(path, "bb/idea", base);
+  writeFileSync(join(path, "spec.md"), "# Idea");
+  assert.equal(await read(), null);
+  sh(path, "add", "spec.md");
+  sh(path, "commit", "-qm", "plan");
+  assert.deepEqual(await read(), { commit: sh(path, "rev-parse", "HEAD"), files: ["spec.md"] });
+  assert.equal(sh(dir, "rev-parse", "HEAD"), base);
+  sh(path, "switch", "-qc", "another");
+  await assert.rejects(read, /bb\/idea/);
+});
+
+test("the guarded push refuses a remote rewind even when git could fast-forward it", async () => {
+  const { dir, remote } = cloneWithBranch(2);
+  const commit = sh(dir, "rev-parse", "HEAD");
+  const expected = sh(dir, "rev-parse", "HEAD~1");
+  sh(remote, "branch", "spec", "main");
+  await assert.rejects(git(remote).push(dir, commit, "spec", expected), /moved/);
+  assert.equal(sh(remote, "rev-parse", "spec"), sh(remote, "rev-parse", "main"));
+  await git(remote).push(dir, expected, "spec");
+  await git(remote).push(dir, commit, "spec", expected);
+  assert.equal(sh(remote, "rev-parse", "spec"), commit);
+});
+
+test("the held spec worktree fast-forwards only when clean and never overwrites local commits", async () => {
+  const dir = repo();
+  const ticket = join(tmpdir(), "ticket-" + dir.split("/").pop());
+  sh(dir, "worktree", "add", "-qb", "ticket", ticket);
+  writeFileSync(join(ticket, "a.txt"), "reviewed");
+  sh(ticket, "commit", "-qam", "reviewed");
+  const commit = sh(ticket, "rev-parse", "HEAD");
+  const start = sh(dir, "rev-parse", "HEAD");
+  writeFileSync(join(dir, "a.txt"), "editing");
+  assert.match(await fastForwardSpec(dir, "main", commit) ?? "", /uncommitted/);
+  assert.equal(sh(dir, "rev-parse", "HEAD"), start);
+  assert.match(sh(dir, "diff"), /editing/);
+  sh(dir, "restore", "a.txt");
+  assert.equal(await fastForwardSpec(dir, "main", commit), null);
+  assert.equal(sh(dir, "rev-parse", "HEAD"), commit);
+  assert.equal(sh(dir, "status", "--porcelain"), "");
+  sh(dir, "commit", "--allow-empty", "-qm", "planning");
+  const local = sh(dir, "rev-parse", "HEAD");
+  sh(ticket, "commit", "--allow-empty", "-qm", "another ticket");
+  await assert.rejects(fastForwardSpec(dir, "main", sh(ticket, "rev-parse", "HEAD")));
+  assert.equal(sh(dir, "rev-parse", "HEAD"), local);
+});
+
+test("planning catches up after a skipped landing without disturbing edits on a current branch", async () => {
+  const { dir } = cloneWithBranch(1);
+  const tip = sh(dir, "rev-parse", "HEAD");
+  sh(dir, "switch", "-qc", "bb/spec", "HEAD~1");
+  const before = sh(dir, "rev-parse", "HEAD");
+  writeFileSync(join(dir, "a.txt"), "editing");
+  await assert.rejects(ensurePlanningTip(dir, "bb/spec", tip), /uncommitted/);
+  assert.equal(sh(dir, "rev-parse", "HEAD"), before);
+  assert.match(sh(dir, "diff"), /editing/);
+  sh(dir, "restore", "a.txt");
+  await ensurePlanningTip(dir, "bb/spec", tip);
+  assert.equal(sh(dir, "rev-parse", "HEAD"), tip);
+  writeFileSync(join(dir, "a.txt"), "editing");
+  await ensurePlanningTip(dir, "bb/spec", tip);
+  assert.match(sh(dir, "diff"), /editing/);
 });

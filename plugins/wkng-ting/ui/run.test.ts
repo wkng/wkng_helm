@@ -132,3 +132,15 @@ test("a spec's runs: GitHub issues by number, markdown tickets only within their
   assert.deepEqual([...billing.keys()], ["09"]);
   assert.equal(billing.get("09")?.spec, "billing");
 });
+
+test("a failed run marked resolved says so, quietly, instead of the failure", () => {
+  const failed = run(
+    [
+      [0, { type: "started" }],
+      [1, { type: "done", outcome: { kind: "fail", reason: "review failed after 2 rounds" } }],
+    ],
+    false,
+    MARKDOWN,
+  );
+  assert.deepEqual(reviewSummary({ ...failed, resolvedAt: at(30) }, 2, null), { tone: "quiet", title: "Marked resolved: the work landed outside this run." });
+});

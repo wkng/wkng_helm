@@ -10,6 +10,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { cn } from "@/lib/utils";
 import { rpcContract } from "../rpc";
 import type { LookLine } from "../run-record";
+import { TicketPlanningButton } from "./TicketPlanningButton";
 import { ChatPane, type ChatTarget } from "./ChatPane";
 import { FileTree } from "./FileTree";
 import { Button, Card, buttonClass } from "./ui";
@@ -30,16 +31,16 @@ type Key = { project: string; spec: string; ticket: string };
  * The ticket's code: the reviewer's Where to look, its changed files grouped on the left (flagged first),
  * one file's diff on the right. Where to look comes from Ting's last review of the ticket, if it ran it.
  */
-export function CodeView({ input }: { input: Key }) {
+export function CodeView({ input, canSplit }: { input: Key; canSplit: boolean }) {
   const { data, error, isLoading } = experimental_useRpcQuery({ contract: rpcContract, method: "code", input });
   if (isLoading) return <p className="px-6 py-4 text-sm text-muted-foreground">Loading code…</p>;
   if (error) return <p className="px-6 py-4 text-sm text-destructive">{error.message}</p>;
   if (!data) return null;
   if (!data.source) return <p className="px-6 py-4 text-sm text-muted-foreground">{data.reason}</p>;
-  return <Review code={data} input={input} />;
+  return <Review code={data} input={input} canSplit={canSplit} />;
 }
 
-function Review({ code, input }: { code: Code; input: Key }) {
+function Review({ code, input, canSplit }: { code: Code; input: Key; canSplit: boolean }) {
   const navigate = useBbNavigate();
   const { data: marks } = experimental_useRpcQuery({ contract: rpcContract, method: "viewed", input });
   const { data: run } = experimental_useRpcQuery({ contract: rpcContract, method: "run", input });
@@ -61,7 +62,6 @@ function Review({ code, input }: { code: Code; input: Key }) {
   useEffect(() => {
     if (!chosen.current && flagged[0]) setSelected(flagged[0]);
   }, [flagged]);
-  const split = experimental_useRpcMutation({ contract: rpcContract, method: "splitTicket" });
   const mark = experimental_useRpcMutation({ contract: rpcContract, method: "markViewed" });
   const [chatOpen, setChatOpen] = useState(false);
   const [chatTarget, setChatTarget] = useState<ChatTarget>({ kind: "new" });
@@ -275,30 +275,11 @@ function Review({ code, input }: { code: Code; input: Key }) {
             Open implementer thread
           </Button>
         )}
-        <Button
-          variant="secondary"
-          disabled={split.isPending}
-          onClick={() =>
-            split
-              .mutate(input)
-              .then(({ threadId }) => navigate.toThread(threadId))
-              .catch(() => undefined)
-          }
-        >
-          <svg width="13" height="13" viewBox="0 0 16 16" aria-hidden className="shrink-0 text-muted-foreground">
-            <path d="M3 3h3.5L10 8l-3.5 5H3M10 8h3.5M11.5 6l2 2-2 2" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
-          </svg>
-          Split ticket
-        </Button>
+        {canSplit && <TicketPlanningButton method="splitTicket" input={input} />}
         <span className="flex-1" />
         <span className="text-xs text-muted-foreground">
           {viewed.size} of {code.files.length} viewed{generated > 0 ? ` · ${generated} generated hidden` : ""}
         </span>
-        {split.error && (
-          <p role="alert" className="w-full text-xs text-destructive">
-            {split.error.message}
-          </p>
-        )}
       </div>
       <SelectionOverlay pillAt={lineSelection.pillAt} hover={lineSelection.hover} onStart={lineSelection.startAt} onLeavePlus={lineSelection.leavePlus} onAddToChat={addToChat} />
     </div>

@@ -98,12 +98,23 @@ export function createCodeReader(repo: string, token: string, signal: AbortSigna
     return { files, truncated: true };
   }
 
+  /** The PR's state and size, in one request. */
+  async function pullState(n: number) {
+    const p = await get<RawPull & { changed_files: number; additions: number; deletions: number }>(`/pulls/${n}`);
+    const { number, url, state } = toPr(p);
+    return { pr: { number, url, state }, size: { files: p.changed_files, additions: p.additions, deletions: p.deletions } };
+  }
+
   return {
-    /** The PR's state and size, in one request. */
-    async pullState(n: number) {
-      const p = await get<RawPull & { changed_files: number; additions: number; deletions: number }>(`/pulls/${n}`);
-      const { number, url, state } = toPr(p);
-      return { pr: { number, url, state }, size: { files: p.changed_files, additions: p.additions, deletions: p.deletions } };
+    pullState,
+
+    /** The PR whose head is this repository's `branch` (a merged one first, then an open one), with its state and size; null when there is none. */
+    async pullForHead(branch: string) {
+      const owner = repo.split("/")[0];
+      // shortcut: the 30 newest PRs from one branch; a branch reused for more PRs than that may miss a merged one.
+      const pulls = await get<RawPull[]>(`/pulls?state=all&head=${encodeURIComponent(`${owner}:${branch}`)}`);
+      const pick = pulls.find((p) => p.merged_at) ?? pulls.find((p) => p.state === "open") ?? pulls[0];
+      return pick ? pullState(pick.number) : null;
     },
 
     async pullRequest(number: number) {
@@ -114,9 +125,10 @@ export function createCodeReader(repo: string, token: string, signal: AbortSigna
       return { source: { kind: "pr" as const, pr: toPr(pull) }, files: files.map(toFile), truncated };
     },
 
-    /** The newest commit that set `ticketPath`'s status to resolved, or null if none of the recent ones did. */
-    async resolvingCommit(ticketPath: string) {
-      const commits = await get<RawCommit[]>(`/commits?path=${encodeURIComponent(ticketPath)}&per_page=${MAX_COMMITS}`);
+    /** The newest commit on `branch` (null: the default branch) that set `ticketPath`'s status to resolved, or null if none of the recent ones did. */
+    async resolvingCommit(ticketPath: string, branch: string | null) {
+      const on = branch === null ? "" : `&sha=${encodeURIComponent(branch)}`;
+      const commits = await get<RawCommit[]>(`/commits?path=${encodeURIComponent(ticketPath)}${on}&per_page=${MAX_COMMITS}`);
       for (const c of commits) {
         const { files, truncated } = await pagedFiles(`/commits/${c.sha}`, (p) => (p as RawCommit).files ?? []);
         const own = files.find((f) => f.filename === ticketPath);

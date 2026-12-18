@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { parseRoute, routePath } from "./route.ts";
+import { parseRoute, routePath, sharedView } from "./route.ts";
 
 const none = { project: null, spec: null, ticket: null };
 
@@ -18,4 +18,13 @@ test("parseRoute reads project, spec and ticket and rejects anything else", () =
 
 test("routePath round-trips", () => {
   for (const p of ["", "proj_abc", "proj_abc/14", "proj_abc/domain-agents/01", "proj_abc/~settings"]) assert.equal(routePath(parseRoute(p)), p);
+});
+
+test("the shared board replaces markdown for new work while existing links and GitHub boards stay reachable", () => {
+  assert.equal(sharedView("proj_a", "local"), true);
+  assert.equal(sharedView("proj_a/~legacy", "local"), false);
+  assert.equal(sharedView("proj_a/export/01", "local"), false);
+  assert.equal(sharedView("proj_a", "github"), false);
+  assert.equal(sharedView("proj_a/~backlog/2", "github"), true);
+  assert.equal(sharedView("proj_a/~settings", "ting"), false);
 });

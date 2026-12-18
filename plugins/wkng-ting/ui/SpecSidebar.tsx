@@ -5,7 +5,8 @@ import { isDone } from "../board";
 import { rpcContract } from "../rpc";
 import { SpecSkeleton, SpinnerGlyph } from "./Loading";
 import { useProject } from "./useProject";
-import { PANEL_PATH, routePath } from "./route";
+import { SharedList } from "./SharedBoard";
+import { PANEL_PATH, routePath, sharedView } from "./route";
 import { TingRoot, ProgressBar, SearchGlyph, accentText } from "./ui";
 
 type Spec = PluginRpcResult<(typeof rpcContract)["specs"]>["specs"][number];
@@ -15,6 +16,7 @@ export function SpecSidebar({ subPath }: PluginNavPanelProps) {
   const navigate = useBbNavigate();
   const { route, projects, project, error } = useProject(subPath);
   const selectId = useId();
+  const shared = sharedView(subPath, project?.tracker?.kind);
 
   useEffect(() => {
     if (!route.project && project) {
@@ -73,8 +75,22 @@ export function SpecSidebar({ subPath }: PluginNavPanelProps) {
       )}
       </div>
       {error && <p className="px-3 text-xs text-destructive">{error.message}</p>}
-      {project?.tracker && <SpecList key={project.id} project={project.id} selected={route.spec} />}
-      {project?.tracker && <NewIdea key={`idea-${project.id}`} project={project.id} />}
+      {project && !route.settings && (
+        <>
+          {project.tracker && project.tracker.kind !== "ting" && (
+            <button className="rounded-md border border-border px-3 py-2 text-xs hover:bg-accent"
+              onClick={() => navigate.toPluginPanel(PANEL_PATH, { subPath: project.id + (!shared ? "/~backlog" : project.tracker?.kind === "local" ? "/~legacy" : "") })}>
+              {!shared ? "Shared Ting backlog" : project.tracker.kind === "github" ? "GitHub Issues" : "Legacy markdown board"}
+            </button>
+          )}
+          {shared ? <SharedList project={project.id} path={subPath} /> : (
+            <>
+              <SpecList key={project.id} project={project.id} selected={route.spec} />
+              {project.tracker?.kind === "github" && <NewIdea key={project.id} project={project.id} />}
+            </>
+          )}
+        </>
+      )}
     </TingRoot>
   );
 }
@@ -345,7 +361,7 @@ type DraftItem = PluginRpcResult<(typeof rpcContract)["drafts"]>[number];
 const stageText = (d: DraftItem) =>
   d.stage === "grilling" ? "grilling" : d.stage === "spec" ? "writing spec" : d.stage === "tickets" ? (d.running ? "making tickets" : "spec written") : "tickets";
 
-/** New idea threads that haven't reached tickets; each opens its thread. */
+/** Managed markdown specs and unfinished GitHub ideas; each opens its thread. */
 function DraftList({ drafts, error }: { drafts: DraftItem[] | undefined; error: Error | null }) {
   const navigate = useBbNavigate();
   return (
@@ -360,7 +376,7 @@ function DraftList({ drafts, error }: { drafts: DraftItem[] | undefined; error: 
               <span className={cn("shrink-0 text-[11px]", accentText)}>{stageText(d)}</span>
             </span>
             <span className="text-[11px] text-muted-foreground">
-              {d.spec === null ? "Idea" : `Spec #${d.spec}`} · started {new Date(d.createdAt).toLocaleDateString()}
+              {d.markdown?.slug ?? (d.spec === null ? "Idea" : `Spec #${d.spec}`)} · started {new Date(d.createdAt).toLocaleDateString()}
             </span>
           </button>
         ))}

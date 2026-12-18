@@ -106,14 +106,54 @@ export function createGitHub(
     async comment(n, body) {
       await call("POST", `/issues/${n}/comments`, { body });
     },
-    async openPullRequest({ head, title, body }) {
+    async openPullRequest({ head, base, title, body, draft }) {
       const pr = await call<{ number: number }>("POST", "/pulls", {
         head,
-        base: "main",
+        draft,
+        base,
         title,
         body,
       });
       return pr.number;
     },
+    async findOpenPullRequest(head) {
+      const owner = repo.split("/")[0]!;
+      const pulls = await call<Array<{ number: number; body: string | null; head: { sha: string }; base: { ref: string } }>>(
+        "GET",
+        `/pulls?state=open&head=${encodeURIComponent(`${owner}:${head}`)}&per_page=1`,
+      );
+      const pr = pulls[0];
+      return pr ? { number: pr.number, sha: pr.head.sha, base: pr.base.ref, body: pr.body ?? "" } : null;
+    },
+    async editPullRequestBody(pr, body) {
+      await call("PATCH", `/pulls/${pr}`, { body });
+    },
+    async branchExists(branch) {
+      try {
+        await call("GET", `/branches/${branch.split("/").map(encodeURIComponent).join("/")}`);
+        return true;
+      } catch (error) {
+        if (error instanceof Error && error.message.includes(" 404 ")) return false;
+        throw error;
+      }
+    },
+    async parentIssue(n) {
+      try {
+        const raw = await call<RawIssue>("GET", `/issues/${n}/parent`);
+        return { number: raw.number, title: raw.title };
+      } catch (error) {
+        if (error instanceof Error && error.message.includes(" 404 ")) return null; // no parent
+        throw error;
+      }
+    },
   };
+}
+
+export async function closeDraft(repository: string, token: string, number: number, branch: string) {
+  const call = githubRest(token, AbortSignal.timeout(30_000), `/repos/${repository}`);
+  const path = `/pulls/${number}`;
+  const pr = await call<{ state: string; draft: boolean; head: { ref: string } }>("GET", path);
+  if (pr.state === "closed") return;
+  if (!pr.draft || pr.head.ref !== branch) throw new Error(`PR #${number} is no longer a draft for ${branch}. Close it before dropping the spec.`);
+  await call("PATCH", path, { state: "closed" });
 }
