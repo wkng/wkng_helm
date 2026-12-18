@@ -120,7 +120,7 @@ export type TingDeps = {
   agents: {
     /** Starts from `origin/<from>`, fetched fresh; `base` is the commit it starts at. */
     spawnImplementer(ticket: Ticket, prompt: string, from: string): Promise<{ threadId: string; base: string }>;
-    spawnReviewer(ticket: Ticket, baseBranch: string, round: number, prompt: string): Promise<string>;
+    spawnReviewer(ticket: Ticket, implementerId: string, baseBranch: string, round: number, prompt: string): Promise<string>;
     /** Resolves when the thread is idle; throws on timeout, error, or abort. */
     waitIdle(threadId: string, timeoutMs: number): Promise<void>;
     send(threadId: string, text: string): Promise<void>;
@@ -305,6 +305,7 @@ async function runIssueSteps(
       signal.throwIfAborted();
       revId = await agents.spawnReviewer(
         ticket,
+        implId,
         ws.branch,
         round,
         reviewerPrompt(ticket, ws.branch, base, round, MAX_REVIEW_ROUNDS),

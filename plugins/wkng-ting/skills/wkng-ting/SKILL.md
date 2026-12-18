@@ -7,7 +7,8 @@ description: Run or inspect Ting (the wkng-ting plugin), which tracks shared spe
 
 Ting is plugin code, not an agent. For each eligible issue it starts one
 fresh Claude Code implementer thread (own worktree, `/tdd`), then a fresh
-reviewer thread per review round (at most 2), and opens a PR or labels the
+reviewer child thread under it for each round (at most 2). Ting handles
+feedback directly with parent notifications off. It opens a PR or labels the
 issue `needs-human` with a comment. It never merges and never pushes `main`.
 
 ## Commands

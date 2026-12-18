@@ -94,7 +94,7 @@ function filesAt({ repository, token, signal, blobs }: Options, commit: string, 
 }
 
 /** One board snapshot. Each managed spec owns only its folder, even on a stacked branch. */
-export function createRemoteBoard(options: Options, directory: string, specs: SpecState[]): Board {
+export function createRemoteBoard(options: Options, directory: string, specs: SpecState[], lookup?: Parameters<typeof createLocalBoard>[3]): Board {
   const { token, signal, repository } = options;
   const call = githubRest(token, signal, `/repos/${repository}`);
   const read = limit(8, signal);
@@ -116,7 +116,7 @@ export function createRemoteBoard(options: Options, directory: string, specs: Sp
     const board = createLocalBoard({
       ...files,
       list: async () => paths.map(path => `${s.spec}/${path}`),
-    }, directory, s.specThreadId);
+    }, directory, s.specThreadId, lookup);
     return { board, slug: s.spec };
   }
 
@@ -137,7 +137,7 @@ export function createRemoteBoard(options: Options, directory: string, specs: Sp
       async list(dir) {
         return (await files.list(dir)).filter(path => !exclude.has(path.split("/")[0]));
       },
-    }, directory);
+    }, directory, undefined, lookup);
   }
 
   async function boards() {

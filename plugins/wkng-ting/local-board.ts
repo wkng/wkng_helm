@@ -1,6 +1,7 @@
 // The local markdown tracker: `<dir>/<slug>/spec.md` is a spec and `<dir>/<slug>/issues/NN-*.md` its
 // tickets, each with a `Status:` line and a `Blocked by:` line (mattpocock/skills' local issue tracker).
 import { countTickets, matchesSearch, storiesOf, type Board, type SearchHit, type SpecDetail, type TicketRef, type TicketRow, type TicketStatus } from "./board.ts";
+import type { Applied } from "./run-board.ts";
 
 /** Files of one project, by path relative to the project folder. */
 export type ProjectFiles = {
@@ -48,7 +49,7 @@ export function localStatus(role: string | null, openBlockers: number): TicketSt
 const isClosed = (s: TicketStatus) => s === "done" || s === "closed";
 const pad = (n: number) => String(n).padStart(2, "0");
 
-type Ticket = { n: number; path: string; doc: Doc; status: TicketStatus; note: string | null; blockedBy: number[] };
+type Ticket = { n: number; path: string; doc: Doc; run: Applied | null; status: TicketStatus; note: string | null; blockedBy: number[] };
 
 /** Path relative to a spec folder. Nested notes are not tickets. */
 export function ticketNumber(path: string): number | null {
@@ -56,7 +57,7 @@ export function ticketNumber(path: string): number | null {
   return match ? Number(match[1]) : null;
 }
 
-export function createLocalBoard(files: ProjectFiles, dir: string, specThreadId?: string): Board {
+export function createLocalBoard(files: ProjectFiles, dir: string, specThreadId?: string, lookup?: (spec: string, id: string) => Promise<Applied | null>): Board {
   async function layout() {
     const specs = new Map<string, { spec: boolean; issues: Map<number, string> }>();
     for (const path of await files.list(dir)) {
@@ -82,22 +83,33 @@ export function createLocalBoard(files: ProjectFiles, dir: string, specThreadId?
     return text;
   }
 
-  async function loadSpec(slug: string, entry: { spec: boolean; issues: Map<number, string> }) {
+  async function loadSpec(slug: string, entry: { spec: boolean; issues: Map<number, string> }, includeRuns = true) {
     const specPath = `${dir}/${slug}/spec.md`;
     const [specDoc, raw] = await Promise.all([
       entry.spec ? read(specPath).then(parseDoc) : null,
       Promise.all([...entry.issues].sort(([a], [b]) => a - b).map(async ([n, path]) => ({ n, path, doc: parseDoc(await read(path)) }))),
     ]);
-    const tickets: Ticket[] = [];
-    // Two passes: a ticket waits only on blockers that are still open.
-    const settled = new Map<number, TicketStatus>();
-    for (const t of raw) settled.set(t.n, localStatus(await role(t.doc.status), 0));
-    for (const t of raw) {
-      const r = await role(t.doc.status);
-      const open = t.doc.blockedBy.filter((b) => !isClosed(settled.get(b) ?? "todo")).length;
-      const status = localStatus(r, open);
-      const note = status === "triage" ? (t.doc.status ?? "no Status line") : null;
-      tickets.push({ n: t.n, path: t.path, doc: t.doc, status, note, blockedBy: t.doc.blockedBy });
+    const tickets = await Promise.all(raw.map(async (t): Promise<Ticket> => ({
+      ...t, status: localStatus(await role(t.doc.status), 0), blockedBy: t.doc.blockedBy, run: null, note: null,
+    })));
+    // A merged PR may close a ticket before the checkout catches up. Resolve each
+    // newly eligible layer before deciding which dependencies are still open.
+    if (includeRuns && lookup) {
+      const pending = new Set(tickets.filter((t) => t.status === "ready"));
+      while (pending.size) {
+        const ready = [...pending].filter((t) => !openBlockers(t, tickets).length);
+        if (!ready.length) break;
+        await Promise.all(ready.map(async (t) => {
+          pending.delete(t);
+          t.run = await lookup(slug, pad(t.n));
+          if (t.run) t.status = t.run.status;
+        }));
+        if (!ready.some((t) => isClosed(t.status))) break;
+      }
+    }
+    for (const t of tickets) {
+      if (!t.run) t.status = localStatus(await role(t.doc.status), openBlockers(t, tickets).length);
+      if (t.status === "triage") t.note = t.doc.status ?? "no Status line";
     }
     const specRole = await role(specDoc?.status ?? null);
     const state =
@@ -118,8 +130,8 @@ export function createLocalBoard(files: ProjectFiles, dir: string, specThreadId?
     note: t.note,
     blockedBy: openBlockers(t, all).length,
     waitsOn: openBlockers(t, all).map(pad),
-    pr: null,
-    prSize: null,
+    pr: t.run?.pr ?? null,
+    prSize: t.run?.prSize ?? null,
     closedAt: null,
     createdAt: null,
     stories: storiesOf(t.doc.body),
@@ -158,7 +170,7 @@ export function createLocalBoard(files: ProjectFiles, dir: string, specThreadId?
     },
 
     async search(query) {
-      const specs = await Promise.all([...(await layout())].map(([slug, entry]) => loadSpec(slug, entry)));
+      const specs = await Promise.all([...(await layout())].map(([slug, entry]) => loadSpec(slug, entry, false)));
       return specs.flatMap((s): SearchHit[] => {
         const title = s.specDoc?.title ?? s.slug;
         const spec: SearchHit[] = matchesSearch({ id: s.slug, title }, query) ? [{ kind: "spec", id: s.slug, label: `${dir}/${s.slug}`, title, spec: null }] : [];
@@ -205,7 +217,7 @@ export function createLocalBoard(files: ProjectFiles, dir: string, specThreadId?
         labels: t.doc.status ? [t.doc.status] : [],
         status: t.status,
         note: t.note,
-        pr: null,
+        pr: row.pr,
         parent: { id: s.slug, title: s.specDoc?.title ?? s.slug },
         // A blocker missing from the spec still counts as open, so it shows rather than vanishing.
         blockedBy: t.blockedBy.map((b) => {

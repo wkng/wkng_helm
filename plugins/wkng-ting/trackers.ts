@@ -11,7 +11,7 @@ import { createSpecStore } from "./spec-store.ts";
 import { createRemoteBoard, createRemoteFiles } from "./remote-files.ts";
 import { createLocalBoard } from "./local-board.ts";
 import { trackerConfig, type TrackerConfig } from "./rpc.ts";
-import { withRuns } from "./run-board.ts";
+import { runLookup } from "./run-board.ts";
 import type { Target } from "./run-queue.ts";
 import type { RunRecord, RunTicket } from "./run-record.ts";
 import type { MarkdownTicket } from "./ting.ts";
@@ -110,10 +110,9 @@ export function createTrackers(
     }
     const auth = token ?? await ghToken(tracker.code.githubUser);
     const options = { repository: tracker.code.repository, token: auth, baseBranch: tracker.code.baseBranch, signal, blobs };
-    const local = createRemoteBoard(options, tracker.directory, await specs.list(projectId));
     const runs = async () =>
       (await projectRuns(projectId)).flatMap((r) => (r.spec === null ? [] : [{ spec: r.spec, ticket: r.ticket, active: r.phase !== "done" && isBusy(projectId, r), outcome: r.outcome, branch: r.branch, resolved: r.resolvedAt !== null }]));
-    return withRuns(local, runs, codePulls(tracker.code, signal, auth));
+    return createRemoteBoard(options, tracker.directory, await specs.list(projectId), runLookup(runs, codePulls(tracker.code, signal, auth)));
   }
 
   /** PR lookups on a markdown tracker's code repository, at most 8 at once. */

@@ -84,9 +84,9 @@ function fake(opts: FakeOpts = {}) {
         calls.push(`spawn impl ${ticket.title} from ${from}`);
         return { threadId: `impl-${++spawned}`, base: `base-of-${from}` };
       },
-      spawnReviewer: async (ticket, base, round, prompt) => {
+      spawnReviewer: async (ticket, implementerId, base, round, prompt) => {
         prompts.push(prompt);
-        calls.push(`spawn review r${round} from ${base}`);
+        calls.push(`spawn review r${round} from ${base} under ${implementerId}`);
         const id = `rev-${++spawned}`;
         reviewerIds.add(id);
         return id;
@@ -186,7 +186,7 @@ test("pass on first review: pushes the branch, opens a PR, never merges", async 
   assert.ok(calls.includes("label- #1 in-progress"));
   assert.ok(calls.includes("label- #1 afk"), "a PR exists, so the next run must not pick the issue again");
   assert.ok(!calls.some((c) => c.includes("needs-human")));
-  assert.ok(calls.includes("spawn review r1 from bb/feature"));
+  assert.ok(calls.includes("spawn review r1 from bb/feature under impl-1"));
 });
 
 test("fail then pass: findings go to the same implementer, each review is a fresh thread", async () => {
@@ -195,7 +195,10 @@ test("fail then pass: findings go to the same implementer, each review is a fres
   assert.equal(result.outcome, "pass");
   assert.equal(result.rounds, 2);
   assert.equal(calls.filter((c) => c.startsWith("spawn impl")).length, 1);
-  assert.equal(calls.filter((c) => c.startsWith("spawn review")).length, 2);
+  assert.deepEqual(calls.filter((c) => c.startsWith("spawn review")), [
+    "spawn review r1 from bb/feature under impl-1",
+    "spawn review r2 from bb/feature under impl-1",
+  ]);
   assert.ok(calls.includes("send impl-1"));
 });
 
