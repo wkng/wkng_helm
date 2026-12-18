@@ -383,6 +383,7 @@ export default async function plugin(bb: BbPluginApi) {
       return plans.message(project, spec, t.specThreadId, commands[action]);
     }
 
+    if (t.location.kind !== "github") throw new Error("Open the Ting planning thread.");
     const target = `the ticket "${t.title}" in GitHub issue ${t.label} (${t.location.url})`;
     const where = t.parent ? ` Each new ticket belongs to the same spec (${t.parent.title}).` : "";
     const threadId = await startSkillThread({
@@ -440,7 +441,8 @@ export default async function plugin(bb: BbPluginApi) {
       await plans.publish(threadId);
       return null;
     },
-    async newIdea({ project, idea, skill }) {
+    async newIdea({ project, idea, skill, shared: inBacklog }) {
+      if (inBacklog) return shared.newIdea(project, idea, skill);
       const tracker = await requireTracker(project);
       if (tracker.kind !== "github") throw new Error("Start a spec from the shared backlog.");
       const threadId = await startSkillThread({ project, skill, argument: idea, title: `Idea: ${idea.slice(0, 60)}` });
@@ -464,6 +466,7 @@ export default async function plugin(bb: BbPluginApi) {
         if (!s.specThreadId) throw new experimental_PluginRpcRefusal({ code: "invalid", message: "This spec has no open spec thread." });
         return plans.message(project, spec, s.specThreadId, `/grill-me Grill the spec in ${s.location.path} and record agreed changes there.`);
       }
+      if (s.location.kind !== "github") throw new Error("Open the Ting planning thread.");
       const threadId = await startSkillThread({
         project, skill: "grill-me", title: `Grill again: ${s.title.slice(0, 60)}`,
         argument: `the spec "${s.title}" in GitHub issue ${s.label.replace(/^spec /, "")} (${s.location.url})`,
@@ -539,6 +542,7 @@ export default async function plugin(bb: BbPluginApi) {
       return (await boardFor(project, readSignal(ctx.experimental_signal))).read.getTicket(spec, ticket);
     },
     async code(key, ctx) {
+      if (/^S-\d+$/.test(key.spec) && /^T-\d+$/.test(key.ticket)) return shared.code(key, readSignal(ctx.experimental_signal, 60_000));
       return ticketCodeFor(key, readSignal(ctx.experimental_signal, 60_000));
     },
     async viewed(key) {

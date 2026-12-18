@@ -1,0 +1,40 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { specDetail, ticketDetail, isDone } from "../board.ts";
+import { searchPlans, sharedPath, specView, summary, ticketView, type Plan } from "./shared.ts";
+
+const projects = [{ id: "proj_a", name: "One" }, { id: "proj_b", name: "Two" }];
+const first = { id: 8, revision: 1, title: "Build API", body: "", status: "ready" as const, after: null,
+  project: "proj_a", spec: 7, pr: null, running: false, result: null };
+const second = { ...first, id: 9, title: "Ship UI", project: "proj_b", after: 8 };
+const plan: Plan = { id: 7, branch: "test", title: "Release", body: "", thread: null, revision: 1, tickets: [first, second] };
+
+test("original spec and ticket views preserve cross-project links and readiness", () => {
+  const view = specDetail.parse(specView(plan, projects));
+  assert.deepEqual(view.tickets.map(t => t.status), ["ready", "waiting"]);
+  assert.equal(summary(plan, projects).ready, 1);
+  assert.equal(ticketDetail.parse(ticketView(plan, second, projects)).blockedBy[0].id, "T-8");
+  assert.equal(ticketView(plan, first, projects).blocking[0].id, "T-9");
+  const done = { ...first, status: "done" as const };
+  assert.equal(summary({ ...plan, tickets: [done, second] }, projects).ready, 1);
+  assert.ok(isDone(summary({ ...plan, tickets: [done] }, projects)));
+  assert.ok(!isDone(summary({ ...plan, tickets: [] }, projects)));
+});
+
+test("shared search opens tickets in the current board even for a different target", () => {
+  for (const q of ["T-9", "ship ui", "9"]) {
+    const [hit] = searchPlans([plan], q);
+    assert.equal(sharedPath("proj_a", hit.spec?.id, hit.id), "proj_a/~backlog/7/T-9");
+  }
+  assert.equal(searchPlans([plan], "S-7")[0].kind, "spec");
+});
+
+test("unassigned and missing targets cannot launch, runs and PRs use the original groups", () => {
+  assert.equal(ticketView(plan, first, []).status, "todo");
+  assert.equal(ticketView(plan, { ...first, project: null }, projects).status, "todo");
+  assert.equal(ticketView(plan, { ...first, running: true }, projects).status, "running");
+  assert.equal(ticketView(plan, { ...first, result: "check failed" }, projects).status, "failed");
+  const t = ticketView(plan, { ...first, status: "review", pr: "https://github.com/a/b/pull/42" }, projects);
+  assert.equal(t.pr?.number, 42);
+  assert.equal(t.status, "review");
+});

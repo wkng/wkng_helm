@@ -213,6 +213,7 @@ function listItems(text: string): UserStory[] {
 
 /** Where the item lives: a GitHub link, or a path inside the project for a local tracker. */
 const location = z.discriminatedUnion("kind", [
+  z.object({ kind: z.literal("ting") }),
   z.object({ kind: z.literal("github"), url: z.string() }),
   /** `path` is relative to the project; `file` is the matching revision on GitHub. */
   z.object({ kind: z.literal("local"), path: z.string(), file: z.object({ commit: z.string(), url: z.string() }) }),

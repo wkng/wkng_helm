@@ -134,7 +134,7 @@ export const rpcContract = defineRpcContract({
   code: {
     input: ticketInput,
     output: ticketCode,
-    tags: boardTag,
+    tags: input => /^T-\d+$/.test(input.ticket) ? ["backlog", ...boardTag(input)] : boardTag(input),
   },
   /** Path → the blob the user marked Viewed. Its own query, so a mark doesn't re-read the diff. */
   viewed: {
@@ -208,7 +208,7 @@ export const rpcContract = defineRpcContract({
   },
   /** Start a Claude Code thread that grills a new idea; the thread header then walks it to a spec and tickets. */
   newIdea: {
-    input: z.object({ project: projectId, idea: z.string().trim().min(1).max(4000), skill: grillSkill }).strict(),
+    input: z.object({ project: projectId, idea: z.string().trim().min(1).max(4000), shared: z.boolean().optional(), skill: grillSkill }).strict(),
     output: z.object({ threadId: z.string() }),
   },
   /** The grilling behind a spec made from New idea: its thread's questions and answers; null for any other spec. */

@@ -91,10 +91,10 @@ function Stories({ stories, tickets, onOpen }: { stories: UserStory[]; tickets: 
 
 function SideCard({ spec, source, input }: { spec: SpecData; source: string | null; input: Key }) {
   const navigate = useBbNavigate();
-  const { data: log } = experimental_useRpcQuery({ contract: rpcContract, method: "grillingLog", input });
+  const { data: log } = experimental_useRpcQuery({ enabled: spec.location.kind !== "ting", contract: rpcContract, method: "grillingLog", input });
   const grill = experimental_useRpcMutation({ contract: rpcContract, method: "grillAgain" });
   const stale = staleTickets(spec.editedAt, spec.tickets);
-  const where = spec.location.kind === "github" ? `${source ? `${source.split("/").pop()} ` : ""}${spec.label.replace(/^spec /, "")}` : spec.location.path;
+  const where = spec.location.kind === "ting" ? "Ting · " + spec.label : spec.location.kind === "github" ? `${source ? `${source.split("/").pop()} ` : ""}${spec.label.replace(/^spec /, "")}` : spec.location.path;
   return (
     <aside className="flex w-70 shrink-0 flex-col gap-3">
       <Card label="About this spec">

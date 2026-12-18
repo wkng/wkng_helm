@@ -1,4 +1,5 @@
 import { cliCommand, type BbPluginApi } from "@get-bb/plugin-sdk";
+import { createCodeReader, type TicketCode } from "./code.ts";
 import { createBacklog, migrations, runId, type StoredTicket } from "./backlog.ts";
 import { githubRepository, originUrl } from "./git.ts";
 import { defaultBranch } from "./remote-files.ts";
@@ -79,7 +80,7 @@ export function backlogService(bb: BbPluginApi, ops: {
   }
 
   const starting = new Map<number, Promise<string>>();
-  async function start(id: number, project: string) {
+  async function start(id: number, project: string, skill: "grill-me" | "grill-with-docs" = "grill-me") {
     const spec = store.spec(id);
     if (spec.thread) return spec.thread;
     const source = (await bb.sdk.projects.get({ projectId: project })).sources.find(s => s.isDefault);
@@ -89,7 +90,7 @@ export function backlogService(bb: BbPluginApi, ops: {
       environment: { type: "host", hostId: source.hostId, workspace: { type: "managed-worktree", baseBranch: { kind: "default" } } },
       title: `Plan S-${id} · ${spec.title.slice(0, 60)}`,
       prompt: `Help me refine this shared Ting spec and split it into tickets. Ask questions first.
-Use /grill-me, /to-spec and /to-tickets when requested. This thread already owns S-${id}. The Ting CLI below is its tracker even when the repo uses GitHub or legacy markdown. If tracker setup is missing, offer /setup-matt-pocock-skills in a separate project thread.
+Use /${skill}, /to-spec and /to-tickets when requested. This thread already owns S-${id}. The Ting CLI below is its tracker even when the repo uses GitHub or legacy markdown. If tracker setup is missing, offer /setup-matt-pocock-skills in a separate project thread.
 Keep planning in bb only. Do not write files, commit, push or create issues. After agreement, use
 bb wkng-ting save-plan --body 'full spec text'
 bb wkng-ting add-ticket --title 'title' --body 'description and acceptance criteria'
@@ -177,5 +178,25 @@ ${spec.body}`,
       async saveTicket(input: Parameters<typeof saveTicket>[0]) { return saveTicket(input); },
     },
     commands, passed: store.passed,
+    async newIdea(project: string, idea: string, skill: "grill-me" | "grill-with-docs") {
+      const spec = saveSpec({ title: idea.split("\n")[0].slice(0, 200), body: idea });
+      try {
+        return { threadId: await start(spec.id, project, skill) };
+      } catch (error) {
+        throw new Error(`Saved S-${spec.id} in Drafts. Open it to resume planning. ${error instanceof Error ? error.message : String(error)}`);
+      }
+    },
+    async code(key: { project: string; spec: string; ticket: string }, signal: AbortSignal): Promise<TicketCode> {
+      const t = store.ticket(Number(key.ticket.slice(2)));
+      const none = (reason: string) => ({ source: null, reason, alsoResolves: [], files: [], truncated: false });
+      if (key.spec !== runId(t).spec || !t.pr) return none("No pull request linked yet.");
+      if (t.project !== key.project) return none("The ticket assignment changed. Reopen this ticket.");
+      const tracker = await ops.requireTracker(key.project);
+      const code = tracker.kind === "github" ? tracker : tracker.code;
+      if (!code || !t.pr.toLowerCase().startsWith(`https://github.com/${code.repository.toLowerCase()}/pull/`))
+        return none("The linked pull request belongs to a different repository.");
+      const reader = createCodeReader(code.repository, await ghToken(code.githubUser), signal);
+      return { ...(await reader.pullRequest(Number(t.pr.split("/").pop()))), reason: null, alsoResolves: [] };
+    },
   };
 }
