@@ -90,7 +90,7 @@ function NewIdea({ project, markdown }: { project: string; markdown: boolean }) 
   const start = experimental_useRpcMutation({ contract: rpcContract, method: "newIdea" });
   const ready = idea.trim() !== "" && !start.isPending;
   const submit = async () => {
-    const { threadId } = await start.mutate({ project, base: markdown ? base?.trim() || undefined : undefined, idea: idea.trim(), skill: withDocs ? "grill-with-docs" : "grill-me" });
+    const { threadId } = await start.mutate({ project, ...(markdown && base?.trim() ? { base: base.trim() } : {}), idea: idea.trim(), skill: withDocs ? "grill-with-docs" : "grill-me" });
     setIdea("");
     setBase(undefined);
     navigate.toThread(threadId);
