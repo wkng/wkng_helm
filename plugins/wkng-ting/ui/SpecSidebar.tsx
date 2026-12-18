@@ -5,7 +5,7 @@ import { isDone } from "../board";
 import { rpcContract } from "../rpc";
 import { SpecSkeleton, SpinnerGlyph } from "./Loading";
 import { useProject } from "./useProject";
-import { SharedList } from "./SharedBoard";
+import { searchPlans, summary, sharedPath, type Plan } from "./shared";
 import { PANEL_PATH, routePath, sharedView } from "./route";
 import { TingRoot, ProgressBar, SearchGlyph, accentText } from "./ui";
 
@@ -83,7 +83,10 @@ export function SpecSidebar({ subPath }: PluginNavPanelProps) {
               {!shared ? "Shared Ting backlog" : project.tracker.kind === "github" ? "GitHub Issues" : "Legacy markdown board"}
             </button>
           )}
-          {shared ? <SharedList project={project.id} path={subPath} /> : (
+          {shared ? <>
+            <SpecList key={project.id} project={project.id} selected={subPath.split("/")[2] ? "S-" + subPath.split("/")[2] : null} shared={projects ?? []} />
+            <NewIdea key={project.id} project={project.id} shared />
+          </> : (
             <>
               <SpecList key={project.id} project={project.id} selected={route.spec} />
               {project.tracker?.kind === "github" && <NewIdea key={project.id} project={project.id} />}
@@ -96,7 +99,7 @@ export function SpecSidebar({ subPath }: PluginNavPanelProps) {
 }
 
 /** Start a thread that grills an idea (design B10); its header row then turns it into a spec and tickets. */
-function NewIdea({ project }: { project: string }) {
+function NewIdea({ project, shared }: { project: string; shared?: boolean }) {
   const navigate = useBbNavigate();
   const [idea, setIdea] = useState("");
   const [withDocs, setWithDocs] = useState(false);
@@ -104,7 +107,7 @@ function NewIdea({ project }: { project: string }) {
   const start = experimental_useRpcMutation({ contract: rpcContract, method: "newIdea" });
   const ready = idea.trim() !== "" && !start.isPending;
   const submit = async () => {
-    const { threadId } = await start.mutate({ project, idea: idea.trim(), skill: withDocs ? "grill-with-docs" : "grill-me" });
+    const { threadId } = await start.mutate({ project, shared, idea: idea.trim(), skill: withDocs ? "grill-with-docs" : "grill-me" });
     setIdea("");
     navigate.toThread(threadId);
   };
@@ -119,9 +122,13 @@ function NewIdea({ project }: { project: string }) {
       }}
       className="mt-auto flex shrink-0 flex-col gap-2"
     >
-      <label htmlFor={inputId} className="px-0.5 text-[10.5px] leading-3.5 font-semibold tracking-[0.09em] text-muted-foreground uppercase">
-        New idea
-      </label>
+      <div className="flex items-center justify-between">
+        <label htmlFor={inputId} className="px-0.5 text-[10.5px] leading-3.5 font-semibold tracking-[0.09em] text-muted-foreground uppercase">
+          New idea
+        </label>
+        {shared && <button type="button" className="text-xs text-muted-foreground hover:text-foreground"
+          onClick={() => navigate.toPluginPanel(PANEL_PATH, { subPath: sharedPath(project, "new") })}>New spec</button>}
+      </div>
       <div className="flex flex-col rounded-[12px] border border-border bg-popover [box-shadow:var(--ting-card-shadow,none)] focus-within:border-[var(--ting-accent-border,var(--ring))] focus-within:[box-shadow:0_0_0_3px_#ab9ff214,var(--ting-card-shadow,none)]">
         <textarea
           id={inputId}
@@ -228,23 +235,29 @@ function TickGlyph() {
 
 type Tab = "active" | "drafts" | "done";
 
-function SpecList({ project, selected }: { project: string; selected: string | null }) {
+function SpecList({ project, selected, shared }: { shared?: PluginRpcResult<typeof rpcContract.projects>; project: string; selected: string | null }) {
   const navigate = useBbNavigate();
   const [tab, setTab] = useState<Tab>("active");
   const [query, setQuery] = useState("");
   const q = useDebounced(query.trim(), 250);
-  const { data, error, isLoading } = experimental_useRpcQuery({ contract: rpcContract, method: "specs", input: { project } });
-  const drafts = experimental_useRpcQuery({ contract: rpcContract, method: "drafts", input: { project } });
+  const local = experimental_useRpcQuery({ contract: rpcContract, method: "specs", input: { project }, enabled: !shared });
+  const backlog = experimental_useRpcQuery({ contract: rpcContract, method: "backlog", input: null, enabled: !!shared });
+  const { error, isLoading } = shared ? backlog : local;
+  const data = shared ? backlog.data && { specs: backlog.data.map(s => summary(s, shared)), kind: "ting", source: "Ting" } : local.data;
+  const drafts = experimental_useRpcQuery({ contract: rpcContract, method: "drafts", enabled: !shared, input: { project } });
   const specs = data?.specs ?? [];
-  const byTab = { active: specs.filter((s) => !isDone(s)), done: specs.filter(isDone) };
+  const current = shared && specs.find(s => s.id === selected);
+  const selectedTab = current && (isDone(current) ? "done" : current.total ? "active" : "drafts");
+  useEffect(() => { if (selectedTab) setTab(selectedTab); }, [selected, selectedTab]);
+  const byTab = { active: specs.filter((s) => !isDone(s) && (!shared || s.total > 0)), drafts: specs.filter(s => !s.total), done: specs.filter(isDone) };
   const counts: Record<Tab, number | undefined> = {
     active: data && byTab.active.length,
-    drafts: drafts.data?.length,
+    drafts: shared ? byTab.drafts.length : drafts.data?.length,
     done: data && byTab.done.length,
   };
   // GitHub counts every closed sub-issue as completed, merged or not.
   const doneWord = data?.kind === "local" ? "resolved" : "done";
-  const open = (spec: string, ticket: string | null) => navigate.toPluginPanel(PANEL_PATH, { subPath: routePath({ project, spec, ticket }) });
+  const open = (spec: string, ticket: string | null) => navigate.toPluginPanel(PANEL_PATH, { subPath: shared ? sharedPath(project, spec, ticket) : routePath({ project, spec, ticket }) });
 
   return (
     <>
@@ -262,7 +275,7 @@ function SpecList({ project, selected }: { project: string; selected: string | n
       </label>
 
       {q ? (
-        <SearchResults project={project} query={q} selected={selected} onOpen={open} />
+        <SearchResults plans={shared ? backlog.data ?? [] : undefined} project={project} query={q} selected={selected} onOpen={open} />
       ) : (
         <>
           <div role="tablist" aria-label="Specs" className="flex gap-0.5 rounded-md border border-border bg-popover p-[3px]">
@@ -283,14 +296,14 @@ function SpecList({ project, selected }: { project: string; selected: string | n
             ))}
           </div>
 
-          {tab === "drafts" ? (
+          {!shared && tab === "drafts" ? (
             <DraftList drafts={drafts.data} error={drafts.error} />
           ) : (
             <>
               {isLoading && <SpecSkeleton />}
               {error && <p className="px-3 text-xs text-destructive">{error.message}</p>}
               {data && byTab[tab].length === 0 && (
-                <p className="px-3 text-xs text-muted-foreground">{tab === "active" ? `No open specs in ${data.source}.` : "No finished specs."}</p>
+                <p className="px-3 text-xs text-muted-foreground">{tab === "active" ? `No open specs in ${data.source}.` : tab === "drafts" ? "No specs without tickets." : "No finished specs."}</p>
               )}
               <nav aria-label="Specs" className="-mx-0.5 flex min-h-0 flex-col gap-1 overflow-y-auto px-0.5">
                 {byTab[tab].map((s) => (
@@ -322,17 +335,21 @@ const rowClass = (current: boolean) =>
 
 /** Specs and tickets from the tracker; a ticket opens under its spec. */
 function SearchResults({
+  plans,
   project,
   query,
   selected,
   onOpen,
 }: {
   project: string;
+  plans?: Plan[];
   query: string;
   selected: string | null;
   onOpen: (spec: string, ticket: string | null) => void;
 }) {
-  const { data, error, isLoading } = experimental_useRpcQuery({ contract: rpcContract, method: "search", input: { project, query } });
+  const read = experimental_useRpcQuery({ contract: rpcContract, method: "search", input: { project, query }, enabled: !plans });
+  const { error, isLoading } = read;
+  const data = plans ? searchPlans(plans, query) : read.data;
   return (
     <>
       {isLoading && <p className="px-3 text-xs text-muted-foreground">Searching…</p>}

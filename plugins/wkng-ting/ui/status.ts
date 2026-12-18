@@ -6,7 +6,7 @@ export type Ticket = PluginRpcResult<(typeof rpcContract)["spec"]>["tickets"][nu
 export type Status = Ticket["status"];
 
 /** Markdown planning needs a live spec thread. GitHub issues use a new thread. */
-export function canPlan(item: { location: { kind: "github" | "local" }; specThreadId?: string }) {
+export function canPlan(item: { location: { kind: "github" | "local" | "ting" }; specThreadId?: string }) {
   return item.location.kind === "github" || !!item.specThreadId;
 }
 
@@ -19,7 +19,7 @@ export function statusText(t: Pick<Ticket, "status" | "pr" | "waitsOn" | "note">
     case "closed":
       return "closed";
     case "review":
-      return `PR #${t.pr?.number} to review`;
+      return !t.pr ? "in review" : `PR #${t.pr?.number} to review`;
     case "failed":
       return "failed review";
     case "triage":
@@ -33,7 +33,7 @@ export function statusText(t: Pick<Ticket, "status" | "pr" | "waitsOn" | "note">
     case "human":
       return "for a human";
     case "todo":
-      return "not afk";
+      return t.note ?? "not afk";
   }
 }
 

@@ -4,7 +4,8 @@ import { cn } from "@/lib/utils";
 import { rpcContract } from "../rpc";
 import { BoardLoading, ReadStatus } from "./Loading";
 import { useProject } from "./useProject";
-import { SharedBoard } from "./SharedBoard";
+import { sharedPath } from "./shared";
+import { SharedBoard, type SharedProps } from "./SharedBoard";
 import { sharedView, PANEL_PATH, routePath, type Route } from "./route";
 import { ago, changeNote, groupTickets, implementable, isQuiet, statusText, statusTone, type Group, type Status, type Ticket } from "./status";
 import { TicketPanel, type PanelTab } from "./TicketPanel";
@@ -21,7 +22,9 @@ export function SpecPage({ subPath }: PluginNavPanelProps) {
     <TingRoot className="h-full bg-background text-foreground">
       {project ? (
         sharedView(subPath, project.tracker?.kind)
-          ? <SharedBoard key={subPath} path={subPath} project={project.id} projects={projects ?? []} />
+          ? <SharedBoard key={subPath.split("/").slice(0, 3).join("/")} path={subPath} project={project.id} projects={projects ?? []}>
+              {shared => <Spec shared={shared} list={undefined} route={{ project: project.id, spec: shared.data.id, ticket: shared.panel?.detail.id ?? null }} />}
+            </SharedBoard>
           : <ProjectPage key={project.id} project={project} route={{ ...route, project: project.id }} />
       ) : error ? (
         <Empty>{error.message}</Empty>
@@ -109,7 +112,8 @@ function ProjectPage({ project, route }: { project: Project; route: Route & { pr
   return <Spec key={route.spec} list={list.data} route={{ ...route, spec: route.spec }} />;
 }
 
-function Spec({ route, list }: {
+function Spec({ route, list, shared }: {
+  shared?: SharedProps;
   route: Route & { project: string; spec: string };
   list: PluginRpcResult<(typeof rpcContract)["specs"]> | undefined;
 }) {
@@ -117,15 +121,17 @@ function Spec({ route, list }: {
   const [tab, setTab] = useState<"tickets" | "spec" | "grilling">("tickets");
   // Kept here so moving between tickets stays on the same panel tab.
   const [panelTab, setPanelTab] = useState<PanelTab>("details");
-  const { data, error, isFetching } = experimental_useRpcQuery({ contract: rpcContract, method: "spec", input: { project: route.project, spec: route.spec } });
+  const read = experimental_useRpcQuery({ contract: rpcContract, enabled: !shared, method: "spec", input: { project: route.project, spec: route.spec } });
+  const { error, isFetching } = read;
+  const data = shared?.data ?? read.data;
   const heading = data ?? list?.specs.find((s) => s.id === route.spec);
-  const go = (r: Route) => navigate.toPluginPanel(PANEL_PATH, { subPath: routePath(r) });
+  const go = (r: Route) => navigate.toPluginPanel(PANEL_PATH, { subPath: shared ? sharedPath(route.project, r.spec, r.ticket) : routePath(r) });
   const open = (ticket: string, as: PanelTab) => {
     setPanelTab(as);
     go({ ...route, ticket });
   };
-  const doneWord = list?.kind === "local" ? "resolved" : "merged";
-  const { data: runList } = experimental_useRpcQuery({ contract: rpcContract, method: "runs", input: { project: route.project } });
+  const doneWord = shared ? "done" : list?.kind === "local" ? "resolved" : "merged";
+  const { data: runList } = experimental_useRpcQuery({ contract: rpcContract, method: "runs", enabled: !shared, input: { project: route.project } });
   // GitHub runs are keyed by issue number alone; a markdown ticket's `NN` only within its spec.
   const runs = list ? runsOnSpec(runList ?? [], list.kind === "github" ? null : route.spec) : new Map<string, Run>();
   const tickets = data?.tickets ?? [];
@@ -135,13 +141,14 @@ function Spec({ route, list }: {
   // Slots are Ting's, shared by every project.
   const { data: slots } = experimental_useRpcQuery({ contract: rpcContract, method: "slots", input: null });
   const canImplement = data?.location.kind === "github" || (!!data?.specThreadId && ![...runs.values()].some(isActive));
-  const actions: RowActions = { runs, onImplement: canImplement ? (id) => runIt([id]) : undefined };
+  const actions: RowActions = { runs, onImplement: shared ? shared.implement : canImplement ? (id) => runIt([id]) : undefined };
 
   const panel =
     route.ticket === null ? null : (
       <TicketPanel
         key={route.ticket}
-        input={{ project: route.project, spec: route.spec, ticket: route.ticket }}
+        shared={shared?.panel}
+        input={{ project: shared?.panel?.project ?? route.project, spec: route.spec, ticket: route.ticket }}
         specLabel={data?.label ?? route.spec}
         canImplement={canImplement}
         tab={panelTab}
@@ -173,7 +180,9 @@ function Spec({ route, list }: {
               </h1>
             </div>
             {data && (
-              <div className="flex shrink-0 items-center gap-2">
+              <div className={shared ? "flex max-w-[55%] flex-wrap items-center justify-end gap-2" : "flex shrink-0 items-center gap-2"}>
+                {shared?.heading}
+                {shared && (tab === "spec" ? shared.specActions : shared.add)}
                 {data.specThreadId && (
                   <Button variant="secondary" onClick={() => navigate.toThread(data.specThreadId!)}>
                     Open spec thread
@@ -217,6 +226,7 @@ function Spec({ route, list }: {
               {isFetching && <ReadStatus>{data.location.kind === "github" ? "Refreshing from GitHub" : "Refreshing…"}</ReadStatus>}
             </div>
 
+            {shared?.extra}
             {tab === "tickets" && <Tickets tickets={tickets} doneWord={doneWord} selected={route.ticket} onOpen={open} actions={actions} slots={slots ?? null} />}
             {tab === "spec" && <SpecTab spec={data} source={list?.source ?? null} input={{ project: route.project, spec: route.spec }} onOpenTicket={(id) => open(id, "details")} />}
             {tab === "grilling" && <GrillingLogTab input={{ project: route.project, spec: route.spec }} />}

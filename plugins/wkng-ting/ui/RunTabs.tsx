@@ -22,7 +22,7 @@ export function useRun(input: Key) {
 }
 
 /** `tracker`: where the ticket lives, which decides what makes it ready. */
-export function RunTab({ input, canImplement, tracker }: { input: Key; canImplement: boolean; tracker: "github" | "local" }) {
+export function RunTab({ input, canImplement, tracker }: { input: Key; canImplement: boolean; tracker: "github" | "local" | "ting" }) {
   const { data, error, isLoading } = useRun(input);
   const navigate = useBbNavigate();
   const stop = experimental_useRpcMutation({ contract: rpcContract, method: "stopRun" });
@@ -32,7 +32,7 @@ export function RunTab({ input, canImplement, tracker }: { input: Key; canImplem
   if (!data || !r) {
     return (
       <Shell footer={canImplement ? <ImplementButton input={input} /> : null}>
-        <p className="text-[13px] text-muted-foreground">Ting hasn't run this ticket.{canImplement ? "" : ` It runs tickets that are ready: ${tracker === "github" ? "labelled afk" : "status ready-for-agent"} with nothing open blocking them.`}</p>
+        <p className="text-[13px] text-muted-foreground">Ting hasn't run this ticket.{canImplement ? "" : ` It runs tickets that are ready: ${tracker === "ting" ? "assigned to a project and marked Ready" : tracker === "github" ? "labelled afk" : "status ready-for-agent"} with nothing open blocking them.`}</p>
       </Shell>
     );
   }
