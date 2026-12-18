@@ -24,3 +24,12 @@ export function parseRoute(subPath: string): Route {
 
 export const routePath = (r: Route) =>
   r.project && r.settings ? `${r.project}/${SETTINGS}` : [r.project, r.project && r.spec, r.project && r.spec && r.ticket].filter(Boolean).join("/");
+
+export function sharedView(path: string, kind?: "ting" | "github" | "local") {
+  const { settings, spec } = parseRoute(path);
+  const section = path.split("/")[1];
+  if (settings) return false;
+  if (section === "~backlog") return true;
+  if (kind === "local") return !spec && section !== "~legacy";
+  return kind !== "github";
+}

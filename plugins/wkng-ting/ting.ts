@@ -18,8 +18,9 @@ export type Issue = {
   comments: string[];
 };
 
-/** A ticket as an agent reads it: a GitHub issue, or a markdown file in the project's local tracker. */
-export type Ticket = ({ kind: "github" } & Issue) | MarkdownTicket;
+/** The ticket and planning context supplied to both workers. */
+export type Ticket = ({ kind: "github" } & Issue) | MarkdownTicket | TingTicket;
+export type TingTicket = { kind: "ting"; spec: string; ticket: string; title: string; text: string; specText: string };
 export type MarkdownTicket = {
   kind: "markdown";
   spec: string;
@@ -107,8 +108,8 @@ export function githubTracker(github: GitHubClient): Tracker {
   };
 }
 
-/** Markdown tickets live in the user's checkout, which Ting never writes: the run record is the run's state. */
-export function markdownTracker(getTicket: (t: RunTicket) => Promise<MarkdownTicket>): Tracker {
+/** Board runs report progress via the run store and never change GitHub issue labels. */
+export function boardTracker(getTicket: (t: RunTicket) => Promise<MarkdownTicket | TingTicket>): Tracker {
   const nothing = async () => {};
   return { getTicket, started: nothing, failed: nothing, passed: nothing, stopped: nothing };
 }
@@ -295,7 +296,7 @@ async function runIssueSteps(
     signal.throwIfAborted();
     const ws = await agents.workspace(implId);
     deps.record(n, { type: "worktree", branch: ws.branch });
-    await ensureCommitted(implId, ws, base);
+    await ensureCommitted(implId, ws, base, ticket.kind);
 
     let findings = "";
     for (let round = 1; round <= MAX_REVIEW_ROUNDS; round++) {
@@ -366,7 +367,7 @@ async function runIssueSteps(
       await agents.send(implId, fixPrompt(findings));
       await agents.waitIdle(implId, cfg.fixTimeoutMs);
       signal.throwIfAborted();
-      await ensureCommitted(implId, ws, base);
+      await ensureCommitted(implId, ws, base, ticket.kind);
     }
     throw new IssueFailure(`review failed after ${MAX_REVIEW_ROUNDS} rounds\n\n${findings}`);
   } catch (error) {
@@ -382,7 +383,7 @@ async function runIssueSteps(
     return { ...(pushed && { pushed }), id: n, outcome: "fail", reason, rounds };
   }
 
-  async function ensureCommitted(threadId: string, ws: Workspace, base: string): Promise<void> {
+  async function ensureCommitted(threadId: string, ws: Workspace, base: string, kind: Ticket["kind"]): Promise<void> {
     const ok = async () =>
       (await deps.git.isClean(ws.path)) &&
       (await deps.git.commitsAhead(ws.path, base)) > 0;
@@ -391,9 +392,11 @@ async function runIssueSteps(
       await deps.agents.waitIdle(threadId, cfg.fixTimeoutMs);
       if (!(await ok())) throw new IssueFailure("implementer left no clean commits");
     }
-    const forbidden = (await deps.git.changedFiles(ws.path, base)).filter((f) =>
-      FORBIDDEN_PATH.test(f),
-    );
+    const files = await deps.git.changedFiles(ws.path, base);
+    if (kind === "ting" && files.some(path => path.startsWith(".scratch/"))) {
+      throw new IssueFailure("Shared tickets cannot publish .scratch files.");
+    }
+    const forbidden = files.filter(f => FORBIDDEN_PATH.test(f));
     if (forbidden.length) {
       throw new IssueFailure(`change touches infra/ or Terraform state: ${forbidden.join(", ")}`);
     }
@@ -402,6 +405,7 @@ async function runIssueSteps(
 
 /** A GitHub issue's PR closes it; a markdown ticket's commit closes it by setting `Status: resolved`. */
 function closesLine(ticket: Ticket): string {
+  if (ticket.kind === "ting") return `Implements Ting ticket ${ticket.ticket}.`;
   return ticket.kind === "github" ? `Closes #${ticket.number}` : `Implements \`${ticket.path}\` (${ticket.spec}/${ticket.ticket}); its commit sets the ticket \`Status: resolved\`.`;
 }
 

@@ -1,6 +1,6 @@
 ---
 name: wkng-ting
-description: Run or inspect Ting (the wkng-ting plugin), which turns open GitHub issues labelled `afk` into reviewed pull requests using fresh Claude Code threads. Use when the user asks to run Ting, check its progress, stop it, or see which issues it would pick.
+description: Run or inspect Ting (the wkng-ting plugin), which tracks shared specs in bb and turns ready tickets and GitHub issues into reviewed pull requests using fresh Claude Code threads. Use when the user asks to run Ting, check its progress, stop it, or see which issues it would pick.
 ---
 
 # Ting (wkng-ting)
@@ -24,11 +24,13 @@ issue `needs-human` with a comment. It never merges and never pushes `main`.
 Run `plan` before `run` when the user wants to know what will happen.
 
 The **Ting** page in bb's navigation shows any bb project's specs and tickets.
-The first visit to a project asks where its tickets live: GitHub issues (repo and
-gh account) or a folder of markdown files such as `.scratch`. The page's "Change"
-link edits that later. A ticket's Code tab shows the PR that closes it; for a
-markdown tracker it needs the project's GitHub repo and gh account (also set in
-the tracker form) and finds the commit that set the ticket `Status: resolved`.
+Choose **Shared Ting backlog** to plan across projects. In a Ting planning thread,
+`bb wkng-ting show-plan` reads its spec, `bb wkng-ting save-plan --body …`
+updates the description and `bb wkng-ting add-ticket --title … --body …`
+adds an unassigned ticket. Keep plans in bb. Do not write tracker files for these specs.
+Use the page to assign a project, mark Ready and implement. Mark Done after merge.
+The project settings offer Ting or GitHub Issues. Existing markdown projects
+retain a legacy board.
 For a GitHub tracker the page also starts work: **Implement** on a ready ticket (or
 "Implement remaining N" on a spec) queues it in the same queue as `run`, using that
 project's repo and gh account. A ticket's Run tab shows the steps, the implementer's

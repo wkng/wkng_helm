@@ -8,7 +8,7 @@ import {
   type BbPluginApi,
 } from "@get-bb/plugin-sdk";
 import { z } from "zod";
-import { MAX_ISSUES_CAP, formatResult, type SpecPr, githubTracker, markdownTracker, runIssue, selectIssues, ticketRun, type TingDeps, type Tracker } from "./ting.ts";
+import { MAX_ISSUES_CAP, formatResult, type SpecPr, githubTracker, boardTracker, runIssue, selectIssues, ticketRun, type TingDeps, type Tracker } from "./ting.ts";
 import { createGit, fetchBranch } from "./git.ts";
 import { createGitHub } from "./github.ts";
 import { afterDispatch, afterIdle, draft, draftForSpec, grillingLog, makeTickets, openDrafts, specLinks, startDraft, withPublishedSpec, withTickets, writeSpec, type Draft } from "./drafts.ts";
@@ -18,6 +18,7 @@ import { createRunQueue, jobKey, type Job, type Target } from "./run-queue.ts";
 import { createRunStore } from "./run-store.ts";
 import { createTrackers, ghAccounts, switchAccount, type GithubProject, type TicketKey } from "./trackers.ts";
 import { serial } from "./serial.ts";
+import { backlogService } from "./backlog-service.ts";
 import { createSpecThreads } from "./spec-threads.ts";
 import { PROVIDER, skillThread, type Skill } from "./skill-thread.ts";
 import { versionLine } from "./version.ts";
@@ -53,8 +54,12 @@ export default async function plugin(bb: BbPluginApi) {
 
   function trackerFor(target: Job, github: ReturnType<typeof createGitHub>, signal: AbortSignal): Tracker {
     if (target.tracker.kind === "github") return githubTracker(github);
+    if (target.tracker.kind === "ting") {
+      const { item } = target.tracker;
+      return boardTracker(async () => item);
+    }
     const { directory, baseBranch } = target.tracker;
-    return markdownTracker((t) => markdownTicket(target.project, target.repository, directory, baseBranch, t, signal));
+    return boardTracker((t) => markdownTicket(target.project, target.repository, directory, baseBranch, t, signal));
   }
 
   /** `started(from)`: the implementer starts from `origin/<from>`. */
@@ -181,7 +186,7 @@ export default async function plugin(bb: BbPluginApi) {
     async notifyStopped(threadId, ticket) {
       await bb.sdk.threads.send({ threadId, mode: "auto", input: [{ type: "text", text: `${ticket} stopped`, mentions: [] }] });
     },
-    slotsChanged: () => bb.rpc.experimental_invalidate([slotsTag]),
+    slotsChanged: () => bb.rpc.experimental_invalidate([slotsTag, "backlog"]),
     onError: (error) => log(`Run failed: ${String(error)}`),
   });
 
@@ -194,6 +199,8 @@ export default async function plugin(bb: BbPluginApi) {
     trackerKey, savedTracker, requireTracker, boardFor, ticketCodeFor, suggestTracker, markdownTicket,
     runContext, pageRun, ticketRunId, githubProjects, projectTarget,
   } = createTrackers(bb, projectRuns, isBusy, readDraft);
+
+  const shared = backlogService(bb, { requireTracker, isBusy, readRecord, enqueue, stopJob });
 
   /** Each active run's record changes, one at a time and in order, so it is never written out of order. */
   const recordQueues = new Map<string, ReturnType<typeof serial>>();
@@ -208,6 +215,9 @@ export default async function plugin(bb: BbPluginApi) {
       changes.run(async () => {
         const current = (await readRecord(job.project, t)) ?? queuedRecord(job.project, t, job.notes, new Date().toISOString());
         await saveRecord(applyEvent(current, event, new Date().toISOString()));
+        if (job.tracker.kind === "ting" && ["started", "review-started", "fixing", "pushing", "done"].includes(event.type)) {
+          bb.rpc.experimental_invalidate(["backlog"]);
+        }
         if (event.type === "started" || event.type === "done") bb.rpc.experimental_invalidate(boardTag({ project: job.project }));
       });
     };
@@ -219,6 +229,7 @@ export default async function plugin(bb: BbPluginApi) {
         signal,
         { notes: job.notes ?? undefined, specPr: job.specPr },
       );
+      if (job.tracker.kind === "ting" && result.outcome === "pass") shared.passed(job.tracker.id, job.repository, result.pr);
       log(formatResult(result));
     } catch (error) {
       const reason = error instanceof Error ? error.message : String(error);
@@ -413,9 +424,7 @@ export default async function plugin(bb: BbPluginApi) {
   }
 
   bb.rpc.register(rpcContract, {
-    async ideaBase({ project }) {
-      return plans.baseFor(project);
-    },
+    ...shared.handlers,
     async stopSpec({ threadId }) {
       if (!(await readDraft(threadId))?.markdown) throw new Error("No markdown spec for this thread");
       await Promise.all([stopSpec(threadId), bb.sdk.threads.stop({ threadId })]);
@@ -429,8 +438,9 @@ export default async function plugin(bb: BbPluginApi) {
       await plans.publish(threadId);
       return null;
     },
-    async newIdea({ project, idea, skill, base }) {
-      if ((await requireTracker(project)).kind === "local") return plans.start(project, idea, skill, base ?? null);
+    async newIdea({ project, idea, skill }) {
+      const tracker = await requireTracker(project);
+      if (tracker.kind !== "github") throw new Error("Start a spec from the shared backlog.");
       const threadId = await startSkillThread({ project, skill, argument: idea, title: `Idea: ${idea.slice(0, 60)}` });
       await saveDraft(startDraft({ threadId, project, idea }, new Date().toISOString()));
       return { threadId };
@@ -491,7 +501,7 @@ export default async function plugin(bb: BbPluginApi) {
     },
     async suggestTracker({ project }, ctx) {
       const signal = readSignal(ctx.experimental_signal);
-      return suggestTracker(await bb.sdk.projects.get({ projectId: project, signal }), signal);
+      return suggestTracker(await bb.sdk.projects.get({ projectId: project, signal }));
     },
     async githubAccounts() {
       return ghAccounts();
@@ -505,7 +515,11 @@ export default async function plugin(bb: BbPluginApi) {
     },
     async setTracker({ project, tracker }) {
       await bb.sdk.projects.get({ projectId: project }); // refuses an unknown project
-      await bb.storage.kv.set(trackerKey(project), tracker);
+      const previous = await savedTracker(project);
+      // Keep old board links and cleanup available when editing a legacy project's code target.
+      const saved = previous?.kind === "local" && tracker.kind === "ting"
+        ? { ...previous, code: tracker.code } : tracker;
+      await bb.storage.kv.set(trackerKey(project), saved);
       bb.rpc.experimental_invalidate([trackersTag, ...boardTag({ project })]);
       return null;
     },
@@ -618,6 +632,7 @@ export default async function plugin(bb: BbPluginApi) {
       name: "wkng-ting",
       summary: "Turn afk GitHub issues into reviewed PRs with Claude Code threads",
       commands: {
+        ...shared.commands,
         run: cliCommand({
           summary: "Queue a markdown ticket from its spec thread or eligible afk GitHub issues",
           options: {

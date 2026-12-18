@@ -4,7 +4,8 @@ import { cn } from "@/lib/utils";
 import { rpcContract } from "../rpc";
 import { BoardLoading, ReadStatus } from "./Loading";
 import { useProject } from "./useProject";
-import { PANEL_PATH, routePath, type Route } from "./route";
+import { SharedBoard } from "./SharedBoard";
+import { sharedView, PANEL_PATH, routePath, type Route } from "./route";
 import { ago, changeNote, groupTickets, implementable, isQuiet, statusText, statusTone, type Group, type Status, type Ticket } from "./status";
 import { TicketPanel, type PanelTab } from "./TicketPanel";
 import { GrillingLogTab, SpecTab } from "./SpecDetails";
@@ -19,7 +20,9 @@ export function SpecPage({ subPath }: PluginNavPanelProps) {
   return (
     <TingRoot className="h-full bg-background text-foreground">
       {project ? (
-        <ProjectPage key={project.id} project={project} route={{ ...route, project: project.id }} />
+        sharedView(subPath, project.tracker?.kind)
+          ? <SharedBoard key={subPath} path={subPath} project={project.id} projects={projects ?? []} />
+          : <ProjectPage key={project.id} project={project} route={{ ...route, project: project.id }} />
       ) : error ? (
         <Empty>{error.message}</Empty>
       ) : !projects ? (
@@ -75,14 +78,14 @@ function ProjectPage({ project, route }: { project: Project; route: Route & { pr
     contract: rpcContract,
     method: "specs",
     input: { project: project.id },
-    enabled: !!project.tracker && !route.settings,
+    enabled: !!project.tracker && project.tracker.kind !== "ting" && !route.settings,
   });
   const toSpecs = () => navigate.toPluginPanel(PANEL_PATH, { subPath: routePath({ project: project.id, spec: null, ticket: null }) });
   const toSettings = () => navigate.toPluginPanel(PANEL_PATH, { subPath: routePath({ project: project.id, spec: null, ticket: null, settings: true }) });
 
   // With no tracker yet there are no specs to go back to: settings is the page until one is saved.
   if (!project.tracker || route.settings) {
-    return <SettingsPage project={project} onDone={project.tracker ? toSpecs : undefined} />;
+    return <SettingsPage project={project} onDone={toSpecs} />;
   }
   if (route.spec === null) {
     if (!list.data && list.error) return <Empty>{list.error.message}</Empty>;
@@ -93,7 +96,7 @@ function ProjectPage({ project, route }: { project: Project; route: Route & { pr
         <p>{list.data.specs.length ? "Pick a spec on the left." : "No specs found."}</p>
         <p>
           Tickets come from{" "}
-          <span className="font-mono text-foreground">{t.kind === "github" ? `${t.repository} (as ${t.githubUser})` : t.directory}</span>
+          <span className="font-mono text-foreground">{t.kind === "github" ? `${t.repository} (as ${t.githubUser})` : t.kind === "local" ? t.directory : "Ting"}</span>
           {t.kind === "github" && t.nightly && ", run nightly at 02:00"}
           {t.pullRequests === "spec" && ", one PR per spec"}.{" "}
           <button onClick={toSettings} className="text-foreground underline underline-offset-2">

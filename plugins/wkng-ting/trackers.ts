@@ -1,4 +1,4 @@
-import { PluginCliError, experimental_BbHttpError, experimental_PluginRpcRefusal, experimental_joinHostPath, type BbPluginApi } from "@get-bb/plugin-sdk";
+import { PluginCliError, experimental_PluginRpcRefusal, type BbPluginApi } from "@get-bb/plugin-sdk";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { createGitHubBoard, type Board } from "./board.ts";
@@ -92,8 +92,9 @@ export function createTrackers(
   async function boardFor(
     projectId: string,
     signal = AbortSignal.timeout(30_000),
-  ): Promise<{ kind: TrackerConfig["kind"]; source: string; read: Board }> {
+  ): Promise<{ kind: "local" | "github"; source: string; read: Board }> {
     const tracker = await requireTracker(projectId);
+    if (tracker.kind === "ting") throw new Error("Open this ticket in the shared backlog.");
     if (tracker.kind === "github") {
       return { kind: "github", source: tracker.repository, read: createGitHubBoard(tracker.repository, await ghToken(tracker.githubUser), signal, tracker.githubUser) };
     }
@@ -128,6 +129,7 @@ export function createTrackers(
   async function ticketCodeFor(key: TicketKey, signal: AbortSignal): Promise<TicketCode> {
     const none = (reason: string) => ({ source: null, reason, alsoResolves: [], files: [], truncated: false });
     const tracker = await requireTracker(key.project);
+    if (tracker.kind === "ting") throw new Error("Open this ticket in the shared backlog.");
 
     if (tracker.kind === "github") {
       const token = await ghToken(tracker.githubUser);
@@ -164,27 +166,12 @@ export function createTrackers(
 
   type ProjectRow = { id: string; gitRemoteUrl: string | null; sources: Array<{ hostId: string; path: string; isDefault: boolean }> };
 
-  async function suggestTracker(project: ProjectRow, signal: AbortSignal) {
+  async function suggestTracker(project: ProjectRow) {
     const source = project.sources.find((src) => src.isDefault);
     // bb stores gitRemoteUrl only when the project is created; the checkout's origin is current.
     const remote = source ? await originUrl(source.path) : project.gitRemoteUrl;
     const repository = (remote && githubRepository(remote)) ?? "";
-    const github = { kind: "github" as const, repository, githubUser: (await activeGhUser()) ?? "", directory: ".scratch" };
-    if (!source) return github;
-    const path = experimental_joinHostPath({ rootPath: source.path, relativePath: "docs/agents/issue-tracker.md" });
-    if (!path) return github;
-    let doc: string;
-    try {
-      const file = await bb.sdk.files.read({ hostId: source.hostId, rootPath: source.path, path, signal });
-      if (file.contentEncoding !== "utf8") return github;
-      doc = file.content;
-    } catch (error) {
-      if (error instanceof experimental_BbHttpError && error.status === 404) return github;
-      throw error;
-    }
-    if (!doc || !/^#.*local markdown/im.test(doc)) return github;
-    const directory = doc.match(/markdown files in `([\w./-]+?)\/?`/i)?.[1] ?? ".scratch";
-    return { ...github, kind: "local" as const, directory };
+    return { repository, githubUser: (await activeGhUser()) ?? "" };
   }
 
   /** A markdown ticket as the implementer reads it, from where the board reads it. */
@@ -208,6 +195,7 @@ export function createTrackers(
   /** Validate and execute against the same tracker, account and spec branch. */
   async function runContext(project: string, spec: string, signal: AbortSignal) {
     const tracker = await requireTracker(project);
+    if (tracker.kind === "ting") throw new Error("Open this ticket in the shared backlog.");
     const specPr = async (board: Board, base: string) =>
       tracker.pullRequests === "spec" ? { branch: `ting/spec-${spec}`, title: (await board.getSpec(spec)).title, base } : null;
     if (tracker.kind === "github") {

@@ -20,3 +20,9 @@ test("a markdown tracker saved before the base branch setting has none, so it bu
   assert.deepEqual(trackerConfig.parse(set), set);
   assert.throws(() => trackerConfig.parse({ ...saved, code: { ...saved.code, baseBranch: "../x" } }));
 });
+
+test("Ting stores no folder and supports planning before a repository is connected", () => {
+  const config = { kind: "ting", code: null, pullRequests: "spec" };
+  assert.deepEqual(trackerConfig.parse(config), config);
+  assert.throws(() => trackerConfig.parse({ ...config, directory: ".scratch" }));
+});

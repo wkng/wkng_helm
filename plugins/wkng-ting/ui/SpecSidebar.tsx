@@ -5,7 +5,8 @@ import { isDone } from "../board";
 import { rpcContract } from "../rpc";
 import { SpecSkeleton, SpinnerGlyph } from "./Loading";
 import { useProject } from "./useProject";
-import { PANEL_PATH, routePath } from "./route";
+import { SharedList } from "./SharedBoard";
+import { PANEL_PATH, routePath, sharedView } from "./route";
 import { TingRoot, ProgressBar, SearchGlyph, accentText } from "./ui";
 
 type Spec = PluginRpcResult<(typeof rpcContract)["specs"]>["specs"][number];
@@ -15,6 +16,7 @@ export function SpecSidebar({ subPath }: PluginNavPanelProps) {
   const navigate = useBbNavigate();
   const { route, projects, project, error } = useProject(subPath);
   const selectId = useId();
+  const shared = sharedView(subPath, project?.tracker?.kind);
 
   useEffect(() => {
     if (!route.project && project) {
@@ -73,16 +75,28 @@ export function SpecSidebar({ subPath }: PluginNavPanelProps) {
       )}
       </div>
       {error && <p className="px-3 text-xs text-destructive">{error.message}</p>}
-      {project?.tracker && <SpecList key={project.id} project={project.id} selected={route.spec} />}
-      {project?.tracker && <NewIdea key={`idea-${project.id}`} project={project.id} markdown={project.tracker.kind === "local"} />}
+      {project && !route.settings && (
+        <>
+          {project.tracker && project.tracker.kind !== "ting" && (
+            <button className="rounded-md border border-border px-3 py-2 text-xs hover:bg-accent"
+              onClick={() => navigate.toPluginPanel(PANEL_PATH, { subPath: project.id + (!shared ? "/~backlog" : project.tracker?.kind === "local" ? "/~legacy" : "") })}>
+              {!shared ? "Shared Ting backlog" : project.tracker.kind === "github" ? "GitHub Issues" : "Legacy markdown board"}
+            </button>
+          )}
+          {shared ? <SharedList project={project.id} path={subPath} /> : (
+            <>
+              <SpecList key={project.id} project={project.id} selected={route.spec} />
+              {project.tracker?.kind === "github" && <NewIdea key={project.id} project={project.id} />}
+            </>
+          )}
+        </>
+      )}
     </TingRoot>
   );
 }
 
 /** Start a thread that grills an idea (design B10); its header row then turns it into a spec and tickets. */
-function NewIdea({ project, markdown }: { project: string; markdown: boolean }) {
-  const [base, setBase] = useState<string>();
-  const defaultBase = experimental_useRpcQuery({ contract: rpcContract, method: "ideaBase", input: { project }, enabled: markdown });
+function NewIdea({ project }: { project: string }) {
   const navigate = useBbNavigate();
   const [idea, setIdea] = useState("");
   const [withDocs, setWithDocs] = useState(false);
@@ -90,9 +104,8 @@ function NewIdea({ project, markdown }: { project: string; markdown: boolean }) 
   const start = experimental_useRpcMutation({ contract: rpcContract, method: "newIdea" });
   const ready = idea.trim() !== "" && !start.isPending;
   const submit = async () => {
-    const { threadId } = await start.mutate({ project, ...(markdown && base?.trim() ? { base: base.trim() } : {}), idea: idea.trim(), skill: withDocs ? "grill-with-docs" : "grill-me" });
+    const { threadId } = await start.mutate({ project, idea: idea.trim(), skill: withDocs ? "grill-with-docs" : "grill-me" });
     setIdea("");
-    setBase(undefined);
     navigate.toThread(threadId);
   };
   const send = () => {
@@ -110,15 +123,6 @@ function NewIdea({ project, markdown }: { project: string; markdown: boolean }) 
         New idea
       </label>
       <div className="flex flex-col rounded-[12px] border border-border bg-popover [box-shadow:var(--ting-card-shadow,none)] focus-within:border-[var(--ting-accent-border,var(--ring))] focus-within:[box-shadow:0_0_0_3px_#ab9ff214,var(--ting-card-shadow,none)]">
-        {markdown && (
-          <label className="flex items-center gap-2 border-b border-border px-3 py-1.5 text-xs text-muted-foreground">
-            Base
-            <input className="min-w-0 flex-1 bg-transparent text-foreground" maxLength={200} readOnly={start.isPending}
-              value={base ?? defaultBase.data ?? ""} placeholder={defaultBase.data ?? "Repository default"}
-              onChange={event => setBase(event.target.value)} />
-          </label>
-        )}
-        {markdown && defaultBase.error && <p className="px-3 text-xs text-destructive">{defaultBase.error.message}</p>}
         <textarea
           id={inputId}
           value={idea}

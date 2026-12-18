@@ -1,15 +1,11 @@
-import { randomUUID } from "node:crypto";
-import { setTimeout as delay } from "node:timers/promises";
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
-import { startDraft, type Draft } from "./drafts.ts";
-import { createGit, fastForwardSpec, fetchBranch, githubRepository, originUrl, planningCommit, ensurePlanningTip } from "./git.ts";
+import type { Draft } from "./drafts.ts";
+import { createGit, fastForwardSpec, planningCommit, ensurePlanningTip } from "./git.ts";
 import { closeDraft, createGitHub } from "./github.ts";
 import { dropPlan, publishPlan } from "./planning.ts";
-import { defaultBranch } from "./remote-files.ts";
 import type { TrackerConfig } from "./rpc.ts";
-import { COMMAND, PROVIDER } from "./skill-thread.ts";
 import { createCodeReader } from "./code.ts";
-import { specAction, specBase } from "./spec-rules.ts";
+import { specAction } from "./spec-rules.ts";
 import { createSpecStore, type SpecState } from "./spec-store.ts";
 import { ghToken } from "./trackers.ts";
 
@@ -32,11 +28,6 @@ export function createSpecThreads(bb: BbPluginApi, ops: {
     return { ...tracker.code, directory: tracker.directory };
   }
 
-  async function resolveBase(tracker: Awaited<ReturnType<typeof trackerFor>>, chosen: string | null) {
-    return specBase(chosen, tracker.baseBranch ?? "", "") ||
-      defaultBranch(tracker.repository, await ghToken(tracker.githubUser), AbortSignal.timeout(30_000));
-  }
-
   // Keep idle notifications, retries and Drop in order for each thread.
   const pending = new Map<string, Promise<void>>();
   function schedule(id: string, action: () => Promise<void>) {
@@ -45,61 +36,6 @@ export function createSpecThreads(bb: BbPluginApi, ops: {
     return task.finally(() => {
       if (pending.get(id) === task) pending.delete(id);
     });
-  }
-
-  async function start(project: string, idea: string, skill: "grill-me" | "grill-with-docs", chosen: string | null) {
-    const tracker = await trackerFor(project);
-    const { directory, repository, githubUser } = tracker;
-    const base = await resolveBase(tracker, chosen);
-    const source = (await bb.sdk.projects.get({ projectId: project })).sources.find(s => s.isDefault);
-    if (!source || githubRepository(await originUrl(source.path) ?? "")?.toLowerCase() !== repository.toLowerCase()) {
-      throw new Error(`The project's default checkout must have ${repository} as its GitHub origin.`);
-    }
-    const token = await ghToken(githubUser);
-    const remote = `https://github.com/${repository}.git`;
-    const baseCommit = await fetchBranch(source.path, remote, token, base, AbortSignal.timeout(60_000));
-    const slug = (idea.toLowerCase().slice(0, 48).replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "idea") + "-" + randomUUID().slice(0, 8);
-    let env = await environments.experimental_create({
-      projectId: project, hostId: source.hostId, hold: "user", name: slug,
-      provider: { id: "git-worktree", inputs: { branch: { kind: "named", name: `refs/remotes/origin/${base}` } } },
-    });
-    const environmentId = env.id;
-    let threadId: string | undefined;
-    try {
-      const signal = AbortSignal.timeout(180_000);
-      while (env.status === "creating" || env.status === "provisioning") {
-        await delay(500, undefined, { signal });
-        env = await environments.get({ environmentId, signal });
-      }
-      const branch = env.branchName;
-      if (env.status !== "ready" || !env.isWorktree || !env.path || !branch || [base, "main", "master"].includes(branch)) {
-        throw new Error(env.statusMessage || "bb did not create a separate spec worktree");
-      }
-      if (await createGit(remote, async () => token).head(env.path) !== baseCommit) throw new Error(`Spec worktree did not start at origin/${base}`);
-      const thread = await threads.spawn({
-        projectId: project, providerId: PROVIDER, permissionMode: "auto",
-        title: `Idea: ${idea.slice(0, 60)}`,
-        environment: { type: "reuse", environmentId }, pluginMetadata: { specId: slug },
-        prompt: `${COMMAND[skill]} ${idea}\n\nThis thread owns markdown spec ${directory}/${slug}/spec.md and its issues/ folder. ${instructions}`,
-      });
-      const id = String(thread.id);
-      threadId = id;
-      await schedule(id, async () => {
-        await store.save({ project, spec: slug, repository, base, branch, environmentId, specThreadId: id, prNumber: null, lastTicketCommit: null });
-        await ops.saveDraft({
-          ...startDraft({ threadId: id, idea, project }, new Date().toISOString()),
-          markdown: { directory, slug, baseCommit, published: null, error: null },
-        });
-      });
-      return { threadId: id };
-    } catch (error) {
-      if (threadId) {
-        await threads.archive({ threadId });
-        await store.remove({ project, spec: slug });
-      }
-      await environments.delete({ environmentId });
-      throw error;
-    }
   }
 
   async function state(d: Draft) {
@@ -236,8 +172,7 @@ export function createSpecThreads(bb: BbPluginApi, ops: {
   }
 
   return {
-    start, publish, reconcile, drop, advance, landed, message,
-    async baseFor(project: string) { return resolveBase(await trackerFor(project), null); },
+    publish, reconcile, drop, advance, landed, message,
     isPending: (id: string) => pending.has(id),
   };
 }

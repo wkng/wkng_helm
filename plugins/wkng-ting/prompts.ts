@@ -2,6 +2,10 @@ import type { Issue, Ticket } from "./ting.ts";
 
 function ticketBlock(ticket: Ticket): string {
   if (ticket.kind === "github") return issueBlock(ticket);
+  if (ticket.kind === "ting") return [
+    `Ting ${ticket.spec}/${ticket.ticket}: ${ticket.title}`, ticket.text, "Spec", ticket.specText,
+    "Ting stores this plan in bb. Do not write tracker files, update GitHub issues or change ticket status.",
+  ].join("\n");
   return [
     `Ticket ${ticket.spec}/${ticket.ticket}: ${ticket.title}`,
     `File: \`${ticket.path}\`. Its spec: \`${ticket.specPath}\`.`,
@@ -14,12 +18,13 @@ function ticketBlock(ticket: Ticket): string {
 }
 
 /** What the agent is working on, as the prompt's opening names it. */
-const what = (ticket: Ticket) => (ticket.kind === "github" ? "one GitHub issue" : "one ticket from this project's markdown tracker");
+const what = (ticket: Ticket) => (ticket.kind === "github" ? "one GitHub issue" : ticket.kind === "ting" ? "one Ting ticket" : "one ticket from this project's markdown tracker");
 
 /** How the implementer's commit names and closes the ticket. */
 function commitStep(ticket: Ticket): string {
   if (ticket.kind === "github") return `4. Commit to the current branch with a message that references #${ticket.number}.
    Leave the working tree clean.`;
+  if (ticket.kind === "ting") return `4. Commit the implementation referencing Ting ${ticket.ticket}. Leave the working tree clean.`;
   return `4. Commit to the current branch with a message that references ${ticket.spec}/${ticket.ticket}.
    In that commit, also set the \`Status:\` line of \`${ticket.path}\` to \`resolved\`: that is how
    this tracker closes a ticket. If the file is not in this worktree yet, add it as shown above

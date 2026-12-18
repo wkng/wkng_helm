@@ -1,8 +1,26 @@
-Turns ready tickets into reviewed pull requests, while you are away. Ready on GitHub: labelled `afk`,
-nothing open blocking it. Ready in markdown: `Status: ready-for-agent`, no open blockers (no `afk`);
-the reviewed commit sets the ticket to `resolved` on its spec branch.
+Ting keeps a shared backlog in bb and also supports GitHub Issues.
 
-## What you get
+## Shared backlog
+
+Open Ting and choose **New spec**. From a GitHub Issues board, choose **Shared Ting backlog** first.
+Specs and tickets live in the plugin’s SQLite database on this bb server. Switching projects changes
+the default execution target. The backlog stays shared. Use **Export Markdown** on a spec to copy
+its plan and tickets before uninstalling Ting, which removes plugin data.
+
+- Write the spec directly or open **Plan in …** for a persistent planning thread in a separate worktree.
+  From that thread, use `bb wkng-ting show-plan`, `save-plan --body …`, or `add-ticket --title … --body …`.
+  These commands operate on the thread’s own spec. No planning commit or PR is required.
+- Add tickets, choose an implementation project or leave them unassigned, and optionally select a
+  prerequisite in the same spec. A dependency can span repositories. Mark it Done to unblock the next ticket.
+- In project settings, choose Ting and configure the GitHub repository and account to run code.
+  An existing GitHub Issues project can also implement shared tickets using its configured repository.
+  A Ready ticket with a project and no open dependency has an **Implement** button.
+- Workers implement and review in separate worktrees. Passing work opens or updates one code PR per
+  spec per repository. Ting records the link and moves the ticket to Review. Mark it Done after merge.
+- Projects previously using markdown open the shared backlog by default. **Legacy markdown board**
+  still reads existing files. Existing plans are not imported, deleted or modified by this change.
+
+## GitHub Issues and legacy boards
 
 - `bb wkng-ting plan | run | status | stop | version`.
 - For each eligible issue (at most 3 at once, the rest queued): a fresh Claude Code thread implements
@@ -13,10 +31,6 @@ the reviewed commit sets the ticket to `resolved` on its spec branch.
 - For GitHub issues, choose one pull request per ticket (default) or one per spec.
   In spec mode, tickets with a parent share a PR from `ting/spec-<spec>` and run one at a time.
   Each ticket adds its commits and a section with `Closes #n`. GitHub issues target `main`.
-- For markdown trackers, **New idea** creates a dedicated worktree and spec thread.
-  Choose a base or use the tracker’s base branch, which defaults to the repository’s default branch.
-  The thread commits planning changes. Ting pushes them and opens one draft PR for the spec.
-  **Open spec thread** returns to that conversation.
 - On a managed markdown ticket, **Grill this ticket** and **Split ticket** send the request
   to the spec thread. **Triage this ticket** appears for `needs-triage` and `needs-info`.
   The thread records the outcome in the ticket’s `Status:` line and commits the edit.
@@ -31,8 +45,7 @@ the reviewed commit sets the ticket to `resolved` on its spec branch.
 - A **Ting** page: pick a bb project (it opens on the project you were last working in), then its specs in the
   sidebar under Active / Drafts (managed markdown threads and unfinished GitHub ideas) / Done (every ticket merged or closed),
   with a search over the tracker's specs and tickets by title or number, each spec's tickets grouped by what needs you (a PR's size, or "too big, split?" past 50 files; running work against Ting's 3 slots), and a ticket's details,
-  blockers and PR beside them. Each project says once where its tickets live:
-  GitHub issues (a spec is an issue with sub-issues) or markdown files in the
+  blockers and PR beside them. These boards read GitHub issues (a spec is an issue with sub-issues) or legacy markdown files in the
   repository (`<folder>/<spec>/spec.md` and `issues/NN-*.md`, status from `Status:`). Ting reads
   managed specs from their open PRs on GitHub and other specs from the base branch.
   A ticket's Code tab takes the page: the reviewer's Where to look (up to 5 `file:line — note`
@@ -79,6 +92,6 @@ Terraform state. A reviewer that changes files has its verdict discarded.
 
 ## Setup
 
-Open the Ting page, pick a project and choose GitHub issues or markdown files.
+Open the Ting page, pick a project and choose Ting or GitHub Issues in settings.
 Set the repository and gh account. GitHub access uses your `gh` login for that account, read fresh each run;
 the token stays on the server and is never given to an agent.

@@ -9,7 +9,7 @@ type Suggested = PluginRpcResult<(typeof rpcContract)["suggestTracker"]>;
 
 type FormProps = { project: Project; onDone?: () => void };
 
-/** Where a project keeps its specs and tickets: GitHub issues, or markdown files in the project. */
+/** Where a project keeps its specs and tickets: GitHub Issues or the shared Ting backlog. */
 export function TrackerForm(props: FormProps) {
   const { data, error } = experimental_useRpcQuery({ contract: rpcContract, method: "suggestTracker", input: { project: props.project.id } });
   const { data: accounts } = experimental_useRpcQuery({ contract: rpcContract, method: "githubAccounts", input: null });
@@ -22,29 +22,24 @@ function TrackerFields({ project, onDone, suggested, accounts }: FormProps & {
   accounts: PluginRpcResult<(typeof rpcContract)["githubAccounts"]> | undefined;
 }) {
   const t = project.tracker;
-  const start: Suggested = !t
-    ? suggested
-    : t.kind === "github"
-      ? { ...suggested, ...t }
-      : { ...suggested, kind: "local", directory: t.directory, repository: t.code?.repository ?? "", githubUser: t.code?.githubUser ?? "" };
-  const [kind, setKind] = useState<Suggested["kind"]>(start.kind);
+  const start = t?.kind === "github" ? t : t?.code ?? suggested;
+  const [kind, setKind] = useState<"ting" | "github">(t?.kind === "github" ? "github" : "ting");
   const [repository, setRepository] = useState(start.repository);
   const [githubUser, setGithubUser] = useState(start.githubUser);
-  const [directory, setDirectory] = useState(start.directory);
-  const [baseBranch, setBaseBranch] = useState(t?.kind === "local" ? (t.code?.baseBranch ?? "") : "");
+  const [baseBranch, setBaseBranch] = useState(t && t.kind !== "github" ? (t.code?.baseBranch ?? "") : "");
   const [nightly, setNightly] = useState(t?.kind === "github" && t.nightly);
   const [pullRequests, setPullRequests] = useState<"ticket" | "spec">(t?.pullRequests ?? "ticket");
   const save = experimental_useRpcMutation({ contract: rpcContract, method: "setTracker" });
   // Logged-in accounts, plus the saved one if gh no longer has it, so the form shows what is stored.
   const logins = [...new Set([...(accounts ?? []).map((a) => a.login), ...(githubUser ? [githubUser] : [])])];
-  const ids = { repo: useId(), user: useId(), dir: useId(), branch: useId(), prs: useId() };
+  const ids = { repo: useId(), user: useId(), branch: useId(), prs: useId() };
 
   async function submit() {
     const gh = { repository: repository.trim(), githubUser: githubUser.trim() };
     const tracker =
       kind === "github"
         ? { kind, ...gh, nightly, pullRequests }
-        : { kind, directory: directory.trim(), code: { ...gh, baseBranch: baseBranch.trim() || null }, pullRequests: "spec" as const };
+        : { kind, code: gh.repository ? { ...gh, baseBranch: baseBranch.trim() || null } : null, pullRequests: "spec" as const };
     await save.mutate({ project: project.id, tracker });
     onDone?.();
   }
@@ -66,7 +61,7 @@ function TrackerFields({ project, onDone, suggested, accounts }: FormProps & {
           {(
             [
               ["github", "GitHub issues", "A spec is an issue with sub-issues."],
-              ["local", "Markdown files on GitHub", "<folder>/<spec>/spec.md and <folder>/<spec>/issues/NN-*.md."],
+              ["ting", "Ting", "Shared across bb projects. Assign a repository per ticket."],
             ] as const
           ).map(([value, label, hint]) => (
             <label
@@ -99,23 +94,13 @@ function TrackerFields({ project, onDone, suggested, accounts }: FormProps & {
 
       <section className="flex flex-col gap-2.5">
         <h2 className="text-[10.5px] leading-3.5 font-semibold tracking-[0.09em] text-muted-foreground uppercase">
-          {kind === "github" ? "GitHub" : "Files"}
+          {kind === "github" ? "GitHub" : "Implementation target (optional)"}
         </h2>
         <Card>
-          {kind === "local" && (
-            <>
-              <Field label="Folder" htmlFor={ids.dir} first>
-                <input id={ids.dir} required value={directory} onChange={(e) => setDirectory(e.target.value)} placeholder=".scratch" className={input} />
-              </Field>
-              <p className="border-t border-border-hairline px-4 pt-3 pb-1 text-xs text-muted-foreground">
-                Ting reads markdown specs from GitHub. Open spec PRs supply their own tickets. Other specs come from the base branch, which defaults to the repository’s default branch. Each spec has one PR.
-              </p>
-            </>
-          )}
-          <Field label="Repository" htmlFor={ids.repo} first={kind === "github"}>
+          <Field label="Repository" htmlFor={ids.repo} first>
             <input
               id={ids.repo}
-              required
+              required={kind === "github"}
               value={repository}
               onChange={(e) => setRepository(e.target.value)}
               placeholder="owner/name"
@@ -125,7 +110,7 @@ function TrackerFields({ project, onDone, suggested, accounts }: FormProps & {
           <Field label="gh account" htmlFor={ids.user}>
             <select
               id={ids.user}
-              required
+              required={kind === "github" || !!repository.trim()}
               value={githubUser}
               onChange={(e) => setGithubUser(e.target.value)}
               className={input}
@@ -138,7 +123,7 @@ function TrackerFields({ project, onDone, suggested, accounts }: FormProps & {
               ))}
             </select>
           </Field>
-          {kind === "local" && (
+          {kind === "ting" && (
             <Field label="Base branch" htmlFor={ids.branch}>
               <input
                 id={ids.branch}

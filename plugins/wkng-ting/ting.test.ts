@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
   githubTracker,
-  markdownTracker,
+  boardTracker,
   parseVerdict,
   runTing,
   runIssue,
@@ -76,7 +76,7 @@ function fake(opts: FakeOpts = {}) {
     landed: async () => null,
     log: () => {},
     record: (t, e) => void events.push(`${runLabel(t)} ${e.type}${"round" in e ? ` ${e.round}` : ""}${e.type === "done" ? ` ${e.outcome.kind}` : ""}`),
-    tracker: md ? markdownTracker(async () => md) : githubTracker(github),
+    tracker: md ? boardTracker(async () => md) : githubTracker(github),
     pulls: github,
     agents: {
       spawnImplementer: async (ticket, prompt, from) => {
@@ -532,4 +532,26 @@ test("stopping a spec during review stops both workers without waking the parent
   assert.deepEqual(calls.filter(c => c.startsWith("stop ")).sort(), ["stop impl-1", "stop rev-2"]);
   assert.ok(calls.indexOf("archive rev-2") > calls.indexOf("stop rev-2"));
   assert.ok(!calls.some(c => c.startsWith("push ") || c === "send thr_spec"));
+});
+
+test("Ting reviews code and opens a spec PR without a tracker file or GitHub issue", async () => {
+  const { deps, prs, calls } = fake();
+  const ticket = { kind: "ting" as const, spec: "S-1", ticket: "T-3", title: "Native", text: "Build", specText: "Design" };
+  deps.tracker = boardTracker(async () => ticket);
+  const result = await runIssue(deps, cfg, ticket, live(), { specPr: { branch: "ting/spec-abc", base: "dev", title: "Shared" } });
+  assert.equal(result.outcome, "pass");
+  assert.equal(prs[0].head, "ting/spec-abc");
+  assert.match(prs[0].body, /T-3/);
+  assert.doesNotMatch(prs[0].body, /undefined|Status: resolved|Closes #/);
+  assert.ok(!calls.some(c => c.startsWith("label")));
+});
+
+test("a shared ticket never publishes changes to a legacy scratch tracker", async () => {
+  const { deps, prs, calls } = fake({ changedFiles: [".scratch/other/issues/01-build.md"] });
+  const ticket = { kind: "ting" as const, spec: "S-4", ticket: "T-9", title: "Native", text: "Build", specText: "Design" };
+  deps.tracker = boardTracker(async () => ticket);
+  const result = await runIssue(deps, cfg, ticket, live(), { specPr: { branch: "ting/spec-abc", base: "dev", title: "Shared" } });
+  assert.equal(result.outcome, "fail");
+  assert.equal(prs.length, 0);
+  assert.ok(!calls.some(c => c.startsWith("push ")));
 });

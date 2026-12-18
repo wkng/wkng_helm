@@ -1,5 +1,6 @@
 // RPC contract between the Ting page (app.tsx) and the server. The app imports only its type.
 import { defineRpcContract } from "@get-bb/plugin-sdk";
+import { specInput, ticketInput as sharedTicketInput, storedSpec, storedTicket } from "./backlog.ts";
 import { draft, grillSkill, grillingEntry } from "./drafts.ts";
 import { z } from "zod";
 import { searchHit, specDetail, specSummary, ticketDetail } from "./board.ts";
@@ -34,6 +35,7 @@ export const pullRequestMode = z.enum(["ticket", "spec"]);
  * and is where its tickets are read and runs build: on `baseBranch`, or the repo's default branch when that is null.
  */
 export const trackerConfig = z.discriminatedUnion("kind", [
+  z.object({ kind: z.literal("ting"), code: z.object({ ...github, baseBranch: branchName.nullable() }).nullable(), pullRequests: z.literal("spec") }).strict(),
   // `nightly`: the 02:00 run takes this project's eligible afk issues.
   z.object({ kind: z.literal("github"), ...github, nightly: z.boolean().default(false), pullRequests: pullRequestMode.default("ticket") }).strict(),
   z.object({ kind: z.literal("local"), directory: relativeDir, code: z.object({ ...github, baseBranch: branchName.nullable().default(null) }).strict().nullable(), pullRequests: pullRequestMode.optional().transform(() => "spec" as const) }).strict(),
@@ -64,6 +66,16 @@ const fileStat = z.object({ path: z.string(), additions: z.number(), deletions: 
 
 export const rpcContract = defineRpcContract({
   /** The gh accounts logged in on this Mac; the active one is what gh and git over HTTPS use. */
+  backlog: {
+    input: z.null(),
+    output: z.array(storedSpec.extend({ tickets: z.array(storedTicket.extend({ running: z.boolean(), result: z.string().nullable() })) })),
+    tags: () => ["backlog"],
+  },
+  saveSpec: { input: specInput, output: storedSpec },
+  saveTicket: { input: sharedTicketInput, output: storedTicket },
+  planSpec: { input: z.object({ id: z.number().int().positive(), project: projectId }), output: z.string() },
+  runTicket: { input: z.object({ id: z.number().int().positive(), revision: z.number().int().positive() }), output: z.null() },
+  stopTicket: { input: z.object({ id: z.number().int().positive() }), output: z.null() },
   githubAccounts: {
     input: z.null(),
     output: z.array(ghAccount),
@@ -89,10 +101,8 @@ export const rpcContract = defineRpcContract({
   suggestTracker: {
     input: z.object({ project: projectId }).strict(),
     output: z.object({
-      kind: z.enum(["github", "local"]),
       repository: z.string(),
       githubUser: z.string(),
-      directory: z.string(),
     }),
     tags: () => [ghAccountsTag],
   },
@@ -184,11 +194,6 @@ export const rpcContract = defineRpcContract({
     }),
     output: z.null(),
   },
-  ideaBase: {
-    input: z.object({ project: projectId }).strict(),
-    output: z.string(),
-    tags: () => [trackersTag],
-  },
   stopSpec: {
     input: z.object({ threadId: z.string().min(1).max(100) }).strict(),
     output: z.null(),
@@ -203,7 +208,7 @@ export const rpcContract = defineRpcContract({
   },
   /** Start a Claude Code thread that grills a new idea; the thread header then walks it to a spec and tickets. */
   newIdea: {
-    input: z.object({ project: projectId, idea: z.string().trim().min(1).max(4000), skill: grillSkill, base: branchName.optional() }).strict(),
+    input: z.object({ project: projectId, idea: z.string().trim().min(1).max(4000), skill: grillSkill }).strict(),
     output: z.object({ threadId: z.string() }),
   },
   /** The grilling behind a spec made from New idea: its thread's questions and answers; null for any other spec. */
