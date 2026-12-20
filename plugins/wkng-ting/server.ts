@@ -20,7 +20,7 @@ import { createTrackers, ghAccounts, switchAccount, type GithubProject, type Tic
 import { serial } from "./serial.ts";
 import { backlogService } from "./backlog-service.ts";
 import { createSpecThreads } from "./spec-threads.ts";
-import { PROVIDER, skillThread, type Skill } from "./skill-thread.ts";
+import { PROVIDER, COMMAND, DEFAULT_GRILL, skillThread, type GrillSkill, type Skill } from "./skill-thread.ts";
 import { versionLine } from "./version.ts";
 
 const REASONING = ["low", "medium", "high", "xhigh", "max"];
@@ -366,7 +366,7 @@ export default async function plugin(bb: BbPluginApi) {
     if (next !== d) await saveDraft(next);
   });
 
-  async function planTicket({ project, spec, ticket }: TicketKey, action: "grill" | "triage" | "split") {
+  async function planTicket({ project, spec, ticket }: TicketKey, action: "grill" | "triage" | "split", skill: GrillSkill = DEFAULT_GRILL) {
     const t = await (await boardFor(project)).read.getTicket(spec, ticket);
     if (action === "triage" && !t.canTriage) {
       throw new experimental_PluginRpcRefusal({ code: "invalid", message: `Ticket ${t.label} is not awaiting triage or information in an open spec.` });
@@ -376,7 +376,7 @@ export default async function plugin(bb: BbPluginApi) {
       if (!t.specThreadId) throw new experimental_PluginRpcRefusal({ code: "invalid", message: "This ticket has no open spec thread." });
       const target = `markdown ticket ${t.label} in ${t.location.path}`;
       const commands = {
-        grill: `/grill-me Grill ${target} and record agreed changes in the ticket.`,
+        grill: `${COMMAND[skill]} Grill ${target} and record agreed changes in the ticket.`,
         triage: `/triage Triage ${target}. Record the outcome by updating its Status: line using the project's triage labels. Keep triage notes in the file.`,
         split: `/to-tickets Split ${target} into smaller tickets that replace it in the same spec's issues folder. Update dependencies.`,
       };
@@ -387,7 +387,7 @@ export default async function plugin(bb: BbPluginApi) {
     const target = `the ticket "${t.title}" in GitHub issue ${t.label} (${t.location.url})`;
     const where = t.parent ? ` Each new ticket belongs to the same spec (${t.parent.title}).` : "";
     const threadId = await startSkillThread({
-      project, skill: split ? "to-tickets" : "grill-me",
+      project, skill: split ? "to-tickets" : skill,
       argument: split ? `${target}: split it into smaller tickets that together replace it.${where}` : target,
       title: `${split ? "Split" : "Grill"}: ${t.title.slice(0, 60)}`,
     });
@@ -460,20 +460,20 @@ export default async function plugin(bb: BbPluginApi) {
       if (!d) return null;
       return { threadId: d.threadId, idea: d.idea, createdAt: d.createdAt, entries: grillingLog(await conversation(d.threadId, AbortSignal.timeout(30_000))) };
     },
-    async grillAgain({ project, spec }) {
+    async grillAgain({ project, spec, skill = DEFAULT_GRILL }) {
       const s = await (await boardFor(project)).read.getSpec(spec);
       if (s.location.kind === "local") {
         if (!s.specThreadId) throw new experimental_PluginRpcRefusal({ code: "invalid", message: "This spec has no open spec thread." });
-        return plans.message(project, spec, s.specThreadId, `/grill-me Grill the spec in ${s.location.path} and record agreed changes there.`);
+        return plans.message(project, spec, s.specThreadId, `${COMMAND[skill]} Grill the spec in ${s.location.path} and record agreed changes there.`);
       }
       if (s.location.kind !== "github") throw new Error("Open the Ting planning thread.");
       const threadId = await startSkillThread({
-        project, skill: "grill-me", title: `Grill again: ${s.title.slice(0, 60)}`,
+        project, skill, title: `Grill again: ${s.title.slice(0, 60)}`,
         argument: `the spec "${s.title}" in GitHub issue ${s.label.replace(/^spec /, "")} (${s.location.url})`,
       });
       return { threadId };
     },
-    grillTicket: input => planTicket(input, "grill"),
+    grillTicket: input => planTicket(input, "grill", input.skill),
     triageTicket: input => planTicket(input, "triage"),
     splitTicket: input => planTicket(input, "split"),
     async advanceDraft({ threadId }) {

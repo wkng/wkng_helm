@@ -75,9 +75,11 @@ its plan and tickets before uninstalling Ting, which removes plugin data.
   the Review tab shows its review rounds (verdict, files, time, reason) under a banner saying how it ended; a failed one
   offers notes for Retry with notes, Mark resolved (markdown tickets, for work that landed some other
   way; the ticket then reads done), and Take over in thread opens the implementer thread.
-- For GitHub issues, **New idea** in the Ting sidebar starts a Claude Code thread in the project checkout that
-  grills the idea (`/grill-me`, or `/mattpocock-skills:grill-with-docs` with "with docs", which also
-  writes the glossary and ADRs). Write spec under its header sends `/to-spec`.
+- **Docs** starts on for new ideas, planning a shared spec and regrilling. It selects
+  `/mattpocock-skills:grill-with-docs` to update the glossary and ADRs. Turn it off for `/grill-me`.
+  Shared planning leaves documentation changes in the planning worktree for review.
+- For GitHub issues, **New idea** starts a Claude Code thread in the project checkout.
+  Write spec under its header sends `/to-spec`.
 - A stage row under the header of any thread in a GitHub-tracked project where `/to-spec` (or `/to-tickets #<spec>`) is sent,
   spotted by a `message.dispatch` hook that never holds or changes a message: Spec → Tickets → Build,
   each running or done, with one next step: none while writing, Read spec and Make tickets

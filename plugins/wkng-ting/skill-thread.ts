@@ -13,6 +13,16 @@ export const COMMAND = {
 export const skill = z.enum(Object.keys(COMMAND) as [keyof typeof COMMAND, ...(keyof typeof COMMAND)[]]);
 export type Skill = z.infer<typeof skill>;
 
+export type GrillSkill = Exclude<Skill, "to-tickets">;
+export const DEFAULT_GRILL: GrillSkill = "grill-with-docs";
+
+export function planningGrill(skill: GrillSkill = DEFAULT_GRILL) {
+  const docs = skill === "grill-with-docs"
+    ? "You may update the glossary and ADRs in this planning worktree as decisions are agreed. Report any changed paths. Do not edit other files."
+    : "Do not write files.";
+  return `${COMMAND[skill]} Help me refine this shared Ting spec and split it into tickets. Ask questions first. ${docs}`;
+}
+
 export const PROVIDER = "claude-code";
 
 /** What to spawn for a thread that runs `skill` on `argument` in the checkout at `source`. */

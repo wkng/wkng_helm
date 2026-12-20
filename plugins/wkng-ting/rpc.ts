@@ -73,7 +73,7 @@ export const rpcContract = defineRpcContract({
   },
   saveSpec: { input: specInput, output: storedSpec },
   saveTicket: { input: sharedTicketInput, output: storedTicket },
-  planSpec: { input: z.object({ id: z.number().int().positive(), project: projectId }), output: z.string() },
+  planSpec: { input: z.object({ id: z.number().int().positive(), project: projectId, skill: grillSkill.optional() }), output: z.string() },
   runTicket: { input: z.object({ id: z.number().int().positive(), revision: z.number().int().positive() }), output: z.null() },
   stopTicket: { input: z.object({ id: z.number().int().positive() }), output: z.null() },
   githubAccounts: {
@@ -219,11 +219,11 @@ export const rpcContract = defineRpcContract({
   },
   /** Markdown planning uses the spec thread. GitHub issues use a new skill thread. */
   grillAgain: {
-    input: z.object({ project: projectId, spec: itemId }).strict(),
+    input: z.object({ project: projectId, spec: itemId, skill: grillSkill.optional() }).strict(),
     output: z.object({ threadId: z.string() }),
   },
   grillTicket: {
-    input: ticketInput,
+    input: ticketInput.extend({ skill: grillSkill.optional() }),
     output: z.object({ threadId: z.string() }),
   },
   triageTicket: {

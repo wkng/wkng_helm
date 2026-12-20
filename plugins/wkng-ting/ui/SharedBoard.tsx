@@ -4,6 +4,8 @@ import { exportPlan } from "../backlog";
 import { rpcContract } from "../rpc";
 import { setupPrompt } from "./setup-prompt";
 import { PANEL_PATH } from "./route";
+import { DocsToggle } from "./DocsToggle";
+import { useGrillMode } from "./useGrillMode";
 import { sharedPath, specView, ticketView } from "./shared";
 import { Button } from "./ui";
 
@@ -16,6 +18,7 @@ export function SharedBoard({ project, projects, path, children }: {
   project: string; projects: Projects; path: string; children: (props: SharedProps) => React.ReactNode;
 }) {
   const { data, error } = experimental_useRpcQuery({ contract: rpcContract, method: "backlog", input: null });
+  const { withDocs, setWithDocs, skill } = useGrillMode();
   const selected = path.split("/")[2];
   const navigate = useBbNavigate();
   const open = (id?: number) => navigate.toPluginPanel(PANEL_PATH, { subPath: sharedPath(project, id ? String(id) : null) });
@@ -55,10 +58,13 @@ export function SharedBoard({ project, projects, path, children }: {
   return <SharedActions spec={spec} project={project} projects={projects} ticket={path.split("/")[3]}>
     {props => children({
       ...props,
-      heading: <Button variant="secondary" disabled={plan.isPending} onClick={() => spec.thread ? navigate.toThread(spec.thread)
-        : plan.mutate({ id: spec.id, project }).then(id => navigate.toThread(id)).catch(() => undefined)}>
-        {spec.thread ? "Open spec thread" : `Plan in ${current?.name}`}
-      </Button>,
+      heading: <>
+        {!spec.thread && <DocsToggle withDocs={withDocs} onChange={setWithDocs} />}
+        <Button variant="secondary" disabled={plan.isPending} onClick={() => spec.thread ? navigate.toThread(spec.thread)
+          : plan.mutate({ id: spec.id, project, skill }).then(id => navigate.toThread(id)).catch(() => undefined)}>
+          {spec.thread ? "Open spec thread" : `Plan in ${current?.name}`}
+        </Button>
+      </>,
       specActions: <>
         <Button variant="secondary" onClick={() => editSpec(spec)}>Edit spec</Button>
         <Button variant="ghost" onClick={() => setExporting(!exporting)}>{exporting ? "Hide export" : "Export Markdown"}</Button>

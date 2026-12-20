@@ -8,7 +8,7 @@ import type { Job } from "./run-queue.ts";
 import type { RunRecord, RunTicket } from "./run-record.ts";
 import { importScratch } from "./scratch.ts";
 import { scratchSource } from "./scratch-source.ts";
-import { PROVIDER } from "./skill-thread.ts";
+import { PROVIDER, planningGrill, type GrillSkill } from "./skill-thread.ts";
 import { ghToken } from "./trackers.ts";
 
 export function backlogService(bb: BbPluginApi, ops: {
@@ -80,7 +80,7 @@ export function backlogService(bb: BbPluginApi, ops: {
   }
 
   const starting = new Map<number, Promise<string>>();
-  async function start(id: number, project: string, skill: "grill-me" | "grill-with-docs" = "grill-me") {
+  async function start(id: number, project: string, skill?: GrillSkill) {
     const spec = store.spec(id);
     if (spec.thread) return spec.thread;
     const source = (await bb.sdk.projects.get({ projectId: project })).sources.find(s => s.isDefault);
@@ -89,9 +89,9 @@ export function backlogService(bb: BbPluginApi, ops: {
       projectId: project, providerId: PROVIDER, permissionMode: "auto",
       environment: { type: "host", hostId: source.hostId, workspace: { type: "managed-worktree", baseBranch: { kind: "default" } } },
       title: `Plan S-${id} · ${spec.title.slice(0, 60)}`,
-      prompt: `Help me refine this shared Ting spec and split it into tickets. Ask questions first.
-Use /${skill}, /to-spec and /to-tickets when requested. This thread already owns S-${id}. The Ting CLI below is its tracker even when the repo uses GitHub or legacy markdown. If tracker setup is missing, offer /setup-matt-pocock-skills in a separate project thread.
-Keep planning in bb only. Do not write files, commit, push or create issues. After agreement, use
+      prompt: `${planningGrill(skill)}
+Use /to-spec and /to-tickets when requested. This thread already owns S-${id}. The Ting CLI below is its tracker even when the repo uses GitHub or legacy markdown. If tracker setup is missing, offer /setup-matt-pocock-skills in a separate project thread.
+Keep specs and tickets in bb only. Do not commit, push or create issues. After agreement, use
 bb wkng-ting save-plan --body 'full spec text'
 bb wkng-ting add-ticket --title 'title' --body 'description and acceptance criteria'
 Tickets start unassigned. Use bb wkng-ting show-plan to check existing work before adding anything.
@@ -104,10 +104,10 @@ ${spec.body}`,
     changed();
     return threadId;
   }
-  function planSpec({ id, project }: { id: number; project: string }) {
+  function planSpec({ id, project, skill }: { id: number; project: string; skill?: GrillSkill }) {
     const existing = starting.get(id);
     if (existing) return existing;
-    const task = start(id, project).finally(() => starting.delete(id));
+    const task = start(id, project, skill).finally(() => starting.delete(id));
     starting.set(id, task);
     return task;
   }
@@ -178,7 +178,7 @@ ${spec.body}`,
       async saveTicket(input: Parameters<typeof saveTicket>[0]) { return saveTicket(input); },
     },
     commands, passed: store.passed,
-    async newIdea(project: string, idea: string, skill: "grill-me" | "grill-with-docs") {
+    async newIdea(project: string, idea: string, skill: GrillSkill) {
       const spec = saveSpec({ title: idea.split("\n")[0].slice(0, 200), body: idea });
       try {
         return { threadId: await start(spec.id, project, skill) };

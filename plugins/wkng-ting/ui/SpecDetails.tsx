@@ -1,3 +1,5 @@
+import { DocsToggle } from "./DocsToggle";
+import { useGrillMode } from "./useGrillMode";
 // A spec's Spec and Grilling log tabs. Layout follows the Paper design "B2 · Spec details · Buildable".
 import { Markdown, experimental_useRpcMutation, experimental_useRpcQuery, useBbNavigate, type PluginRpcResult } from "@get-bb/plugin-sdk/app";
 import type { ReactNode } from "react";
@@ -92,6 +94,7 @@ function Stories({ stories, tickets, onOpen }: { stories: UserStory[]; tickets: 
 function SideCard({ spec, source, input }: { spec: SpecData; source: string | null; input: Key }) {
   const navigate = useBbNavigate();
   const { data: log } = experimental_useRpcQuery({ enabled: spec.location.kind !== "ting", contract: rpcContract, method: "grillingLog", input });
+  const { withDocs, setWithDocs, skill } = useGrillMode();
   const grill = experimental_useRpcMutation({ contract: rpcContract, method: "grillAgain" });
   const stale = staleTickets(spec.editedAt, spec.tickets);
   const where = spec.location.kind === "ting" ? "Ting · " + spec.label : spec.location.kind === "github" ? `${source ? `${source.split("/").pop()} ` : ""}${spec.label.replace(/^spec /, "")}` : spec.location.path;
@@ -122,7 +125,8 @@ function SideCard({ spec, source, input }: { spec: SpecData; source: string | nu
           </div>
         </div>
       )}
-      <div className="flex gap-2">
+      <div className="flex flex-wrap items-center gap-2">
+        {canPlan(spec) && <DocsToggle withDocs={withDocs} onChange={setWithDocs} />}
         {canPlan(spec) && (
           <Button
             variant="secondary"
@@ -130,7 +134,7 @@ function SideCard({ spec, source, input }: { spec: SpecData; source: string | nu
             disabled={grill.isPending}
             onClick={() =>
               grill
-                .mutate(input)
+                .mutate({ ...input, skill })
                 .then(({ threadId }) => navigate.toThread(threadId))
                 .catch(() => undefined)
             }

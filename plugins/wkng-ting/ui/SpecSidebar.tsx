@@ -1,3 +1,5 @@
+import { DocsToggle } from "./DocsToggle";
+import { useGrillMode } from "./useGrillMode";
 import { experimental_useRpcMutation, experimental_useRpcQuery, useBbNavigate, type PluginNavPanelProps, type PluginRpcResult } from "@get-bb/plugin-sdk/app";
 import { useEffect, useId, useState } from "react";
 import { cn } from "@/lib/utils";
@@ -102,13 +104,14 @@ export function SpecSidebar({ subPath }: PluginNavPanelProps) {
 function NewIdea({ project, shared }: { project: string; shared?: boolean }) {
   const navigate = useBbNavigate();
   const [idea, setIdea] = useState("");
-  const [withDocs, setWithDocs] = useState(false);
+  const { withDocs, setWithDocs, skill } = useGrillMode();
   const inputId = useId();
   const start = experimental_useRpcMutation({ contract: rpcContract, method: "newIdea" });
   const ready = idea.trim() !== "" && !start.isPending;
   const submit = async () => {
-    const { threadId } = await start.mutate({ project, shared, idea: idea.trim(), skill: withDocs ? "grill-with-docs" : "grill-me" });
+    const { threadId } = await start.mutate({ project, shared, idea: idea.trim(), skill });
     setIdea("");
+    setWithDocs(true);
     navigate.toThread(threadId);
   };
   const send = () => {
@@ -151,21 +154,7 @@ function NewIdea({ project, shared }: { project: string; shared?: boolean }) {
           )}
         />
         <div className="flex items-center gap-1.5 py-1.5 pr-1.5 pl-2">
-          <button
-            type="button"
-            aria-pressed={withDocs}
-            title="Grill with the glossary and ADRs"
-            onClick={() => setWithDocs(!withDocs)}
-            className={cn(
-              "flex h-6 shrink-0 items-center gap-1.25 rounded-[7px] border pr-2 pl-1.5 text-[11.5px] leading-3.5 font-medium",
-              withDocs
-                ? "border-[var(--ting-accent-border,var(--input))] bg-[var(--ting-accent-surface,var(--accent))] text-[var(--ting-accent,var(--foreground))]"
-                : "border-[var(--ting-control-border,var(--border))] bg-[var(--ting-control,transparent)] text-foreground/70 hover:text-foreground",
-            )}
-          >
-            {withDocs ? <TickGlyph /> : <DocGlyph />}
-            Docs
-          </button>
+          <DocsToggle withDocs={withDocs} onChange={setWithDocs} />
           <span className="flex-1" />
           <button
             type="submit"
@@ -210,25 +199,6 @@ function SlidersGlyph() {
         <circle cx="10" cy="4.5" r="1.6" />
         <circle cx="6" cy="11.5" r="1.6" />
       </g>
-    </svg>
-  );
-}
-
-function DocGlyph() {
-  return (
-    <svg width="12" height="12" viewBox="0 0 16 16" aria-hidden className="shrink-0">
-      <g fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round">
-        <path d="M3 2.75h7.5L13 5.25v8H3z" />
-        <path d="M5.5 8h5M5.5 10.5h3.5" />
-      </g>
-    </svg>
-  );
-}
-
-function TickGlyph() {
-  return (
-    <svg width="12" height="12" viewBox="0 0 16 16" aria-hidden className="shrink-0">
-      <path d="M3.5 8.5l3 3 6-7" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
     </svg>
   );
 }
