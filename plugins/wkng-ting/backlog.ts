@@ -123,7 +123,9 @@ export function createBacklog(db: Database, busy: (ticket: StoredTicket) => bool
 
 export function exportPlan(spec: StoredSpec & { tickets: StoredTicket[] }) {
   return [
-    `# S-${spec.id} · ${spec.title}`, spec.body,
+    `# S-${spec.id} · ${spec.title}`,
+    `${spec.tickets.filter(t => t.status === "done").length}/${spec.tickets.length} tickets done`,
+    spec.body,
     ...spec.tickets.flatMap(t => [
       `## T-${t.id} · ${t.title}`,
       [t.status, t.project ?? "Unassigned", t.after && `After T-${t.after}`, t.pr].filter(Boolean).join(" · "),

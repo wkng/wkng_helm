@@ -69,3 +69,30 @@ test("a Markdown export includes stable IDs, project, description and PR for rec
   for (const value of ["S-1", "T-1", "Shared design", "Acceptance details", "proj_web", "https://github.com/org/web/pull/12"])
     assert.ok(text.includes(value));
 });
+
+test("a Markdown export states ticket completion right after the heading, counting only done tickets", () => {
+  const { store, spec } = setup();
+  store.saveTicket({ spec: spec.id, title: "API", body: "Build API", project: "proj_api", status: "todo" });
+  const page = store.saveTicket({ spec: spec.id, title: "Page", body: "Build page", project: "proj_web", status: "ready" });
+  store.passed(page.id, "org/web", 12);
+  store.saveTicket({ spec: spec.id, title: "Docs", body: "Write docs", project: "proj_web", status: "done" });
+  assert.equal(exportPlan(store.list()[0]), [
+    "# S-1 · Checkout",
+    "1/3 tickets done",
+    "Shared design",
+    "## T-1 · API",
+    "todo · proj_api",
+    "Build API",
+    "## T-2 · Page",
+    "review · proj_web · https://github.com/org/web/pull/12",
+    "Build page",
+    "## T-3 · Docs",
+    "done · proj_web",
+    "Write docs",
+  ].join("\n\n"));
+});
+
+test("a Markdown export of a spec with no tickets states 0/0 tickets done right after the heading", () => {
+  const { store } = setup();
+  assert.equal(exportPlan(store.list()[0]), "# S-1 · Checkout\n\n0/0 tickets done\n\nShared design");
+});
