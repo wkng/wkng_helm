@@ -68,8 +68,8 @@ test("a step only runs from the stage before it", () => {
 });
 
 test("the prompts name the skill and the line to end with", () => {
-  assert.match(writeSpec(fresh()).prompt, /^\/to-spec[\s\S]*SPEC: #<number>/);
-  assert.match(makeTickets({ ...fresh(), stage: "tickets", spec: 21 }).prompt, /^\/to-tickets #21[\s\S]*TICKETS: #<number>/);
+  assert.match(writeSpec(fresh()).prompt, /^\/mattpocock-skills:to-spec[\s\S]*SPEC: #<number>/);
+  assert.match(makeTickets({ ...fresh(), stage: "tickets", spec: 21 }).prompt, /^\/mattpocock-skills:to-tickets #21[\s\S]*TICKETS: #<number>/);
 });
 
 test("the steps keep the skills' own check-ins", () => {

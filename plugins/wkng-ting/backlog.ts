@@ -1,6 +1,7 @@
 import { z } from "zod";
 
 const id = z.number().int().positive();
+export const linkedPlanShape = z.object({ id, revision: id, total: z.number(), completed: z.number() });
 const fields = { title: z.string().trim().min(1).max(200), body: z.string().trim().max(60000) };
 const saved = { id, revision: id };
 const assignment = {
@@ -113,12 +114,19 @@ export function createBacklog(db: Database, busy: (ticket: StoredTicket) => bool
   function attach(id: number, thread: string) {
     return storedSpec.parse(db.prepare("UPDATE specs SET thread=? WHERE id=? RETURNING *").get(thread, id));
   }
+  // The thread header needs only the link and progress, never the entire shared backlog.
+  function linkedPlan(thread: string) {
+    const row = db.prepare(`SELECT s.id, s.revision, COUNT(t.id) AS total,
+      COUNT(CASE WHEN t.status='done' THEN 1 END) AS completed
+      FROM specs s LEFT JOIN tickets t ON t.spec=s.id WHERE s.thread=? GROUP BY s.id`).get(thread);
+    return row ? linkedPlanShape.parse(row) : null;
+  }
   function forThread(thread: string) {
     const row = db.prepare("SELECT * FROM specs WHERE thread=?").get(thread);
     if (!row) throw new Error("Use this command in a Ting planning thread.");
     return storedSpec.parse(row);
   }
-  return { list, spec, ticket, createPlan, saveSpec, saveTicket, prepareRun, passed, attach, forThread };
+  return { linkedPlan, list, spec, ticket, createPlan, saveSpec, saveTicket, prepareRun, passed, attach, forThread };
 }
 
 export function exportPlan(spec: StoredSpec & { tickets: StoredTicket[] }) {

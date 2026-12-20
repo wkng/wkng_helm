@@ -8,7 +8,7 @@ import type { Job } from "./run-queue.ts";
 import type { RunRecord, RunTicket } from "./run-record.ts";
 import { importScratch } from "./scratch.ts";
 import { scratchSource } from "./scratch-source.ts";
-import { PROVIDER, planningGrill, type GrillSkill } from "./skill-thread.ts";
+import { PROVIDER, planningGrill, planningStep, type GrillSkill } from "./skill-thread.ts";
 import { ghToken } from "./trackers.ts";
 
 export function backlogService(bb: BbPluginApi, ops: {
@@ -90,11 +90,7 @@ export function backlogService(bb: BbPluginApi, ops: {
       environment: { type: "host", hostId: source.hostId, workspace: { type: "managed-worktree", baseBranch: { kind: "default" } } },
       title: `Plan S-${id} · ${spec.title.slice(0, 60)}`,
       prompt: `${planningGrill(skill)}
-Use /to-spec and /to-tickets when requested. This thread already owns S-${id}. The Ting CLI below is its tracker even when the repo uses GitHub or legacy markdown. If tracker setup is missing, offer /setup-matt-pocock-skills in a separate project thread.
-Keep specs and tickets in bb only. Do not commit, push or create issues. After agreement, use
-bb wkng-ting save-plan --body 'full spec text'
-bb wkng-ting add-ticket --title 'title' --body 'description and acceptance criteria'
-Tickets start unassigned. Use bb wkng-ting show-plan to check existing work before adding anything.
+This thread owns Ting S-${id}. Use bb wkng-ting show-plan to read it. Keep specs and tickets in Ting even if this repository uses another tracker. Do not commit, push or create issues.
 
 ${spec.title}
 ${spec.body}`,
@@ -110,6 +106,26 @@ ${spec.body}`,
     const task = start(id, project, skill).finally(() => starting.delete(id));
     starting.set(id, task);
     return task;
+  }
+
+  const dispatching = new Set<string>();
+  async function planStep({ threadId, id, revision, step }: {
+    threadId: string; id: number; revision: number; step: "to-spec" | "to-tickets";
+  }) {
+    if (dispatching.has(threadId)) throw new Error("Already sending a planning command.");
+    dispatching.add(threadId);
+    try {
+      const thread = await bb.sdk.threads.get({ threadId });
+      if (thread.status !== "idle") throw new Error("Wait for the planning thread to finish.");
+      const link = store.linkedPlan(threadId);
+      if (!link || link.id !== id || link.revision !== revision || link.total)
+        throw new Error("The shared plan changed. Reopen it in Ting.");
+      await bb.sdk.threads.send({ threadId, mode: "auto",
+        input: [{ type: "text", text: planningStep(step, id, thread.providerId), mentions: [] }] });
+      return null;
+    } finally {
+      dispatching.delete(threadId);
+    }
   }
 
   const commands = {
@@ -173,11 +189,11 @@ ${spec.body}`,
   };
   return {
     handlers: {
-      backlog, runTicket, stopTicket, planSpec,
+      backlog, runTicket, stopTicket, planSpec, planStep,
       async saveSpec(input: Parameters<typeof saveSpec>[0]) { return saveSpec(input); },
       async saveTicket(input: Parameters<typeof saveTicket>[0]) { return saveTicket(input); },
     },
-    commands, passed: store.passed,
+    commands, passed: store.passed, linkedPlan: store.linkedPlan,
     async newIdea(project: string, idea: string, skill: GrillSkill) {
       const spec = saveSpec({ title: idea.split("\n")[0].slice(0, 200), body: idea });
       try {

@@ -7,10 +7,11 @@ spec, `T-34` for a Ting ticket and `#56` for a GitHub reference.
 ## Planning
 
 - Open Ting → New spec → Plan in the current project, or start in a fresh bb project thread.
-  Use `/grill-me` to clarify the work. Run `bb wkng-ting show-plan` to check the linked spec first.
+  Use `/grill-with-docs` by default, or `/grill-me` with Docs off. Run `bb wkng-ting show-plan` to check the linked spec first.
 - For `/to-spec`, publish the approved text with `bb wkng-ting create-plan --title 'Title' --body 'Full text'`
   in an unlinked thread. In an existing planning thread, check the ID and use
   `bb wkng-ting save-plan --body 'Full replacement text'`. Each thread owns at most one plan.
+  Return the S- ID. Shared specs have no GitHub labels.
   If a different spec is linked, open the correct planning thread. Use quoted arguments for multiline text.
 - For `/to-tickets`, check existing tickets first. After approval, create one ticket at a time with
   `bb wkng-ting add-ticket --title 'Title' --body 'Description and acceptance criteria'`.
@@ -24,6 +25,11 @@ Search the shared board by title or ID. Read the spec and ticket in Ting or use 
 its linked thread. Use Edit to assign a bb project to each ticket, record the role, update status
 and set a dependency. A spec can span repositories. Tickets begin unassigned in To do.
 Follow `docs/agents/triage-labels.md` and preserve human approval gates.
+For `/triage`, record reasons and comments in the ticket body. Use the mapped status and dependencies.
+For `/implement`, check the parent spec, assignment and prerequisites. A Ting worker uses the supplied context.
+Ting handles review, publication and status updates for workers.
+For `/implement-spec` on an S- ID, use Ting's per-ticket execution below and track one PR per repository.
+Leave unassigned or blocked tickets for a human. The skill's single-branch workflow applies to other trackers.
 
 Choose Implement for an explicitly requested Ready ticket with a target and no open prerequisite.
 Ting runs implementation and review in isolated worktrees. It groups code changes by spec and repository.

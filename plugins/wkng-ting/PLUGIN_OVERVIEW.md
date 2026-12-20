@@ -1,5 +1,25 @@
 Ting keeps a shared backlog in bb and also supports GitHub Issues.
 
+## Skill routing
+
+Ting uses the installed Matt Pocock skills in Claude Code. Enable the `mattpocock-skills` plugin for
+the worker account. Ting uses qualified command names to avoid collisions with other commands.
+The skills own the interview, spec format, ticket breakdown, test strategy and review criteria.
+
+| Action | Skill | Ting handles |
+| --- | --- | --- |
+| New idea or Plan | `grill-with-docs` by default, `grill-me` with Docs off | Project, worktree and linked thread |
+| Write spec | `to-spec` | Existing spec ID and SQLite publication |
+| Make tickets or Split | `to-tickets` | Tracker destination and dependency links |
+| Triage a markdown ticket | `triage` | File and thread selection |
+| Implement or fix findings | `tdd` | Approved ticket, branch, checks and commit |
+| Review | `code-review` | Independent worktree, base commit, verdict and retry |
+| Set up a project | `setup-matt-pocock-skills` | Tracker instructions and optional import preview |
+
+Ting keeps a single independent reviewer. Calling `implement` inside the worker would start another
+review. Whole-spec scheduling, prototypes and retrospectives remain manual. Ting owns GitHub
+publication and the user decides when to merge.
+
 ## Shared backlog
 
 Open Ting and choose **New spec**. From a GitHub Issues board, choose **Shared Ting backlog** first.
@@ -8,6 +28,8 @@ the default execution target. The backlog stays shared. Use **Export Markdown** 
 its plan and tickets before uninstalling Ting, which removes plugin data.
 
 - Write the spec directly or open **Plan in …** for a persistent planning thread in a separate worktree.
+  Choose **Write spec** or **Make tickets** in the linked thread header. Both use the same conversation
+  and retain the skills’ approval steps. Once tickets exist the header shows progress and **Open in Ting**.
   From that thread, use `bb wkng-ting show-plan`, `save-plan --body …`, or `add-ticket --title … --body …`.
   These commands operate on the thread’s own spec. No planning commit or PR is required.
 - Add tickets, choose an implementation project or leave them unassigned, and optionally select a

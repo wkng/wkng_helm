@@ -1,6 +1,6 @@
 // RPC contract between the Ting page (app.tsx) and the server. The app imports only its type.
 import { defineRpcContract } from "@get-bb/plugin-sdk";
-import { specInput, ticketInput as sharedTicketInput, storedSpec, storedTicket } from "./backlog.ts";
+import { linkedPlanShape, specInput, ticketInput as sharedTicketInput, storedSpec, storedTicket } from "./backlog.ts";
 import { draft, grillSkill, grillingEntry } from "./drafts.ts";
 import { z } from "zod";
 import { searchHit, specDetail, specSummary, ticketDetail } from "./board.ts";
@@ -237,8 +237,8 @@ export const rpcContract = defineRpcContract({
   /** The idea a thread is grilling, or null for any other thread. */
   draft: {
     input: z.object({ threadId: z.string().min(1).max(100) }).strict(),
-    output: draft.nullable(),
-    tags: draftTag,
+    output: z.union([draft, z.object({ shared: linkedPlanShape })]).nullable(),
+    tags: input => [...draftTag(input), "backlog"],
   },
   /** Managed markdown specs and unfinished GitHub ideas, newest first. */
   drafts: {
@@ -247,6 +247,11 @@ export const rpcContract = defineRpcContract({
     tags: draftsTag,
   },
   /** Send the draft's next step (/to-spec, then /to-tickets) to its thread. */
+  planStep: {
+    input: z.object({ threadId: z.string().min(1).max(100), id: z.number().int().positive(),
+      revision: z.number().int().positive(), step: z.enum(["to-spec", "to-tickets"]) }).strict(),
+    output: z.null(),
+  },
   advanceDraft: {
     input: z.object({ threadId: z.string().min(1).max(100) }).strict(),
     output: z.null(),

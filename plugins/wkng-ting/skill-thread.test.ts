@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { planningGrill, skillThread } from "./skill-thread.ts";
+import { planningStep, planningGrill, skillThread } from "./skill-thread.ts";
 
 const source = { hostId: "host_a", path: "/Users/me/code/app" };
 
@@ -10,7 +10,7 @@ test("a skill thread runs the skill's command on the argument, in the project ch
     providerId: "claude-code",
     permissionMode: "auto",
     title: "Idea: Skip weekends",
-    prompt: "/grill-me Skip weekends",
+    prompt: "/mattpocock-skills:grill-me Skip weekends",
     environment: { type: "host", hostId: "host_a", workspace: { type: "unmanaged", path: "/Users/me/code/app" } },
   });
 });
@@ -20,7 +20,7 @@ test("plugin skills are invoked by their namespaced command", () => {
 });
 
 test("splitting a ticket runs /to-tickets on it", () => {
-  assert.equal(skillThread({ project: "proj_a", source, skill: "to-tickets", argument: "split #25", title: "t" }).prompt, "/to-tickets split #25");
+  assert.equal(skillThread({ project: "proj_a", source, skill: "to-tickets", argument: "split #25", title: "t" }).prompt, "/mattpocock-skills:to-tickets split #25");
 });
 
 test("shared planning defaults to the installed docs skill and limits edits to domain docs", () => {
@@ -32,7 +32,11 @@ test("shared planning defaults to the installed docs skill and limits edits to d
 
 test("switching Docs off uses plain grilling without file edits", () => {
   const prompt = planningGrill("grill-me");
-  assert.ok(prompt.startsWith("/grill-me "));
+  assert.ok(prompt.startsWith("/mattpocock-skills:grill-me "));
   assert.match(prompt, /Do not write files/);
   assert.doesNotMatch(prompt, /grill-with-docs/);
+});
+
+test("manually linked non-Claude threads use the project skill name", () => {
+  assert.match(planningStep("to-spec", 3, "codex"), /^Use the \/to-spec skill.*S-3/);
 });

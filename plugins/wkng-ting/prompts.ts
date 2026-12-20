@@ -1,3 +1,4 @@
+import { command } from "./skill-thread.ts";
 import type { Issue, Ticket } from "./ting.ts";
 
 function ticketBlock(ticket: Ticket): string {
@@ -55,8 +56,8 @@ ${notes.trim()}
 </notes>
 `
     : "";
-  return `You are implementing ${what(ticket)} in this worktree. You are unattended: nobody
-will answer questions, so make reasonable decisions and record them in your summary.
+  return `${command("tdd")} Implement ${what(ticket)} in this worktree. This run is unattended. Use the approved scope and test seams in the supplied context.
+If an unresolved product decision blocks work, report it and stop. Ting handles review and publication.
 
 <issue>
 ${ticketBlock(ticket)}
@@ -65,7 +66,7 @@ ${retry}
 Do this:
 
 1. Read \`AGENTS.md\` and the docs it points to for the area you touch.
-2. Implement the issue test-first with the \`/tdd\` skill.
+2. Use the supplied ticket as the source of truth. Keep the existing UI unless a change is requested.
 3. Run the checks in \`AGENTS.md\` (\`## Checks\`) for every package you changed. All must pass.
 ${commitStep(ticket)}
 
@@ -83,7 +84,7 @@ and any decision you made without asking.`;
 
 /** `base`: the commit the implementer started from; the change is `base..HEAD`. */
 export function reviewerPrompt(ticket: Ticket, branch: string, base: string, round: number, maxRounds: number): string {
-  return `You are reviewing one change. You must NOT change, create, delete, stage or commit
+  return `${command("code-review")} Review against \`${base}\` using the supplied ticket as the spec. You must NOT change, create, delete, stage or commit
 any file, and must not push or call \`gh\`. Read and run checks only.
 
 Return your review only in your final response. Do not message the parent thread,
@@ -97,17 +98,12 @@ The ${ticket.kind === "github" ? "issue" : "ticket"} it implements:
 ${ticketBlock(ticket)}
 </issue>${ticket.kind === "markdown" ? `\n\nThe change is expected to set \`${ticket.path}\` to \`Status: resolved\`; that is how this tracker closes a ticket.` : ""}
 
-Do this:
-
-1. Read \`AGENTS.md\` and any \`CLAUDE.md\`, and the docs they point to for the touched area.
-2. Read the change: \`git --no-pager log --oneline ${base}..HEAD\` and \`git --no-pager diff ${base}...HEAD\`.
-   Commits below \`${base}\` are not part of this change.
-3. Review it with the \`/code-review\` skill against \`${base}\`, on both axes: our standards
-   (AGENTS.md / CLAUDE.md) and the issue (does it do what the issue asks, no more?).
-4. Run the checks in \`AGENTS.md\` (\`## Checks\`) for every package the diff touches.
-   Installing dependencies is fine only into gitignored paths; \`git status --porcelain\`
-   must be empty when you finish.
-5. Fail the change if it touches \`infra/\` or Terraform state.
+Ting review constraints:
+- Scope: \`git --no-pager diff ${base}...HEAD\`. Commits below \`${base}\` are not part of this change.
+- Run the checks in \`AGENTS.md\` for every package the diff touches. Install dependencies only
+  into ignored paths. Leave \`git status --porcelain\` empty.
+- Fail if required checks or either review axis cannot be completed, or the change touches
+  \`infra/\` or Terraform state.
 
 Output: a numbered list of findings, each with file:line, what is wrong, and why it
 matters. Only list problems that must be fixed before merge. Then a line \`WHERE TO LOOK:\`
@@ -120,7 +116,7 @@ VERDICT: FAIL`;
 }
 
 export function fixPrompt(findings: string): string {
-  return `A reviewer found the problems below. Fix them test-first with /tdd, commit, run the
+  return `${command("tdd")} Fix the review findings below, commit, run the
 checks in AGENTS.md, leave the working tree clean, and reply with a short summary.
 
 <findings>

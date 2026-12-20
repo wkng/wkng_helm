@@ -1,17 +1,11 @@
-// A Claude Code thread started on one skill command, in the project's own checkout.
-// Skills that change no code (grilling, writing specs and tickets) need no worktree.
 import { z } from "zod";
 
-// grill-me is the repo's own skill; grill-with-docs comes from the mattpocock-skills plugin
-// and also writes the glossary and ADRs as decisions land. to-tickets (the repo's own) splits a ticket.
-export const COMMAND = {
-  "grill-me": "/grill-me",
-  "grill-with-docs": "/mattpocock-skills:grill-with-docs",
-  "to-tickets": "/to-tickets",
-} as const;
-
-export const skill = z.enum(Object.keys(COMMAND) as [keyof typeof COMMAND, ...(keyof typeof COMMAND)[]]);
+// Claude Code can expose unrelated commands under the same short name.
+export const skill = z.enum(["grill-me", "grill-with-docs", "to-tickets"]);
 export type Skill = z.infer<typeof skill>;
+export function command(name: Skill | "to-spec" | "triage" | "tdd" | "code-review" | "setup-matt-pocock-skills") {
+  return `/mattpocock-skills:${name}`;
+}
 
 export type GrillSkill = Exclude<Skill, "to-tickets">;
 export const DEFAULT_GRILL: GrillSkill = "grill-with-docs";
@@ -20,7 +14,16 @@ export function planningGrill(skill: GrillSkill = DEFAULT_GRILL) {
   const docs = skill === "grill-with-docs"
     ? "You may update the glossary and ADRs in this planning worktree as decisions are agreed. Report any changed paths. Do not edit other files."
     : "Do not write files.";
-  return `${COMMAND[skill]} Help me refine this shared Ting spec and split it into tickets. Ask questions first. ${docs}`;
+  return `${command(skill)} Refine the idea below. Wait for me to request spec or ticket publication. ${docs}`;
+}
+
+/** Only tracker bindings belong here. The selected skill owns the conversation and approval steps. */
+export function planningStep(step: "to-spec" | "to-tickets", id: number, provider: string) {
+  const operation = step === "to-spec"
+    ? "Save the approved spec with bb wkng-ting save-plan --body 'full text'. Ting specs have no issue labels."
+    : "After approval use bb wkng-ting add-ticket --title 'title' --body 'full text' [--after N] in prerequisite order. Record multiple blockers in the body. Tickets start unassigned in To do.";
+  const invoke = provider === PROVIDER ? command(step) : `Use the /${step} skill.`;
+  return `${invoke} Use this conversation and Ting S-${id}. Check bb wkng-ting show-plan first. ${operation} Keep the skill's approval steps. Do not write tracker files, create GitHub issues or start implementation.`;
 }
 
 export const PROVIDER = "claude-code";
@@ -32,7 +35,7 @@ export function skillThread(p: { project: string; source: { hostId: string; path
     providerId: PROVIDER,
     permissionMode: "auto" as const,
     title: p.title,
-    prompt: `${COMMAND[p.skill]} ${p.argument}`,
+    prompt: `${command(p.skill)} ${p.argument}`,
     environment: { type: "host" as const, hostId: p.source.hostId, workspace: { type: "unmanaged" as const, path: p.source.path } },
   };
 }

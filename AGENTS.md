@@ -4,7 +4,7 @@
 
 ### Issue tracker
 
-Use Ting’s shared bb backlog for new specs and tickets. Use GitHub for code, PRs and existing `#` references. See `docs/agents/issue-tracker.md`.
+Use Ting’s shared bb backlog for new specs and tickets. Use GitHub for code, PRs and existing `#` references. Read `docs/agents/issue-tracker.md` before using tracker skills. Its Ting instructions govern publication, triage and execution for shared IDs.
 
 ### Triage labels
 

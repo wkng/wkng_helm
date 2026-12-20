@@ -5,6 +5,8 @@ import { Fragment, useEffect, useState, type ReactNode } from "react";
 import { cn } from "@/lib/utils";
 import { buildSummary, type Draft } from "../drafts";
 import { rpcContract } from "../rpc";
+import { sharedPath } from "./shared";
+import type { linkedPlanShape } from "../backlog";
 import { PANEL_PATH, routePath } from "./route";
 import { Button, TingRoot, accentText, buttonClass } from "./ui";
 
@@ -55,9 +57,40 @@ const labelTone: Record<Mark, string> = {
   todo: "text-subtle-foreground",
 };
 
-export function DraftRow({ threadId }: ExperimentalThreadHeaderRowProps) {
+export function DraftRow({ threadId, projectId }: ExperimentalThreadHeaderRowProps) {
+  const { data } = experimental_useRpcQuery({ contract: rpcContract, method: "draft", input: { threadId } });
+  if (!data) return null;
+  return "shared" in data
+    ? <SharedSteps key={threadId} threadId={threadId} project={projectId} plan={data.shared} />
+    : <TrackerSteps threadId={threadId} d={data} />;
+}
+
+function SharedSteps({ threadId, project, plan }: {
+  threadId: string; project: string; plan: ReturnType<typeof linkedPlanShape.parse>;
+}) {
   const navigate = useBbNavigate();
-  const { data: d } = experimental_useRpcQuery({ contract: rpcContract, method: "draft", input: { threadId } });
+  const action = experimental_useRpcMutation({ contract: rpcContract, method: "planStep" });
+  const send = (step: "to-spec" | "to-tickets") =>
+    action.mutate({ threadId, step, id: plan.id, revision: plan.revision }).catch(() => undefined);
+  return (
+    <TingRoot className="flex h-11 items-center gap-2 border-b border-border bg-[var(--ting-stage-row,color-mix(in_oklab,var(--muted)_40%,transparent))] pr-3.5 pl-4">
+      <span className="text-xs text-muted-foreground">S-{plan.id}</span>
+      {plan.total > 0 && <span className="text-xs text-muted-foreground">{plan.completed} of {plan.total} done</span>}
+      <span className="flex-1" />
+      {action.error && <span className="truncate text-xs text-destructive">{action.error.message}</span>}
+      {!plan.total && <>
+        <Button size="sm" variant="secondary" disabled={action.isPending} onClick={() => send("to-spec")}>Write spec</Button>
+        <Button size="sm" variant="secondary" disabled={action.isPending} onClick={() => send("to-tickets")}>Make tickets</Button>
+      </>}
+      <Button size="sm" variant="secondary" onClick={() => navigate.toPluginPanel(PANEL_PATH, { subPath: sharedPath(project, String(plan.id)) })}>
+        Open in Ting
+      </Button>
+    </TingRoot>
+  );
+}
+
+function TrackerSteps({ threadId, d }: { threadId: string; d: Draft }) {
+  const navigate = useBbNavigate();
   const specInput = { project: d?.project ?? "", spec: d?.markdown?.slug ?? String(d?.spec ?? "") };
   const published = d?.markdown ? d.stage === "build" : d?.spec != null;
   const { data: spec, refetch: refetchSpec } = experimental_useRpcQuery({ contract: rpcContract, method: "spec", input: specInput, enabled: published });

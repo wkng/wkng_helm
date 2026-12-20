@@ -20,7 +20,7 @@ import { createTrackers, ghAccounts, switchAccount, type GithubProject, type Tic
 import { serial } from "./serial.ts";
 import { backlogService } from "./backlog-service.ts";
 import { createSpecThreads } from "./spec-threads.ts";
-import { PROVIDER, COMMAND, DEFAULT_GRILL, skillThread, type GrillSkill, type Skill } from "./skill-thread.ts";
+import { PROVIDER, command, DEFAULT_GRILL, skillThread, type GrillSkill, type Skill } from "./skill-thread.ts";
 import { versionLine } from "./version.ts";
 
 const REASONING = ["low", "medium", "high", "xhigh", "max"];
@@ -340,7 +340,7 @@ export default async function plugin(bb: BbPluginApi) {
       if (!d && (await savedTracker(String(project.id)))?.kind !== "github") return;
       const idea = thread.title ?? thread.titleFallback ?? "";
       const next = afterDispatch(d, input.blocks, { threadId, project: String(project.id), idea }, new Date().toISOString());
-      if (next && next !== d) await saveDraft(next);
+      if (next && next !== d && !shared.linkedPlan(threadId)) await saveDraft(next);
     })().catch((error: unknown) => bb.log.error(`draft for ${threadId} after dispatch: ${(error as Error).message}`));
     return { action: "proceed" };
   });
@@ -350,7 +350,7 @@ export default async function plugin(bb: BbPluginApi) {
     if (plans.isPending(id)) return plans.publish(id);
     const d = await readDraft(id);
     if (d?.markdown) return plans.publish(id);
-    if (!d) return;
+    if (!d || shared.linkedPlan(id)) return;
     const text = lastAssistantText ?? "";
     let next = afterIdle(d, text);
     // A typed /to-spec or /to-tickets asks for no closing line, so GitHub says what it made since.
@@ -376,9 +376,9 @@ export default async function plugin(bb: BbPluginApi) {
       if (!t.specThreadId) throw new experimental_PluginRpcRefusal({ code: "invalid", message: "This ticket has no open spec thread." });
       const target = `markdown ticket ${t.label} in ${t.location.path}`;
       const commands = {
-        grill: `${COMMAND[skill]} Grill ${target} and record agreed changes in the ticket.`,
-        triage: `/triage Triage ${target}. Record the outcome by updating its Status: line using the project's triage labels. Keep triage notes in the file.`,
-        split: `/to-tickets Split ${target} into smaller tickets that replace it in the same spec's issues folder. Update dependencies.`,
+        grill: `${command(skill)} Grill ${target} and record agreed changes in the ticket.`,
+        triage: `${command("triage")} Triage ${target}. Record the outcome by updating its Status: line using the project's triage labels. Keep triage notes in the file.`,
+        split: `${command("to-tickets")} Split ${target} into smaller tickets that replace it in the same spec's issues folder. Update dependencies.`,
       };
       return plans.message(project, spec, t.specThreadId, commands[action]);
     }
@@ -450,7 +450,8 @@ export default async function plugin(bb: BbPluginApi) {
       return { threadId };
     },
     async draft({ threadId }) {
-      return readDraft(threadId);
+      const link = shared.linkedPlan(threadId);
+      return link ? { shared: link } : readDraft(threadId);
     },
     async drafts({ project }) {
       return openDrafts(await allDrafts(), project);
@@ -464,7 +465,7 @@ export default async function plugin(bb: BbPluginApi) {
       const s = await (await boardFor(project)).read.getSpec(spec);
       if (s.location.kind === "local") {
         if (!s.specThreadId) throw new experimental_PluginRpcRefusal({ code: "invalid", message: "This spec has no open spec thread." });
-        return plans.message(project, spec, s.specThreadId, `${COMMAND[skill]} Grill the spec in ${s.location.path} and record agreed changes there.`);
+        return plans.message(project, spec, s.specThreadId, `${command(skill)} Grill the spec in ${s.location.path} and record agreed changes there.`);
       }
       if (s.location.kind !== "github") throw new Error("Open the Ting planning thread.");
       const threadId = await startSkillThread({
