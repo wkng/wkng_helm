@@ -7,6 +7,7 @@ wkng's [BB](https://getbb.app) plugins, in one repository. Every plugin lives un
 | Combined Diff | [`plugins/combined-diff`](plugins/combined-diff) | One scrolling diff of every changed file, with a resizable folder tree, beside each thread. |
 | [Token Bar](plugins/wkng-pulse/README.md) | [`plugins/wkng-pulse`](plugins/wkng-pulse) | Track context, tokens, cost and provider limits. Compact threads and use saved Codex resets. Inspired by Conductor. |
 | Wkng Ting | [`plugins/wkng-ting`](plugins/wkng-ting) | Turns ready tickets into reviewed pull requests with Claude Code threads. |
+| [Thread Status](plugins/wkng-thread-status/README.md) | [`plugins/wkng-thread-status`](plugins/wkng-thread-status) | Status labels or compact icons in bb’s native thread list. |
 
 ## Install
 

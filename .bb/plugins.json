@@ -5,6 +5,7 @@
   "plugins": [
     { "name": "combined-diff", "source": "./plugins/combined-diff" },
     { "name": "wkng-pulse", "source": "./plugins/wkng-pulse" },
-    { "name": "wkng-ting", "source": "./plugins/wkng-ting" }
+    { "name": "wkng-ting", "source": "./plugins/wkng-ting" },
+    { "name": "wkng-thread-status", "source": "./plugins/wkng-thread-status" }
   ]
 }
