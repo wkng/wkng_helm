@@ -12,7 +12,7 @@ const editable = z.object({ ...fields, id: id.optional(), revision: id.optional(
 export const specInput = editable.extend({ planningProject: assignment.project.optional() });
 export const ticketInput = editable.extend(assignment);
 export const storedTicket = z.object({ ...fields, ...saved, ...assignment, pr: z.string().nullable() });
-export const storedSpec = z.object({ ...fields, ...saved, thread: z.string().nullable(), planningProject: z.string().nullable(), branch: z.string() });
+export const storedSpec = z.object({ ...fields, ...saved, docsCommit: z.string().nullable(), docsPr: z.string().nullable(), thread: z.string().nullable(), planningProject: z.string().nullable(), branch: z.string() });
 export type StoredTicket = z.infer<typeof storedTicket>;
 export type StoredSpec = z.infer<typeof storedSpec>;
 
@@ -35,6 +35,8 @@ export const migrations = [
   "ALTER TABLE specs ADD COLUMN needsSpec INTEGER NOT NULL DEFAULT 0",
   // Recover ideas created before we recorded publication separately.
   "UPDATE specs SET needsSpec=1 WHERE revision=1 AND thread IS NOT NULL AND title=substr(body,1,length(title))",
+  "ALTER TABLE specs ADD COLUMN docsCommit TEXT",
+  "ALTER TABLE specs ADD COLUMN docsPr TEXT",
 ];
 
 export type Database = { prepare(sql: string): {
@@ -103,13 +105,22 @@ export function createBacklog(db: Database, busy: (ticket: StoredTicket) => bool
     if (!row) throw new Error("Ticket changed. Reload before editing.");
     return storedTicket.parse(row);
   }
+  function recordDocs(id: number, revision: number, commit: string, pr: string | null) {
+    if (list().find(s => s.id === id)?.tickets.some(busy)) throw new Error("Wait for running tickets before publishing docs.");
+    const row = db.prepare("UPDATE specs SET docsCommit=?,docsPr=?,revision=revision+1 WHERE id=? AND revision=? AND docsPr IS NULL RETURNING *")
+      .get(commit, pr, id, revision);
+    if (!row) throw new Error("Spec changed. Check show-plan before publishing docs.");
+    return storedSpec.parse(row);
+  }
   function prepareRun(id: number) {
     const t = ticket(id);
     if (t.status !== "ready") throw new Error("Mark this ticket ready before running it.");
     if (!t.project) throw new Error("Choose a project to implement this ticket.");
     if (t.after && ticket(t.after).status !== "done") throw new Error(`Waiting for T-${t.after} to finish.`);
     const parent = spec(t.spec);
+    if (parent.docsCommit && !parent.docsPr) throw new Error("Finish publishing the planning docs before starting tickets.");
     return {
+      docsPr: parent.docsPr, docsCommit: parent.docsCommit,
       project: t.project, specThread: parent.thread, branch: parent.branch, title: parent.title,
       ticket: { kind: "ting" as const, ...runId(t), title: t.title, text: t.body, specText: parent.body },
     };
@@ -134,7 +145,7 @@ export function createBacklog(db: Database, busy: (ticket: StoredTicket) => bool
     if (!row) throw new Error("Use this command in a Ting planning thread.");
     return storedSpec.parse(row);
   }
-  return { linkedPlan, list, spec, ticket, createPlan, saveSpec, saveTicket, prepareRun, passed, attach, forThread };
+  return { recordDocs, linkedPlan, list, spec, ticket, createPlan, saveSpec, saveTicket, prepareRun, passed, attach, forThread };
 }
 
 export function exportPlan(spec: StoredSpec & { tickets: StoredTicket[] }) {

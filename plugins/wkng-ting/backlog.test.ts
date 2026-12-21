@@ -79,3 +79,29 @@ test("runs follow the spec thread even for tickets assigned to another project",
   assert.equal(run.specThread, "thr_planning");
   assert.equal(run.project, "proj_web");
 });
+
+test("a pending docs push gates ticket runs and the spec records the resulting PR independently", () => {
+  const { store, spec } = setup();
+  const ticket = store.saveTicket({ spec: spec.id, title: "Test", body: "", status: "ready", project: "proj_web" });
+  const sha = "a".repeat(40);
+  const pending = store.recordDocs(spec.id, spec.revision, sha, null);
+  assert.throws(() => store.prepareRun(ticket.id), /Finish publishing/);
+  assert.throws(() => store.recordDocs(spec.id, spec.revision, sha, null), /changed/);
+  const url = "https://github.com/org/web/pull/42";
+  store.recordDocs(spec.id, pending.revision, sha, url);
+  assert.equal(store.prepareRun(ticket.id).docsPr, url);
+  assert.equal(store.ticket(ticket.id).pr, null);
+  assert.equal(store.ticket(ticket.id).status, "ready");
+});
+
+test("upgrading a project-scoped backlog preserves active plans and ticket assignments", () => {
+  const db = new DatabaseSync(":memory:");
+  for (const sql of migrations.slice(0, 7)) db.exec(sql);
+  db.exec("INSERT INTO specs(title,body,planningProject,thread) VALUES ('Plan','Approved','proj_web','thr_plan')");
+  db.exec("INSERT INTO tickets(spec,project,title,body,status) VALUES (1,'proj_api','API','Tests','ready')");
+  for (const sql of migrations.slice(7)) db.exec(sql);
+  const store = createBacklog(db);
+  assert.equal(store.spec(1).planningProject, "proj_web");
+  assert.equal(store.prepareRun(1).project, "proj_api");
+  assert.equal(store.prepareRun(1).docsPr, null);
+});

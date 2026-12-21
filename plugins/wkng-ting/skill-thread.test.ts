@@ -47,3 +47,8 @@ test("nested workers are visible without waking a parent or sharing its lifecycl
     assert.deepEqual(workerParent(parentThreadId), { parentThreadId, parentNotifications: "off", visibility: "visible" });
   }
 });
+
+test("planning offers approved documentation publication before the first implementation", () => {
+  assert.match(planningStep("to-spec", 3, "claude-code"), /approval.*--docs-commit FULL_SHA.*Never push directly/);
+  assert.match(planningStep("to-tickets", 3, "claude-code"), /publish-docs --revision N --docs-commit FULL_SHA.*add-ticket/);
+});

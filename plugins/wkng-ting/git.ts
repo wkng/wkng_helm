@@ -267,3 +267,33 @@ export async function ensurePlanningTip(path: string, branch: string, expected?:
   const notice = await fastForwardSpec(path, branch, expected);
   if (notice) throw new Error(`The spec worktree is behind. Save the uncommitted edits on ${branch} and sync it before retrying.`);
 }
+
+export async function requirePlanningDocs(path: string, commit: string, tip: string) {
+  if (!FULL_HASH.test(commit) || !FULL_HASH.test(tip)) throw new Error("Missing planning commit or spec branch tip.");
+  await git(path, ["merge-base", "--is-ancestor", commit, tip]);
+}
+
+/** Only a single, clean, explicitly approved documentation commit may seed a shared spec branch. */
+export async function approvedDocs(path: string, commit: string, base: string) {
+  if (!FULL_HASH.test(commit) || !FULL_HASH.test(base)) throw new Error("Provide the full planning commit SHA.");
+  if ((await git(path, ["rev-parse", "HEAD"])).trim() !== commit ||
+      (await git(path, ["status", "--porcelain", "--untracked-files=all"])).trim())
+    throw new Error("Expected a clean planning worktree at the approved commit.");
+  const parents = (await git(path, ["show", "-s", "--format=%P", commit])).trim();
+  if (!FULL_HASH.test(parents)) throw new Error("Expected one planning commit without merges.");
+  await git(path, ["merge-base", "--is-ancestor", parents, base]);
+  const raw = await git(path, ["diff-tree", "-r", "--raw", "--no-renames", "-z", parents, commit]);
+  const entries = raw.split("\0");
+  const files: string[] = [];
+  for (let i = 0; i < entries.length - 1; i += 2) {
+    const file = entries[i + 1]!;
+    if (/\.tfstate/i.test(file) || !/^:(000000|100644) 100644 [a-f0-9]+ [a-f0-9]+ [AM]$/.test(entries[i]!) ||
+        !/^(?:GLOSSARY(?:-MAP)?\.md|docs\/adr\/[\w.-]+\.md|src\/[\w-]+\/(?:GLOSSARY\.md|docs\/adr\/[\w.-]+\.md))$/.test(file))
+      throw new Error("Only regular glossary and ADR additions or edits can seed a spec PR.");
+    files.push(file);
+  }
+  if (!files.length) throw new Error("The planning commit has no documentation changes.");
+  if (parents !== base && (await git(path, ["diff", "--name-only", parents, base, "--", ...files])).trim())
+    throw new Error("The base changed these documents. Reconcile and approve the changes again.");
+  return files;
+}

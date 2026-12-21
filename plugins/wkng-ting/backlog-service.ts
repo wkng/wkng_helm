@@ -1,7 +1,9 @@
 import { cliCommand, type BbPluginApi } from "@get-bb/plugin-sdk";
 import { createCodeReader, type TicketCode } from "./code.ts";
 import { createBacklog, migrations, runId, type StoredTicket } from "./backlog.ts";
-import { githubRepository, originUrl } from "./git.ts";
+import { openPlanningDraft } from "./shared-pr.ts";
+import { createGitHub } from "./github.ts";
+import { createGit, fetchBranch, githubRepository, originUrl } from "./git.ts";
 import { defaultBranch } from "./remote-files.ts";
 import type { TrackerConfig } from "./rpc.ts";
 import type { Job } from "./run-queue.ts";
@@ -62,9 +64,7 @@ export function backlogService(bb: BbPluginApi, ops: {
     })));
   }
 
-  async function runTicket({ id, revision }: { id: number; revision: number }) {
-    const { project } = store.prepareRun(id);
-    if (store.ticket(id).revision !== revision) throw new Error("Ticket changed. Reload before running.");
+  async function destination(project: string) {
     const config = await ops.requireTracker(project);
     const code = config.kind === "github" ? { ...config, baseBranch: null } : config.code;
     if (!code) throw new Error("Set a repository and GitHub account in the target project's settings.");
@@ -74,7 +74,16 @@ export function backlogService(bb: BbPluginApi, ops: {
     }
     const githubToken = await ghToken(code.githubUser);
     const base = code.baseBranch ?? await defaultBranch(code.repository, githubToken, AbortSignal.timeout(30000));
-    const { branch, title, ticket, specThread } = store.prepareRun(id);
+    return { code, githubToken, base };
+  }
+
+  async function runTicket({ id, revision }: { id: number; revision: number }) {
+    const { project } = store.prepareRun(id);
+    if (store.ticket(id).revision !== revision) throw new Error("Ticket changed. Reload before running.");
+    const { code, githubToken, base } = await destination(project);
+    const { branch, title, ticket, specThread, docsPr, docsCommit } = store.prepareRun(id);
+    const planningPr = docsPr?.toLowerCase().startsWith(`https://github.com/${code.repository.toLowerCase()}/pull/`)
+      ? Number(docsPr.split("/").pop()) : undefined;
     const current = store.ticket(id);
     if (current.revision !== revision) throw new Error("Ticket changed. Reload before running.");
     if (current.pr && !current.pr.toLowerCase().startsWith(`https://github.com/${code.repository.toLowerCase()}/pull/`)) {
@@ -82,7 +91,7 @@ export function backlogService(bb: BbPluginApi, ops: {
     }
     await ops.enqueue({
       project, githubToken, repository: code.repository, tracker: { kind: "ting", item: ticket, id, specThread },
-      pullRequests: "spec", specPr: { branch, title, base }, notes: null, spec: ticket.spec, ticket: ticket.ticket,
+      pullRequests: "spec", specPr: { branch, title, base, planningPr, docsCommit: planningPr ? docsCommit ?? undefined : undefined }, notes: null, spec: ticket.spec, ticket: ticket.ticket,
     });
     changed();
     return null;
@@ -107,7 +116,7 @@ export function backlogService(bb: BbPluginApi, ops: {
       environment: { type: "host", hostId: source.hostId, workspace: { type: "managed-worktree", baseBranch: { kind: "default" } } },
       title: `Plan S-${id} · ${spec.title.slice(0, 60)}`,
       prompt: `${planningGrill(skill)}
-This thread owns Ting S-${id}. Use bb wkng-ting show-plan to read it. Keep specs and tickets in Ting even if this repository uses another tracker. Do not commit, push or create issues.
+This thread owns Ting S-${id}. Use bb wkng-ting show-plan to read it. Keep specs and tickets in Ting even if this repository uses another tracker. Do not commit during grilling. Never push or create issues directly. At spec approval Ting can publish an approved documentation commit.
 
 ${spec.title}
 ${spec.body}`,
@@ -146,6 +155,44 @@ ${spec.body}`,
   }
 
   const readiness = { type: "enum", values: ["ready", "todo"], description: "Skill assessment of implementation readiness" } as const;
+  const publishing = new Set<number>();
+  async function publishDocs(threadId: string, revision: number, commit: string) {
+    const spec = store.forThread(threadId);
+    if (spec.revision !== revision) throw new Error("Spec changed. Review show-plan first.");
+    if (spec.docsPr) throw new Error(`Planning docs already published at ${spec.docsPr}`);
+    if (!/^[a-f0-9]{40}$/.test(commit)) throw new Error("Provide the full planning commit SHA.");
+    if (publishing.has(spec.id)) throw new Error("Already publishing planning docs.");
+    publishing.add(spec.id);
+    try {
+      const pending = store.recordDocs(spec.id, revision, commit, null);
+      changed();
+      const thread = await bb.sdk.threads.get({ threadId });
+      if (!thread.environmentId) throw new Error("Missing planning environment.");
+      const env = await bb.sdk.environments.get({ environmentId: thread.environmentId });
+      if (!env.isWorktree || !env.path || env.status !== "ready") throw new Error("Use a ready planning worktree.");
+      const path = env.path;
+      const { code, githubToken, base } = await destination(thread.projectId);
+      if (githubRepository(await originUrl(path) ?? "")?.toLowerCase() !== code.repository.toLowerCase())
+        throw new Error("The planning worktree and configured repository must match.");
+      const remote = `https://github.com/${code.repository}.git`;
+      const signal = AbortSignal.timeout(60000);
+      const pulls = createGitHub(code.repository, githubToken, signal);
+      const git = createGit(remote, async () => githubToken, signal);
+      const fetchTip = (branch: string) => fetchBranch(path, remote, githubToken, branch, signal);
+      const number = await openPlanningDraft({ ...spec, base }, path, commit, await fetchTip(base), pulls,
+        expected => git.push(path, commit, spec.branch, expected), () => fetchTip(spec.branch));
+      const url = `https://github.com/${code.repository}/pull/${number}`;
+      store.recordDocs(spec.id, pending.revision, commit, url);
+      changed();
+      return url;
+    } catch (error) {
+      throw new Error(`S-${spec.id} planning publication incomplete. Check show-plan, then retry publish-docs with the current revision. ${error instanceof Error ? error.message : error}`);
+    } finally {
+      publishing.delete(spec.id);
+    }
+  }
+
+  const docsCommit = { type: "string", description: "Full SHA of the approved glossary and ADR commit to publish as a draft PR" } as const;
   const commands = {
     "import-scratch": cliCommand({
       summary: "Preview this project's .scratch plans or apply a reviewed preview to the shared Ting backlog",
@@ -187,13 +234,28 @@ ${spec.body}`,
       summary: "Save this planning thread's spec and optional new title",
       options: {
         revision: { type: "integer", required: true, min: 1, max: 1000000000, description: "Revision reviewed with show-plan" },
+        "docs-commit": docsCommit,
         title: { type: "string", description: "Concise spec title" },
         body: { type: "string", required: true, description: "Full spec text" },
       },
       async run(input, ctx) {
-        const spec = store.forThread(ctx.threadId ?? "");
-        saveSpec({ id: spec.id, revision: input.options.revision, title: input.options.title ?? spec.title, body: input.options.body }, "publish");
-        return { exitCode: 0, stdout: `Saved S-${spec.id}` };
+        if (!ctx.threadId) throw new Error("Run save-plan in the linked planning thread.");
+        const spec = store.forThread(ctx.threadId);
+        const saved = saveSpec({ id: spec.id, revision: input.options.revision, title: input.options.title ?? spec.title, body: input.options.body }, "publish");
+        const commit = input.options["docs-commit"];
+        const url = commit && await publishDocs(ctx.threadId, saved.revision, commit);
+        return { exitCode: 0, stdout: `Saved S-${spec.id}${url ? " · " + url : ""}` };
+      },
+    }),
+    "publish-docs": cliCommand({
+      summary: "Publish approved planning docs to the linked spec branch and open a draft PR",
+      options: {
+        revision: { type: "integer", required: true, min: 1, max: 1000000000, description: "Spec revision from show-plan" },
+        "docs-commit": { ...docsCommit, required: true },
+      },
+      async run({ options }, ctx) {
+        if (!ctx.threadId) throw new Error("Run publish-docs in the linked planning thread.");
+        return { exitCode: 0, stdout: await publishDocs(ctx.threadId, options.revision, options["docs-commit"]) };
       },
     }),
     "triage-ticket": cliCommand({

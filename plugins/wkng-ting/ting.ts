@@ -87,7 +87,7 @@ export type PullRequests = {
 };
 
 /** One PR per spec: each of the spec's tickets is pushed to `branch`, and the PR from it is titled `title`. */
-export type SpecPr = { branch: string; base: string; title: string; managed?: { number: number; expected: string; threadId: string } };
+export type SpecPr = { planningPr?: number; docsCommit?: string; branch: string; base: string; title: string; managed?: { number: number; expected: string; threadId: string } };
 
 /** GitHub issues carry a run's state as labels: in-progress while it runs, needs-human and a comment when it fails. */
 export function githubTracker(github: GitHubClient): Tracker {
@@ -278,7 +278,7 @@ async function runIssueSteps(
     if (specPr) {
       if (specPr.branch === specPr.base) throw new IssueFailure("The spec PR head and base must be different branches.");
       from = specPr.base;
-      if (specPr.managed || await deps.pulls.branchExists(specPr.branch)) {
+      if (specPr.planningPr || specPr.managed || await deps.pulls.branchExists(specPr.branch)) {
         existing = await matchingSpecPr(deps.pulls, specPr);
         if (!existing) {
           throw new IssueFailure(`${specPr.branch} exists without an open PR. Verify its base and open a PR to ${specPr.base} before retrying.`);
@@ -453,6 +453,8 @@ function ticketSection(ticket: Ticket, implSummary: string, findings: string, ro
 
 async function matchingSpecPr(pulls: PullRequests, specPr: SpecPr) {
   const open = await pulls.findOpenPullRequest(specPr.branch);
+  if (specPr.planningPr && open?.number !== specPr.planningPr)
+    throw new IssueFailure(`Planning PR #${specPr.planningPr} changed or closed. Check the spec before running tickets.`);
   if (specPr.managed) {
     const { number, expected } = specPr.managed;
     if (open?.number !== number) throw new IssueFailure(`PR #${number} changed or closed. Refusing to push ${specPr.branch}.`);

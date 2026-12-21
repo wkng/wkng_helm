@@ -71,6 +71,9 @@ export function SharedBoard({ project, projects, path, children }: {
     {props => children({
       ...props,
       heading: <>
+        {spec.docsPr ? <a className="text-sm underline" href={spec.docsPr} target="_blank" rel="noreferrer">
+          Spec PR #{spec.docsPr.split("/").pop()}
+        </a> : spec.docsCommit && <span className="text-sm text-muted-foreground">Planning docs pending · retry publish-docs in the spec thread</span>}
         {!spec.thread && <DocsToggle withDocs={withDocs} onChange={setWithDocs} />}
         <Button variant="secondary" disabled={plan.isPending} onClick={() => spec.thread ? navigate.toThread(spec.thread)
           : plan.mutate({ id: spec.id, project: planning?.id ?? project, skill }).then(id => navigate.toThread(id)).catch(() => undefined)}>

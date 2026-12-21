@@ -9,7 +9,7 @@ import {
 } from "@get-bb/plugin-sdk";
 import { z } from "zod";
 import { MAX_ISSUES_CAP, formatResult, type SpecPr, githubTracker, boardTracker, runIssue, selectIssues, ticketRun, type TingDeps, type Tracker } from "./ting.ts";
-import { createGit, fetchBranch } from "./git.ts";
+import { createGit, fetchBranch, requirePlanningDocs } from "./git.ts";
 import { createGitHub } from "./github.ts";
 import { afterDispatch, afterIdle, draft, draftForSpec, grillingLog, makeTickets, openDrafts, specLinks, startDraft, withPublishedSpec, withTickets, writeSpec, type Draft } from "./drafts.ts";
 import { boardTag, draftTag, draftsTag, ghAccountsTag, rpcContract, slotsTag, trackersTag, viewedTag } from "./rpc.ts";
@@ -118,7 +118,9 @@ export default async function plugin(bb: BbPluginApi) {
           // A default base is local main when it is ahead of origin, and a pass would push those commits.
           // The full ref skips bb's host fetch, which the host's git login may not be allowed to make,
           // so Ting fetches with its own token first.
-          const base = await fetchBranch((await defaultSource()).path, remoteUrl, target.githubToken, from, signal);
+          const checkout = (await defaultSource()).path;
+          const base = await fetchBranch(checkout, remoteUrl, target.githubToken, from, signal);
+          if (target.specPr?.docsCommit) await requirePlanningDocs(checkout, target.specPr.docsCommit, base);
           const expected = target.specPr?.managed?.expected;
           if (expected && base !== expected) throw new Error(`Remote ${from} moved. Expected ${expected}, fetched ${base}.`);
           record(ticketRun(ticket), { type: "base", commit: base });

@@ -9,7 +9,7 @@ The skills own the interview, spec format, ticket breakdown, test strategy and r
 | Action | Skill | Ting handles |
 | --- | --- | --- |
 | New idea or Plan | `grill-with-docs` by default, `grill-me` with Docs off | Project, worktree and linked thread |
-| Write spec | `to-spec` | Existing spec ID and SQLite publication |
+| Write spec | `to-spec` | SQLite spec and optional draft PR for approved docs |
 | Make tickets or Split | `to-tickets` | Tracker destination and dependency links |
 | Triage a markdown ticket | `triage` | File and thread selection |
 | Implement or fix findings | `tdd` | Approved ticket, branch, checks and commit |
@@ -37,7 +37,7 @@ its plan and tickets before uninstalling Ting, which removes plugin data.
   Omitting status defaults to To do. A tracked prerequisite must be Done before work starts.
   For existing tickets use `triage-ticket --ticket N --revision R --status ready|todo` in the
   linked thread with the ticket revision from show-plan. Add `--assign-default` to fill an empty assignment. You can change or clear the assignment before implementation.
-  These commands operate on the thread’s own spec. No planning commit or PR is required.
+  These commands operate on the thread’s own spec. Plans without domain doc edits need no GitHub account.
 - Add tickets, choose an implementation project or leave them unassigned, and optionally select a
   prerequisite in the same spec. A dependency can span repositories. Mark it Done to unblock the next ticket.
 - In project settings, choose Ting and configure the GitHub repository and account to run code.
@@ -50,6 +50,19 @@ its plan and tickets before uninstalling Ting, which removes plugin data.
   spec per repository. Ting records the link and moves the ticket to Review. Mark it Done after merge.
 - Projects previously using markdown open the shared backlog by default. **Legacy markdown board**
   still reads existing files. Existing plans are not imported, deleted or modified by this change.
+
+### Planning documents
+
+When the glossary or ADRs change, include the diff and draft PR in spec approval. In the linked
+planning worktree, commit only those approved files together. Append `--docs-commit FULL_SHA` to
+`save-plan`. Ting pushes that commit to the spec branch and opens a draft PR in the planning
+thread’s repository. Tickets in that repository build on the same branch. Other repositories
+keep separate PRs. With no doc changes, omit the flag. The first passing ticket opens the PR.
+
+For an existing plan or interrupted publication, review `bb wkng-ting show-plan` and use
+`bb wkng-ting publish-docs --revision N --docs-commit FULL_SHA` before the first implementation.
+A pending publication blocks implementation until resolved. Never push the planning branch directly.
+Keep the PR open until the spec is complete. A human marks it ready and merges it.
 
 ## GitHub Issues and legacy boards
 

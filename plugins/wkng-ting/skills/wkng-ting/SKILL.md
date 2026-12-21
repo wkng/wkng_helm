@@ -32,6 +32,19 @@ adds a ticket in the planning project when available. Choose ready for fully spe
 todo for missing inputs, human work or unclear blockers. For existing work use
 `bb wkng-ting triage-ticket --ticket N --revision R --status ready|todo` with the ticket revision
 from show-plan. Use `--assign-default` to fill an empty assignment from the spec. Reassign or clear the project in Ting. Keep plans in bb. Do not write tracker files for these specs.
+### Planning documents
+
+When the glossary or ADRs change, include the diff and draft PR in spec approval. In the linked
+planning worktree, commit only those approved files together. Append `--docs-commit FULL_SHA` to
+`save-plan`. Ting pushes that commit to the spec branch and opens a draft PR in the planning
+thread’s repository. Tickets in that repository build on the same branch. Other repositories
+keep separate PRs. With no doc changes, omit the flag. The first passing ticket opens the PR.
+
+For an existing plan or interrupted publication, review `bb wkng-ting show-plan` and use
+`bb wkng-ting publish-docs --revision N --docs-commit FULL_SHA` before the first implementation.
+A pending publication blocks implementation until resolved. Never push the planning branch directly.
+Keep the PR open until the spec is complete. A human marks it ready and merges it.
+
 Use the page to assign a project, mark Ready and implement. Mark Done after merge.
 The project settings offer Ting or GitHub Issues. Existing markdown projects
 retain a legacy board.

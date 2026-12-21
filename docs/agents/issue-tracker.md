@@ -19,6 +19,19 @@ spec, `T-34` for a Ting ticket and `#56` for a GitHub reference.
   If several tickets block work, list them all in the body and keep the ticket in To do until cleared.
   Read back the plan and report the IDs. Never duplicate a ticket after a lost response.
 
+### Planning documents
+
+When the glossary or ADRs change, include the diff and draft PR in spec approval. In the linked
+planning worktree, commit only those approved files together. Append `--docs-commit FULL_SHA` to
+`save-plan`. Ting pushes that commit to the spec branch and opens a draft PR in the planning
+thread’s repository. Tickets in that repository build on the same branch. Other repositories
+keep separate PRs. With no doc changes, omit the flag. The first passing ticket opens the PR.
+
+For an existing plan or interrupted publication, review `bb wkng-ting show-plan` and use
+`bb wkng-ting publish-docs --revision N --docs-commit FULL_SHA` before the first implementation.
+A pending publication blocks implementation until resolved. Never push the planning branch directly.
+Keep the PR open until the spec is complete. A human marks it ready and merges it.
+
 ## Triage and implementation
 
 Search the shared board by title or ID. Read the spec and ticket in Ting or use `show-plan` in

@@ -558,3 +558,20 @@ test("a shared ticket never publishes changes to a legacy scratch tracker", asyn
   assert.equal(prs.length, 0);
   assert.ok(!calls.some(c => c.startsWith("push ")));
 });
+
+test("the first ticket uses the planning draft and stops if that PR closed or was replaced", async () => {
+  for (const number of [null, 11, 12]) {
+    const { deps, calls, prs, edits } = fake({
+      openPrs: number ? { [specPr.branch]: { number, base: "main", body: "Planning docs" } } : {},
+    });
+    const result = await runIssue(deps, cfg, one, live(), { specPr: { ...specPr, planningPr: 11 } });
+    assert.equal(result.outcome, number === 11 ? "pass" : "fail");
+    assert.equal(calls.some(c => c.startsWith("spawn impl")), number === 11);
+    assert.equal(prs.length, 0);
+    if (number === 11) {
+      assert.ok(calls.includes("spawn impl Issue 1 from ting/spec-7"));
+      assert.equal(edits[0]?.pr, 11);
+      assert.match(edits[0]!.body, /^Planning docs/);
+    }
+  }
+});
