@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { planningStep, planningGrill, skillThread } from "./skill-thread.ts";
+import { planningStep, planningGrill, skillThread, workerParent } from "./skill-thread.ts";
 
 const source = { hostId: "host_a", path: "/Users/me/code/app" };
 
@@ -39,4 +39,11 @@ test("switching Docs off uses plain grilling without file edits", () => {
 
 test("manually linked non-Claude threads use the project skill name", () => {
   assert.match(planningStep("to-spec", 3, "codex"), /^Use the \/to-spec skill.*S-3/);
+});
+
+test("nested workers are visible without waking a parent or sharing its lifecycle", () => {
+  assert.deepEqual(workerParent(), {});
+  for (const parentThreadId of ["thr_spec", "thr_implementer"]) {
+    assert.deepEqual(workerParent(parentThreadId), { parentThreadId, parentNotifications: "off", visibility: "visible" });
+  }
 });

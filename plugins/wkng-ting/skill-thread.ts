@@ -39,3 +39,10 @@ export function skillThread(p: { project: string; source: { hostId: string; path
     environment: { type: "host" as const, hostId: p.source.hostId, workspace: { type: "unmanaged" as const, path: p.source.path } },
   };
 }
+
+// Parentage groups workers in bb. Ting controls when findings go back to the implementer.
+export function workerParent(parentThreadId?: string) {
+  return parentThreadId
+    ? { parentThreadId, parentNotifications: "off" as const, visibility: "visible" as const }
+    : {};
+}

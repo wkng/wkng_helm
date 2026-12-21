@@ -74,14 +74,14 @@ export function backlogService(bb: BbPluginApi, ops: {
     }
     const githubToken = await ghToken(code.githubUser);
     const base = code.baseBranch ?? await defaultBranch(code.repository, githubToken, AbortSignal.timeout(30000));
-    const { branch, title, ticket } = store.prepareRun(id);
+    const { branch, title, ticket, specThread } = store.prepareRun(id);
     const current = store.ticket(id);
     if (current.revision !== revision) throw new Error("Ticket changed. Reload before running.");
     if (current.pr && !current.pr.toLowerCase().startsWith(`https://github.com/${code.repository.toLowerCase()}/pull/`)) {
       throw new Error("This ticket already has a PR in a different repository.");
     }
     await ops.enqueue({
-      project, githubToken, repository: code.repository, tracker: { kind: "ting", item: ticket, id },
+      project, githubToken, repository: code.repository, tracker: { kind: "ting", item: ticket, id, specThread },
       pullRequests: "spec", specPr: { branch, title, base }, notes: null, spec: ticket.spec, ticket: ticket.ticket,
     });
     changed();

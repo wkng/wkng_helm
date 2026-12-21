@@ -110,7 +110,7 @@ export function createBacklog(db: Database, busy: (ticket: StoredTicket) => bool
     if (t.after && ticket(t.after).status !== "done") throw new Error(`Waiting for T-${t.after} to finish.`);
     const parent = spec(t.spec);
     return {
-      project: t.project, branch: parent.branch, title: parent.title,
+      project: t.project, specThread: parent.thread, branch: parent.branch, title: parent.title,
       ticket: { kind: "ting" as const, ...runId(t), title: t.title, text: t.body, specText: parent.body },
     };
   }

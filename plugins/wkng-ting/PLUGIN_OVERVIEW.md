@@ -43,7 +43,10 @@ its plan and tickets before uninstalling Ting, which removes plugin data.
 - In project settings, choose Ting and configure the GitHub repository and account to run code.
   An existing GitHub Issues project can also implement shared tickets using its configured repository.
   A Ready ticket with a project and no open dependency has an **Implement** button.
-- Workers implement and review in separate worktrees. Passing work opens or updates one code PR per
+- bb groups new implementation threads under the linked spec thread, with each review under its
+  implementer. If the spec thread is missing or archived, the implementation starts at the top level.
+  Worker results stay in Ting without waking the planning agent. Each worker uses a separate worktree.
+  Uncommitted files in the planning worktree are never inherited. Passing work opens or updates one code PR per
   spec per repository. Ting records the link and moves the ticket to Review. Mark it Done after merge.
 - Projects previously using markdown open the shared backlog by default. **Legacy markdown board**
   still reads existing files. Existing plans are not imported, deleted or modified by this change.

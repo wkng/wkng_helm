@@ -69,3 +69,13 @@ test("a Markdown export includes stable IDs, project, description and PR for rec
   for (const value of ["S-1", "T-1", "Shared design", "Acceptance details", "proj_web", "https://github.com/org/web/pull/12"])
     assert.ok(text.includes(value));
 });
+
+test("runs follow the spec thread even for tickets assigned to another project", () => {
+  const { store, spec } = setup();
+  const ticket = store.saveTicket({ spec: spec.id, title: "Work", body: "", status: "ready", project: "proj_web" });
+  assert.equal(store.prepareRun(ticket.id).specThread, null);
+  store.attach(spec.id, "thr_planning", "proj_api");
+  const run = store.prepareRun(ticket.id);
+  assert.equal(run.specThread, "thr_planning");
+  assert.equal(run.project, "proj_web");
+});

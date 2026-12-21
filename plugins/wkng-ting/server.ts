@@ -20,7 +20,7 @@ import { createTrackers, ghAccounts, switchAccount, type GithubProject, type Tic
 import { serial } from "./serial.ts";
 import { backlogService } from "./backlog-service.ts";
 import { createSpecThreads } from "./spec-threads.ts";
-import { PROVIDER, command, DEFAULT_GRILL, skillThread, type GrillSkill, type Skill } from "./skill-thread.ts";
+import { PROVIDER, workerParent, command, DEFAULT_GRILL, skillThread, type GrillSkill, type Skill } from "./skill-thread.ts";
 import { versionLine } from "./version.ts";
 
 const REASONING = ["low", "medium", "high", "xhigh", "max"];
@@ -73,6 +73,16 @@ export default async function plugin(bb: BbPluginApi) {
       if (!source) throw new Error(`project ${target.project} has no default source`);
       return source;
     }
+    async function availableSpecThread(id: string | null | undefined) {
+      if (!id) return;
+      try {
+        const thread = await threads.get({ threadId: id, signal });
+        if (thread.archivedAt == null) return id;
+      } catch {
+        signal.throwIfAborted();
+      }
+      log(`Spec thread ${id} unavailable. Starting a standalone implementation thread.`);
+    }
     async function spawn(title: string, prompt: string, model: string, reasoning: string, baseBranch: string, parentThreadId?: string) {
       const { hostId } = await defaultSource();
       const thread = await threads.spawn({
@@ -83,8 +93,7 @@ export default async function plugin(bb: BbPluginApi) {
         permissionMode: "auto", // never inherit `full`: workers stay in the workspace sandbox
         title,
         prompt,
-        // Ting validates the verdict before waking the implementer with any findings.
-        ...(parentThreadId && { parentThreadId, parentNotifications: "off", visibility: "visible" }),
+        ...workerParent(parentThreadId),
         environment: {
           type: "host",
           hostId,
@@ -114,7 +123,10 @@ export default async function plugin(bb: BbPluginApi) {
           if (expected && base !== expected) throw new Error(`Remote ${from} moved. Expected ${expected}, fetched ${base}.`);
           record(ticketRun(ticket), { type: "base", commit: base });
           started(from);
-          const threadId = await spawn(`Ting ${runLabel(ticketRun(ticket))}: ${ticket.title}`.slice(0, 80), prompt, s.implementerModel, s.implementerReasoning, `refs/remotes/origin/${from}`);
+          const specThread = target.tracker.kind === "ting" ? target.tracker.specThread : target.specPr?.managed?.threadId;
+          const parent = await availableSpecThread(specThread);
+          const threadId = await spawn(`Ting ${runLabel(ticketRun(ticket))}: ${ticket.title}`.slice(0, 80),
+            prompt, s.implementerModel, s.implementerReasoning, `refs/remotes/origin/${from}`, parent);
           return { threadId, base };
         },
         spawnReviewer: async (ticket, implementerId, branch, round, prompt) => {

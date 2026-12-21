@@ -59,7 +59,7 @@ ${notes.trim()}
 `
     : "";
   return `${command("tdd")} Implement ${what(ticket)} in this worktree. This run is unattended. Use the approved scope and test seams in the supplied context.
-If an unresolved product decision blocks work, report it and stop. Ting handles review and publication.
+If an unresolved product decision blocks work, report it and stop. Ting handles review and publication. Return results in your final response only. Do not message the parent thread.
 
 <issue>
 ${ticketBlock(ticket)}
