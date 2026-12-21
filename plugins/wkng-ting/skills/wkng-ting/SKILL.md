@@ -48,13 +48,19 @@ For an existing plan or interrupted publication, review `bb wkng-ting show-plan`
 `bb wkng-ting publish-docs --revision N --docs-commit FULL_SHA` before the first implementation.
 A pending publication blocks implementation until resolved. Never push the planning branch directly.
 
+For a new shared spec, choose Stacked PRs or pass `--stacked` to `create-plan` when requested.
+Otherwise use Single PR. In stacked mode, start one ticket at a time per repository. Ting opens
+one draft PR per ticket above the last open layer. Planning docs or a linked PR can seed the stack.
+A same-project prerequisite with a published PR in Review unblocks the next ticket. Other projects
+wait for Done. Leave merging to the human. Retry resumes interrupted stack registration.
+
 For an existing open PR, use Read spec → Link PR or
 `bb wkng-ting link-pr --spec N --revision R --project proj_ID --url URL` with the spec revision.
 Check `pulls` in show-plan. The link applies to tickets in that repository. Each run fetches its latest head.
 To recover a stopped or failed Ready ticket with a linked PR and user approval, use
 `bb wkng-ting retry-ticket --spec N --ticket T --revision R --project proj_ID --notes "Recovery instructions"`
 with the ticket revision. This starts a new worker and normal review and publication.
-Keep the PR open until the spec is complete. A human marks it ready and merges it.
+In Single PR mode, keep the PR open until the spec is complete. A human marks it ready and merges it.
 
 Use the page to assign a project, mark Ready and implement. Mark Done after merge.
 The project settings offer Ting or GitHub Issues. Existing markdown projects

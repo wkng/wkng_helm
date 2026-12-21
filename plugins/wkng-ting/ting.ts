@@ -1,5 +1,6 @@
 // Ting's loop: pure control flow over injected tracker, pull-request, agent-thread and
 // git operations, so every rule here is enforced by code and covered by tests.
+import type { ticketStack } from "./stack.ts";
 import { commitNudgePrompt, fixPrompt, implementerPrompt, reviewerPrompt } from "./prompts.ts";
 import { canMerge, isTerraformState } from "./spec-rules.ts";
 import { runLabel, type LookLine, type RunEvent, type RunTicket } from "./run-record.ts";
@@ -85,8 +86,8 @@ export type PullRequests = {
   branchExists(branch: string): Promise<boolean>;
 };
 
-/** One PR per spec: each of the spec's tickets is pushed to `branch`, and the PR from it is titled `title`. */
-export type SpecPr = { planningPr?: number; docsCommit?: string; branch: string; base: string; title: string; managed?: { number: number; expected: string; threadId: string } };
+/** Shared spec branch or a single ticket branch within a GitHub stack. */
+export type SpecPr = { stack?: ReturnType<typeof ticketStack>; planningPr?: number; docsCommit?: string; branch: string; base: string; title: string; managed?: { number: number; expected: string; threadId: string } };
 
 /** GitHub issues carry a run's state as labels: in-progress while it runs, needs-human and a comment when it fails. */
 export function githubTracker(github: GitHubClient): Tracker {
@@ -118,7 +119,7 @@ export type TingDeps = {
   pulls: PullRequests;
   agents: {
     /** Starts from `origin/<from>`, fetched fresh; `base` is the commit it starts at. */
-    spawnImplementer(ticket: Ticket, prompt: string, from: string, expectedTip?: string): Promise<{ threadId: string; base: string }>;
+    spawnImplementer(ticket: Ticket, prompt: string, from: string, expectedTip?: string, anchor?: string): Promise<{ threadId: string; base: string }>;
     spawnReviewer(ticket: Ticket, implementerId: string, baseBranch: string, round: number, prompt: string): Promise<string>;
     /** Resolves when the thread is idle; throws on timeout, error, or abort. */
     waitIdle(threadId: string, timeoutMs: number): Promise<void>;
@@ -274,7 +275,18 @@ async function runIssueSteps(
     // A spec's later tickets build on its earlier ones; its first starts from the base branch.
     let from = cfg.baseBranch;
     let existing: OpenPullRequest | null = null;
-    if (specPr) {
+    const stack = specPr?.stack;
+    if (stack?.saved) {
+      const pr = await stack.publish(deps.pulls, specPr!.title, stack.saved, signal);
+      await tracker.passed(n);
+      return { id: n, outcome: "pass", pr, rounds };
+    }
+    const parent = await stack?.parent(signal);
+    if (specPr && parent) {
+      from = parent.base;
+      if (specPr.branch === from || await deps.pulls.branchExists(specPr.branch))
+        throw new IssueFailure(`Ticket branch ${specPr.branch} already exists. Check it before retrying.`);
+    } else if (specPr) {
       if (specPr.branch === specPr.base) throw new IssueFailure("The spec PR head and base must be different branches.");
       from = specPr.base;
       if (specPr.planningPr || specPr.managed || await deps.pulls.branchExists(specPr.branch)) {
@@ -286,7 +298,7 @@ async function runIssueSteps(
       }
     }
     signal.throwIfAborted();
-    const impl = await agents.spawnImplementer(ticket, implementerPrompt(ticket, notes), from, existing?.sha);
+    const impl = await agents.spawnImplementer(ticket, implementerPrompt(ticket, notes), from, parent?.parentTip ?? existing?.sha, parent?.anchor);
     implId = impl.threadId;
     const base = impl.base;
     deps.record(n, { type: "implementer", threadId: implId });
@@ -337,6 +349,18 @@ async function runIssueSteps(
         const head = specPr?.branch ?? ws.branch;
         if (PROTECTED_BRANCHES.includes(head)) {
           throw new IssueFailure(`refusing to push protected branch ${head}`);
+        }
+        if (stack && parent && specPr) {
+          const body = ticketSection(ticket, await agents.output(implId), verdict.findings, round);
+          await stack.verify(parent, signal);
+          signal.throwIfAborted();
+          await git.push(ws.path, implHead, head, "0".repeat(implHead.length));
+          const publication = { base: parent.base, parentTip: parent.parentTip, tip: implHead, body };
+          stack.remember(publication);
+          const pr = await stack.publish(deps.pulls, specPr.title, publication, signal);
+          await tracker.passed(n);
+          await agents.archive(implId);
+          return { id: n, outcome: "pass", pr, rounds };
         }
         const open = specPr ? await matchingSpecPr(deps.pulls, specPr) : null;
         if (existing && open?.number !== existing.number) {

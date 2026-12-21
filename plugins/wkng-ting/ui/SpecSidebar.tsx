@@ -104,14 +104,16 @@ export function SpecSidebar({ subPath }: PluginNavPanelProps) {
 function NewIdea({ project, shared }: { project: string; shared?: boolean }) {
   const navigate = useBbNavigate();
   const [idea, setIdea] = useState("");
+  const [stacked, setStacked] = useState(false);
   const { withDocs, setWithDocs, skill } = useGrillMode();
   const inputId = useId();
   const start = experimental_useRpcMutation({ contract: rpcContract, method: "newIdea" });
   const ready = idea.trim() !== "" && !start.isPending;
   const submit = async () => {
-    const { threadId } = await start.mutate({ project, shared, idea: idea.trim(), skill });
+    const { threadId } = await start.mutate({ project, shared, stacked: shared && stacked, idea: idea.trim(), skill });
     setIdea("");
     setWithDocs(true);
+    setStacked(false);
     navigate.toThread(threadId);
   };
   const send = () => {
@@ -155,6 +157,12 @@ function NewIdea({ project, shared }: { project: string; shared?: boolean }) {
         />
         <div className="flex items-center gap-1.5 py-1.5 pr-1.5 pl-2">
           <DocsToggle withDocs={withDocs} onChange={setWithDocs} />
+          {shared && <select aria-label="Pull request strategy" value={stacked ? "stacked" : "single"}
+            className="min-w-0 bg-transparent text-xs text-muted-foreground" disabled={start.isPending}
+            onChange={event => setStacked(event.target.value === "stacked")}>
+            <option value="single">Single PR</option>
+            <option value="stacked">Stacked PRs</option>
+          </select>}
           <span className="flex-1" />
           <button
             type="submit"

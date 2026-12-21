@@ -23,6 +23,7 @@ export function SharedBoard({ project, projects, path, children }: {
   const navigate = useBbNavigate();
   const open = (id?: number) => navigate.toPluginPanel(PANEL_PATH, { subPath: sharedPath(project, id ? String(id) : null) });
   const [targetProject, setTargetProject] = useState(project);
+  const [strategy, setStrategy] = useState<Spec["strategy"]>("single");
   const [exporting, setExporting] = useState(false);
   const [editingSpec, editSpec] = useState<Spec | null>(null);
   const saveSpec = experimental_useRpcMutation({ contract: rpcContract, method: "saveSpec" });
@@ -38,9 +39,10 @@ export function SharedBoard({ project, projects, path, children }: {
       <h1 className="text-xl font-semibold">{editingSpec ? "Edit spec" : "New spec"}</h1>
       {alert}
       <Editor initial={editingSpec ?? undefined} pending={saveSpec.isPending}
-        cancel={() => editingSpec ? editSpec(null) : open()}
-        submit={fields => saveSpec.mutate({ ...fields, planningProject: targetProject, ...(editingSpec && { id: editingSpec.id, revision: editingSpec.revision }) })
+        cancel={() => { setStrategy("single"); editingSpec ? editSpec(null) : open(); }}
+        submit={fields => saveSpec.mutate({ ...fields, strategy: editingSpec?.strategy ?? strategy, planningProject: targetProject, ...(editingSpec && { id: editingSpec.id, revision: editingSpec.revision }) })
           .then(s => {
+            setStrategy("single");
             editSpec(null);
             navigate.toPluginPanel(PANEL_PATH, { subPath: sharedPath(targetProject, String(s.id)) });
           }).catch(() => undefined)}>
@@ -49,6 +51,12 @@ export function SharedBoard({ project, projects, path, children }: {
             {projects.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
           </select>
         </label>
+        {!editingSpec && <label className="text-sm">Pull request strategy
+          <select className={field} value={strategy} onChange={e => setStrategy(e.target.value === "stacked" ? "stacked" : "single")}>
+            <option value="single">Single PR per repository</option>
+            <option value="stacked">Stacked PRs · one PR per ticket</option>
+          </select>
+        </label>}
         {editingSpec && <p className="text-xs text-muted-foreground">Existing ticket assignments stay unchanged.</p>}
       </Editor>
     </div>
@@ -75,12 +83,13 @@ export function SharedBoard({ project, projects, path, children }: {
     {props => children({
       ...props,
       heading: <>
+        {spec.strategy === "stacked" && <span className="text-xs text-muted-foreground" title="Each ticket builds on the latest open PR in its repository">Stacked PRs</span>}
         {spec.pulls.map(p => <a className="text-sm underline" key={p.repository} title={p.branch}
           href={`https://github.com/${p.repository}/pull/${p.number}`} target="_blank" rel="noreferrer">
           {p.repository}#{p.number}
         </a>)}
         {spec.docsPr ? <a className="text-sm underline" href={spec.docsPr} target="_blank" rel="noreferrer">
-          Spec PR #{spec.docsPr.split("/").pop()}
+          {spec.strategy === "stacked" ? "Planning PR" : "Spec PR"} #{spec.docsPr.split("/").pop()}
         </a> : spec.docsCommit && <span className="text-sm text-muted-foreground">Planning docs pending · retry publish-docs in the spec thread</span>}
         {!spec.thread && <DocsToggle withDocs={withDocs} onChange={setWithDocs} />}
         <Button variant="secondary" disabled={plan.isPending} onClick={() => spec.thread ? navigate.toThread(spec.thread)
@@ -100,7 +109,7 @@ export function SharedBoard({ project, projects, path, children }: {
         const url = String(new FormData(e.currentTarget).get("url"));
         link.mutate({ id: spec.id, revision: spec.revision, project, url }).then(() => setLinking(null)).catch(() => undefined);
       }}>
-        <label className="text-sm">All tickets in {current?.name} will start from and publish to this PR.
+        <label className="text-sm">{spec.strategy === "stacked" ? "Use this PR as the bottom of the stack" : "Publish tickets to this PR"} in {current?.name}.
           <input required type="url" name="url" placeholder="https://github.com/owner/repo/pull/123" className={field} />
         </label>
         {link.error && <p role="alert" className="text-sm text-destructive">{link.error.message}</p>}

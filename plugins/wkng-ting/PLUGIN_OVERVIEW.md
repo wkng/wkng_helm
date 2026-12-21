@@ -34,12 +34,12 @@ its plan and tickets before uninstalling Ting, which removes plugin data.
   header shows progress and **Open in Ting**.
   From that thread, use `bb wkng-ting show-plan`, `save-plan --revision N --title … --body …`, or `add-ticket --title … --body … --status ready|todo`.
   Use the revision from `show-plan` for N. Omit `--title` to preserve the existing title. The skill chooses Ready for well-defined agent work and To do for missing inputs or human decisions.
-  Omitting status defaults to To do. A tracked prerequisite must be Done before work starts.
+  Omitting status defaults to To do. A tracked prerequisite normally needs to be Done before work starts.
   For existing tickets use `triage-ticket --ticket N --revision R --status ready|todo` in the
   linked thread with the ticket revision from show-plan. Add `--assign-default` to fill an empty assignment. You can change or clear the assignment before implementation.
   These commands operate on the thread’s own spec. Plans without domain doc edits need no GitHub account.
 - If the spec already has an open PR, choose **Read spec → Link PR** in its implementation project.
-  Paste the GitHub PR URL. All tickets for that repository use its latest head and append to the same PR.
+  Paste the GitHub PR URL. In Single PR mode, tickets for that repository use its latest head and append to the same PR.
   A closed, replaced or rewritten branch that loses the linked commit stops the run. Other repositories keep their own branches.
 - Add tickets, choose an implementation project or leave them unassigned, and optionally select a
   prerequisite in the same spec. A dependency can span repositories. Mark it Done to unblock the next ticket.
@@ -49,10 +49,25 @@ its plan and tickets before uninstalling Ting, which removes plugin data.
 - bb groups new implementation threads under the linked spec thread, with each review under its
   implementer. If the spec thread is missing or archived, the implementation starts at the top level.
   Worker results stay in Ting without waking the planning agent. Each worker uses a separate worktree.
-  Uncommitted files in the planning worktree are never inherited. Passing work opens or updates one code PR per
-  spec per repository. Ting records the link and moves the ticket to Review. Mark it Done after merge.
+  Uncommitted files in the planning worktree are never inherited. Passing work publishes to GitHub using the strategy selected at spec creation. Ting records the link and moves the ticket to Review. Mark it Done after merge.
 - Projects previously using markdown open the shared backlog by default. **Legacy markdown board**
   still reads existing files. Existing plans are not imported, deleted or modified by this change.
+
+### Stacked PRs
+
+Choose **Stacked PRs** in New idea or New spec, or use `bb wkng-ting create-plan --stacked`.
+Single PR remains the default. Each repository has its own sequence. A planning draft or linked
+PR forms the bottom layer when present. Otherwise the first ticket targets the configured base.
+
+Start one ticket at a time in the order you want to review them. Each passing ticket opens a
+draft PR above the latest open layer. Ting registers the GitHub stack when the second PR opens.
+A prerequisite in the same project can unblock the next ticket as soon as it has a PR in Review.
+Cross-project dependencies still require Done. Mark tickets Done after merging on GitHub.
+
+If registration fails after publishing a branch, **Retry** checks the saved commit and resumes
+publication. If a parent closed without merging or a layer diverged, check the stack on GitHub.
+Merge from the bottom. Ting reads the remaining branch chain again before the next run.
+Deleting a ticket leaves its published branch in the spec’s history.
 
 ### Deleting shared backlog items
 

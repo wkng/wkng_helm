@@ -30,6 +30,9 @@ export function createRunQueue(ops: Operations) {
     const key = jobKey(job.project, job);
     if (isBusy(job.project, job)) throw new Error(`${runLabel(job)} is already queued or running`);
     if (job.spec !== null) {
+      if (job.specPr?.stack && [...pending.values(), ...active.values()].some(({ job: other }) =>
+        other.spec === job.spec && other.repository.toLowerCase() === job.repository.toLowerCase()))
+        throw new Error("Wait for the previous stack ticket to finish.");
       const reserved = [...pending.values(), ...active.values()].flatMap(({ job: other }) =>
         other.spec === null ? [] : [{ project: other.project, spec: other.spec }]);
       if (!canStartRun({ project: job.project, spec: job.spec }, reserved)) {

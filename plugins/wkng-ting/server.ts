@@ -113,14 +113,15 @@ export default async function plugin(bb: BbPluginApi) {
       log,
       record,
       agents: {
-        spawnImplementer: async (ticket, prompt, from, expectedTip) => {
+        spawnImplementer: async (ticket, prompt, from, expectedTip, anchor) => {
           const s = await settings.get();
           // A default base is local main when it is ahead of origin, and a pass would push those commits.
           // The full ref skips bb's host fetch, which the host's git login may not be allowed to make,
           // so Ting fetches with its own token first.
           const checkout = (await defaultSource()).path;
           const base = await fetchBranch(checkout, remoteUrl, target.githubToken, from, signal);
-          if (target.specPr?.docsCommit) await requirePlanningDocs(checkout, target.specPr.docsCommit, base);
+          const required = anchor ?? target.specPr?.docsCommit;
+          if (required) await requirePlanningDocs(checkout, required, base);
           const expected = target.specPr?.managed?.expected ?? expectedTip;
           if (expected && base !== expected) throw new Error(`Remote ${from} moved. Expected ${expected}, fetched ${base}.`);
           record(ticketRun(ticket), { type: "base", commit: base });
@@ -460,8 +461,8 @@ export default async function plugin(bb: BbPluginApi) {
       await plans.publish(threadId);
       return null;
     },
-    async newIdea({ project, idea, skill, shared: inBacklog }) {
-      if (inBacklog) return shared.newIdea(project, idea, skill);
+    async newIdea({ project, idea, skill, shared: inBacklog, stacked }) {
+      if (inBacklog) return shared.newIdea(project, idea, skill, stacked);
       const tracker = await requireTracker(project);
       if (tracker.kind !== "github") throw new Error("Start a spec from the shared backlog.");
       const threadId = await startSkillThread({ project, skill, argument: idea, title: `Idea: ${idea.slice(0, 60)}` });

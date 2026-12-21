@@ -186,3 +186,10 @@ test("deleting a shared spec clears its linked header without calls to GitHub or
   assert.deepEqual(sent, []);
   assert.deepEqual(await handlers.backlog(), []);
 });
+
+test("New idea remembers stacked PRs for this plan only", async () => {
+  const { handlers, newIdea } = fixture();
+  await newIdea("proj_a", "Export", "grill-with-docs", true);
+  assert.equal((await handlers.backlog())[0].strategy, "stacked");
+  assert.equal((await handlers.saveSpec({ title: "Other", body: "" })).strategy, "single");
+});

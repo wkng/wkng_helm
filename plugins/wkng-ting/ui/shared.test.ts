@@ -7,7 +7,7 @@ const projects = [{ id: "proj_a", name: "One" }, { id: "proj_b", name: "Two" }];
 const first = { id: 8, revision: 1, title: "Build API", body: "", status: "ready" as const, after: null,
   project: "proj_a", spec: 7, pr: null, running: false, result: null };
 const second = { ...first, id: 9, title: "Ship UI", project: "proj_b", after: 8 };
-const plan: Plan = { docsCommit: null, docsPr: null, id: 7, branch: "test", title: "Release", body: "", thread: null, planningProject: null, revision: 1, tickets: [first, second] };
+const plan: Plan = { strategy: "single", docsCommit: null, docsPr: null, id: 7, branch: "test", title: "Release", body: "", thread: null, planningProject: null, revision: 1, tickets: [first, second] };
 
 test("original spec and ticket views preserve cross-project links and readiness", () => {
   const view = specDetail.parse(specView(plan, projects));
@@ -50,4 +50,13 @@ test("switching projects scopes shared lists and search while preserving cross-p
     assert.equal(searchPlans(visible, "T-8").length, project === "proj_a" ? 1 : 0);
     assert.deepEqual(projectPlans(plans, project, true), plans);
   }
+});
+
+test("a reviewed stack PR unblocks only its own project and only in stacked mode", () => {
+  const reviewed = { ...first, status: "review" as const, pr: "https://github.com/o/r/pull/1" };
+  const local = { ...second, project: first.project };
+  const view = { ...plan, tickets: [reviewed, local] };
+  assert.equal(specView(view, projects).tickets[1].status, "waiting");
+  assert.equal(specView({ ...view, strategy: "stacked" }, projects).tickets[1].status, "ready");
+  assert.equal(specView({ ...view, strategy: "stacked", tickets: [reviewed, second] }, projects).tickets[1].status, "waiting");
 });

@@ -166,3 +166,41 @@ test("linked PRs follow the repository, survive reopening and guard stale or act
   assert.throws(() => store.runBranch(spec.id, link.project, "team/api", "main"), /another repository/);
   assert.throws(() => store.runBranch(spec.id, link.project, "team/web", "dev"), /base/);
 });
+
+test("stack plans persist their strategy and follow publication order per repository", () => {
+  const { db, store, spec } = setup();
+  assert.equal(spec.strategy, "single");
+  const plan = store.createPlan("thr_stack", { title: "Work", body: "Build", strategy: "stacked" });
+  const fresh = createBacklog(db);
+  assert.equal(fresh.saveSpec({ id: plan.id, title: "New title", body: "Design", revision: plan.revision }).strategy, "stacked");
+  const add = (project: string, after: number | null = null) =>
+    fresh.saveTicket({ spec: plan.id, title: "Task", body: "", status: "ready", after, project });
+  const later = add("proj_web");
+  const first = add("proj_web");
+  const dependent = add("proj_web", first.id);
+  const api = add("proj_api", first.id);
+  assert.throws(() => fresh.prepareRun(dependent.id), /Waiting/);
+  fresh.passed(first.id, "Team/Web", 12);
+  assert.equal(fresh.prepareRun(dependent.id).project, "proj_web");
+  assert.throws(() => fresh.prepareRun(api.id), /Waiting/);
+  const published = fresh.passed(later.id, "team/web", 14);
+  fresh.remove({ kind: "ticket", spec: plan.id, id: later.id, revision: published.revision });
+  assert.deepEqual(fresh.stackPlan(dependent.id, "team/web", "main")?.layers.map(l => l.number), [12, 14]);
+  assert.deepEqual(fresh.stackPlan(api.id, "team/api", "dev")?.layers, []);
+  fresh.remember(dependent.id, "team/web", "parent", "old", "new", "reviewed");
+  assert.equal(store.stackPlan(dependent.id, "team/web", "main")?.saved?.tip, "new");
+  const another = add("proj_web");
+  assert.throws(() => fresh.stackPlan(another.id, "team/web", "main"), /Finish publishing/);
+  fresh.passed(dependent.id, "team/web", 15);
+  assert.equal(fresh.stackPlan(another.id, "team/web", "main")?.layers.length, 3);
+});
+
+test("approved planning docs seed only their own repository stack", () => {
+  const { store } = setup();
+  const plan = store.saveSpec({ title: "Stack", strategy: "stacked", body: "" });
+  const ticket = store.saveTicket({ spec: plan.id, project: "proj_web", title: "Task", body: "", status: "ready" });
+  const sha = "a".repeat(40);
+  store.recordDocs(plan.id, plan.revision, sha, "https://github.com/team/web/pull/9");
+  assert.deepEqual(store.stackPlan(ticket.id, "team/web", "main")?.layers, [{ number: 9, branch: plan.branch, anchor: sha }]);
+  assert.deepEqual(store.stackPlan(ticket.id, "team/api", "main")?.layers, []);
+});

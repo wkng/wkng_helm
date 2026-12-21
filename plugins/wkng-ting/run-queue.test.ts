@@ -204,3 +204,19 @@ test("spec stop cancels only its own active or pending run and stays silent", as
   assert.equal(running[0]?.reason, "spec-stopped");
   await queue.dispose();
 });
+
+test("two bb projects sharing a repository cannot race to extend the same stack", async () => {
+  const queue = createRunQueue({
+    async save() {},
+    async execute(_, signal) { await new Promise<void>(resolve => signal.addEventListener("abort", () => resolve())); },
+    slotsChanged() {}, onError: assert.fail,
+  });
+  const stacked = (project: string): Job => ({
+    ...job(project), spec: "S-1", project,
+    specPr: { branch: project, base: "main", title: project, stack: {} as NonNullable<Job["specPr"]>["stack"] },
+  });
+  const first = queue.enqueue(stacked("proj_a"));
+  await assert.rejects(queue.enqueue(stacked("proj_b")), /previous stack ticket/);
+  await first;
+  await queue.dispose();
+});

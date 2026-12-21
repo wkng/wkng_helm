@@ -3,7 +3,7 @@ import { approvedDocs } from "./git.ts";
 import type { PullRequests, SpecPr } from "./ting.ts";
 
 export async function openPlanningDraft(
-  spec: Pick<SpecPr, "branch" | "base" | "title"> & { id: number }, path: string, commit: string, baseTip: string,
+  spec: Pick<SpecPr, "branch" | "base" | "title"> & { id: number; strategy?: string }, path: string, commit: string, baseTip: string,
   pulls: PullRequests, push: (expected: string) => Promise<void>, remoteTip: () => Promise<string>,
 ) {
   if (!/^ting\/spec-[0-9a-f]+$/.test(spec.branch) || spec.branch === spec.base)
@@ -24,7 +24,7 @@ export async function openPlanningDraft(
   return pulls.openPullRequest({
     head: spec.branch, base: spec.base, title: spec.title, draft: true,
     body: [`## Ting S-${spec.id}`, "Approved planning documents", ...files.map(f => "- `" + f + "`"),
-      "", "Reviewed tickets will be added to this branch. Mark ready for review when the spec is complete."].join("\n"),
+      "", spec.strategy === "stacked" ? "This is the bottom PR. Each reviewed ticket gets its own PR above it." : "Reviewed tickets will be added to this branch. Mark ready for review when the spec is complete."].join("\n"),
   });
 }
 

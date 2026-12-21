@@ -2,6 +2,7 @@ import { cliCommand, type BbPluginApi } from "@get-bb/plugin-sdk";
 import { createCodeReader, type TicketCode } from "./code.ts";
 import { createBacklog, migrations, runId, type StoredTicket } from "./backlog.ts";
 import { readSpecPull, openPlanningDraft } from "./shared-pr.ts";
+import { ticketStack } from "./stack.ts";
 import { createGitHub } from "./github.ts";
 import { createGit, fetchBranch, githubRepository, originUrl } from "./git.ts";
 import { defaultBranch } from "./remote-files.ts";
@@ -108,10 +109,16 @@ export function backlogService(bb: BbPluginApi, ops: {
       throw new Error("This ticket already has a PR in a different repository.");
     }
     const target = store.runBranch(current.spec, project, code.repository, base);
-    if (retry && !target.planningPr) throw new Error("Link the spec PR before retrying.");
+    const plan = store.stackPlan(id, code.repository, base);
+    const specPr = plan ? {
+      branch: plan.branch, base, title: `${ticket.spec}/${ticket.ticket} · ${ticket.title}`,
+      stack: ticketStack(plan, code.repository, githubToken, p =>
+        store.remember(id, code.repository, p.base, p.parentTip, p.tip, p.body)),
+    } : { ...target, title, base };
+    if (retry && !plan && !target.planningPr) throw new Error("Link the spec PR before retrying.");
     await ops.enqueue({
       project, githubToken, repository: code.repository, tracker: { kind: "ting", item: ticket, id, specThread },
-      pullRequests: "spec", specPr: { ...target, title, base }, notes: retry?.notes ?? null, spec: ticket.spec, ticket: ticket.ticket,
+      pullRequests: "spec", specPr, notes: retry?.notes ?? null, spec: ticket.spec, ticket: ticket.ticket,
     });
     changed();
     return null;
@@ -137,6 +144,7 @@ export function backlogService(bb: BbPluginApi, ops: {
       title: `Plan S-${id} · ${spec.title.slice(0, 60)}`,
       prompt: `${planningGrill(skill)}
 This thread owns Ting S-${id}. Use bb wkng-ting show-plan to read it. Keep specs and tickets in Ting even if this repository uses another tracker. Do not commit during grilling. Never push or create issues directly. At spec approval Ting can publish an approved documentation commit.
+${spec.strategy === "stacked" ? "Ting will publish one stacked PR per ticket in each repository. Keep tickets independently reviewable and identify sequential dependencies." : ""}
 
 ${spec.title}
 ${spec.body}`,
@@ -270,10 +278,11 @@ ${spec.body}`,
       options: {
         title: { type: "string", required: true, description: "Spec title" },
         body: { type: "string", required: true, description: "Full spec text" },
+        stacked: { type: "boolean", description: "Publish one stacked PR per ticket" },
       },
       async run(input, ctx) {
         if (!ctx.threadId) throw new Error("Run create-plan in a bb thread.");
-        const spec = store.createPlan(ctx.threadId, input.options, ctx.projectId ?? null);
+        const spec = store.createPlan(ctx.threadId, { ...input.options, strategy: input.options.stacked ? "stacked" : "single" }, ctx.projectId ?? null);
         changed();
         return { exitCode: 0, stdout: `Created S-${spec.id}` };
       },
@@ -367,8 +376,8 @@ ${spec.body}`,
       async saveTicket(input: Parameters<typeof saveTicket>[0]) { return saveTicket(input); },
     },
     commands, passed: store.passed, linkedPlan: store.linkedPlan,
-    async newIdea(project: string, idea: string, skill: GrillSkill) {
-      const spec = saveSpec({ title: idea.trim().split("\n")[0].slice(0, 200), body: idea, planningProject: project }, "idea");
+    async newIdea(project: string, idea: string, skill: GrillSkill, stacked = false) {
+      const spec = saveSpec({ strategy: stacked ? "stacked" : "single", title: idea.trim().split("\n")[0].slice(0, 200), body: idea, planningProject: project }, "idea");
       try {
         return { threadId: await start(spec.id, project, skill) };
       } catch (error) {

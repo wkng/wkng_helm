@@ -602,3 +602,41 @@ test("a later ticket builds on the latest linked PR commit and guards that tip w
   assert.equal(edits[0].pr, 84);
   assert.match(edits[0].body, /^Ticket one/);
 });
+
+test("a stacked run publishes the reviewed ticket to a new branch and resumes registration after an API failure", async t => {
+  const { ticketStack } = await import("./stack.ts");
+  const { deps, calls, prs, edits } = fake();
+  const ticket = { kind: "ting" as const, spec: "S-1", ticket: "T-2", title: "Export", text: "Build", specText: "Design" };
+  deps.tracker = boardTracker(async () => ticket);
+  const branch = "ting/spec-abc-t2";
+  const base = "ting/spec-abc-t1";
+  const writes: unknown[] = [];
+  let registered = false;
+  t.mock.method(globalThis, "fetch", async (url: string, init: RequestInit) => {
+    const path = url.split("/repos/o/r")[1];
+    if (path === "/pulls/98") return Response.json({ state: "open", base: { ref: "main" },
+      head: { ref: base, sha: "parent", repo: { full_name: "o/r" } } });
+    if (path === "/git/ref/heads/" + branch) return Response.json({ object: { sha: "abc123" } });
+    if (path === "/stacks?pull_request=98") return Response.json([]);
+    assert.equal(path, "/stacks");
+    writes.push(JSON.parse(String(init.body)));
+    return registered ? Response.json({ number: 7 }) : new Response("busy", { status: 409 });
+  });
+  let saved: Parameters<typeof ticketStack>[0]["saved"] = null;
+  const stack = () => ticketStack({ branch, trunk: "main", layers: [{ number: 98, branch: base }], saved },
+    "o/r", "token", p => { saved = { ...p, repository: "o/r" }; });
+  const run = () => runIssue(deps, cfg, ticket, live(), { specPr: { branch, title: "Export", base: "main", stack: stack() } });
+  assert.equal((await run()).outcome, "fail");
+  assert.ok(calls.includes("spawn impl Export from " + base));
+  assert.equal(prs[0].head, branch);
+  assert.equal(prs[0].base, base);
+  assert.match(prs[0].body, /T-2/);
+  registered = true;
+  deps.pulls.findOpenPullRequest = async () => ({ number: 99, sha: "abc123", base, body: "" });
+  assert.equal((await run()).outcome, "pass");
+  assert.deepEqual(writes, [{ pull_requests: [98, 99] }, { pull_requests: [98, 99] }]);
+  assert.equal(calls.filter(c => c.startsWith("spawn impl")).length, 1);
+  assert.equal(calls.filter(c => c.startsWith("push ")).length, 1);
+  assert.equal(edits.length, 0);
+  assert.equal(prs.length, 1);
+});
