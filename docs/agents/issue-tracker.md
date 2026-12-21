@@ -10,7 +10,7 @@ spec, `T-34` for a Ting ticket and `#56` for a GitHub reference.
   Use `/grill-with-docs` by default, or `/grill-me` with Docs off. Run `bb wkng-ting show-plan` to check the linked spec first.
 - For `/to-spec`, publish the approved text with `bb wkng-ting create-plan --title 'Title' --body 'Full text'`
   in an unlinked thread. In an existing planning thread, check the ID and use
-  `bb wkng-ting save-plan --title 'Concise title' --body 'Full replacement text'`. Each thread owns at most one plan.
+  `bb wkng-ting save-plan --revision N --title 'Concise title' --body 'Full replacement text'`. Use the reviewed revision from `show-plan` for N. If it changed, reconcile edits before retrying. Each thread owns at most one plan.
   Return the S- ID. Shared specs have no GitHub labels.
   If a different spec is linked, open the correct planning thread. Use quoted arguments for multiline text.
 - For `/to-tickets`, check existing tickets first. After approval, create one ticket at a time with

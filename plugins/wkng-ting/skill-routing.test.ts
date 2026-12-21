@@ -46,9 +46,14 @@ test("shared planning buttons invoke one skill in the linked idle thread and res
   const first = handlers.planStep(input);
   await assert.rejects(handlers.planStep(input), /Already sending/);
   await first;
-  assert.match(sent[0], /^\/mattpocock-skills:to-spec .*S-1.*save-plan --title/);
-  await commands["save-plan"].run({ ...args, options: { title: "Work", body: "Approved" } }, ctx);
-  await commands["save-plan"].run({ ...args, options: { body: "Revised" } }, ctx);
+  assert.match(sent[0], /^\/mattpocock-skills:to-spec .*S-1.*save-plan --revision .*--title/);
+  const edited = await handlers.saveSpec({ ...spec, title: "Human edit" });
+  assert.equal(linkedPlan(threadId)?.next, "to-spec");
+  const publish = (revision: number) => commands["save-plan"].run({ ...args, options: { revision, title: "Work", body: "Approved" } }, ctx);
+  await assert.rejects(async () => publish(spec.revision), /Spec changed/);
+  assert.equal((await handlers.backlog())[0].title, "Human edit");
+  await publish(edited.revision);
+  await commands["save-plan"].run({ ...args, options: { revision: edited.revision + 1, body: "Revised" } }, ctx);
   const [saved] = await handlers.backlog();
   assert.equal(saved.title, "Work");
   assert.equal(saved.body, "Revised");

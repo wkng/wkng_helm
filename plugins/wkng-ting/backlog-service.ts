@@ -23,8 +23,8 @@ export function backlogService(bb: BbPluginApi, ops: {
   const busy = (t: StoredTicket) => !!t.project && ops.isBusy(t.project, runId(t));
   const store = createBacklog(db, busy);
   const changed = () => bb.rpc.experimental_invalidate(["backlog"]);
-  function saveSpec(input: Parameters<typeof store.saveSpec>[0]) {
-    const saved = store.saveSpec(input);
+  function saveSpec(input: Parameters<typeof store.saveSpec>[0], mode?: Parameters<typeof store.saveSpec>[1]) {
+    const saved = store.saveSpec(input, mode);
     changed();
     return saved;
   }
@@ -167,12 +167,13 @@ ${spec.body}`,
     "save-plan": cliCommand({
       summary: "Save this planning thread's spec and optional new title",
       options: {
+        revision: { type: "integer", required: true, min: 1, max: 1000000000, description: "Revision reviewed with show-plan" },
         title: { type: "string", description: "Concise spec title" },
         body: { type: "string", required: true, description: "Full spec text" },
       },
       async run(input, ctx) {
         const spec = store.forThread(ctx.threadId ?? "");
-        saveSpec({ ...spec, title: input.options.title ?? spec.title, body: input.options.body });
+        saveSpec({ ...spec, revision: input.options.revision, title: input.options.title ?? spec.title, body: input.options.body }, "publish");
         return { exitCode: 0, stdout: `Saved S-${spec.id}` };
       },
     }),
@@ -198,8 +199,7 @@ ${spec.body}`,
     },
     commands, passed: store.passed, linkedPlan: store.linkedPlan,
     async newIdea(project: string, idea: string, skill: GrillSkill) {
-      const spec = store.saveSpec({ title: idea.trim().split("\n")[0].slice(0, 200), body: idea }, true);
-      changed();
+      const spec = saveSpec({ title: idea.trim().split("\n")[0].slice(0, 200), body: idea }, "idea");
       try {
         return { threadId: await start(spec.id, project, skill) };
       } catch (error) {

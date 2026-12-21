@@ -70,11 +70,12 @@ export function createBacklog(db: Database, busy: (ticket: StoredTicket) => bool
     if (!row) throw new Error("This thread already has a plan. Use show-plan before editing it.");
     return storedSpec.parse(row);
   }
-  function saveSpec(input: z.input<typeof specInput>, idea = false) {
+  function saveSpec(input: z.input<typeof specInput>, mode: "edit" | "idea" | "publish" = "edit") {
     const { id, revision, title, body } = specInput.parse(input);
     const row = id
-      ? db.prepare("UPDATE specs SET title=?,body=?,needsSpec=0,revision=revision+1 WHERE id=? AND revision=? RETURNING *").get(title, body, id, revision ?? null)
-      : db.prepare("INSERT INTO specs(title,body,needsSpec) VALUES(?,?,?) RETURNING *").get(title, body, Number(idea));
+      ? db.prepare("UPDATE specs SET title=?,body=?,needsSpec=COALESCE(?,needsSpec),revision=revision+1 WHERE id=? AND revision=? RETURNING *")
+          .get(title, body, mode === "publish" ? 0 : null, id, revision ?? null)
+      : db.prepare("INSERT INTO specs(title,body,needsSpec) VALUES(?,?,?) RETURNING *").get(title, body, Number(mode === "idea"));
     if (!row) throw new Error("Spec changed. Reload before editing.");
     return storedSpec.parse(row);
   }
