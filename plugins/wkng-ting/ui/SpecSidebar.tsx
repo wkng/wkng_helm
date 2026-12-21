@@ -1,13 +1,13 @@
 import { DocsToggle } from "./DocsToggle";
 import { useGrillMode } from "./useGrillMode";
 import { experimental_useRpcMutation, experimental_useRpcQuery, useBbNavigate, type PluginNavPanelProps, type PluginRpcResult } from "@get-bb/plugin-sdk/app";
-import { useEffect, useId, useState } from "react";
+import { Fragment, useEffect, useId, useState } from "react";
 import { cn } from "@/lib/utils";
 import { isDone } from "../board";
 import { rpcContract } from "../rpc";
 import { SpecSkeleton, SpinnerGlyph } from "./Loading";
 import { useProject } from "./useProject";
-import { searchPlans, summary, sharedPath, type Plan } from "./shared";
+import { projectPlans, searchPlans, summary, sharedPath, type Plan } from "./shared";
 import { PANEL_PATH, routePath, sharedView } from "./route";
 import { TingRoot, ProgressBar, SearchGlyph, accentText } from "./ui";
 
@@ -78,7 +78,7 @@ export function SpecSidebar({ subPath }: PluginNavPanelProps) {
       </div>
       {error && <p className="px-3 text-xs text-destructive">{error.message}</p>}
       {project && !route.settings && (
-        <>
+        <Fragment key={project.id + (shared ? ":shared" : ":tracker")}>
           {project.tracker && project.tracker.kind !== "ting" && (
             <button className="rounded-md border border-border px-3 py-2 text-xs hover:bg-accent"
               onClick={() => navigate.toPluginPanel(PANEL_PATH, { subPath: project.id + (!shared ? "/~backlog" : project.tracker?.kind === "local" ? "/~legacy" : "") })}>
@@ -86,15 +86,15 @@ export function SpecSidebar({ subPath }: PluginNavPanelProps) {
             </button>
           )}
           {shared ? <>
-            <SpecList key={project.id} project={project.id} selected={subPath.split("/")[2] ? "S-" + subPath.split("/")[2] : null} shared={projects ?? []} />
-            <NewIdea key={project.id} project={project.id} shared />
+            <SpecList project={project.id} selected={subPath.split("/")[2] ? "S-" + subPath.split("/")[2] : null} shared={projects ?? []} />
+            <NewIdea project={project.id} shared />
           </> : (
             <>
-              <SpecList key={project.id} project={project.id} selected={route.spec} />
-              {project.tracker?.kind === "github" && <NewIdea key={project.id} project={project.id} />}
+              <SpecList project={project.id} selected={route.spec} />
+              {project.tracker?.kind === "github" && <NewIdea project={project.id} />}
             </>
           )}
-        </>
+        </Fragment>
       )}
     </TingRoot>
   );
@@ -213,7 +213,9 @@ function SpecList({ project, selected, shared }: { shared?: PluginRpcResult<type
   const local = experimental_useRpcQuery({ contract: rpcContract, method: "specs", input: { project }, enabled: !shared });
   const backlog = experimental_useRpcQuery({ contract: rpcContract, method: "backlog", input: null, enabled: !!shared });
   const { error, isLoading } = shared ? backlog : local;
-  const data = shared ? backlog.data && { specs: backlog.data.map(s => summary(s, shared)), kind: "ting", source: "Ting" } : local.data;
+  const [allProjects, setAllProjects] = useState(false);
+  const plans = backlog.data && projectPlans(backlog.data, project, allProjects);
+  const data = shared ? plans && { specs: plans.map(s => summary(s, shared)), kind: "ting", source: "Ting" } : local.data;
   const drafts = experimental_useRpcQuery({ contract: rpcContract, method: "drafts", enabled: !shared, input: { project } });
   const specs = data?.specs ?? [];
   const current = shared && specs.find(s => s.id === selected);
@@ -231,6 +233,10 @@ function SpecList({ project, selected, shared }: { shared?: PluginRpcResult<type
 
   return (
     <>
+      {shared && <label className="flex items-center gap-2 text-xs text-muted-foreground">
+        <input type="checkbox" checked={allProjects} onChange={e => setAllProjects(e.target.checked)} />
+        All projects
+      </label>}
       <label className="flex items-center gap-2 rounded-md border border-border bg-popover py-2 pr-2.5 pl-3 [box-shadow:var(--ting-control-shadow,none)] focus-within:border-ring">
         <SearchGlyph />
         <span className="sr-only">Search specs and tickets</span>
@@ -245,7 +251,7 @@ function SpecList({ project, selected, shared }: { shared?: PluginRpcResult<type
       </label>
 
       {q ? (
-        <SearchResults plans={shared ? backlog.data ?? [] : undefined} project={project} query={q} selected={selected} onOpen={open} />
+        <SearchResults plans={shared ? plans ?? [] : undefined} project={project} query={q} selected={selected} onOpen={open} />
       ) : (
         <>
           <div role="tablist" aria-label="Specs" className="flex gap-0.5 rounded-md border border-border bg-popover p-[3px]">

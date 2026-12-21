@@ -5,6 +5,11 @@ type Ticket = StoredTicket & { running: boolean; result: string | null };
 export type Plan = StoredSpec & { tickets: Ticket[] };
 type Projects = readonly { id: string; name: string }[];
 
+export function projectPlans(plans: Plan[], project: string, allProjects: boolean) {
+  return allProjects ? plans : plans.filter(s =>
+    s.planningProject === project || s.tickets.some(t => t.project === project));
+}
+
 export function sharedPath(project: string, spec?: string | null, ticket?: string | null) {
   return [project, "~backlog", spec?.replace(/^S-/, ""), ticket].filter(Boolean).join("/");
 }

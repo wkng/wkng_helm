@@ -27,8 +27,11 @@ Run `plan` before `run` when the user wants to know what will happen.
 The **Ting** page in bb's navigation shows any bb project's specs and tickets.
 Choose **Shared Ting backlog** to plan across projects. In a Ting planning thread,
 `bb wkng-ting show-plan` reads its spec, `bb wkng-ting save-plan --revision N --title … --body …`
-updates the title and description at the reviewed revision N and `bb wkng-ting add-ticket --title … --body …`
-adds a To do ticket in the planning project when available. Reassign or clear the project in Ting. Keep plans in bb. Do not write tracker files for these specs.
+updates the title and description at the reviewed revision N and `bb wkng-ting add-ticket --title … --body … --status ready|todo`
+adds a ticket in the planning project when available. Choose ready for fully specified agent work,
+todo for missing inputs, human work or unclear blockers. For existing work use
+`bb wkng-ting triage-ticket --ticket N --revision R --status ready|todo` with the ticket revision
+from show-plan. Use `--assign-default` to fill an empty assignment from the spec. Reassign or clear the project in Ting. Keep plans in bb. Do not write tracker files for these specs.
 Use the page to assign a project, mark Ready and implement. Mark Done after merge.
 The project settings offer Ting or GitHub Issues. Existing markdown projects
 retain a legacy board.

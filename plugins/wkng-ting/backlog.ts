@@ -8,8 +8,9 @@ const assignment = {
   spec: id, after: id.nullable().default(null), project: z.string().regex(/^proj_[a-z0-9]+$/).nullable(),
   status: z.enum(["todo", "ready", "review", "done"]),
 };
-export const specInput = z.object({ ...fields, id: id.optional(), revision: id.optional() });
-export const ticketInput = specInput.extend(assignment);
+const editable = z.object({ ...fields, id: id.optional(), revision: id.optional() });
+export const specInput = editable.extend({ planningProject: assignment.project.optional() });
+export const ticketInput = editable.extend(assignment);
 export const storedTicket = z.object({ ...fields, ...saved, ...assignment, pr: z.string().nullable() });
 export const storedSpec = z.object({ ...fields, ...saved, thread: z.string().nullable(), planningProject: z.string().nullable(), branch: z.string() });
 export type StoredTicket = z.infer<typeof storedTicket>;
@@ -71,11 +72,12 @@ export function createBacklog(db: Database, busy: (ticket: StoredTicket) => bool
     return storedSpec.parse(row);
   }
   function saveSpec(input: z.input<typeof specInput>, mode: "edit" | "idea" | "publish" = "edit") {
-    const { id, revision, title, body } = specInput.parse(input);
+    const { id, revision, title, body, planningProject } = specInput.parse(input);
     const row = id
-      ? db.prepare("UPDATE specs SET title=?,body=?,needsSpec=COALESCE(?,needsSpec),revision=revision+1 WHERE id=? AND revision=? RETURNING *")
-          .get(title, body, mode === "publish" ? 0 : null, id, revision ?? null)
-      : db.prepare("INSERT INTO specs(title,body,needsSpec) VALUES(?,?,?) RETURNING *").get(title, body, Number(mode === "idea"));
+      ? db.prepare("UPDATE specs SET title=?,body=?,needsSpec=COALESCE(?,needsSpec),planningProject=COALESCE(?,planningProject),revision=revision+1 WHERE id=? AND revision=? RETURNING *")
+          .get(title, body, mode === "publish" ? 0 : null, planningProject ?? null, id, revision ?? null)
+      : db.prepare("INSERT INTO specs(title,body,needsSpec,planningProject) VALUES(?,?,?,?) RETURNING *")
+          .get(title, body, Number(mode === "idea"), planningProject ?? null);
     if (!row) throw new Error("Spec changed. Reload before editing.");
     return storedSpec.parse(row);
   }

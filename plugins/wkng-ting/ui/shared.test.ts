@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { specDetail, ticketDetail, isDone } from "../board.ts";
-import { searchPlans, sharedPath, specView, summary, ticketView, type Plan } from "./shared.ts";
+import { projectPlans, searchPlans, sharedPath, specView, summary, ticketView, type Plan } from "./shared.ts";
 
 const projects = [{ id: "proj_a", name: "One" }, { id: "proj_b", name: "Two" }];
 const first = { id: 8, revision: 1, title: "Build API", body: "", status: "ready" as const, after: null,
@@ -37,4 +37,17 @@ test("unassigned and missing targets cannot launch, runs and PRs use the origina
   const t = ticketView(plan, { ...first, status: "review", pr: "https://github.com/a/b/pull/42" }, projects);
   assert.equal(t.pr?.number, 42);
   assert.equal(t.status, "review");
+});
+
+test("switching projects scopes shared lists and search while preserving cross-project tickets", () => {
+  const local = { ...plan, planningProject: "proj_a", tickets: [first] };
+  const draft = { ...plan, id: 8, planningProject: "proj_b", tickets: [] };
+  const cross = { ...plan, id: 9, planningProject: "proj_a", tickets: [second] };
+  const plans = [local, draft, cross];
+  for (const project of ["proj_a", "proj_b", "proj_a"]) {
+    const visible = projectPlans(plans, project, false);
+    assert.deepEqual(visible.map(p => p.id), project === "proj_a" ? [7, 9] : [8, 9]);
+    assert.equal(searchPlans(visible, "T-8").length, project === "proj_a" ? 1 : 0);
+    assert.deepEqual(projectPlans(plans, project, true), plans);
+  }
 });

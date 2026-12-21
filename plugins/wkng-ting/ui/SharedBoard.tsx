@@ -22,6 +22,7 @@ export function SharedBoard({ project, projects, path, children }: {
   const selected = path.split("/")[2];
   const navigate = useBbNavigate();
   const open = (id?: number) => navigate.toPluginPanel(PANEL_PATH, { subPath: sharedPath(project, id ? String(id) : null) });
+  const [targetProject, setTargetProject] = useState(project);
   const [exporting, setExporting] = useState(false);
   const [editingSpec, editSpec] = useState<Spec | null>(null);
   const saveSpec = experimental_useRpcMutation({ contract: rpcContract, method: "saveSpec" });
@@ -36,8 +37,18 @@ export function SharedBoard({ project, projects, path, children }: {
       {alert}
       <Editor initial={editingSpec ?? undefined} pending={saveSpec.isPending}
         cancel={() => editingSpec ? editSpec(null) : open()}
-        submit={fields => saveSpec.mutate({ ...fields, ...(editingSpec && { id: editingSpec.id, revision: editingSpec.revision }) })
-          .then(s => { editSpec(null); open(s.id); }).catch(() => undefined)} />
+        submit={fields => saveSpec.mutate({ ...fields, planningProject: targetProject, ...(editingSpec && { id: editingSpec.id, revision: editingSpec.revision }) })
+          .then(s => {
+            editSpec(null);
+            navigate.toPluginPanel(PANEL_PATH, { subPath: sharedPath(targetProject, String(s.id)) });
+          }).catch(() => undefined)}>
+        <label className="text-sm">Default project
+          <select className={field} value={targetProject} onChange={e => setTargetProject(e.target.value)}>
+            {projects.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
+          </select>
+        </label>
+        {editingSpec && <p className="text-xs text-muted-foreground">Existing ticket assignments stay unchanged.</p>}
+      </Editor>
     </div>
   );
   if (!spec) return (
@@ -55,18 +66,19 @@ export function SharedBoard({ project, projects, path, children }: {
       </details>
     </div>
   );
+  const planning = projects.find(p => p.id === spec.planningProject) ?? current;
   return <SharedActions spec={spec} project={project} projects={projects} ticket={path.split("/")[3]}>
     {props => children({
       ...props,
       heading: <>
         {!spec.thread && <DocsToggle withDocs={withDocs} onChange={setWithDocs} />}
         <Button variant="secondary" disabled={plan.isPending} onClick={() => spec.thread ? navigate.toThread(spec.thread)
-          : plan.mutate({ id: spec.id, project, skill }).then(id => navigate.toThread(id)).catch(() => undefined)}>
-          {spec.thread ? "Open spec thread" : `Plan in ${current?.name}`}
+          : plan.mutate({ id: spec.id, project: planning?.id ?? project, skill }).then(id => navigate.toThread(id)).catch(() => undefined)}>
+          {spec.thread ? "Open spec thread" : `Plan in ${planning?.name}`}
         </Button>
       </>,
       specActions: <>
-        <Button variant="secondary" onClick={() => editSpec(spec)}>Edit spec</Button>
+        <Button variant="secondary" onClick={() => { setTargetProject(planning?.id ?? project); editSpec(spec); }}>Edit spec</Button>
         <Button variant="ghost" onClick={() => setExporting(!exporting)}>{exporting ? "Hide export" : "Export Markdown"}</Button>
       </>,
       extra: <>{alert}{props.extra}{exporting && <textarea aria-label="Export Markdown" className={field} readOnly rows={8}
@@ -91,7 +103,8 @@ export type SharedProps = {
   };
 };
 
-function Editor({ initial, submit, cancel, pending, children }: {
+function Editor({ initial, submit, cancel, pending, children, ticket = false }: {
+  ticket?: boolean;
   initial?: { title: string; body: string }; submit(fields: { title: string; body: string }): void;
   cancel?: () => void; pending: boolean; children?: React.ReactNode;
 }) {
@@ -99,11 +112,11 @@ function Editor({ initial, submit, cancel, pending, children }: {
   const [body, setBody] = useState(initial?.body ?? "");
   return <form className="flex flex-col gap-3" onSubmit={e => { e.preventDefault(); submit({ title, body }); }}>
     <input aria-label="Title" className={field} value={title} onChange={e => setTitle(e.target.value)} placeholder="Title" required maxLength={200} />
-    <textarea aria-label="Description" className={field} rows={children ? 5 : 10} value={body} onChange={e => setBody(e.target.value)} placeholder="Describe the work in Markdown" maxLength={60000} />
+    <textarea aria-label="Description" className={field} rows={ticket ? 5 : 10} value={body} onChange={e => setBody(e.target.value)} placeholder="Describe the work in Markdown" maxLength={60000} />
     {children}
     <div className="flex justify-end gap-2">
       {cancel && <Button variant="ghost" onClick={cancel}>Cancel</Button>}
-      <Button variant="primary" type="submit" disabled={!title.trim() || pending}>Save {children ? "ticket" : "spec"}</Button>
+      <Button variant="primary" type="submit" disabled={!title.trim() || pending}>Save {ticket ? "ticket" : "spec"}</Button>
     </div>
   </form>;
 }
@@ -117,7 +130,7 @@ function SharedActions({ spec, projects, project, ticket, children }: {
   const run = experimental_useRpcMutation({ contract: rpcContract, method: "runTicket" });
   const stop = experimental_useRpcMutation({ contract: rpcContract, method: "stopTicket" });
   const error = save.error ?? run.error ?? stop.error;
-  const editor = (t?: Ticket) => <Editor key={t?.id ?? "new"} initial={t} pending={save.isPending} cancel={() => edit(null)}
+  const editor = (t?: Ticket) => <Editor ticket key={t?.id ?? "new"} initial={t} pending={save.isPending} cancel={() => edit(null)}
     submit={fields => save.mutate({ ...fields, ...(t && { id: t.id, revision: t.revision }), spec: spec.id, project: target || null, status, after })
       .then(() => edit(null)).catch(() => undefined)}>
     <div className="flex flex-col gap-2">

@@ -23,17 +23,20 @@ publication and the user decides when to merge.
 ## Shared backlog
 
 Open Ting and choose **New spec**. From a GitHub Issues board, choose **Shared Ting backlog** first.
-Specs and tickets live in the plugin’s SQLite database on this bb server. Switching projects changes
-the default execution target. The backlog stays shared. Use **Export Markdown** on a spec to copy
+Specs and tickets live in the plugin’s SQLite database on this bb server. The sidebar and search show specs planned in the
+selected project or with tickets targeting it. Choose **All projects** to see the shared backlog.
+**Edit spec** changes the default project for future tickets. Existing assignments stay intact. Use **Export Markdown** on a spec to copy
 its plan and tickets before uninstalling Ting, which removes plugin data.
 
 - Write the spec directly or open **Plan in …** for a persistent planning thread in a separate worktree.
   When the thread is idle, an idea offers **Write spec**. A saved spec offers **Make tickets**.
   Both use the same conversation and retain the skills’ approval steps. Once tickets exist the
   header shows progress and **Open in Ting**.
-  From that thread, use `bb wkng-ting show-plan`, `save-plan --revision N --title … --body …`, or `add-ticket --title … --body …`.
-  Use the revision from `show-plan` for N. Omit `--title` to preserve the existing title. Tickets start in To do and default to the planning
-  project when available. You can change or clear the assignment before implementation.
+  From that thread, use `bb wkng-ting show-plan`, `save-plan --revision N --title … --body …`, or `add-ticket --title … --body … --status ready|todo`.
+  Use the revision from `show-plan` for N. Omit `--title` to preserve the existing title. The skill chooses Ready for well-defined agent work and To do for missing inputs or human decisions.
+  Omitting status defaults to To do. A tracked prerequisite must be Done before work starts.
+  For existing tickets use `triage-ticket --ticket N --revision R --status ready|todo` in the
+  linked thread with the ticket revision from show-plan. Add `--assign-default` to fill an empty assignment. You can change or clear the assignment before implementation.
   These commands operate on the thread’s own spec. No planning commit or PR is required.
 - Add tickets, choose an implementation project or leave them unassigned, and optionally select a
   prerequisite in the same spec. A dependency can span repositories. Mark it Done to unblock the next ticket.

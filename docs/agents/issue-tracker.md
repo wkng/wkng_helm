@@ -14,7 +14,7 @@ spec, `T-34` for a Ting ticket and `#56` for a GitHub reference.
   Return the S- ID. Shared specs have no GitHub labels.
   If a different spec is linked, open the correct planning thread. Use quoted arguments for multiline text.
 - For `/to-tickets`, check existing tickets first. After approval, create one ticket at a time with
-  `bb wkng-ting add-ticket --title 'Title' --body 'Description and acceptance criteria'`.
+  `bb wkng-ting add-ticket --title 'Title' --body 'Description and acceptance criteria' --status ready|todo`.
   Record the triage role in the body. Create prerequisites first. For T-34 use `--after 34`.
   If several tickets block work, list them all in the body and keep the ticket in To do until cleared.
   Read back the plan and report the IDs. Never duplicate a ticket after a lost response.
@@ -23,8 +23,12 @@ spec, `T-34` for a Ting ticket and `#56` for a GitHub reference.
 
 Search the shared board by title or ID. Read the spec and ticket in Ting or use `show-plan` in
 its linked thread. Use Edit to assign a bb project to each ticket, record the role, update status
-and set a dependency. A spec can span repositories. Tickets begin in To do and default to the planning project when available. Change or clear the project in Ting.
+and set a dependency. A spec can span repositories. Tickets default to the planning project when available. Change or clear the project in Ting.
 Follow `docs/agents/triage-labels.md` and preserve human approval gates.
+The skill selects `ready` for fully specified ready-for-agent tickets. One tracked prerequisite gates execution until Done.
+Choose `todo` for missing inputs, unclear requirements, human work or untracked blockers. For existing tickets use
+`bb wkng-ting triage-ticket --ticket N --revision R --status ready|todo` with the ticket revision from `show-plan`.
+Include `--assign-default` to fill a missing assignment from the spec. This never starts work.
 For `/triage`, record reasons and comments in the ticket body. Use the mapped status and dependencies.
 For `/implement`, check the parent spec, assignment and prerequisites. A Ting worker uses the supplied context.
 Ting handles review, publication and status updates for workers.

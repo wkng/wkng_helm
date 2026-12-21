@@ -115,3 +115,50 @@ test("migration distinguishes legacy ideas from saved specs without changing the
   assert.equal(store.linkedPlan("b")?.next, "to-tickets");
   assert.equal(store.forThread("a").body, "Idea text");
 });
+
+test("the skill chooses readiness, a project override only affects future tickets, and nothing auto-starts", async () => {
+  const { commands, handlers, sent } = fixture();
+  const ctx = { threadId: "thr_a", projectId: "proj_a" };
+  const args = { positionals: {}, passthrough: [], help: "", options: { title: "Work", body: "Scope" } };
+  await commands["create-plan"].run(args, ctx);
+  const add = (status: "ready" | "todo", after?: number) =>
+    commands["add-ticket"].run({ ...args, options: { ...args.options, status, after } }, ctx);
+  await add("ready");
+  const [plan] = await handlers.backlog();
+  await handlers.saveSpec({ ...plan, planningProject: "proj_b" });
+  await add("todo");
+  await add("ready", 1);
+  const [updated] = await handlers.backlog();
+  assert.deepEqual(updated.tickets.map(t => [t.project, t.status, t.after]), [
+    ["proj_a", "ready", null], ["proj_b", "todo", null], ["proj_b", "ready", 1],
+  ]);
+  await assert.rejects(handlers.runTicket({ id: 3, revision: 1 }), /Waiting for T-1/);
+  assert.deepEqual(sent, []);
+});
+
+test("linked triage respects ticket ownership, revision, project choices and completed work", async () => {
+  const { commands, handlers } = fixture();
+  const ctx = { threadId: "thr_a", projectId: "proj_a" };
+  const args = { positionals: {}, passthrough: [], help: "" };
+  await commands["create-plan"].run({ ...args, options: { title: "Work", body: "Scope" } }, ctx);
+  const fields = { title: "Old", body: "", status: "todo" as const, project: null };
+  const old = await handlers.saveTicket({ ...fields, spec: 1 });
+  const triage = async (ticket: number, revision: number, assign = true) => commands["triage-ticket"].run({
+    ...args, options: { ticket, revision, status: "ready", "assign-default": assign },
+  }, ctx);
+  await assert.rejects(triage(old.id, 1, false), /Assign/);
+  await triage(old.id, 1);
+  await assert.rejects(triage(old.id, 1), /Ticket changed/);
+  const [ticket] = (await handlers.backlog())[0].tickets;
+  assert.equal(ticket.project, "proj_a");
+  assert.equal(ticket.status, "ready");
+  const changed = await handlers.saveTicket({ ...ticket, project: "proj_b" });
+  await triage(changed.id, changed.revision);
+  const [kept] = (await handlers.backlog())[0].tickets;
+  assert.equal(kept.project, "proj_b");
+  const done = await handlers.saveTicket({ ...kept, status: "done" });
+  await assert.rejects(triage(done.id, done.revision), /this spec/);
+  const other = await handlers.saveSpec({ title: "Other", body: "" });
+  const foreign = await handlers.saveTicket({ ...fields, spec: other.id });
+  await assert.rejects(triage(foreign.id, 1), /this spec/);
+});

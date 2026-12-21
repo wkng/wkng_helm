@@ -34,9 +34,25 @@ export function backlogService(bb: BbPluginApi, ops: {
     return saved;
   }
 
+  // Pre-migration specs only stored the thread ID. Resolve their original project
+  // without rewriting existing assignments or making deleted threads fatal.
+  const legacyProjects = new Map<string, string>();
+  async function planningProject(spec: { planningProject: string | null; thread: string | null }) {
+    if (spec.planningProject || !spec.thread) return spec.planningProject;
+    const cached = legacyProjects.get(spec.thread);
+    if (cached) return cached;
+    try {
+      const thread = await bb.sdk.threads.get({ threadId: spec.thread });
+      legacyProjects.set(spec.thread, thread.projectId);
+      return thread.projectId;
+    } catch {
+      return null;
+    }
+  }
+
   async function backlog() {
     return Promise.all(store.list().map(async s => ({
-      ...s, tickets: await Promise.all(s.tickets.map(async t => {
+      ...s, planningProject: await planningProject(s), tickets: await Promise.all(s.tickets.map(async t => {
         const run = t.project && await ops.readRecord(t.project, runId(t));
         const running = busy(t);
         const result = !run ? null : running ? run.phase : run.outcome?.kind === "fail" ? run.outcome.reason
@@ -83,6 +99,7 @@ export function backlogService(bb: BbPluginApi, ops: {
   async function start(id: number, project: string, skill?: GrillSkill) {
     const spec = store.spec(id);
     if (spec.thread) return spec.thread;
+    project = spec.planningProject ?? project;
     const source = (await bb.sdk.projects.get({ projectId: project })).sources.find(s => s.isDefault);
     if (!source) throw new Error("Choose a planning project with a checkout.");
     const thread = await bb.sdk.threads.spawn({
@@ -128,6 +145,7 @@ ${spec.body}`,
     }
   }
 
+  const readiness = { type: "enum", values: ["ready", "todo"], description: "Skill assessment of implementation readiness" } as const;
   const commands = {
     "import-scratch": cliCommand({
       summary: "Preview this project's .scratch plans or apply a reviewed preview to the shared Ting backlog",
@@ -161,7 +179,8 @@ ${spec.body}`,
       summary: "Show this planning thread's Ting spec and tickets",
       async run(_, ctx) {
         const spec = store.forThread(ctx.threadId ?? "");
-        return { exitCode: 0, stdout: JSON.stringify(store.list().find(s => s.id === spec.id)) };
+        const plan = store.list().find(s => s.id === spec.id);
+        return { exitCode: 0, stdout: JSON.stringify({ ...plan, planningProject: spec.planningProject ?? ctx.projectId ?? null }) };
       },
     }),
     "save-plan": cliCommand({
@@ -173,20 +192,42 @@ ${spec.body}`,
       },
       async run(input, ctx) {
         const spec = store.forThread(ctx.threadId ?? "");
-        saveSpec({ ...spec, revision: input.options.revision, title: input.options.title ?? spec.title, body: input.options.body }, "publish");
+        saveSpec({ id: spec.id, revision: input.options.revision, title: input.options.title ?? spec.title, body: input.options.body }, "publish");
         return { exitCode: 0, stdout: `Saved S-${spec.id}` };
       },
     }),
+    "triage-ticket": cliCommand({
+      summary: "Set readiness for an existing To do or Ready ticket in this planning thread",
+      options: {
+        ticket: { type: "integer", required: true, min: 1, max: 1000000000, description: "Ticket number" },
+        revision: { type: "integer", required: true, min: 1, max: 1000000000, description: "Ticket revision from show-plan" },
+        status: { ...readiness, required: true },
+        "assign-default": { type: "boolean", description: "Assign the planning project if unassigned" },
+      },
+      async run({ options }, ctx) {
+        const spec = store.forThread(ctx.threadId ?? "");
+        const ticket = store.ticket(options.ticket);
+        if (ticket.spec !== spec.id || ticket.pr || !["todo", "ready"].includes(ticket.status))
+          throw new Error("Choose a To do or Ready ticket without a PR in this spec.");
+        const project = ticket.project ?? (options["assign-default"] ? spec.planningProject ?? ctx.projectId ?? null : null);
+        if (!project && options.status === "ready") throw new Error("Assign a project before marking Ready.");
+        const saved = saveTicket({ ...ticket, revision: options.revision, project, status: options.status });
+        return { exitCode: 0, stdout: `T-${saved.id} · ${saved.status}` };
+      },
+    }),
     "add-ticket": cliCommand({
-      summary: "Add a To do ticket to this planning thread's Ting spec",
+      summary: "Add a skill-triaged ticket to this planning thread's Ting spec",
       options: {
         title: { type: "string", required: true, description: "Ticket title" },
         body: { type: "string", required: true, description: "Ticket text" },
+        status: readiness,
         after: { type: "integer", min: 1, max: 1000000000, description: "Prerequisite ticket number in this spec" },
       },
       async run(input, ctx) {
         const spec = store.forThread(ctx.threadId ?? "");
-        const saved = saveTicket({ ...input.options, spec: spec.id, project: spec.planningProject ?? ctx.projectId ?? null, status: "todo" });
+        const project = spec.planningProject ?? ctx.projectId ?? null;
+        const status = project && input.options.status === "ready" ? "ready" : "todo";
+        const saved = saveTicket({ ...input.options, spec: spec.id, project, status });
         return { exitCode: 0, stdout: `Created T-${saved.id}` };
       },
     }),
@@ -199,7 +240,7 @@ ${spec.body}`,
     },
     commands, passed: store.passed, linkedPlan: store.linkedPlan,
     async newIdea(project: string, idea: string, skill: GrillSkill) {
-      const spec = saveSpec({ title: idea.trim().split("\n")[0].slice(0, 200), body: idea }, "idea");
+      const spec = saveSpec({ title: idea.trim().split("\n")[0].slice(0, 200), body: idea, planningProject: project }, "idea");
       try {
         return { threadId: await start(spec.id, project, skill) };
       } catch (error) {
