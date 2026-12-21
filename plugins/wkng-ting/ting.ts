@@ -159,6 +159,8 @@ export type TingConfig = {
 export type RunResult =
   | { id: RunTicket; outcome: "pass"; pr: number; rounds: number }
   | { id: RunTicket; outcome: "fail"; reason: string; rounds: number }
+  | { id: RunTicket; outcome: "changes"; updated: boolean; rounds: number }
+  | { id: RunTicket; outcome: "approved"; commit: string; rounds: number }
   | { id: RunTicket; outcome: "stopped"; rounds: number };
 
 export type Verdict = { pass: boolean; findings: string; look: LookLine[] };
@@ -188,6 +190,8 @@ export function formatResult(r: RunResult): string {
   const reviews = `${r.rounds} review${r.rounds === 1 ? "" : "s"}`;
   const label = runLabel(r.id);
   if (r.outcome === "pass") return `${label} PASS → PR #${r.pr} (${reviews})`;
+  if (r.outcome === "changes") return `${label} CHANGES REQUESTED (${reviews})`;
+  if (r.outcome === "approved") return `${label} APPROVED ${r.commit.slice(0, 8)} (${reviews})`;
   if (r.outcome === "stopped") return `${label} STOPPED (${reviews})`;
   return `${label} FAIL: ${r.reason}`;
 }
@@ -220,11 +224,12 @@ export async function runIssue(
   opts: {
     /** A human's notes for a retry, passed to the implementer. */
     notes?: string;
+    reviewOnly?: ReviewOnly;
     /** Set: the run adds to its spec's PR instead of opening its own. */
     specPr?: SpecPr | null;
   } = {},
 ): Promise<RunResult> {
-  const result = await runIssueSteps(deps, cfg, id, signal, opts.notes, opts.specPr ?? null);
+  const result = await runIssueSteps(deps, cfg, id, signal, opts.notes, opts.specPr ?? null, opts.reviewOnly);
   const managed = opts.specPr?.managed;
   if (managed) {
     const notes: string[] = [];
@@ -237,6 +242,7 @@ export async function runIssue(
         notes.push(`Spec sync failed: ${String(error)}`);
       }
     }
+    if (result.outcome === "changes") notes.push(`${id.ticket} changes requested. Continue in the implementation thread.`);
     if (result.outcome === "fail") notes.push(`${id.ticket} failed: ${result.reason}`);
     if (result.outcome === "stopped") notes.push(`${id.ticket} stopped`);
     const line = notes.join(" ").replace(/\s+/g, " ").slice(0, 500);
@@ -249,11 +255,15 @@ export async function runIssue(
     id,
     {
       type: "done",
-      outcome: result.outcome === "pass" ? { kind: "pass", pr: result.pr } : result.outcome === "fail" ? { kind: "fail", reason: result.reason } : { kind: "stopped" },
+      outcome: result.outcome === "changes" ? { kind: "changes", updated: result.updated }
+        : result.outcome === "approved" ? { kind: "approved", commit: result.commit }
+        : result.outcome === "pass" ? { kind: "pass", pr: result.pr } : result.outcome === "fail" ? { kind: "fail", reason: result.reason } : { kind: "stopped" },
     },
   );
   return result;
 }
+
+type ReviewOnly = { threadId: string; branch: string; base: string; previousRounds: number };
 
 async function runIssueSteps(
   deps: TingDeps,
@@ -262,6 +272,7 @@ async function runIssueSteps(
   signal: AbortSignal,
   notes: string | undefined,
   specPr: SpecPr | null,
+  reviewOnly?: ReviewOnly,
 ): Promise<RunResult & { pushed?: string }> {
   // A later PR edit or archive failure cannot undo a successful push.
   let pushed: string | undefined;
@@ -307,24 +318,30 @@ async function runIssueSteps(
       }
     }
     signal.throwIfAborted();
-    const impl = await agents.spawnImplementer(ticket, implementerPrompt(ticket, notes), from, parent?.parentTip ?? existing?.sha, parent?.anchor);
+    const impl = reviewOnly ?? await agents.spawnImplementer(ticket, implementerPrompt(ticket, notes), from, parent?.parentTip ?? existing?.sha, parent?.anchor);
     implId = impl.threadId;
     let base = impl.base;
     deps.record(n, { type: "implementer", threadId: implId });
     deps.log(`${label} implementer ${implId} started`);
-    await agents.waitIdle(implId, cfg.implementerTimeoutMs);
+    if (!reviewOnly) await agents.waitIdle(implId, cfg.implementerTimeoutMs);
     signal.throwIfAborted();
     const ws = await agents.workspace(implId);
+    if (reviewOnly && ws.branch !== reviewOnly.branch) throw new IssueFailure("The implementation branch changed.");
     deps.record(n, { type: "worktree", branch: ws.branch });
     let checked = await ensureCommitted(implId, ws, base, ticket.kind);
 
     let findings = "";
-    let limit = MAX_REVIEW_ROUNDS;
+    const first = reviewOnly ? reviewOnly.previousRounds + 1 : 1;
+    let limit = reviewOnly ? first : MAX_REVIEW_ROUNDS;
     let reserved = false;
     let reconciled: string | undefined;
-    for (let round = 1; round <= limit; round++) {
+    for (let round = first; round <= limit; round++) {
       rounds = round;
       const implHead = checked.tip;
+      if (reviewOnly) {
+        await git.requireAncestor(ws.path, base, implHead);
+        if (!checked.files) throw new IssueFailure("No committed changes to review.");
+      }
       if (reconciled) {
         await git.requireAncestor(ws.path, base, implHead);
         await git.requireAncestor(ws.path, reconciled, implHead);
@@ -348,9 +365,12 @@ async function runIssueSteps(
         const revWs = await agents.workspace(revId);
         const untouched =
           (await git.isClean(revWs.path)) && (await git.head(revWs.path)) === implHead;
-        verdict = untouched
-          ? parseVerdict(out)
-          : { pass: false, findings: "The reviewer modified files; its review was discarded.", look: [] };
+        if (!untouched) throw new IssueFailure("The reviewer modified files. Review discarded.");
+        if (out.trim().endsWith("VERDICT: INTERRUPTED"))
+          throw new IssueFailure(`Review interrupted · ${out.split("\n")[0].slice(0, 300)}`);
+        if (!/^VERDICT:\s*(PASS|FAIL)$/i.test((out.trim().split("\n").at(-1) ?? "").replace(/\*/g, "").trim()))
+          throw new IssueFailure("Review interrupted. The reviewer returned no valid verdict.");
+        verdict = parseVerdict(out);
       } finally {
         if (!signal.aborted) {
           await archive(revId);
@@ -361,6 +381,12 @@ async function runIssueSteps(
       signal.throwIfAborted();
       deps.record(n, { type: "review", round, pass: verdict.pass, findings: verdict.findings, look: verdict.look });
 
+      if (reviewOnly) {
+        if (await git.head(ws.path) !== implHead || !(await git.isClean(ws.path)))
+          throw new IssueFailure("The implementation changed during review. Request a fresh review.");
+        return verdict.pass ? { id: n, outcome: "approved", commit: implHead, rounds }
+          : { id: n, outcome: "changes", updated: false, rounds };
+      }
       if (verdict.pass) {
         if (deps.reservePublication && !reserved) {
           deps.record(n, { type: "publishing-wait" });
@@ -437,18 +463,24 @@ async function runIssueSteps(
       }
 
       findings = verdict.findings;
-      if (round === limit) break;
+
       deps.record(n, { type: "fixing" });
       signal.throwIfAborted();
       await agents.send(implId, fixPrompt(findings));
       await agents.waitIdle(implId, cfg.fixTimeoutMs);
       signal.throwIfAborted();
       checked = await ensureCommitted(implId, ws, base, ticket.kind);
+      if (round === limit) {
+        const updated = checked.tip !== implHead;
+        const note = updated ? "Follow-up commits await review." : "Check the findings in the implementation thread.";
+        await tracker.failed(n, failComment(`Changes requested. ${note}\n\n${findings}`, rounds, implId));
+        return { id: n, outcome: "changes", updated, rounds };
+      }
     }
-    throw new IssueFailure(`review failed after ${rounds} rounds\n\n${findings}`);
+    throw new IssueFailure("No review completed.");
   } catch (error) {
     if (signal.aborted) {
-      await Promise.all([revId, implId].map(id => id && agents.stop(id).catch(error => deps.log(`Could not stop ${id}: ${error}`))));
+      await Promise.all([revId, reviewOnly ? undefined : implId].map(id => id && agents.stop(id).catch(error => deps.log(`Could not stop ${id}: ${error}`))));
       if (revId) await agents.archive(revId).catch(error => deps.log(String(error)));
       await tracker.stopped(n);
       return { ...(pushed && { pushed }), id: n, outcome: "stopped", rounds };
@@ -464,6 +496,7 @@ async function runIssueSteps(
       (await deps.git.isClean(ws.path)) &&
       (await deps.git.commitsAhead(ws.path, base)) > 0;
     if (!(await ok())) {
+      if (reviewOnly) throw new IssueFailure("Commit your changes and leave the implementation worktree clean before re-review.");
       await deps.agents.send(threadId, commitNudgePrompt());
       await deps.agents.waitIdle(threadId, cfg.fixTimeoutMs);
       if (!(await ok())) throw new IssueFailure("implementer left no clean commits");

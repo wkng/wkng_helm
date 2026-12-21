@@ -8,7 +8,7 @@ import { createGit, fetchBranch, githubRepository, originUrl } from "./git.ts";
 import { defaultBranch } from "./remote-files.ts";
 import type { TrackerConfig } from "./rpc.ts";
 import type { Job } from "./run-queue.ts";
-import type { RunRecord, RunTicket } from "./run-record.ts";
+import { requestedChanges, type RunRecord, type RunTicket } from "./run-record.ts";
 import { importScratch } from "./scratch.ts";
 import { scratchSource } from "./scratch-source.ts";
 import { PROVIDER, planningGrill, planningStep, type GrillSkill } from "./skill-thread.ts";
@@ -58,7 +58,9 @@ export function backlogService(bb: BbPluginApi, ops: {
       ...s, planningProject: await planningProject(s), tickets: await Promise.all(s.tickets.map(async t => {
         const run = t.project && await ops.readRecord(t.project, runId(t));
         const running = busy(t);
-        const result = !run ? null : running ? run.phase : run.outcome?.kind === "fail" ? run.outcome.reason
+        const result = !run ? null : running ? run.phase : t.status === "done" ? null
+          : requestedChanges(run.outcome) ? "Changes requested" : run.outcome?.kind === "approved" ? "Approved"
+          : run.outcome?.kind === "fail" ? run.outcome.reason
           : run.outcome?.kind === "pass" ? null : run.outcome?.kind ?? "Interrupted";
         return { ...t, running, result };
       })),
@@ -85,7 +87,7 @@ export function backlogService(bb: BbPluginApi, ops: {
       const t = store.ticket(id);
       if (project !== retry.project || t.spec !== retry.spec || !retry.notes.trim()) throw new Error("Check the project, spec and retry notes.");
       const previous = await ops.readRecord(project, runId(t));
-      if (previous?.outcome?.kind !== "stopped" && previous?.outcome?.kind !== "fail")
+      if (previous?.outcome?.kind !== "stopped" && previous?.outcome?.kind !== "fail" && previous?.outcome?.kind !== "changes")
         throw new Error("Only stopped or failed tickets can be retried.");
     }
     const { code, githubToken, base } = await destination(project);
@@ -124,6 +126,30 @@ export function backlogService(bb: BbPluginApi, ops: {
       project, githubToken, repository: code.repository, tracker: { kind: "ting", item: ticket, id, specThread },
       pullRequests: "spec", specPr, resolveTarget, notes: retry?.notes ?? null, spec: ticket.spec, ticket: ticket.ticket,
     });
+    changed();
+    return null;
+  }
+
+  async function reReview(key: { project: string; spec: string; ticket: string }) {
+    const t = store.ticket(Number(key.ticket.slice(2)));
+    const id = runId(t);
+    if (t.project !== key.project || id.spec !== key.spec || id.ticket !== key.ticket)
+      throw new Error("Ticket assignment changed. Reopen this ticket.");
+    const previous = await ops.readRecord(t.project, id);
+    if (!previous?.implementer || !previous.branch || !previous.baseCommit || !previous.rounds.length || busy(t))
+      throw new Error("No completed implementation is available for re-review.");
+    const thread = await bb.sdk.threads.get({ threadId: previous.implementer.threadId });
+    if (thread.projectId !== t.project || thread.archivedAt != null || thread.status !== "idle")
+      throw new Error("Re-review needs an idle implementation thread with its worktree.");
+    const { code, githubToken } = await destination(t.project);
+    const plan = store.spec(t.spec);
+    if (store.ticket(t.id).revision !== t.revision || (await ops.readRecord(t.project, id))?.queuedAt !== previous.queuedAt)
+      throw new Error("The ticket or run changed. Reopen it before re-review.");
+    await ops.enqueue({ ...id, project: t.project, githubToken, repository: code.repository,
+      tracker: { kind: "ting", id: t.id, specThread: plan.thread, item: {
+        ...id, kind: "ting", title: t.title, text: t.body, specText: plan.body,
+      } },
+      pullRequests: "spec", specPr: null, notes: null, reviewOnly: previous });
     changed();
     return null;
   }
@@ -365,7 +391,7 @@ ${spec.body}`,
   };
   return {
     handlers: {
-      backlog, runTicket, stopTicket, planSpec, planStep, linkSpecPr,
+      backlog, runTicket, reReview, stopTicket, planSpec, planStep, linkSpecPr,
       async deleteBacklogItem(target: Parameters<typeof store.remove>[0]) {
         const id = target.kind === "spec" ? target.id : target.spec;
         const thread = store.spec(id).thread;

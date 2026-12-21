@@ -44,7 +44,7 @@ test("a run in review round 1 notes the round and its time", () => {
   assert.deepEqual(states(r, 10), ["done a3f9c21", "done", "active round 1 of 2", "todo"]);
 });
 
-test("failing both rounds reads as design B5; the steps show where it failed", () => {
+test("legacy review failures show findings and preserve the original rounds", () => {
   const r = run([
     [0, { type: "started" }],
     [0, { type: "implementer", threadId: "impl" }],
@@ -57,11 +57,11 @@ test("failing both rounds reads as design B5; the steps show where it failed", (
   ]);
   assert.equal(runNote(r), null);
   assert.deepEqual(reviewSummary(r, 2, null), {
-    tone: "fail",
-    title: "Failed review in both rounds",
-    detail: "Nothing was pushed. The issue is labelled needs-human.",
+    tone: "findings",
+    title: "Changes requested",
+    detail: "Continue in the implementation thread to address the findings.",
   });
-  assert.deepEqual(states(r, 20), ["done", "done", "failed round 2 of 2", "todo"]);
+  assert.deepEqual(states(r, 20), ["done", "done", "findings round 2 of 2", "todo"]);
 });
 
 test("a run the plugin lost on reload says so and has no row note", () => {
@@ -79,7 +79,7 @@ test("a run that fails before any review says why", () => {
   ]);
   assert.deepEqual(reviewSummary(r, 2, null), {
     tone: "fail",
-    title: "The run stopped: thread impl ended in status error",
+    title: "Run interrupted · thread impl ended in status error",
     detail: "Nothing was pushed. The issue is labelled needs-human.",
   });
 });
@@ -93,10 +93,10 @@ test("a passed run's summary follows the PR's current state", () => {
     [3, { type: "done", outcome: { kind: "pass", pr: 10 } }],
   ]);
   const text = (pr: Parameters<typeof reviewSummary>[2]) => reviewSummary(r, 2, pr)?.title;
-  assert.equal(text({ number: 10, state: "open" }), "The reviewer passed it in round 1. PR #10 is open for you.");
-  assert.equal(text({ number: 10, state: "merged" }), "The reviewer passed it in round 1. PR #10 was merged.");
-  assert.equal(text({ number: 10, state: "closed" }), "The reviewer passed it in round 1. PR #10 was closed without merging.");
-  assert.equal(text({ number: 11, state: "open" }), "The reviewer passed it in round 1. PR #10 was opened.");
+  assert.equal(text({ number: 10, state: "open" }), "Approved in round 1. PR #10 is open for you.");
+  assert.equal(text({ number: 10, state: "merged" }), "Approved in round 1. PR #10 was merged.");
+  assert.equal(text({ number: 10, state: "closed" }), "Approved in round 1. PR #10 was closed without merging.");
+  assert.equal(text({ number: 11, state: "open" }), "Approved in round 1. PR #10 was opened.");
 });
 
 test("the live line names the running command and, for tests, how many passed so far", () => {
@@ -150,4 +150,12 @@ test("a lost bb request does not claim that review failed or nothing reached the
   const summary = reviewSummary(r, 2, null);
   assert.equal(summary?.tone, "quiet");
   assert.match(summary?.detail ?? "", /worker thread and the Code tab/);
+});
+
+test("Done keeps the findings as history without claiming approval", () => {
+  const record = run([[3, { type: "done", outcome: { kind: "changes", updated: true } }]], false, { spec: "S-3", ticket: "T-5" });
+  assert.match(reviewSummary(record, 2, null)?.detail ?? "", /follow-up commits/);
+  assert.equal(reviewSummary(record, 2, null, true)?.title, "Ticket marked done");
+  const legacy = { ...record, outcome: { kind: "fail" as const, reason: "review failed after 2 rounds" } };
+  assert.equal(reviewSummary(legacy, 2, null, true)?.title, "Ticket marked done");
 });

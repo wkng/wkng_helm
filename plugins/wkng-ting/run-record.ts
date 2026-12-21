@@ -22,6 +22,8 @@ export const runRound = z.object({
 export const runOutcome = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("pass"), pr: z.number() }),
   z.object({ kind: z.literal("fail"), reason: z.string() }),
+  z.object({ kind: z.literal("changes"), updated: z.boolean() }),
+  z.object({ kind: z.literal("approved"), commit: z.string() }),
   z.object({ kind: z.literal("stopped") }),
 ]);
 
@@ -74,6 +76,11 @@ export const runRecordShape = z.object({
   resolvedAt: z.string().nullable().default(null),
 });
 export type RunRecord = z.infer<typeof runRecordShape>;
+
+export function requestedChanges(outcome: RunRecord["outcome"]) {
+  return outcome?.kind === "changes" ||
+    (outcome?.kind === "fail" && /^review failed after [0-9]+ rounds$/i.test(outcome.reason));
+}
 
 /** A saved run. Legacy GitHub records: `{issue: number}` in place of `ticket` and `spec`. */
 export const runRecord = z.preprocess((raw) => {

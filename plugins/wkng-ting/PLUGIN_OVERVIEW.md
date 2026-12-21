@@ -16,6 +16,12 @@ The skills own the interview, spec format, ticket breakdown, test strategy and r
 | Review | `code-review` | Independent worktree, base commit, verdict and retry |
 | Set up a project | `setup-matt-pocock-skills` | Tracker instructions and optional import preview |
 
+Each review checks standards and the spec together. Ting gives the implementer both rounds of
+findings. After the last fix attempt it hands the work back as **Changes requested** without
+publishing or automatically starting another round. **Continue in thread** opens the worker.
+On shared tickets, **Re-review** checks clean commits in that idle worktree against its recorded
+base. It appends one read-only round and leaves publication and ticket status to the user.
+
 Ting keeps a single independent reviewer. Calling `implement` inside the worker would start another
 review. Whole-spec scheduling, prototypes and retrospectives remain manual. Ting owns GitHub
 publication and the user decides when to merge.
@@ -159,7 +165,7 @@ Keep the PR open until the spec is complete. A human marks it ready and merges i
   The Run tab follows a run live (the implementer's latest steps, the command it is running, files touched) and records its last test command's passed count and result, read from the output, and
   the Review tab shows its review rounds (verdict, files, time, reason) under a banner saying how it ended; a failed one
   offers notes for Retry with notes, Mark resolved (markdown tickets, for work that landed some other
-  way; the ticket then reads done), and Take over in thread opens the implementer thread.
+  way; the ticket then reads done), and Continue in thread opens the implementer thread.
 - **Docs** starts on for new ideas, planning a shared spec and regrilling. It selects
   `/mattpocock-skills:grill-with-docs` to update the glossary and ADRs. Turn it off for `/grill-me`.
   Shared planning leaves documentation changes in the planning worktree for review.

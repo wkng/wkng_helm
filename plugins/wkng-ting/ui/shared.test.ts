@@ -69,3 +69,11 @@ test("parallel spec rows show publication phases without unlocking dependent wor
     assert.deepEqual(view.tickets.map(statusText), [label, "waits on T-8", "ready"]);
   }
 });
+
+test("review findings count as needing attention without a failure or another implementation", () => {
+  const tickets = [{ ...first, result: "Changes requested" }];
+  const spec = { ...plan, tickets };
+  const counts = summary(spec, projects);
+  assert.deepEqual([counts.needsYou, counts.failed, counts.ready], [1, 0, 0]);
+  assert.equal(statusText(specView(spec, projects).tickets[0]), "Changes requested");
+});

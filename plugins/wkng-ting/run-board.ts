@@ -43,7 +43,7 @@ export function runLookup(runs: () => Promise<readonly TicketRun[]>, pulls: { by
     const run = (await runsOnce()).find((r) => r.spec === spec && r.ticket === id);
     if (!run) return null;
     if (run.active) return { status: "running", pr: null, prSize: null };
-    if (run.outcome?.kind === "fail") {
+    if (run.outcome?.kind === "fail" || run.outcome?.kind === "changes") {
       if (run.resolved) return { status: "done", pr: null, prSize: null };
       const head = run.branch && byHead ? await byHead(run.branch) : null;
       if (head?.pr.state === "merged") return { status: "done", pr: head.pr, prSize: null };

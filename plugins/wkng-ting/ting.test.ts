@@ -204,10 +204,11 @@ test("fail then pass: findings go to the same implementer, each review is a fres
   assert.ok(calls.includes("send impl-1"));
 });
 
-test("fail twice: labels needs-human, comments, and never pushes", async () => {
+test("two findings rounds: labels needs-human, comments, and never pushes", async () => {
   const { deps, calls } = fake({ verdicts: ["VERDICT: FAIL", "VERDICT: FAIL"] });
   const result = await runIssue(deps, cfg, one, live());
-  assert.equal(result.outcome, "fail");
+  assert.equal(result.outcome, "changes");
+  assert.equal(calls.filter(c => c === "send impl-1").length, 2);
   assert.equal(result.rounds, 2);
   assert.equal(calls.filter((c) => c.startsWith("spawn review")).length, 2);
   assert.ok(calls.includes("label+ #1 needs-human"));
@@ -305,10 +306,10 @@ test("a run reports its steps in order, ending in its outcome", async () => {
   ]);
 });
 
-test("a failed run ends in a fail outcome; a retry's notes reach the implementer", async () => {
+test("findings end in a changes outcome; a retry's notes reach the implementer", async () => {
   const { deps, events, prompts } = fake({ verdicts: ["VERDICT: FAIL", "VERDICT: FAIL"] });
   await runIssue(deps, cfg, one, live(), { notes: "Reuse the 60s refresh. Don't poll." });
-  assert.equal(events.at(-1), "#1 done fail");
+  assert.equal(events.at(-1), "#1 done changes");
   assert.match(prompts[0]!, /Reuse the 60s refresh\. Don't poll\./);
 });
 
@@ -339,9 +340,9 @@ test("a markdown ticket that passes opens a PR titled by the ticket, naming its 
 
 test("a markdown ticket that fails or is stopped writes nothing to a tracker; the run record is its state", async () => {
   const failed = fake({ markdown: mdTicket, verdicts: ["VERDICT: FAIL", "VERDICT: FAIL"] });
-  assert.equal((await runIssue(failed.deps, cfg, md, live())).outcome, "fail");
+  assert.equal((await runIssue(failed.deps, cfg, md, live())).outcome, "changes");
   assert.deepEqual(trackerWrites(failed.calls), []);
-  assert.equal(failed.events.at(-1), "bulk-export/09 done fail");
+  assert.equal(failed.events.at(-1), "bulk-export/09 done changes");
 
   const controller = new AbortController();
   const stopped = fake({ markdown: mdTicket, onWait: () => { controller.abort(); throw new Error("aborted"); } });
@@ -672,7 +673,7 @@ test("a sibling publication requires a verified merge and fresh review before th
       calls.push("published");
     };
     const result = await runIssue(deps, cfg, ticket, live(), { specPr });
-    assert.equal(result.outcome, outcome === "pass" ? "pass" : "fail");
+    assert.equal(result.outcome, outcome === "pass" ? "pass" : outcome === "review-failed" ? "changes" : "fail");
     assert.equal(calls.includes("published"), outcome === "pass");
     assert.ok(events.includes("S-3/T-7 reconciling"));
     if (outcome === "pass") {
@@ -735,4 +736,31 @@ test("a failed wait does not archive a still-active reviewer or push", async () 
   const { deps, calls } = fake({ onWait(id) { if (id.startsWith("rev")) throw Error("BB unavailable"); } });
   assert.equal((await runIssue(deps, cfg, one, live())).outcome, "fail");
   assert.ok(!calls.some(c => c.startsWith("archive rev") || c.startsWith("push ")));
+});
+
+test("manual review uses the existing implementation once and never sends, pushes or archives the worker", async () => {
+  for (const verdict of ["PASS", "FAIL", "INTERRUPTED"]) {
+    const { deps, calls, events } = fake({ verdicts: ["check\nVERDICT: " + verdict] });
+    const ticket = { kind: "ting" as const, spec: "S-3", ticket: "T-5", title: "Follow-up", text: "", specText: "" };
+    deps.tracker = boardTracker(async () => ticket);
+    deps.git.requireAncestor = async (_, base, tip) => assert.deepEqual([base, tip], ["before", "abc123"]);
+    const result = await runIssue(deps, cfg, ticket, live(), {
+      reviewOnly: { threadId: "original", branch: "bb/feature", base: "before", previousRounds: 2 },
+    });
+    assert.equal(result.outcome, verdict === "PASS" ? "approved" : verdict === "FAIL" ? "changes" : "fail");
+    assert.ok(events.includes("S-3/T-5 review-started 3"));
+    assert.deepEqual(calls, ["spawn review r3 from bb/feature under original", "archive rev-1"]);
+  }
+});
+
+test("final follow-up commits await approval without another automatic round", async () => {
+  const { deps, calls } = fake({ verdicts: ["bug\nVERDICT: FAIL", "another bug\nVERDICT: FAIL"] });
+  let fixes = 0;
+  deps.agents.send = async () => { fixes++; };
+  deps.git.head = async () => "tip" + fixes;
+  const result = await runIssue(deps, cfg, one, live());
+  assert.deepEqual(result, { id: one, outcome: "changes", updated: true, rounds: 2 });
+  assert.equal(fixes, 2);
+  assert.equal(calls.filter(c => c.startsWith("spawn review")).length, 2);
+  assert.ok(!calls.some(c => c.startsWith("push")));
 });

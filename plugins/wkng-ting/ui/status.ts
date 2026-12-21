@@ -21,7 +21,7 @@ export function statusText(t: Pick<Ticket, "status" | "pr" | "waitsOn" | "note">
     case "review":
       return !t.pr ? "in review" : `PR #${t.pr?.number} to review`;
     case "failed":
-      return "failed review";
+      return "run interrupted";
     case "triage":
       return t.note ?? "needs triage";
     case "running":

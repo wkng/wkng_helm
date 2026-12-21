@@ -245,12 +245,20 @@ export default async function plugin(bb: BbPluginApi) {
         release ??= await acquire(job.repository, job.spec!, signal);
         return resolve();
       };
+      const prior = job.reviewOnly;
+      if (prior) {
+        const owner = await bb.sdk.threads.get({ threadId: prior.implementer!.threadId, signal });
+        if (owner.status !== "idle" || owner.projectId !== job.project || owner.archivedAt != null)
+          throw new Error("The implementation thread is no longer available for review.");
+      }
       const result = await runIssue(
         deps,
         { maxIssues: MAX_ISSUES_CAP, baseBranch: job.tracker.kind === "markdown" ? job.tracker.baseBranch : BASE_BRANCH, implementerTimeoutMs: 2 * 60 * 60_000, fixTimeoutMs: 60 * 60_000, reviewerTimeoutMs: 45 * 60_000 },
         { ticket: job.ticket, spec: job.spec },
         signal,
-        { notes: job.notes ?? undefined, specPr: job.specPr },
+        { notes: job.notes ?? undefined, specPr: job.specPr, reviewOnly: prior && {
+          threadId: prior.implementer!.threadId, branch: prior.branch!, base: prior.baseCommit!, previousRounds: prior.rounds.length,
+        } },
       );
       if (job.tracker.kind === "ting" && result.outcome === "pass") shared.passed(job.tracker.id, job.repository, result.pr);
       log(formatResult(result));

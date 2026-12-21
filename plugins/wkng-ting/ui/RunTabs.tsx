@@ -8,7 +8,7 @@ import { elapsed, isActive, liveCommand, reviewSummary, runSteps, type Run, type
 import { Button, Card, RegrillGlyph, RingGlyph, SectionLabel, accentText } from "./ui";
 
 // The ticket panel's Run and Review tabs, laid out as the Paper designs "B6 · Running
-// ticket" and "B5 · Failed review", in bb's own colours.
+// ticket" and "B5 · Changes requested", in bb's own colours.
 
 type Key = { project: string; spec: string; ticket: string };
 type RunData = PluginRpcResult<(typeof rpcContract)["run"]>;
@@ -153,16 +153,17 @@ function StepMark({ line }: { line: string }) {
 }
 
 /** `canResolve`: a failed markdown ticket, whose work may have landed some other way. */
-export function ReviewTab({ input, pr, canRetry, canResolve, onClose }: { input: Key; pr: PullRequest | null; canRetry: boolean; canResolve: boolean; onClose: () => void }) {
+export function ReviewTab({ input, done, pr, canRetry, canResolve, onClose }: { input: Key; done: boolean; pr: PullRequest | null; canRetry: boolean; canResolve: boolean; onClose: () => void }) {
   const { data, error, isLoading } = useRun(input);
   const navigate = useBbNavigate();
+  const reReview = experimental_useRpcMutation({ contract: rpcContract, method: "reReview" });
   const retry = experimental_useRpcMutation({ contract: rpcContract, method: "retry" });
   const resolve = experimental_useRpcMutation({ contract: rpcContract, method: "markResolved" });
   const [notes, setNotes] = useState("");
   if (isLoading) return <Body>Loading review…</Body>;
   if (error) return <Body tone="error">{error.message}</Body>;
   const r = data?.record ?? null;
-  const summary = r ? reviewSummary(r, MAX_ROUNDS, pr) : null;
+  const summary = r ? reviewSummary(r, MAX_ROUNDS, pr, done) : null;
   const retryable = canRetry && !isActive(r);
   return (
     <Shell
@@ -170,6 +171,10 @@ export function ReviewTab({ input, pr, canRetry, canResolve, onClose }: { input:
       footerClassName="items-center py-4 pr-5 pl-7"
       footer={
         <>
+          {r?.implementer && r.branch && r.baseCommit && r.rounds.length > 0 && !isActive(r) && r.outcome?.kind !== "pass" && /^S-\d+$/.test(input.spec) && (
+            <Button variant="primary" title="Review committed changes in the existing worktree without pushing" disabled={reReview.isPending}
+              onClick={() => reReview.mutate(input).catch(() => undefined)}>Re-review</Button>
+          )}
           {retryable && (
             <Button
               variant="primary"
@@ -195,7 +200,7 @@ export function ReviewTab({ input, pr, canRetry, canResolve, onClose }: { input:
               <svg width="13" height="13" viewBox="0 0 16 16" aria-hidden className="shrink-0 text-muted-foreground">
                 <path d="M2.5 4.5a2 2 0 0 1 2-2h7a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2H7l-3 2.5v-2.5h0a1.5 1.5 0 0 1-1.5-1.5z" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinejoin="round" />
               </svg>
-              Take over in thread
+              Continue in thread
             </Button>
           )}
           <span className="flex-1" />
@@ -204,47 +209,46 @@ export function ReviewTab({ input, pr, canRetry, canResolve, onClose }: { input:
           </Button>
         </>
       }
-      error={retry.error?.message ?? resolve.error?.message}
+      error={reReview.error?.message ?? retry.error?.message ?? resolve.error?.message}
     >
       {summary &&
-        (summary.tone === "fail" ? (
-          <div role="status" className="flex gap-3 rounded-lg border border-destructive/22 bg-destructive/7 px-4 py-3.5">
-            <RingGlyph mark="alert" className="size-4.5 text-destructive" />
+        (summary.tone === "fail" || summary.tone === "findings" ? (
+          <div role="status" className={cn("flex gap-3 rounded-lg border px-4 py-3.5", summary.tone === "findings" ? "border-warning/25 bg-warning/7 text-warning" : "border-destructive/22 bg-destructive/7 text-destructive")}>
+            <RingGlyph mark="alert" className="size-4.5 shrink-0" />
             <div className="flex min-w-0 flex-col gap-0.75">
-              <p className="text-[13.5px] leading-4 font-semibold text-destructive">{summary.title}</p>
+              <p className="text-[13.5px] leading-4 font-semibold">{summary.title}</p>
               {summary.detail && <p className="text-[13px] leading-4.75 text-foreground/65">{summary.detail}</p>}
             </div>
           </div>
         ) : (
-          <p className={cn("text-[13px] leading-4.75", summary.tone === "pass" ? "text-success" : "text-muted-foreground")}>{summary.title}</p>
+          <p className={cn("text-[13px] leading-4.75", summary.tone === "pass" ? "text-success" : "text-muted-foreground")}>{summary.title} {summary.detail && <span className="block text-muted-foreground">{summary.detail}</span>}</p>
         ))}
       {!r || r.rounds.length === 0 ? (
         <p className="text-[13px] text-muted-foreground">{r && isActive(r) ? "No review yet: the implementer is still working." : "No reviews yet."}</p>
       ) : (
         <section className="flex flex-col gap-2.5">
-          <SectionLabel>Reviewer rounds</SectionLabel>
-          <Card label="Reviewer rounds">
-            {r.rounds.map((round, i) => (
-              <div key={round.round} className={cn("flex gap-3 px-4 py-3.5", i > 0 && "border-t border-border-hairline")}>
-                <span aria-hidden className="shrink-0 pt-px">
-                  <VerdictIcon pass={round.pass} />
-                </span>
-                <div className="flex min-w-0 flex-1 flex-col gap-1.25">
-                  <div className="flex items-center gap-2">
+          <SectionLabel>Review history</SectionLabel>
+          <Card label="Review history">
+            {[...r.rounds].reverse().map((round, i) => (
+              <details key={round.round} open={i === 0} className={cn("px-4 py-3.5", i > 0 && "border-t border-border-hairline")}>
+                <summary className="flex cursor-pointer items-center gap-2">
+                    <span aria-hidden className="text-muted-foreground in-open:rotate-90">›</span>
+                    {(round.pass !== null || (i === 0 && r.phase === "reviewing" && isActive(r))) && <VerdictIcon pass={round.pass} />}
                     <span className="text-[13px] leading-4 font-semibold text-foreground">Round {round.round}</span>
-                    <Verdict pass={round.pass} />
+                    {round.pass === null && (i !== 0 || !isActive(r) || r.phase !== "reviewing") ? <span className="text-xs text-muted-foreground">Interrupted</span> : <Verdict pass={round.pass} />}
                     <span className="flex-1" />
                     <span className="text-[11.5px] leading-3.5 text-muted-foreground">
                       {round.files} file{round.files === 1 ? "" : "s"} · {elapsed(round.startedAt, round.finishedAt ? Date.parse(round.finishedAt) : undefined)}
                     </span>
-                  </div>
+                </summary>
+                <div className="mt-2 pl-6">
                   {round.findings?.trim() ? (
                     <Markdown content={round.findings} className="text-[13.5px] leading-5.25 text-foreground/75" />
                   ) : (
                     round.pass !== null && <p className="text-[13.5px] leading-5.25 text-muted-foreground">No findings.</p>
                   )}
                 </div>
-              </div>
+              </details>
             ))}
           </Card>
         </section>
@@ -292,17 +296,18 @@ export function ImplementButton({ input, className }: { input: Key; className?: 
 
 function Verdict({ pass }: { pass: boolean | null }) {
   if (pass === null) return <span className={cn("text-[11.5px] leading-3.5 font-medium", accentText)}>Reviewing</span>;
-  return <span className={cn("text-[11.5px] leading-3.5 font-medium", pass ? "text-success" : "text-destructive")}>{pass ? "Pass" : "Fail"}</span>;
+  return <span className={cn("text-[11.5px] leading-3.5 font-medium", pass ? "text-success" : "text-warning")}>{pass ? "Approved" : "Findings"}</span>;
 }
 
-/** A review round's 16px mark: a cross for fail, a tick for pass, a spinner while it runs. Decorative: the verdict is written beside it. */
+/** A review round's 16px mark: an alert for findings, a tick for pass, a spinner while it runs. Decorative: the verdict is written beside it. */
 function VerdictIcon({ pass }: { pass: boolean | null }) {
   if (pass === null) return <StepIcon state="active" />;
-  return <RingGlyph mark={pass ? "tick" : "cross"} className={pass ? "text-success" : "text-destructive"} />;
+  return <RingGlyph mark={pass ? "tick" : "alert"} className={pass ? "text-success" : "text-warning"} />;
 }
 
 function StepIcon({ state }: { state: StepState }) {
   if (state === "done") return <span className="size-3.5 shrink-0 rounded-full bg-success" aria-label="done" />;
+  if (state === "findings") return <RingGlyph mark="alert" className="text-warning" />;
   if (state === "failed") return <span className="size-3.5 shrink-0 rounded-full bg-destructive" aria-label="failed" />;
   if (state === "active") return <span className={cn("size-3.5 shrink-0 animate-spin rounded-full border-2 border-current border-r-transparent", accentText)} aria-label="working" />;
   return <span className="size-3.5 shrink-0 rounded-full border-[1.5px] border-border" aria-label="to do" />;

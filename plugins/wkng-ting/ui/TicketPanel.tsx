@@ -11,6 +11,7 @@ import { rpcContract } from "../rpc";
 import { CodeView } from "./CodeView";
 import { isActive } from "./run";
 import { ImplementButton, ReviewTab, RunTab, useRun } from "./RunTabs";
+import { requestedChanges } from "../run-record";
 import { ago, canPlan, statusText } from "./status";
 import { TicketPlanningButton } from "./TicketPlanningButton";
 import { Card, Chip, CloseGlyph, SectionLabel, StatusIcon, Tabs, buttonClass } from "./ui";
@@ -52,7 +53,8 @@ export function TicketPanel({
   // Same input as CodeView's read, so this shares its cache rather than asking twice.
   const { data: code } = experimental_useRpcQuery({ contract: rpcContract, method: "code", input, enabled: tab === "code" });
   const label = data?.label ?? input.ticket;
-  const status = data ? statusText({ ...data, waitsOn: data.blockedBy.filter((b) => b.state === "open").map((b) => b.label) }) : null;
+  const findings = data?.status === "failed" && requestedChanges(run?.outcome ?? null);
+  const status = findings ? "Changes requested" : data ? statusText({ ...data, waitsOn: data.blockedBy.filter((b) => b.state === "open").map((b) => b.label) }) : null;
   const labels = data && status ? data.labels.filter((l) => l !== status && l !== data.note) : [];
   const pr = code?.source?.pr ?? data?.pr ?? null;
 
@@ -80,7 +82,7 @@ export function TicketPanel({
           </span>
           <span className="flex-1" />
           {data && status && (
-            <Chip icon={<StatusIcon status={data.status} className="size-3" />} className="first-letter:uppercase">
+            <Chip icon={<StatusIcon status={status === "Approved" ? "done" : findings ? "triage" : data.status} className="size-3" />} className="first-letter:uppercase">
               {status}
             </Chip>
           )}
@@ -114,7 +116,7 @@ export function TicketPanel({
         (tab === "code" ? (
           <CodeView input={input} canSplit={canPlan(data)} />
         ) : tab === "review" ? (
-          <ReviewTab input={input} pr={shared ? null : data.pr} canRetry={!shared && data.status === "failed"} canResolve={data.status === "failed" && data.location.kind === "local"} onClose={onClose} />
+          <ReviewTab done={data.status === "done"} input={input} pr={shared ? null : data.pr} canRetry={!shared && data.status === "failed"} canResolve={data.status === "failed" && data.location.kind === "local"} onClose={onClose} />
         ) : tab === "run" ? (
           <RunTab input={input} canImplement={canImplement && data.status === "ready"} tracker={data.location.kind} />
         ) : (

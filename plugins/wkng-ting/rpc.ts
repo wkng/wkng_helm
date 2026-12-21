@@ -78,6 +78,7 @@ export const rpcContract = defineRpcContract({
   saveTicket: { input: sharedTicketInput, output: storedTicket },
   planSpec: { input: z.object({ id: z.number().int().positive(), project: projectId, skill: grillSkill.optional() }), output: z.string() },
   runTicket: { input: z.object({ id: z.number().int().positive(), revision: z.number().int().positive() }), output: z.null() },
+  reReview: { input: ticketInput, output: z.null() },
   stopTicket: { input: z.object({ id: z.number().int().positive() }), output: z.null() },
   githubAccounts: {
     input: z.null(),

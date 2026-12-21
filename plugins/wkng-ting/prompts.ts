@@ -111,7 +111,8 @@ Ting review constraints:
   into ignored paths. Leave \`git status --porcelain\` empty.
 - ${infrastructureRules}
 - ${checkRules}
-- Fail if required checks or either review axis cannot be completed, or if the change includes Terraform state or secret values.
+- If required checks or either review axis cannot be completed, explain why and end with VERDICT: INTERRUPTED.
+- Request changes for broken checks, Terraform state or secret values.
 
 Output: a numbered list of findings, each with file:line, what is wrong, and why it
 matters. Only list problems that must be fixed before merge. Then a line \`WHERE TO LOOK:\`
@@ -120,7 +121,8 @@ followed by up to 5 lines, one per spot a human reviewer should read first, each
 Then, as the very last line, exactly one of:
 
 VERDICT: PASS
-VERDICT: FAIL`;
+VERDICT: FAIL
+VERDICT: INTERRUPTED`;
 }
 
 export function reconcilePrompt(commit: string) {

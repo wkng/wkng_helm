@@ -7,6 +7,7 @@ import { useProject } from "./useProject";
 import { sharedPath } from "./shared";
 import { SharedBoard, type SharedProps } from "./SharedBoard";
 import { sharedView, PANEL_PATH, routePath, type Route } from "./route";
+import { requestedChanges } from "../run-record";
 import { ago, changeNote, groupTickets, implementable, isQuiet, statusText, statusTone, type Group, type Status, type Ticket } from "./status";
 import { TicketPanel, type PanelTab } from "./TicketPanel";
 import { GrillingLogTab, SpecTab } from "./SpecDetails";
@@ -360,7 +361,9 @@ function TicketRows({
         const run = actions.runs.get(t.id);
         const note = run ? runNote(run) : null;
         // Opening a running ticket shows its run; a failed one, its review (designs B6, B5).
-        const view: PanelTab = t.status === "failed" ? "review" : t.status === "running" || isActive(run) ? "run" : "details";
+        const approved = t.status === "triage" && t.note === "Approved";
+        const findings = t.status === "failed" && requestedChanges(run?.outcome ?? null);
+        const view: PanelTab = t.status === "failed" || (t.status === "triage" && !!run) ? "review" : t.status === "running" || isActive(run) ? "run" : "details";
         const size = changeNote(t, run);
         // Actions sit in one fixed-width lane, so the notes before them line up down the card.
         const action =
@@ -382,7 +385,7 @@ function TicketRows({
           <li key={t.id}>
             <Row
               tone={tone}
-              icon={<StatusIcon status={t.status} />}
+              icon={<StatusIcon status={approved ? "done" : findings ? "triage" : t.status} />}
               number={t.label}
               title={t.title}
               quiet={isQuiet(t.status)}
@@ -394,7 +397,7 @@ function TicketRows({
                     {size && (size.tooBig || t.status === "review") ? (
                       <Size size={size} />
                     ) : (
-                      <span className={note ? "text-muted-foreground" : statusTone[t.status]}>{note ?? statusText(t)}</span>
+                      <span className={note ? "text-muted-foreground" : approved ? "text-success" : statusTone[findings ? "triage" : t.status]}>{note ?? (findings ? "Changes requested" : statusText(t))}</span>
                     )}
                   </span>
                   <span className="flex w-31 shrink-0 justify-end">{action}</span>

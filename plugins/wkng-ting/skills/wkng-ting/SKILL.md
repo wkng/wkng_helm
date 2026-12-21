@@ -57,6 +57,11 @@ wait for Done. Leave merging to the human. Retry resumes interrupted stack regis
 For an existing open PR, use Read spec → Link PR or
 `bb wkng-ting link-pr --spec N --revision R --project proj_ID --url URL` with the spec revision.
 Check `pulls` in show-plan. The link applies to tickets in that repository. Each run fetches its latest head.
+**Changes requested** means a reviewer found work to address. Ting sends findings from both
+rounds to the implementer, then hands back the worktree without pushing. Continue in thread
+to inspect the fixes. On a shared ticket use **Re-review** for one read-only review of the
+committed work. Approval does not publish or mark the ticket Done.
+
 To recover a stopped or failed Ready ticket with a linked PR and user approval, use
 `bb wkng-ting retry-ticket --spec N --ticket T --revision R --project proj_ID --notes "Recovery instructions"`
 with the ticket revision. This starts a new worker and normal review and publication.
