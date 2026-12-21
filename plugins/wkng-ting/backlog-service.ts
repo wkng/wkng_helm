@@ -391,14 +391,16 @@ ${spec.body}`,
     async code(key: { project: string; spec: string; ticket: string }, signal: AbortSignal): Promise<TicketCode> {
       const t = store.ticket(Number(key.ticket.slice(2)));
       const none = (reason: string) => ({ source: null, reason, alsoResolves: [], files: [], truncated: false });
-      if (key.spec !== runId(t).spec || !t.pr) return none("No pull request linked yet.");
+      if (key.spec !== runId(t).spec) return none("The ticket belongs to a different spec.");
       if (t.project !== key.project) return none("The ticket assignment changed. Reopen this ticket.");
       const tracker = await ops.requireTracker(key.project);
       const code = tracker.kind === "github" ? tracker : tracker.code;
-      if (!code || !t.pr.toLowerCase().startsWith(`https://github.com/${code.repository.toLowerCase()}/pull/`))
-        return none("The linked pull request belongs to a different repository.");
+      if (!code) return none("Set a repository in the target project to view code.");
+      const number = store.codePull(t, code.repository);
+      if (!number) return none(t.pr ? "The linked pull request belongs to a different repository." : "No pull request linked yet.");
       const reader = createCodeReader(code.repository, await ghToken(code.githubUser), signal);
-      return { ...(await reader.pullRequest(Number(t.pr.split("/").pop()))), reason: null, alsoResolves: [] };
+      const diff = await reader.pullRequest(number);
+      return { ...diff, sharedSpec: store.spec(t.spec).strategy === "single" ? key.spec : undefined, reason: null, alsoResolves: [] };
     },
   };
 }

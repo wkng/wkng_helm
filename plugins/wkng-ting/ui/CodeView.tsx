@@ -32,12 +32,24 @@ type Key = { project: string; spec: string; ticket: string };
  * one file's diff on the right. Where to look comes from Ting's last review of the ticket, if it ran it.
  */
 export function CodeView({ input, canSplit }: { input: Key; canSplit: boolean }) {
-  const { data, error, isLoading } = experimental_useRpcQuery({ contract: rpcContract, method: "code", input });
+  const { data, error, isLoading, isFetching, refetch } = experimental_useRpcQuery({ contract: rpcContract, method: "code", input });
   if (isLoading) return <p className="px-6 py-4 text-sm text-muted-foreground">Loading code…</p>;
-  if (error) return <p className="px-6 py-4 text-sm text-destructive">{error.message}</p>;
+  const refresh = <button type="button" className="shrink-0 text-xs text-foreground hover:underline disabled:opacity-60" disabled={isFetching} onClick={() => void refetch()}>
+    {isFetching ? "Refreshing…" : "Refresh"}
+  </button>;
+  if (error) return <p className="px-6 py-4 text-sm text-destructive">{error.message} {refresh}</p>;
   if (!data) return null;
   if (!data.source) return <p className="px-6 py-4 text-sm text-muted-foreground">{data.reason}</p>;
-  return <Review code={data} input={input} canSplit={canSplit} />;
+  return <>
+    {data.sharedSpec && data.source.pr && (
+      <div className="flex items-center gap-2 border-b border-border px-6 py-2 text-xs text-muted-foreground">
+        <UrlLink href={data.source.pr.url} className="shrink-0 text-foreground hover:underline">PR #{data.source.pr.number}</UrlLink>
+        <span className="flex-1">All changes on {data.sharedSpec}’s shared PR. Local changes are excluded.</span>
+        {refresh}
+      </div>
+    )}
+    <Review code={data} input={input} canSplit={canSplit} />
+  </>;
 }
 
 function Review({ code, input, canSplit }: { code: Code; input: Key; canSplit: boolean }) {

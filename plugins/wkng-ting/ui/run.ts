@@ -94,13 +94,19 @@ export function reviewSummary(
     const after = now === "merged" ? "was merged" : now === "closed" ? "was closed without merging" : now === "open" ? "is open for you" : "was opened";
     return { tone: "pass", title: `The reviewer passed it in round ${r.rounds.length}. PR #${o.pr} ${after}.` };
   }
+  const shared = r.spec?.startsWith("S-");
+  if (shared && o.kind === "fail" && /BB request timed out/i.test(o.reason)) {
+    return { tone: "quiet", title: "Ting lost contact with bb.",
+      detail: "Check the worker thread and the Code tab before retrying. The worker may have continued." };
+  }
+  if (shared && o.kind === "stopped") return { tone: "quiet", title: "The run was stopped." };
   if (o.kind === "stopped") return { tone: "quiet", title: "The run was stopped. Nothing was pushed." };
   if (r.resolvedAt) return { tone: "quiet", title: "Marked resolved: the work landed outside this run." };
   const all = r.rounds.length === maxRounds && r.rounds.every((x) => x.pass === false);
   return {
     tone: "fail",
     title: all ? `Failed review in ${maxRounds === 2 ? "both" : "all"} rounds` : `The run stopped: ${o.reason}`,
-    detail: github ? "Nothing was pushed. The issue is labelled needs-human." : "Nothing was pushed.",
+    detail: shared ? "Check the Code tab for published changes." : github ? "Nothing was pushed. The issue is labelled needs-human." : "Nothing was pushed.",
   };
 }
 

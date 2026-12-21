@@ -207,6 +207,17 @@ export function createBacklog(db: Database, busy: (ticket: StoredTicket) => bool
     }
   }
 
+  function codePull(t: StoredTicket, repository: string) {
+    const repo = repository.toLowerCase();
+    const prefix = `https://github.com/${repo}/pull/`;
+    if (t.pr) return t.pr.toLowerCase().startsWith(prefix) ? Number(t.pr.split("/").pop()) : undefined;
+    const plan = list().find(s => s.id === t.spec);
+    if (!plan || plan.strategy === "stacked") return;
+    const linked = plan.pulls.find(p => p.repository.toLowerCase() === repo);
+    if (linked) return linked.number;
+    const url = [plan.docsPr, ...plan.tickets.map(other => other.pr)].find(u => u?.toLowerCase().startsWith(prefix));
+    return url ? Number(url.split("/").pop()) : undefined;
+  }
   function runBranch(id: number, project: string, repository: string, base: string) {
     const parent = list().find(s => s.id === id)!;
     const repo = repository.toLowerCase();
@@ -310,7 +321,7 @@ export function createBacklog(db: Database, busy: (ticket: StoredTicket) => bool
     if (!row) throw new Error("Use this command in a Ting planning thread.");
     return storedSpec.parse(row);
   }
-  return { stackPlan, remember, linkPull, runBranch, remove, recordDocs, linkedPlan, list, spec, ticket, createPlan, saveSpec, saveTicket, prepareRun, passed, attach, forThread };
+  return { codePull, stackPlan, remember, linkPull, runBranch, remove, recordDocs, linkedPlan, list, spec, ticket, createPlan, saveSpec, saveTicket, prepareRun, passed, attach, forThread };
 }
 
 export function exportPlan(spec: StoredSpec & { tickets: StoredTicket[] }) {

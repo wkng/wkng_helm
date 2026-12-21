@@ -204,3 +204,12 @@ test("approved planning docs seed only their own repository stack", () => {
   assert.deepEqual(store.stackPlan(ticket.id, "team/web", "main")?.layers, [{ number: 9, branch: plan.branch, anchor: sha }]);
   assert.deepEqual(store.stackPlan(ticket.id, "team/api", "main")?.layers, []);
 });
+
+test("Code finds the shared PR for a ticket without its own link, only in the assigned repository", () => {
+  const { store, spec } = setup();
+  const ticket = store.saveTicket({ spec: spec.id, title: "Test", body: "", project: "proj_web", status: "ready" });
+  store.linkPull({ spec: spec.id, project: "proj_web", repository: "Team/Web", number: 84,
+    branch: "bb/plan-s3", base: "main", anchor: "a".repeat(40) }, spec.revision);
+  assert.equal(store.codePull(ticket, "team/web"), 84);
+  assert.equal(store.codePull(ticket, "other/web"), undefined);
+});

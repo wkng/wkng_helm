@@ -270,6 +270,8 @@ async function runIssueSteps(
   let rounds = 0;
   let implId: string | undefined;
   let revId: string | undefined;
+  // Cleanup cannot invalidate a verdict or undo publication.
+  const archive = (id: string) => agents.archive(id).catch(error => deps.log(`Could not archive ${id}: ${error}`));
 
   deps.record(n, { type: "started" });
   await tracker.started(n);
@@ -339,8 +341,8 @@ async function runIssueSteps(
       deps.record(n, { type: "review-started", round, threadId: revId, files: checked.files });
       deps.log(`${label} reviewer ${revId} round ${round}`);
       let verdict: Verdict;
+      await agents.waitIdle(revId, cfg.reviewerTimeoutMs);
       try {
-        await agents.waitIdle(revId, cfg.reviewerTimeoutMs);
         signal.throwIfAborted();
         const out = await agents.output(revId);
         const revWs = await agents.workspace(revId);
@@ -351,7 +353,7 @@ async function runIssueSteps(
           : { pass: false, findings: "The reviewer modified files; its review was discarded.", look: [] };
       } finally {
         if (!signal.aborted) {
-          await agents.archive(revId);
+          await archive(revId);
           revId = undefined;
         }
       }
@@ -406,7 +408,7 @@ async function runIssueSteps(
           stack.remember(publication);
           const pr = await stack.publish(deps.pulls, specPr.title, publication, signal);
           await tracker.passed(n);
-          await agents.archive(implId);
+          await archive(implId);
           return { id: n, outcome: "pass", pr, rounds };
         }
         const open = specPr ? await matchingSpecPr(deps.pulls, specPr) : null;
@@ -430,7 +432,7 @@ async function runIssueSteps(
               body: prBody(ticket, implSummary, verdict.findings, round),
             });
         await tracker.passed(n);
-        await agents.archive(implId);
+        await archive(implId);
         return { ...(pushed && { pushed }), id: n, outcome: "pass", pr, rounds };
       }
 

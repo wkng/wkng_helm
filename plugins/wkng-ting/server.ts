@@ -14,6 +14,7 @@ import { createGitHub } from "./github.ts";
 import { afterDispatch, afterIdle, draft, draftForSpec, grillingLog, makeTickets, openDrafts, specLinks, startDraft, withPublishedSpec, withTickets, writeSpec, type Draft } from "./drafts.ts";
 import { boardTag, draftTag, draftsTag, ghAccountsTag, rpcContract, slotsTag, trackersTag, viewedTag } from "./rpc.ts";
 import { IMPLEMENTER_EVENT_TYPES, applyEvent, markResolved, queuedRecord, readImplementerEvents, runLabel, type RunRecord, type RunTicket } from "./run-record.ts";
+import { readWorker, waitIdle } from "./worker-status.ts";
 import { publicationQueue } from "./publication.ts";
 import { createRunQueue, jobKey, type Job, type Target } from "./run-queue.ts";
 import { createRunStore } from "./run-store.ts";
@@ -137,19 +138,14 @@ export default async function plugin(bb: BbPluginApi) {
           const s = await settings.get();
           return spawn(`Ting ${runLabel(ticketRun(ticket))} review ${round}`.slice(0, 80), prompt, s.reviewerModel, s.reviewerReasoning, branch, implementerId);
         },
-        async waitIdle(threadId, timeoutMs) {
-          const result = await threads.wait({ threadId, status: "idle", timeoutMs, signal });
-          if (result.target.kind === "status" && "thread" in result && result.thread.status !== "idle") {
-            throw new Error(`thread ${threadId} ended in status ${result.thread.status}`);
-          }
-        },
+        waitIdle: (threadId, timeoutMs) => waitIdle(threads, threadId, timeoutMs, signal),
         async send(threadId, text) {
           await threads.send({ threadId, mode: "auto", input: [{ type: "text", text, mentions: [] }] });
         },
         async output(threadId) {
-          return (await threads.output({ threadId, signal })).output ?? "";
+          return (await readWorker(() => threads.output({ threadId, signal }), signal)).output ?? "";
         },
-        workspace: (threadId) => threadWorkspace(threadId, signal),
+        workspace: (threadId) => readWorker(() => threadWorkspace(threadId, signal), signal),
         async archive(threadId) {
           await threads.archive({ threadId });
         },

@@ -722,3 +722,17 @@ test("parallel stacked tickets append to the newly published layer after another
   assert.equal(prs[0].base, first);
   assert.deepEqual(writes, [{ pull_requests: [98, 99] }]);
 });
+
+test("archive timeouts do not discard a verified review or turn a published PR into a failed run", async () => {
+  const { deps, prs } = fake();
+  deps.agents.archive = async () => { throw Error("BB request timed out after 75 seconds."); };
+  const result = await runIssue(deps, cfg, one, live());
+  assert.equal(result.outcome, "pass");
+  assert.equal(prs.length, 1);
+});
+
+test("a failed wait does not archive a still-active reviewer or push", async () => {
+  const { deps, calls } = fake({ onWait(id) { if (id.startsWith("rev")) throw Error("BB unavailable"); } });
+  assert.equal((await runIssue(deps, cfg, one, live())).outcome, "fail");
+  assert.ok(!calls.some(c => c.startsWith("archive rev") || c.startsWith("push ")));
+});

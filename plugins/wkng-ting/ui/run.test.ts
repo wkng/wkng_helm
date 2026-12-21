@@ -144,3 +144,10 @@ test("a failed run marked resolved says so, quietly, instead of the failure", ()
   );
   assert.deepEqual(reviewSummary({ ...failed, resolvedAt: at(30) }, 2, null), { tone: "quiet", title: "Marked resolved: the work landed outside this run." });
 });
+
+test("a lost bb request does not claim that review failed or nothing reached the shared PR", () => {
+  const r = run([[1, { type: "done", outcome: { kind: "fail", reason: "BB request timed out after 75 seconds." } }]], false, { spec: "S-3", ticket: "T-6" });
+  const summary = reviewSummary(r, 2, null);
+  assert.equal(summary?.tone, "quiet");
+  assert.match(summary?.detail ?? "", /worker thread and the Code tab/);
+});
