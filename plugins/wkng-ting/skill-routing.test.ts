@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import { backlogService } from "./backlog-service.ts";
-import { implementerPrompt, reviewerPrompt, fixPrompt } from "./prompts.ts";
+import { implementerPrompt, reviewerPrompt, fixPrompt, commitNudgePrompt } from "./prompts.ts";
 
 function fixture() {
   const db = new DatabaseSync(":memory:");
@@ -89,6 +89,17 @@ test("implementation and fixes invoke TDD and leave review to Matt's dedicated r
   assert.match(review, /^\/mattpocock-skills:code-review .*abc123/);
   assert.match(review, /Ticket text/);
   assert.match(review, /VERDICT: PASS\nVERDICT: FAIL$/);
+});
+
+test("all worker prompts avoid sourcing temporary test setup and repeated approval requests", () => {
+  const ticket = { kind: "ting" as const, spec: "S-7", ticket: "T-9", title: "Export", text: "Test", specText: "Scope" };
+  for (const prompt of [implementerPrompt(ticket), reviewerPrompt(ticket, "branch", "abc123", 1, 2),
+    fixPrompt("missing check"), commitNudgePrompt()]) {
+    assert.match(prompt, /Run checks directly/);
+    assert.match(prompt, /Never source temporary shell scripts/);
+    assert.match(prompt, /non-secret local test settings only/);
+    assert.match(prompt, /do not repeat the blocked command or bypass Safety Net/);
+  }
 });
 
 test("authored specs proceed to tickets and keep their planning project", async () => {

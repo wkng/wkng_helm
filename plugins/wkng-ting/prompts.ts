@@ -47,6 +47,8 @@ function issueBlock(issue: Issue): string {
 
 const infrastructureRules = "Infrastructure code, Terraform configuration and environment variable definitions are allowed. Never include secret values or modify Terraform state. Deployments, applies, destroys and other live infrastructure changes require separate explicit human approval. Do not execute them in this unattended run, including through scripts. Report any required operator steps.";
 
+const checkRules = "Run checks directly using the repository’s documented commands. Never source temporary shell scripts with dot or source, or use eval to set up tests. Use inherited settings, the project’s documented environment loader, or inline assignments for non-secret local test settings only. Keep secrets out of commands and logs. If a check needs approval, do not repeat the blocked command or bypass Safety Net. Report any check you could not run.";
+
 const commitRules = "Check your Git instructions before committing, including any restrictions on Co-Authored-By trailers. Verify the commit message with git log -1 --format=%B.";
 
 export function implementerPrompt(ticket: Ticket, notes?: string): string {
@@ -79,6 +81,7 @@ Rules:
 - Do not push, open PRs, or call \`gh\`. Ting does that.
 - Never commit to or check out \`main\`. Stay on the branch you were given.
 - ${infrastructureRules}
+- ${checkRules}
 - Never use \`--no-verify\`.
 - Keep the change to what the issue asks for.
 
@@ -107,6 +110,7 @@ Ting review constraints:
 - Run the checks in \`AGENTS.md\` for every package the diff touches. Install dependencies only
   into ignored paths. Leave \`git status --porcelain\` empty.
 - ${infrastructureRules}
+- ${checkRules}
 - Fail if required checks or either review axis cannot be completed, or if the change includes Terraform state or secret values.
 
 Output: a numbered list of findings, each with file:line, what is wrong, and why it
@@ -123,6 +127,7 @@ export function fixPrompt(findings: string): string {
   return `${command("tdd")} Fix the review findings below, commit, run the
 checks in AGENTS.md, leave the working tree clean, and reply with a short summary. ${commitRules}
 ${infrastructureRules}
+${checkRules}
 
 <findings>
 ${findings}
@@ -130,5 +135,5 @@ ${findings}
 }
 
 export function commitNudgePrompt(): string {
-  return "Your working tree is not clean or has no commits on this branch. Commit your finished work to the current branch (never main, never --no-verify), leave the working tree clean, and reply with a one-line summary. " + commitRules + " " + infrastructureRules;
+  return "Your working tree is not clean or has no commits on this branch. Commit your finished work to the current branch (never main, never --no-verify), leave the working tree clean, and reply with a one-line summary. " + commitRules + " " + infrastructureRules + " " + checkRules;
 }
