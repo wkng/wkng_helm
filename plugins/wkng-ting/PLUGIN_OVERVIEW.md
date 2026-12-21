@@ -53,13 +53,25 @@ its plan and tickets before uninstalling Ting, which removes plugin data.
 - Projects previously using markdown open the shared backlog by default. **Legacy markdown board**
   still reads existing files. Existing plans are not imported, deleted or modified by this change.
 
+### Parallel tickets
+
+Three slots are shared across projects. Choose **Implement** on independent Ready tickets, even
+in the same shared spec. When all slots are in use, **Queue** reserves a place. Dependencies
+still gate admission. Implementation and review run in separate worktrees. Only one ticket at
+a time publishes for a spec and repository.
+
+If another ticket advances the branch, Ting asks the worker to merge that exact commit,
+resolve conflicts within scope and run checks again. Ting verifies ancestry and sends the
+combined change through a fresh review against the new base before pushing. If integration
+fails, inspect the worker's worktree. Ting never force pushes or merges a PR.
+
 ### Stacked PRs
 
 Choose **Stacked PRs** in New idea or New spec, or use `bb wkng-ting create-plan --stacked`.
 Single PR remains the default. Each repository has its own sequence. A planning draft or linked
 PR forms the bottom layer when present. Otherwise the first ticket targets the configured base.
 
-Start one ticket at a time in the order you want to review them. Each passing ticket opens a
+Independent tickets can run together. Publication order follows review completion. Each passing ticket opens a
 draft PR above the latest open layer. Ting registers the GitHub stack when the second PR opens.
 A prerequisite in the same project can unblock the next ticket as soon as it has a PR in Review.
 Cross-project dependencies still require Done. Mark tickets Done after merging on GitHub.

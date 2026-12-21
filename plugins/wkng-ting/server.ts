@@ -14,6 +14,7 @@ import { createGitHub } from "./github.ts";
 import { afterDispatch, afterIdle, draft, draftForSpec, grillingLog, makeTickets, openDrafts, specLinks, startDraft, withPublishedSpec, withTickets, writeSpec, type Draft } from "./drafts.ts";
 import { boardTag, draftTag, draftsTag, ghAccountsTag, rpcContract, slotsTag, trackersTag, viewedTag } from "./rpc.ts";
 import { IMPLEMENTER_EVENT_TYPES, applyEvent, markResolved, queuedRecord, readImplementerEvents, runLabel, type RunRecord, type RunTicket } from "./run-record.ts";
+import { publicationQueue } from "./publication.ts";
 import { createRunQueue, jobKey, type Job, type Target } from "./run-queue.ts";
 import { createRunStore } from "./run-store.ts";
 import { createTrackers, ghAccounts, switchAccount, type GithubProject, type TicketKey } from "./trackers.ts";
@@ -224,6 +225,7 @@ export default async function plugin(bb: BbPluginApi) {
 
   const view = (r: RunRecord) => ({ ...r, interrupted: r.phase !== "done" && !isBusy(r.project, r) });
 
+  const acquire = publicationQueue();
   async function executeJob(job: Job, signal: AbortSignal) {
     const k = jobKey(job.project, job);
     const changes = serial((error) => log(`${runLabel(job)} could not save its run record: ${error instanceof Error ? error.message : String(error)}`));
@@ -232,15 +234,23 @@ export default async function plugin(bb: BbPluginApi) {
       changes.run(async () => {
         const current = (await readRecord(job.project, t)) ?? queuedRecord(job.project, t, job.notes, new Date().toISOString());
         await saveRecord(applyEvent(current, event, new Date().toISOString()));
-        if (job.tracker.kind === "ting" && ["started", "review-started", "fixing", "pushing", "done"].includes(event.type)) {
+        if (job.tracker.kind === "ting" && ["started", "implementer", "review-started", "fixing", "publishing-wait", "reconciling", "pushing", "done"].includes(event.type)) {
           bb.rpc.experimental_invalidate(["backlog"]);
         }
         if (event.type === "started" || event.type === "done") bb.rpc.experimental_invalidate(boardTag({ project: job.project }));
       });
     };
+    let release: (() => void) | undefined;
     try {
+      const resolve = job.resolveTarget;
+      if (resolve) job.specPr = resolve();
+      const deps = buildDeps(job, signal, record, (from) => { job.from = from; });
+      if (resolve) deps.reservePublication = async () => {
+        release ??= await acquire(job.repository, job.spec!, signal);
+        return resolve();
+      };
       const result = await runIssue(
-        buildDeps(job, signal, record, (from) => { job.from = from; }),
+        deps,
         { maxIssues: MAX_ISSUES_CAP, baseBranch: job.tracker.kind === "markdown" ? job.tracker.baseBranch : BASE_BRANCH, implementerTimeoutMs: 2 * 60 * 60_000, fixTimeoutMs: 60 * 60_000, reviewerTimeoutMs: 45 * 60_000 },
         { ticket: job.ticket, spec: job.spec },
         signal,
@@ -253,6 +263,7 @@ export default async function plugin(bb: BbPluginApi) {
       log(`${runLabel(job)} run failed: ${reason}`);
       record(job, { type: "done", outcome: { kind: "fail", reason: reason.split("\n")[0]! } });
     } finally {
+      release?.();
       recordQueues.delete(k);
       await changes.drained();
     }

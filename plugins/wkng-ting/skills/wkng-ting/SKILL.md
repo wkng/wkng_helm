@@ -7,7 +7,7 @@ description: Run or inspect Ting (the wkng-ting plugin), which tracks shared spe
 
 Ting is plugin code, not an agent. For each eligible issue it starts one
 fresh Claude Code implementer thread (own worktree, `/tdd`), then a fresh
-reviewer child thread under it for each round (at most 2). Ting handles
+reviewer child thread under it for each round (up to two per review base). Ting handles
 feedback directly with parent notifications off. It opens a PR or labels the
 issue `needs-human` with a comment. It never merges and never pushes `main`.
 
@@ -49,7 +49,7 @@ For an existing plan or interrupted publication, review `bb wkng-ting show-plan`
 A pending publication blocks implementation until resolved. Never push the planning branch directly.
 
 For a new shared spec, choose Stacked PRs or pass `--stacked` to `create-plan` when requested.
-Otherwise use Single PR. In stacked mode, start one ticket at a time per repository. Ting opens
+Otherwise use Single PR. Independent Ready tickets can share the three global slots. Ting serializes publication per spec and repository, then rechecks and reviews reconciled changes. In stacked mode, publication order determines the layers. Ting opens
 one draft PR per ticket above the last open layer. Planning docs or a linked PR can seed the stack.
 A same-project prerequisite with a published PR in Review unblocks the next ticket. Other projects
 wait for Done. Leave merging to the human. Retry resumes interrupted stack registration.

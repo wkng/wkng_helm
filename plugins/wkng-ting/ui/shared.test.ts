@@ -1,3 +1,4 @@
+import { statusText } from "./status.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { specDetail, ticketDetail, isDone } from "../board.ts";
@@ -59,4 +60,12 @@ test("a reviewed stack PR unblocks only its own project and only in stacked mode
   assert.equal(specView(view, projects).tickets[1].status, "waiting");
   assert.equal(specView({ ...view, strategy: "stacked" }, projects).tickets[1].status, "ready");
   assert.equal(specView({ ...view, strategy: "stacked", tickets: [reviewed, second] }, projects).tickets[1].status, "waiting");
+});
+
+test("parallel spec rows show publication phases without unlocking dependent work", () => {
+  for (const [result, label] of [["publishing-wait", "waiting to publish"], ["reconciling", "reconciling"], ["pushing", "publishing"]]) {
+    const tickets = [{ ...first, running: true, result }, second, { ...first, id: 10 }];
+    const view = specDetail.parse(specView({ ...plan, tickets }, projects));
+    assert.deepEqual(view.tickets.map(statusText), [label, "waits on T-8", "ready"]);
+  }
 });

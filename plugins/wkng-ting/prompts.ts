@@ -123,6 +123,10 @@ VERDICT: PASS
 VERDICT: FAIL`;
 }
 
+export function reconcilePrompt(commit: string) {
+  return `The spec advanced while you worked. Merge commit ${commit} into your current ticket branch with git merge --no-edit ${commit}. Preserve both tickets. Resolve conflicts only within the approved scope. If blocked, leave the worktree intact and report why. Run the required checks again and leave clean commits. No push, reset, rebase or gh. Ting reviews the combined result. ${checkRules} ${infrastructureRules} ${commitRules}`;
+}
+
 export function fixPrompt(findings: string): string {
   return `${command("tdd")} Fix the review findings below, commit, run the
 checks in AGENTS.md, leave the working tree clean, and reply with a short summary. ${commitRules}

@@ -1,7 +1,7 @@
 // Ting's loop: pure control flow over injected tracker, pull-request, agent-thread and
 // git operations, so every rule here is enforced by code and covered by tests.
 import type { ticketStack } from "./stack.ts";
-import { commitNudgePrompt, fixPrompt, implementerPrompt, reviewerPrompt } from "./prompts.ts";
+import { reconcilePrompt, commitNudgePrompt, fixPrompt, implementerPrompt, reviewerPrompt } from "./prompts.ts";
 import { canMerge, isTerraformState } from "./spec-rules.ts";
 import { runLabel, type LookLine, type RunEvent, type RunTicket } from "./run-record.ts";
 
@@ -115,6 +115,7 @@ export function boardTracker(getTicket: (t: RunTicket) => Promise<MarkdownTicket
 }
 
 export type TingDeps = {
+  reservePublication?(): Promise<SpecPr>;
   tracker: Tracker;
   pulls: PullRequests;
   agents: {
@@ -130,6 +131,8 @@ export type TingDeps = {
     stop(threadId: string): Promise<void>;
   };
   git: {
+    fetchParent(path: string, branch: string, expected: string, base: string): Promise<void>;
+    requireAncestor(path: string, commit: string, tip: string): Promise<void>;
     isClean(path: string): Promise<boolean>;
     head(path: string): Promise<string>;
     commitsAhead(path: string, base: string): Promise<number>;
@@ -275,13 +278,17 @@ async function runIssueSteps(
     // A spec's later tickets build on its earlier ones; its first starts from the base branch.
     let from = cfg.baseBranch;
     let existing: OpenPullRequest | null = null;
-    const stack = specPr?.stack;
+    let stack = specPr?.stack;
+    if (stack?.saved && deps.reservePublication) {
+      specPr = await deps.reservePublication();
+      stack = specPr.stack;
+    }
     if (stack?.saved) {
       const pr = await stack.publish(deps.pulls, specPr!.title, stack.saved, signal);
       await tracker.passed(n);
       return { id: n, outcome: "pass", pr, rounds };
     }
-    const parent = await stack?.parent(signal);
+    let parent = await stack?.parent(signal);
     if (specPr && parent) {
       from = parent.base;
       if (specPr.branch === from || await deps.pulls.branchExists(specPr.branch))
@@ -300,7 +307,7 @@ async function runIssueSteps(
     signal.throwIfAborted();
     const impl = await agents.spawnImplementer(ticket, implementerPrompt(ticket, notes), from, parent?.parentTip ?? existing?.sha, parent?.anchor);
     implId = impl.threadId;
-    const base = impl.base;
+    let base = impl.base;
     deps.record(n, { type: "implementer", threadId: implId });
     deps.log(`${label} implementer ${implId} started`);
     await agents.waitIdle(implId, cfg.implementerTimeoutMs);
@@ -310,16 +317,24 @@ async function runIssueSteps(
     let checked = await ensureCommitted(implId, ws, base, ticket.kind);
 
     let findings = "";
-    for (let round = 1; round <= MAX_REVIEW_ROUNDS; round++) {
+    let limit = MAX_REVIEW_ROUNDS;
+    let reserved = false;
+    let reconciled: string | undefined;
+    for (let round = 1; round <= limit; round++) {
       rounds = round;
       const implHead = checked.tip;
+      if (reconciled) {
+        await git.requireAncestor(ws.path, base, implHead);
+        await git.requireAncestor(ws.path, reconciled, implHead);
+        if (!checked.files) throw new IssueFailure("No ticket changes remain after reconciliation.");
+      }
       signal.throwIfAborted();
       revId = await agents.spawnReviewer(
         ticket,
         implId,
         ws.branch,
         round,
-        reviewerPrompt(ticket, ws.branch, base, round, MAX_REVIEW_ROUNDS),
+        reviewerPrompt(ticket, ws.branch, base, round, limit),
       );
       deps.record(n, { type: "review-started", round, threadId: revId, files: checked.files });
       deps.log(`${label} reviewer ${revId} round ${round}`);
@@ -345,6 +360,38 @@ async function runIssueSteps(
       deps.record(n, { type: "review", round, pass: verdict.pass, findings: verdict.findings, look: verdict.look });
 
       if (verdict.pass) {
+        if (deps.reservePublication && !reserved) {
+          deps.record(n, { type: "publishing-wait" });
+          const latest = await deps.reservePublication();
+          reserved = true;
+          if (!specPr || specPr.branch !== latest.branch || specPr.base !== latest.base || !!stack !== !!latest.stack)
+            throw new IssueFailure("Spec destination changed during review.");
+          specPr = latest;
+          stack = latest.stack;
+          parent = await stack?.parent(signal);
+          const current = stack ? null : await matchingSpecPr(deps.pulls, latest);
+          if (existing && current?.number !== existing.number)
+            throw new IssueFailure("Spec PR changed during review.");
+          if (!existing && current && !latest.planningPr)
+            throw new IssueFailure("Unexpected PR on the spec branch. Verify it before retrying.");
+          existing = current;
+          const tip = parent?.parentTip ?? current?.sha;
+          if (current && !tip) throw new IssueFailure("Missing PR head.");
+          if (tip && tip !== base) {
+            deps.record(n, { type: "reconciling" });
+            await git.fetchParent(ws.path, parent?.base ?? latest.branch, tip, base);
+            signal.throwIfAborted();
+            await agents.send(implId, reconcilePrompt(tip));
+            await agents.waitIdle(implId, cfg.fixTimeoutMs);
+            signal.throwIfAborted();
+            base = tip;
+            deps.record(n, { type: "base", commit: base });
+            checked = await ensureCommitted(implId, ws, base, ticket.kind);
+            reconciled = implHead;
+            limit = round + MAX_REVIEW_ROUNDS;
+            continue;
+          }
+        }
         deps.record(n, { type: "pushing" });
         const head = specPr?.branch ?? ws.branch;
         if (PROTECTED_BRANCHES.includes(head)) {
@@ -368,7 +415,10 @@ async function runIssueSteps(
         }
         // Not forced: on a spec branch that moved since `from` was fetched, the push fails.
         signal.throwIfAborted();
-        await git.push(ws.path, implHead, head, specPr?.managed?.expected ?? (specPr?.planningPr ? base : undefined));
+        if (reserved && open?.number !== existing?.number) throw new IssueFailure("Spec PR changed before publication.");
+        const expected = reserved ? (open ? base : "0".repeat(implHead.length))
+          : specPr?.managed?.expected ?? (specPr?.planningPr ? base : undefined);
+        await git.push(ws.path, implHead, head, expected);
         if (specPr?.managed) pushed = implHead;
         const implSummary = await agents.output(implId);
         const pr = specPr
@@ -385,7 +435,7 @@ async function runIssueSteps(
       }
 
       findings = verdict.findings;
-      if (round === MAX_REVIEW_ROUNDS) break;
+      if (round === limit) break;
       deps.record(n, { type: "fixing" });
       signal.throwIfAborted();
       await agents.send(implId, fixPrompt(findings));
@@ -393,7 +443,7 @@ async function runIssueSteps(
       signal.throwIfAborted();
       checked = await ensureCommitted(implId, ws, base, ticket.kind);
     }
-    throw new IssueFailure(`review failed after ${MAX_REVIEW_ROUNDS} rounds\n\n${findings}`);
+    throw new IssueFailure(`review failed after ${rounds} rounds\n\n${findings}`);
   } catch (error) {
     if (signal.aborted) {
       await Promise.all([revId, implId].map(id => id && agents.stop(id).catch(error => deps.log(`Could not stop ${id}: ${error}`))));

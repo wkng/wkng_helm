@@ -105,6 +105,8 @@ function fake(opts: FakeOpts = {}) {
       stop: async (id) => void calls.push(`stop ${id}`),
     },
     git: {
+      fetchParent: async () => assert.fail("unexpected fetch"),
+      requireAncestor: async () => assert.fail("unexpected ancestry check"),
       isClean: async (path) =>
         path.includes("rev-") ? !opts.reviewerDirty : nudges >= (opts.cleanAfterNudges ?? 0),
       head: async () => "abc123",
@@ -639,4 +641,84 @@ test("a stacked run publishes the reviewed ticket to a new branch and resumes re
   assert.equal(calls.filter(c => c.startsWith("push ")).length, 1);
   assert.equal(edits.length, 0);
   assert.equal(prs.length, 1);
+});
+
+test("a sibling publication requires a verified merge and fresh review before the guarded push", async () => {
+  for (const outcome of ["pass", "conflict", "review-failed"]) {
+    const { deps, calls, events, edits, prompts } = fake({ verdicts: ["VERDICT: PASS",
+      outcome === "review-failed" ? "VERDICT: FAIL" : "VERDICT: PASS", "VERDICT: FAIL"] });
+    const ticket = { kind: "ting" as const, spec: "S-3", ticket: "T-7", title: "Parallel", text: "", specText: "" };
+    deps.tracker = boardTracker(async () => ticket);
+    let tip = "abc123";
+    const next = { ...specPr, planningPr: 84 };
+    const merged = "c".repeat(40);
+    const parent = "b".repeat(40);
+    deps.reservePublication = async () => {
+      deps.pulls.findOpenPullRequest = async () => ({ number: 84, base: "main", sha: parent, body: "Sibling" });
+      return next;
+    };
+    deps.git.fetchParent = async (_path, branch, expected, base) => {
+      assert.deepEqual([branch, expected, base], [next.branch, parent, "base-of-main"]);
+    };
+    deps.agents.send = async (_, message) => {
+      if (message.includes("git merge --no-edit " + parent) && outcome !== "conflict") tip = merged;
+    };
+    deps.git.head = async () => tip;
+    deps.git.requireAncestor = async (_, ancestor, head) => {
+      if (head !== merged || ![parent, "abc123"].includes(ancestor)) throw Error("unresolved conflict");
+    };
+    deps.git.push = async (_, commit, head, expected) => {
+      assert.deepEqual([commit, head, expected], [merged, specPr.branch, parent]);
+      calls.push("published");
+    };
+    const result = await runIssue(deps, cfg, ticket, live(), { specPr });
+    assert.equal(result.outcome, outcome === "pass" ? "pass" : "fail");
+    assert.equal(calls.includes("published"), outcome === "pass");
+    assert.ok(events.includes("S-3/T-7 reconciling"));
+    if (outcome === "pass") {
+      assert.equal(result.rounds, 2);
+      assert.ok(prompts.at(-1)?.includes(parent));
+      assert.match(edits[0].body, /^Sibling/);
+    }
+  }
+});
+
+test("parallel stacked tickets append to the newly published layer after another review", async t => {
+  const { ticketStack } = await import("./stack.ts");
+  const { deps, prs } = fake({ verdicts: ["VERDICT: PASS", "VERDICT: PASS"] });
+  const ticket = { kind: "ting" as const, spec: "S-1", ticket: "T-2", title: "Export", text: "", specText: "" };
+  deps.tracker = boardTracker(async () => ticket);
+  const branch = "ting/spec-abc-t2";
+  const first = "ting/spec-abc-t1";
+  const parent = "b".repeat(40);
+  const merged = "c".repeat(40);
+  let tip = "abc123";
+  const target = (layers: { number: number; branch: string }[]) => ({
+    branch, base: "main", title: ticket.title,
+    stack: ticketStack({ branch, trunk: "main", layers, saved: null }, "o/r", "token", () => {}),
+  });
+  const writes: unknown[] = [];
+  t.mock.method(globalThis, "fetch", async (url: string, init: RequestInit) => {
+    const path = url.split("/repos/o/r")[1];
+    if (path === "/pulls/98") return Response.json({ state: "open", base: { ref: "main" },
+      head: { ref: first, sha: parent, repo: { full_name: "o/r" } } });
+    if (path === "/git/ref/heads/" + branch) return Response.json({ object: { sha: merged } });
+    if (path === "/stacks?pull_request=98") return Response.json([]);
+    assert.equal(path, "/stacks");
+    writes.push(JSON.parse(String(init.body)));
+    return Response.json({ number: 7 });
+  });
+  deps.reservePublication = async () => target([{ number: 98, branch: first }]);
+  deps.git.fetchParent = async (_, ref, sha) => { assert.deepEqual([ref, sha], [first, parent]); };
+  deps.agents.send = async (_, message) => { if (message.includes(parent)) tip = merged; };
+  deps.git.head = async () => tip;
+  deps.git.requireAncestor = async (_, ancestor, head) => {
+    assert.equal(head, merged);
+    assert.ok([parent, "abc123"].includes(ancestor));
+  };
+  const result = await runIssue(deps, cfg, ticket, live(), { specPr: target([]) });
+  assert.equal(result.outcome, "pass", JSON.stringify(result));
+  assert.equal(result.rounds, 2);
+  assert.equal(prs[0].base, first);
+  assert.deepEqual(writes, [{ pull_requests: [98, 99] }]);
 });

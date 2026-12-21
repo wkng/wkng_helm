@@ -33,6 +33,8 @@ export function runNote(r: Run, now = Date.now()): string | null {
       return last ? `review round ${last.round} · ${elapsed(last.startedAt, now)}` : "reviewing";
     case "fixing":
       return `fixing round ${last?.round ?? 1} · ${elapsed(r.fixingSince ?? r.queuedAt, now)}`;
+    case "publishing-wait": return "waiting to publish";
+    case "reconciling": return "reconciling";
     case "pushing":
       return "opening PR";
     case "done":
@@ -52,7 +54,7 @@ export function runSteps(
 ): Step[] {
   const over = r.phase === "done" || r.interrupted;
   const failed = r.outcome?.kind === "fail" || r.outcome?.kind === "stopped" || r.interrupted;
-  const implementing = r.phase === "implementing" || r.phase === "fixing";
+  const implementing = r.phase === "implementing" || r.phase === "fixing" || r.phase === "reconciling";
   const reviewed = r.rounds.length > 0;
   const last = r.rounds.at(-1);
 
@@ -60,15 +62,15 @@ export function runSteps(
   const implementer: StepState = implementing && !over ? "active" : reviewed || r.phase === "pushing" ? "done" : over && r.implementer ? "failed" : "todo";
   const reviewer: StepState =
     r.phase === "reviewing" && !over ? "active" : last?.pass ? "done" : over && reviewed && failed ? "failed" : reviewed ? "done" : "todo";
-  const push: StepState = r.outcome?.kind === "pass" ? "done" : r.phase === "pushing" && !over ? "active" : "todo";
+  const push: StepState = r.outcome?.kind === "pass" ? "done" : (r.phase === "pushing" || r.phase === "publishing-wait") && !over ? "active" : "todo";
 
   const implAside = r.phase === "fixing" && r.fixingSince ? `fixing · ${elapsed(r.fixingSince, now)}` : r.implementer && implementing && !over ? elapsed(r.implementer.startedAt, now) : null;
-  const reviewAside = last ? `round ${last.round} of ${maxRounds}` : `up to ${maxRounds} rounds`;
+  const reviewAside = last && r.rounds.some(x => x.pass && x !== last) ? `integration review · round ${last.round}` : last ? `round ${last.round} of ${maxRounds}` : `up to ${maxRounds} rounds`;
   return [
-    { label: "Worktree from main", state: worktree, aside: r.baseCommit?.slice(0, 7) ?? null },
+    { label: "Worktree base", state: worktree, aside: r.baseCommit?.slice(0, 7) ?? null },
     { label: `Implementer · /tdd · ${reasoning.implementer}`, state: implementer, aside: implAside },
     { label: `Reviewer · ${reasoning.reviewer} · read only`, state: reviewer, aside: reviewAside },
-    { label: "Push branch and open PR", state: push, aside: r.outcome?.kind === "pass" ? `PR #${r.outcome.pr}` : null },
+    { label: "Push branch and open PR", state: push, aside: r.phase === "publishing-wait" ? "waiting to publish" : r.outcome?.kind === "pass" ? `PR #${r.outcome.pr}` : null },
   ];
 }
 

@@ -23,7 +23,8 @@ function row(plan: Plan, t: Ticket, projects: Projects): TicketRow {
   const number = Number(t.pr?.split("/").pop());
   return {
     id, label: id, title: t.title, status, waitsOn, blockedBy: waitsOn.length,
-    note: status === "todo" ? assigned ? "to do" : t.project ? "missing project" : "unassigned" : null,
+    note: status === "running" ? (t.result === "publishing-wait" ? "waiting to publish" :
+      t.result === "pushing" ? "publishing" : t.result) : status === "todo" ? assigned ? "to do" : t.project ? "missing project" : "unassigned" : null,
     pr: t.pr && number ? { url: t.pr, number, state: "open" } : null,
     createdAt: null, closedAt: null, stories: storiesOf(t.body), prSize: null,
   };

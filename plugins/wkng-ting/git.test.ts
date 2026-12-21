@@ -313,3 +313,32 @@ test("worker and markdown planning checks catch state removed before the final d
   await assert.rejects(git().changedFiles(dir, base), /Terraform state/);
   await assert.rejects(planningCommit(dir, "bb/state", base), /Terraform state/);
 });
+
+test("publication fetches a sibling tip and checks both histories before a guarded push", async () => {
+  const dir = repo();
+  const base = sh(dir, "rev-parse", "HEAD");
+  const remote = join(dir, "origin.git");
+  sh(dir, "init", "--bare", remote);
+  sh(dir, "checkout", "-qb", "sibling");
+  writeFileSync(join(dir, "sibling.txt"), "one");
+  sh(dir, "add", "sibling.txt");
+  sh(dir, "commit", "-qm", "sibling");
+  const parent = sh(dir, "rev-parse", "HEAD");
+  sh(dir, "push", remote, "HEAD:refs/heads/spec");
+  sh(dir, "checkout", "-qb", "ticket", base);
+  writeFileSync(join(dir, "ticket.txt"), "two");
+  sh(dir, "add", "ticket.txt");
+  sh(dir, "commit", "-qm", "ticket");
+  const ticket = sh(dir, "rev-parse", "HEAD");
+  const client = git(remote);
+  await assert.rejects(client.fetchParent(dir, "spec", base, base), /moved/);
+  await client.fetchParent(dir, "spec", parent, base);
+  await assert.rejects(client.requireAncestor(dir, parent, ticket));
+  sh(dir, "merge", "--no-edit", parent);
+  const merged = sh(dir, "rev-parse", "HEAD");
+  await client.requireAncestor(dir, parent, merged);
+  await client.requireAncestor(dir, ticket, merged);
+  assert.deepEqual(await client.changedFiles(dir, parent, merged), ["ticket.txt"]);
+  await client.push(dir, merged, "spec", parent);
+  assert.equal(sh(remote, "rev-parse", "spec"), merged);
+});

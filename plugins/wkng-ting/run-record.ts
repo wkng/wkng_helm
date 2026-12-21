@@ -56,7 +56,7 @@ export const runRecordShape = z.object({
   queuedAt: z.string(),
   startedAt: z.string().nullable(),
   finishedAt: z.string().nullable(),
-  phase: z.enum(["queued", "implementing", "reviewing", "fixing", "pushing", "done"]),
+  phase: z.enum(["queued", "implementing", "reviewing", "fixing", "publishing-wait", "reconciling", "pushing", "done"]),
   /** What the human asked the retry to do differently. */
   notes: z.string().nullable(),
   implementer: z.object({ threadId: z.string(), startedAt: z.string() }).nullable(),
@@ -90,6 +90,7 @@ export type RunEvent =
   | { type: "review-started"; round: number; threadId: string; files: number }
   | { type: "review"; round: number; pass: boolean; findings: string; look: LookLine[] }
   | { type: "fixing" }
+  | { type: "publishing-wait" | "reconciling" }
   | { type: "pushing" }
   | { type: "done"; outcome: z.infer<typeof runOutcome> };
 
@@ -144,6 +145,9 @@ export function applyEvent(r: RunRecord, e: RunEvent, now: string): RunRecord {
       };
     case "fixing":
       return { ...r, phase: "fixing", fixingSince: now };
+    case "publishing-wait":
+    case "reconciling":
+      return { ...r, phase: e.type };
     case "pushing":
       return { ...r, phase: "pushing" };
     case "done":

@@ -25,7 +25,7 @@ export function statusText(t: Pick<Ticket, "status" | "pr" | "waitsOn" | "note">
     case "triage":
       return t.note ?? "needs triage";
     case "running":
-      return "running";
+      return t.note ?? "running";
     case "ready":
       return "ready";
     case "waiting":
@@ -63,7 +63,7 @@ export function groupTickets(tickets: readonly Ticket[]): Group[] {
   return [
     { id: "needs-you" as const, title: "Needs you", tickets: pick("review", "failed", "triage") },
     { id: "running" as const, title: "Running", tickets: pick("running") },
-    { id: "next" as const, title: "Up next · in order", tickets: pick("ready", "waiting", "human", "todo") },
+    { id: "next" as const, title: "Up next", tickets: pick("ready", "waiting", "human", "todo") },
     { id: "done" as const, title: "Done", tickets: pick("merged", "done", "closed") },
   ].filter((g) => g.tickets.length > 0);
 }

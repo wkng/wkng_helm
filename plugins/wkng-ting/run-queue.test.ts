@@ -220,3 +220,26 @@ test("two bb projects sharing a repository cannot race to extend the same stack"
   await first;
   await queue.dispose();
 });
+
+test("shared tickets on the same PR start concurrently up to the global cap", async () => {
+  const started: string[] = [];
+  const queue = createRunQueue({
+    async save() {},
+    async execute(job, signal) {
+      started.push(job.ticket);
+      await new Promise<void>(resolve => signal.addEventListener("abort", () => resolve()));
+    },
+    slotsChanged() {}, onError: assert.fail,
+  });
+  const specPr = { branch: "ting/spec-a", base: "main", title: "Test" };
+  const shared = (id: number): Job => ({
+    ...job("T-" + id), spec: "S-3", specPr, resolveTarget: () => specPr, pullRequests: "spec",
+    tracker: { kind: "ting", id, specThread: null, item: { kind: "ting", spec: "S-3", ticket: "T-" + id,
+      title: "Test", text: "", specText: "" } },
+  });
+  await Promise.all([6,7,8,9].map(n => queue.enqueue(shared(n))));
+  assert.deepEqual(started, ["T-6","T-7","T-8"]);
+  assert.deepEqual(queue.queued().map(j => j.ticket), ["T-9"]);
+  await assert.rejects(queue.enqueue(shared(7)), /already queued/);
+  await queue.dispose();
+});

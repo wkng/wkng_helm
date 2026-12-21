@@ -141,7 +141,7 @@ function Spec({ route, list, shared }: {
   // Slots are Ting's, shared by every project.
   const { data: slots } = experimental_useRpcQuery({ contract: rpcContract, method: "slots", input: null });
   const canImplement = data?.location.kind === "github" || (!!data?.specThreadId && ![...runs.values()].some(isActive));
-  const actions: RowActions = { runs, onImplement: shared ? shared.implement : canImplement ? (id) => runIt([id]) : undefined };
+  const actions: RowActions = { runs, queue: !!slots && slots.used >= slots.max, onImplement: shared ? shared.implement : canImplement ? (id) => runIt([id]) : undefined };
 
   const panel =
     route.ticket === null ? null : (
@@ -195,7 +195,7 @@ function Spec({ route, list, shared }: {
                 )}
                 {data.location.kind === "github" && remaining.length > 0 && (
                   <Button variant="primary" onClick={() => runIt(remaining)} disabled={implement.isPending}>
-                    Implement remaining {remaining.length}
+                    {actions.queue ? "Queue" : "Implement"} remaining {remaining.length}
                   </Button>
                 )}
               </div>
@@ -242,7 +242,7 @@ function Spec({ route, list, shared }: {
 type Legend = Segment & { label: string; text: string };
 
 /** What the rows need to show and start Ting runs. */
-type RowActions = { runs: Map<string, Run>; onImplement?: (id: string) => void };
+type RowActions = { queue: boolean; runs: Map<string, Run>; onImplement?: (id: string) => void };
 
 /** Ting's run slots in use, of its limit; null until loaded. */
 type Slots = { used: number; max: number } | null;
@@ -264,12 +264,12 @@ function Tickets({
 }) {
   if (tickets.length === 0) return <p className="text-sm text-muted-foreground">No tickets yet.</p>;
   const n = (...s: Status[]) => tickets.filter((t) => s.includes(t.status)).length;
-  const slotText = slots ? `${slots.used} / ${slots.max} slots` : null;
+  const slotText = slots ? `${slots.used} / ${slots.max} global slots` : null;
   const segments: Legend[] = [
     { key: "done", n: n("merged", "done"), label: doneWord, className: "bg-success", text: "text-success" },
     { key: "closed", n: n("closed"), label: "closed", className: "bg-muted-foreground/45", text: "text-muted-foreground" },
     { key: "needs-you", n: n("review", "failed", "triage"), label: "need you", className: "bg-warning", text: "text-warning" },
-    { key: "running", n: n("running"), label: slotText ? `running (${slotText})` : "running", className: "bg-[var(--ting-accent,var(--muted-foreground))]", text: accentText },
+    { key: "running", n: n("running"), label: "running", className: "bg-[var(--ting-accent,var(--muted-foreground))]", text: accentText },
     { key: "ready", n: n("ready"), label: "ready", className: "bg-muted-foreground/45", text: "text-muted-foreground" },
     { key: "human", n: n("human"), label: "for a human", className: "bg-muted-foreground/45", text: "text-muted-foreground" },
     { key: "waiting", n: n("waiting", "todo"), label: "waiting", className: "bg-muted", text: "text-subtle-foreground" },
@@ -285,6 +285,7 @@ function Tickets({
               {s.n} {s.label}
             </span>
           ))}
+          {!n("running") && slotText && <span className="text-muted-foreground">{slotText}</span>}
         </p>
       </div>
       <div className="flex flex-col gap-4">
@@ -370,7 +371,7 @@ function TicketRows({
           ) : t.status === "ready" && actions.onImplement && !isActive(run) ? (
             <Button variant="secondary" size="sm" onClick={() => actions.onImplement?.(t.id)} className="pr-2.75 pl-2.25">
               <PlayGlyph />
-              Implement
+              {actions.queue ? "Queue" : "Implement"}
             </Button>
           ) : t.status === "failed" || t.status === "triage" ? (
             <Button variant="secondary" size="sm" onClick={() => onOpen(t.id, view)}>

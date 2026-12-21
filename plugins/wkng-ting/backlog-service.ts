@@ -108,17 +108,21 @@ export function backlogService(bb: BbPluginApi, ops: {
     if (current.pr && !current.pr.toLowerCase().startsWith(`https://github.com/${code.repository.toLowerCase()}/pull/`)) {
       throw new Error("This ticket already has a PR in a different repository.");
     }
-    const target = store.runBranch(current.spec, project, code.repository, base);
-    const plan = store.stackPlan(id, code.repository, base);
-    const specPr = plan ? {
-      branch: plan.branch, base, title: `${ticket.spec}/${ticket.ticket} · ${ticket.title}`,
-      stack: ticketStack(plan, code.repository, githubToken, p =>
-        store.remember(id, code.repository, p.base, p.parentTip, p.tip, p.body)),
-    } : { ...target, title, base };
-    if (retry && !plan && !target.planningPr) throw new Error("Link the spec PR before retrying.");
+    const resolveTarget = () => {
+      store.prepareRun(id); // Dependencies may change while queued or under review.
+      const target = store.runBranch(current.spec, project, code.repository, base);
+      const plan = store.stackPlan(id, code.repository, base);
+      if (retry && !plan && !target.planningPr) throw new Error("Link the spec PR before retrying.");
+      return plan ? {
+        branch: plan.branch, base, title: `${ticket.spec}/${ticket.ticket} · ${ticket.title}`,
+        stack: ticketStack(plan, code.repository, githubToken, p =>
+          store.remember(id, code.repository, p.base, p.parentTip, p.tip, p.body)),
+      } : { ...target, title, base };
+    };
+    const specPr = resolveTarget();
     await ops.enqueue({
       project, githubToken, repository: code.repository, tracker: { kind: "ting", item: ticket, id, specThread },
-      pullRequests: "spec", specPr, notes: retry?.notes ?? null, spec: ticket.spec, ticket: ticket.ticket,
+      pullRequests: "spec", specPr, resolveTarget, notes: retry?.notes ?? null, spec: ticket.spec, ticket: ticket.ticket,
     });
     changed();
     return null;

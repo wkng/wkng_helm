@@ -175,7 +175,7 @@ export async function fetchBranch(repoPath: string, remoteUrl: string, token: st
     if (now !== tip) throw new Error(`fetch: ${ref} is ${now}, expected ${tip}`);
     return tip;
   } finally {
-    await rm(bare, { recursive: true, force: true });
+    await rm(bare, { recursive: true, force: true, maxRetries: 3 });
   }
 }
 
@@ -191,6 +191,12 @@ async function rejectStateHistory(path: string, base: string, tip: string) {
 
 export function createGit(remoteUrl: string, token: () => Promise<string>, signal?: AbortSignal): TingDeps["git"] {
   return {
+    async fetchParent(path, branch, expected, base) {
+      const tip = await fetchBranch(path, remoteUrl, await token(), branch, signal);
+      if (tip !== expected) throw new Error("The publication branch moved again. Retry the ticket.");
+      await requirePlanningDocs(path, base, tip);
+    },
+    requireAncestor: requirePlanningDocs,
     async isClean(path) {
       return (await git(path, ["status", "--porcelain", "--ignore-submodules=all"])).trim() === "";
     },
@@ -235,7 +241,7 @@ fi
         }
         await runGit([...guard, "--git-dir", bare, "push", remoteUrl, `${commit}:refs/heads/${branch}`], authEnv(await token()), signal);
       } finally {
-        await rm(bare, { recursive: true, force: true });
+        await rm(bare, { recursive: true, force: true, maxRetries: 3 });
       }
     },
   };

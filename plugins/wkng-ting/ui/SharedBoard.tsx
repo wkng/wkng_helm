@@ -160,6 +160,7 @@ function SharedActions({ spec, projects, project, ticket, children }: {
 }) {
   const [editing, edit] = useState<Ticket | "new" | null>(null);
   const save = experimental_useRpcMutation({ contract: rpcContract, method: "saveTicket" });
+  const { data: slots } = experimental_useRpcQuery({ contract: rpcContract, method: "slots", input: null });
   const run = experimental_useRpcMutation({ contract: rpcContract, method: "runTicket" });
   const stop = experimental_useRpcMutation({ contract: rpcContract, method: "stopTicket" });
   const error = save.error ?? run.error ?? stop.error;
@@ -214,7 +215,7 @@ function SharedActions({ spec, projects, project, ticket, children }: {
           <DeleteItem key={selected.id} spec={spec} project={project} ticket={selected} />
           <Button variant="secondary" onClick={() => begin(selected)}>Edit</Button>
           {(detail.status === "ready" || detail.status === "failed") && <Button variant="primary" disabled={run.isPending}
-            onClick={() => implement(detail.id)}>{detail.status === "failed" ? "Retry" : "Implement"}</Button>}
+            onClick={() => implement(detail.id)}>{detail.status === "failed" ? "Retry" : slots && slots.used >= slots.max ? "Queue" : "Implement"}</Button>}
         </>}
       </>,
     } : undefined,
