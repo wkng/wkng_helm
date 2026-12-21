@@ -237,7 +237,7 @@ export const rpcContract = defineRpcContract({
   /** The idea a thread is grilling, or null for any other thread. */
   draft: {
     input: z.object({ threadId: z.string().min(1).max(100) }).strict(),
-    output: z.union([draft, z.object({ shared: linkedPlanShape })]).nullable(),
+    output: z.union([draft, z.object({ shared: linkedPlanShape.extend({ idle: z.boolean() }) })]).nullable(),
     tags: input => [...draftTag(input), "backlog"],
   },
   /** Managed markdown specs and unfinished GitHub ideas, newest first. */

@@ -140,7 +140,7 @@ function SharedActions({ spec, projects, project, ticket, children }: {
   const [status, setStatus] = useState<Ticket["status"]>("todo");
   function begin(t?: Ticket) {
     setAfter(t?.after ?? null);
-    setTarget(t ? t.project ?? "" : project);
+    setTarget(t ? t.project ?? "" : spec.planningProject ?? project);
     setStatus(t?.status ?? "todo");
     edit(t ?? "new");
   }

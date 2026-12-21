@@ -45,6 +45,8 @@ function issueBlock(issue: Issue): string {
   ].join("\n");
 }
 
+const commitRules = "Check your Git instructions before committing, including any restrictions on Co-Authored-By trailers. Verify the commit message with git log -1 --format=%B.";
+
 export function implementerPrompt(ticket: Ticket, notes?: string): string {
   const retry = notes?.trim()
     ? `
@@ -69,6 +71,7 @@ Do this:
 2. Use the supplied ticket as the source of truth. Keep the existing UI unless a change is requested.
 3. Run the checks in \`AGENTS.md\` (\`## Checks\`) for every package you changed. All must pass.
 ${commitStep(ticket)}
+   ${commitRules}
 
 Rules:
 
@@ -117,7 +120,7 @@ VERDICT: FAIL`;
 
 export function fixPrompt(findings: string): string {
   return `${command("tdd")} Fix the review findings below, commit, run the
-checks in AGENTS.md, leave the working tree clean, and reply with a short summary.
+checks in AGENTS.md, leave the working tree clean, and reply with a short summary. ${commitRules}
 
 <findings>
 ${findings}
@@ -125,5 +128,5 @@ ${findings}
 }
 
 export function commitNudgePrompt(): string {
-  return "Your working tree is not clean or has no commits on this branch. Commit your finished work to the current branch (never main, never --no-verify), leave the working tree clean, and reply with a one-line summary.";
+  return "Your working tree is not clean or has no commits on this branch. Commit your finished work to the current branch (never main, never --no-verify), leave the working tree clean, and reply with a one-line summary. " + commitRules;
 }

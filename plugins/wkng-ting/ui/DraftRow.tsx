@@ -66,7 +66,7 @@ export function DraftRow({ threadId, projectId }: ExperimentalThreadHeaderRowPro
 }
 
 function SharedSteps({ threadId, project, plan }: {
-  threadId: string; project: string; plan: ReturnType<typeof linkedPlanShape.parse>;
+  threadId: string; project: string; plan: ReturnType<typeof linkedPlanShape.parse> & { idle: boolean };
 }) {
   const navigate = useBbNavigate();
   const action = experimental_useRpcMutation({ contract: rpcContract, method: "planStep" });
@@ -78,9 +78,10 @@ function SharedSteps({ threadId, project, plan }: {
       {plan.total > 0 && <span className="text-xs text-muted-foreground">{plan.completed} of {plan.total} done</span>}
       <span className="flex-1" />
       {action.error && <span className="truncate text-xs text-destructive">{action.error.message}</span>}
-      {!plan.total && <>
-        <Button size="sm" variant="secondary" disabled={action.isPending} onClick={() => send("to-spec")}>Write spec</Button>
-        <Button size="sm" variant="secondary" disabled={action.isPending} onClick={() => send("to-tickets")}>Make tickets</Button>
+      {plan.idle && plan.next && <>
+        <Button size="sm" variant="secondary" disabled={action.isPending} onClick={() => plan.next && send(plan.next)}>
+          {plan.next === "to-spec" ? "Write spec" : "Make tickets"}
+        </Button>
       </>}
       <Button size="sm" variant="secondary" onClick={() => navigate.toPluginPanel(PANEL_PATH, { subPath: sharedPath(project, String(plan.id)) })}>
         Open in Ting

@@ -96,7 +96,7 @@ ${spec.title}
 ${spec.body}`,
     });
     const threadId = String(thread.id);
-    store.attach(id, threadId);
+    store.attach(id, threadId, project);
     changed();
     return threadId;
   }
@@ -118,7 +118,7 @@ ${spec.body}`,
       const thread = await bb.sdk.threads.get({ threadId });
       if (thread.status !== "idle") throw new Error("Wait for the planning thread to finish.");
       const link = store.linkedPlan(threadId);
-      if (!link || link.id !== id || link.revision !== revision || link.total)
+      if (!link || link.id !== id || link.revision !== revision || link.next !== step)
         throw new Error("The shared plan changed. Reopen it in Ting.");
       await bb.sdk.threads.send({ threadId, mode: "auto",
         input: [{ type: "text", text: planningStep(step, id, thread.providerId), mentions: [] }] });
@@ -152,7 +152,7 @@ ${spec.body}`,
       },
       async run(input, ctx) {
         if (!ctx.threadId) throw new Error("Run create-plan in a bb thread.");
-        const spec = store.createPlan(ctx.threadId, input.options);
+        const spec = store.createPlan(ctx.threadId, input.options, ctx.projectId ?? null);
         changed();
         return { exitCode: 0, stdout: `Created S-${spec.id}` };
       },
@@ -165,16 +165,19 @@ ${spec.body}`,
       },
     }),
     "save-plan": cliCommand({
-      summary: "Replace this planning thread's Ting spec body",
-      options: { body: { type: "string", required: true, description: "Full spec text" } },
+      summary: "Save this planning thread's spec and optional new title",
+      options: {
+        title: { type: "string", description: "Concise spec title" },
+        body: { type: "string", required: true, description: "Full spec text" },
+      },
       async run(input, ctx) {
         const spec = store.forThread(ctx.threadId ?? "");
-        saveSpec({ ...spec, body: input.options.body });
+        saveSpec({ ...spec, title: input.options.title ?? spec.title, body: input.options.body });
         return { exitCode: 0, stdout: `Saved S-${spec.id}` };
       },
     }),
     "add-ticket": cliCommand({
-      summary: "Add an unassigned ticket to this planning thread's Ting spec",
+      summary: "Add a To do ticket to this planning thread's Ting spec",
       options: {
         title: { type: "string", required: true, description: "Ticket title" },
         body: { type: "string", required: true, description: "Ticket text" },
@@ -182,7 +185,7 @@ ${spec.body}`,
       },
       async run(input, ctx) {
         const spec = store.forThread(ctx.threadId ?? "");
-        const saved = saveTicket({ ...input.options, spec: spec.id, project: null, status: "todo" });
+        const saved = saveTicket({ ...input.options, spec: spec.id, project: spec.planningProject ?? ctx.projectId ?? null, status: "todo" });
         return { exitCode: 0, stdout: `Created T-${saved.id}` };
       },
     }),
@@ -195,7 +198,8 @@ ${spec.body}`,
     },
     commands, passed: store.passed, linkedPlan: store.linkedPlan,
     async newIdea(project: string, idea: string, skill: GrillSkill) {
-      const spec = saveSpec({ title: idea.split("\n")[0].slice(0, 200), body: idea });
+      const spec = store.saveSpec({ title: idea.trim().split("\n")[0].slice(0, 200), body: idea }, true);
+      changed();
       try {
         return { threadId: await start(spec.id, project, skill) };
       } catch (error) {

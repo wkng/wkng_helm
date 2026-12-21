@@ -56,7 +56,7 @@ test("dependencies gate work across repositories and cannot form cycles", () => 
 test("a planning thread only addresses its own spec", () => {
   const { store, spec } = setup();
   assert.throws(() => store.forThread("other"), /planning thread/);
-  store.attach(spec.id, "planner");
+  store.attach(spec.id, "planner", "proj_a");
   assert.equal(store.forThread("planner").id, spec.id);
   assert.throws(() => store.forThread("other"), /planning thread/);
 });

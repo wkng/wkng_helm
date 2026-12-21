@@ -10,7 +10,7 @@ spec, `T-34` for a Ting ticket and `#56` for a GitHub reference.
   Use `/grill-with-docs` by default, or `/grill-me` with Docs off. Run `bb wkng-ting show-plan` to check the linked spec first.
 - For `/to-spec`, publish the approved text with `bb wkng-ting create-plan --title 'Title' --body 'Full text'`
   in an unlinked thread. In an existing planning thread, check the ID and use
-  `bb wkng-ting save-plan --body 'Full replacement text'`. Each thread owns at most one plan.
+  `bb wkng-ting save-plan --title 'Concise title' --body 'Full replacement text'`. Each thread owns at most one plan.
   Return the S- ID. Shared specs have no GitHub labels.
   If a different spec is linked, open the correct planning thread. Use quoted arguments for multiline text.
 - For `/to-tickets`, check existing tickets first. After approval, create one ticket at a time with
@@ -23,7 +23,7 @@ spec, `T-34` for a Ting ticket and `#56` for a GitHub reference.
 
 Search the shared board by title or ID. Read the spec and ticket in Ting or use `show-plan` in
 its linked thread. Use Edit to assign a bb project to each ticket, record the role, update status
-and set a dependency. A spec can span repositories. Tickets begin unassigned in To do.
+and set a dependency. A spec can span repositories. Tickets begin in To do and default to the planning project when available. Change or clear the project in Ting.
 Follow `docs/agents/triage-labels.md` and preserve human approval gates.
 For `/triage`, record reasons and comments in the ticket body. Use the mapped status and dependencies.
 For `/implement`, check the parent spec, assignment and prerequisites. A Ting worker uses the supplied context.

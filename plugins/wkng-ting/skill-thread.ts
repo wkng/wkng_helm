@@ -20,8 +20,8 @@ export function planningGrill(skill: GrillSkill = DEFAULT_GRILL) {
 /** Only tracker bindings belong here. The selected skill owns the conversation and approval steps. */
 export function planningStep(step: "to-spec" | "to-tickets", id: number, provider: string) {
   const operation = step === "to-spec"
-    ? "Save the approved spec with bb wkng-ting save-plan --body 'full text'. Ting specs have no issue labels."
-    : "After approval use bb wkng-ting add-ticket --title 'title' --body 'full text' [--after N] in prerequisite order. Record multiple blockers in the body. Tickets start unassigned in To do.";
+    ? "Save the approved spec with bb wkng-ting save-plan --title 'concise approved title' --body 'full text'. Ting specs have no issue labels."
+    : "After approval use bb wkng-ting add-ticket --title 'title' --body 'full text' [--after N] in prerequisite order. Record multiple blockers in the body. Tickets start in To do in the planning project. Confirm any cross-project assignments in Ting.";
   const invoke = provider === PROVIDER ? command(step) : `Use the /${step} skill.`;
   return `${invoke} Use this conversation and Ting S-${id}. Check bb wkng-ting show-plan first. ${operation} Keep the skill's approval steps. Do not write tracker files, create GitHub issues or start implementation.`;
 }

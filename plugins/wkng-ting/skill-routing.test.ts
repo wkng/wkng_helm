@@ -1,3 +1,4 @@
+import { createBacklog, migrations } from "./backlog.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
@@ -26,31 +27,46 @@ function fixture() {
   };
   const unexpected = async (): Promise<never> => { throw new Error("Planning must not touch workers or code trackers"); };
   const shared = backlogService(bb as unknown as BbPluginApi, {
-    isBusy: () => false, requireTracker: unexpected, readRecord: unexpected, enqueue: unexpected, stopJob: unexpected,
+    isBusy: () => false, requireTracker: unexpected, readRecord: async () => null, enqueue: unexpected, stopJob: unexpected,
   });
   return { ...shared, sent, busy: () => { status = "active"; } };
 }
 
 test("shared planning buttons invoke one skill in the linked idle thread and respect current SQLite state", async () => {
-  const { handlers, linkedPlan, sent, busy } = fixture();
-  const spec = await handlers.saveSpec({ title: "Work", body: "Scope" });
-  const threadId = await handlers.planSpec({ id: spec.id, project: "proj_a" });
+  const { handlers, linkedPlan, sent, busy, newIdea, commands } = fixture();
+  const { threadId } = await newIdea("proj_a", "Work on this long idea", "grill-with-docs");
+  const [spec] = await handlers.backlog();
+  const ctx = { threadId, projectId: "proj_a" };
+  const args = { positionals: {}, passthrough: [], help: "" };
+  assert.equal(linkedPlan(threadId)?.next, "to-spec");
   const input = { id: spec.id, revision: spec.revision, threadId, step: "to-spec" as const };
   assert.equal(linkedPlan("thr_other"), null);
   await assert.rejects(handlers.planStep({ ...input, threadId: "thr_other" }), /changed/);
+  await assert.rejects(handlers.planStep({ ...input, step: "to-tickets" }), /changed/);
   const first = handlers.planStep(input);
   await assert.rejects(handlers.planStep(input), /Already sending/);
   await first;
-  assert.match(sent[0], /^\/mattpocock-skills:to-spec .*S-1.*save-plan/);
-  const saved = await handlers.saveSpec({ ...spec, body: "Approved" });
+  assert.match(sent[0], /^\/mattpocock-skills:to-spec .*S-1.*save-plan --title/);
+  await commands["save-plan"].run({ ...args, options: { title: "Work", body: "Approved" } }, ctx);
+  await commands["save-plan"].run({ ...args, options: { body: "Revised" } }, ctx);
+  const [saved] = await handlers.backlog();
+  assert.equal(saved.title, "Work");
+  assert.equal(saved.body, "Revised");
+  assert.equal(linkedPlan(threadId)?.next, "to-tickets");
+  await assert.rejects(handlers.planStep({ ...input, revision: saved.revision }), /changed/);
   await assert.rejects(handlers.planStep(input), /changed/);
   const next = { ...input, revision: saved.revision, step: "to-tickets" as const };
   await handlers.planStep(next);
   assert.match(sent[1], /^\/mattpocock-skills:to-tickets .*S-1.*approval.*add-ticket/);
-  const ticket = await handlers.saveTicket({ spec: spec.id, project: null, status: "todo", title: "One", body: "" });
+  await commands["add-ticket"].run({ ...args, options: { title: "One", body: "" } }, ctx);
+  const [ticket] = (await handlers.backlog())[0].tickets;
+  assert.equal(ticket.project, "proj_a");
+  assert.equal(ticket.status, "todo");
+  assert.equal(linkedPlan(threadId)?.next, null);
   await assert.rejects(handlers.planStep(next), /changed/);
   assert.equal(linkedPlan(threadId)?.total, 1);
-  await handlers.saveTicket({ ...ticket, status: "done" });
+  const moved = await handlers.saveTicket({ ...ticket, project: "proj_b", status: "done" });
+  assert.equal(moved.project, "proj_b");
   assert.equal(linkedPlan(threadId)?.completed, 1);
   busy();
   await assert.rejects(handlers.planStep(next), /Wait/);
@@ -68,4 +84,29 @@ test("implementation and fixes invoke TDD and leave review to Matt's dedicated r
   assert.match(review, /^\/mattpocock-skills:code-review .*abc123/);
   assert.match(review, /Ticket text/);
   assert.match(review, /VERDICT: PASS\nVERDICT: FAIL$/);
+});
+
+test("authored specs proceed to tickets and keep their planning project", async () => {
+  const { commands, handlers, linkedPlan } = fixture();
+  const spec = await handlers.saveSpec({ title: "Manual", body: "Approved" });
+  const threadId = await handlers.planSpec({ id: spec.id, project: "proj_a" });
+  assert.equal(linkedPlan(threadId)?.next, "to-tickets");
+  assert.equal((await handlers.backlog())[0].planningProject, "proj_a");
+  const args = { positionals: {}, passthrough: [], help: "", options: { title: "CLI", body: "Scope" } };
+  const ctx = { threadId: "thr_b", projectId: "proj_b" };
+  await commands["create-plan"].run(args, ctx);
+  assert.equal(linkedPlan(ctx.threadId)?.next, "to-tickets");
+  await commands["add-ticket"].run(args, ctx);
+  assert.equal((await handlers.backlog())[0].tickets[0].project, "proj_b");
+});
+
+test("migration distinguishes legacy ideas from saved specs without changing their text", () => {
+  const db = new DatabaseSync(":memory:");
+  for (const sql of migrations.slice(0, 4)) db.exec(sql);
+  db.exec("INSERT INTO specs(title,body,thread,revision) VALUES ('Idea','Idea text','a',1),('Done','Done text','b',2)");
+  for (const sql of migrations.slice(4)) db.exec(sql);
+  const store = createBacklog(db);
+  assert.equal(store.linkedPlan("a")?.next, "to-spec");
+  assert.equal(store.linkedPlan("b")?.next, "to-tickets");
+  assert.equal(store.forThread("a").body, "Idea text");
 });

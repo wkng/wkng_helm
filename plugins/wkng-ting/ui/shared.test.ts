@@ -7,7 +7,7 @@ const projects = [{ id: "proj_a", name: "One" }, { id: "proj_b", name: "Two" }];
 const first = { id: 8, revision: 1, title: "Build API", body: "", status: "ready" as const, after: null,
   project: "proj_a", spec: 7, pr: null, running: false, result: null };
 const second = { ...first, id: 9, title: "Ship UI", project: "proj_b", after: 8 };
-const plan: Plan = { id: 7, branch: "test", title: "Release", body: "", thread: null, revision: 1, tickets: [first, second] };
+const plan: Plan = { id: 7, branch: "test", title: "Release", body: "", thread: null, planningProject: null, revision: 1, tickets: [first, second] };
 
 test("original spec and ticket views preserve cross-project links and readiness", () => {
   const view = specDetail.parse(specView(plan, projects));

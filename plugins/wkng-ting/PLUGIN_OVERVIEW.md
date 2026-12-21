@@ -28,9 +28,12 @@ the default execution target. The backlog stays shared. Use **Export Markdown** 
 its plan and tickets before uninstalling Ting, which removes plugin data.
 
 - Write the spec directly or open **Plan in …** for a persistent planning thread in a separate worktree.
-  Choose **Write spec** or **Make tickets** in the linked thread header. Both use the same conversation
-  and retain the skills’ approval steps. Once tickets exist the header shows progress and **Open in Ting**.
-  From that thread, use `bb wkng-ting show-plan`, `save-plan --body …`, or `add-ticket --title … --body …`.
+  When the thread is idle, an idea offers **Write spec**. A saved spec offers **Make tickets**.
+  Both use the same conversation and retain the skills’ approval steps. Once tickets exist the
+  header shows progress and **Open in Ting**.
+  From that thread, use `bb wkng-ting show-plan`, `save-plan --title … --body …`, or `add-ticket --title … --body …`.
+  Omit `--title` to preserve the existing title. Tickets start in To do and default to the planning
+  project when available. You can change or clear the assignment before implementation.
   These commands operate on the thread’s own spec. No planning commit or PR is required.
 - Add tickets, choose an implementation project or leave them unassigned, and optionally select a
   prerequisite in the same spec. A dependency can span repositories. Mark it Done to unblock the next ticket.

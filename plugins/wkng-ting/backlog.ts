@@ -1,7 +1,7 @@
 import { z } from "zod";
 
 const id = z.number().int().positive();
-export const linkedPlanShape = z.object({ id, revision: id, total: z.number(), completed: z.number() });
+export const linkedPlanShape = z.object({ id, revision: id, next: z.enum(["to-spec", "to-tickets"]).nullable(), total: z.number(), completed: z.number() });
 const fields = { title: z.string().trim().min(1).max(200), body: z.string().trim().max(60000) };
 const saved = { id, revision: id };
 const assignment = {
@@ -11,7 +11,7 @@ const assignment = {
 export const specInput = z.object({ ...fields, id: id.optional(), revision: id.optional() });
 export const ticketInput = specInput.extend(assignment);
 export const storedTicket = z.object({ ...fields, ...saved, ...assignment, pr: z.string().nullable() });
-export const storedSpec = z.object({ ...fields, ...saved, thread: z.string().nullable(), branch: z.string() });
+export const storedSpec = z.object({ ...fields, ...saved, thread: z.string().nullable(), planningProject: z.string().nullable(), branch: z.string() });
 export type StoredTicket = z.infer<typeof storedTicket>;
 export type StoredSpec = z.infer<typeof storedSpec>;
 
@@ -30,6 +30,10 @@ export const migrations = [
     project TEXT NOT NULL, slug TEXT NOT NULL, fingerprint TEXT NOT NULL,
     spec INTEGER NOT NULL REFERENCES specs(id), PRIMARY KEY(project, slug)
   )`,
+  "ALTER TABLE specs ADD COLUMN planningProject TEXT",
+  "ALTER TABLE specs ADD COLUMN needsSpec INTEGER NOT NULL DEFAULT 0",
+  // Recover ideas created before we recorded publication separately.
+  "UPDATE specs SET needsSpec=1 WHERE revision=1 AND thread IS NOT NULL AND title=substr(body,1,length(title))",
 ];
 
 export type Database = { prepare(sql: string): {
@@ -59,18 +63,18 @@ export function createBacklog(db: Database, busy: (ticket: StoredTicket) => bool
       return { ...s, tickets: tickets.get(s.id) ?? [] };
     });
   }
-  function createPlan(thread: string, input: { title: string; body: string }) {
+  function createPlan(thread: string, input: { title: string; body: string }, project: string | null = null) {
     const { title, body } = specInput.parse(input);
-    const row = db.prepare("INSERT INTO specs(title,body,thread) VALUES(?,?,?) ON CONFLICT(thread) DO NOTHING RETURNING *")
-      .get(title, body, thread);
+    const row = db.prepare("INSERT INTO specs(title,body,thread,planningProject) VALUES(?,?,?,?) ON CONFLICT(thread) DO NOTHING RETURNING *")
+      .get(title, body, thread, project);
     if (!row) throw new Error("This thread already has a plan. Use show-plan before editing it.");
     return storedSpec.parse(row);
   }
-  function saveSpec(input: z.input<typeof specInput>) {
+  function saveSpec(input: z.input<typeof specInput>, idea = false) {
     const { id, revision, title, body } = specInput.parse(input);
     const row = id
-      ? db.prepare("UPDATE specs SET title=?,body=?,revision=revision+1 WHERE id=? AND revision=? RETURNING *").get(title, body, id, revision ?? null)
-      : db.prepare("INSERT INTO specs(title,body) VALUES(?,?) RETURNING *").get(title, body);
+      ? db.prepare("UPDATE specs SET title=?,body=?,needsSpec=0,revision=revision+1 WHERE id=? AND revision=? RETURNING *").get(title, body, id, revision ?? null)
+      : db.prepare("INSERT INTO specs(title,body,needsSpec) VALUES(?,?,?) RETURNING *").get(title, body, Number(idea));
     if (!row) throw new Error("Spec changed. Reload before editing.");
     return storedSpec.parse(row);
   }
@@ -111,12 +115,13 @@ export function createBacklog(db: Database, busy: (ticket: StoredTicket) => bool
     return storedTicket.parse(db.prepare("UPDATE tickets SET status='review', pr=?, revision=revision+1 WHERE id=? RETURNING *")
       .get(`https://github.com/${repo}/pull/${pr}`, id));
   }
-  function attach(id: number, thread: string) {
-    return storedSpec.parse(db.prepare("UPDATE specs SET thread=? WHERE id=? RETURNING *").get(thread, id));
+  function attach(id: number, thread: string, project: string) {
+    return storedSpec.parse(db.prepare("UPDATE specs SET thread=?,planningProject=? WHERE id=? RETURNING *").get(thread, project, id));
   }
   // The thread header needs only the link and progress, never the entire shared backlog.
   function linkedPlan(thread: string) {
     const row = db.prepare(`SELECT s.id, s.revision, COUNT(t.id) AS total,
+      CASE WHEN COUNT(t.id)>0 THEN NULL WHEN s.needsSpec THEN 'to-spec' ELSE 'to-tickets' END AS next,
       COUNT(CASE WHEN t.status='done' THEN 1 END) AS completed
       FROM specs s LEFT JOIN tickets t ON t.spec=s.id WHERE s.thread=? GROUP BY s.id`).get(thread);
     return row ? linkedPlanShape.parse(row) : null;

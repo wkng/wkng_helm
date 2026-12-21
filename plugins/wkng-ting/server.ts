@@ -345,12 +345,17 @@ export default async function plugin(bb: BbPluginApi) {
     return { action: "proceed" };
   });
 
+  bb.events.on("thread.active", ({ thread }) => {
+    const threadId = String(thread.id);
+    if (shared.linkedPlan(threadId)) bb.rpc.experimental_invalidate(draftTag({ threadId }));
+  });
   bb.events.on("thread.idle", async ({ thread, lastAssistantText }) => {
     const id = String(thread.id);
+    if (shared.linkedPlan(id)) return bb.rpc.experimental_invalidate(draftTag({ threadId: id }));
     if (plans.isPending(id)) return plans.publish(id);
     const d = await readDraft(id);
     if (d?.markdown) return plans.publish(id);
-    if (!d || shared.linkedPlan(id)) return;
+    if (!d) return;
     const text = lastAssistantText ?? "";
     let next = afterIdle(d, text);
     // A typed /to-spec or /to-tickets asks for no closing line, so GitHub says what it made since.
@@ -451,7 +456,9 @@ export default async function plugin(bb: BbPluginApi) {
     },
     async draft({ threadId }) {
       const link = shared.linkedPlan(threadId);
-      return link ? { shared: link } : readDraft(threadId);
+      if (!link) return readDraft(threadId);
+      const idle = !link.total && (await bb.sdk.threads.get({ threadId })).status === "idle";
+      return { shared: { ...link, idle } };
     },
     async drafts({ project }) {
       return openDrafts(await allDrafts(), project);
