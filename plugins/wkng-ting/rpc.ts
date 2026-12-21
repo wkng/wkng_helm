@@ -1,6 +1,6 @@
 // RPC contract between the Ting page (app.tsx) and the server. The app imports only its type.
 import { defineRpcContract } from "@get-bb/plugin-sdk";
-import { deletion, linkedPlanShape, specInput, ticketInput as sharedTicketInput, storedSpec, storedTicket } from "./backlog.ts";
+import { specPull, deletion, linkedPlanShape, specInput, ticketInput as sharedTicketInput, storedSpec, storedTicket } from "./backlog.ts";
 import { draft, grillSkill, grillingEntry } from "./drafts.ts";
 import { z } from "zod";
 import { searchHit, specDetail, specSummary, ticketDetail } from "./board.ts";
@@ -68,9 +68,11 @@ export const rpcContract = defineRpcContract({
   /** The gh accounts logged in on this Mac; the active one is what gh and git over HTTPS use. */
   backlog: {
     input: z.null(),
-    output: z.array(storedSpec.extend({ tickets: z.array(storedTicket.extend({ running: z.boolean(), result: z.string().nullable() })) })),
+    output: z.array(storedSpec.extend({ pulls: z.array(specPull), tickets: z.array(storedTicket.extend({ running: z.boolean(), result: z.string().nullable() })) })),
     tags: () => ["backlog"],
   },
+  linkSpecPr: { input: z.object({ id: z.number().int().positive(), revision: z.number().int().positive(),
+    project: projectId, url: z.string().max(512) }).strict(), output: specPull },
   deleteBacklogItem: { input: deletion, output: z.null() },
   saveSpec: { input: specInput, output: storedSpec },
   saveTicket: { input: sharedTicketInput, output: storedTicket },

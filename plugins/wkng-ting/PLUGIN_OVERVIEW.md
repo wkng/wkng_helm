@@ -38,6 +38,9 @@ its plan and tickets before uninstalling Ting, which removes plugin data.
   For existing tickets use `triage-ticket --ticket N --revision R --status ready|todo` in the
   linked thread with the ticket revision from show-plan. Add `--assign-default` to fill an empty assignment. You can change or clear the assignment before implementation.
   These commands operate on the thread’s own spec. Plans without domain doc edits need no GitHub account.
+- If the spec already has an open PR, choose **Read spec → Link PR** in its implementation project.
+  Paste the GitHub PR URL. All tickets for that repository use its latest head and append to the same PR.
+  A closed, replaced or rewritten branch that loses the linked commit stops the run. Other repositories keep their own branches.
 - Add tickets, choose an implementation project or leave them unassigned, and optionally select a
   prerequisite in the same spec. A dependency can span repositories. Mark it Done to unblock the next ticket.
 - In project settings, choose Ting and configure the GitHub repository and account to run code.

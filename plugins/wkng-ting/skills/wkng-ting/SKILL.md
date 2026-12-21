@@ -47,6 +47,13 @@ keep separate PRs. With no doc changes, omit the flag. The first passing ticket 
 For an existing plan or interrupted publication, review `bb wkng-ting show-plan` and use
 `bb wkng-ting publish-docs --revision N --docs-commit FULL_SHA` before the first implementation.
 A pending publication blocks implementation until resolved. Never push the planning branch directly.
+
+For an existing open PR, use Read spec → Link PR or
+`bb wkng-ting link-pr --spec N --revision R --project proj_ID --url URL` with the spec revision.
+Check `pulls` in show-plan. The link applies to tickets in that repository. Each run fetches its latest head.
+To recover a stopped or failed Ready ticket with a linked PR and user approval, use
+`bb wkng-ting retry-ticket --spec N --ticket T --revision R --project proj_ID --notes "Recovery instructions"`
+with the ticket revision. This starts a new worker and normal review and publication.
 Keep the PR open until the spec is complete. A human marks it ready and merges it.
 
 Use the page to assign a project, mark Ready and implement. Mark Done after merge.

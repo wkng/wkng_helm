@@ -27,6 +27,8 @@ export function SharedBoard({ project, projects, path, children }: {
   const [editingSpec, editSpec] = useState<Spec | null>(null);
   const saveSpec = experimental_useRpcMutation({ contract: rpcContract, method: "saveSpec" });
   const plan = experimental_useRpcMutation({ contract: rpcContract, method: "planSpec" });
+  const link = experimental_useRpcMutation({ contract: rpcContract, method: "linkSpecPr" });
+  const [linking, setLinking] = useState<string | null>(null);
   const current = projects.find(p => p.id === project);
   const spec = data?.find(s => String(s.id) === selected);
   const message = error ?? saveSpec.error ?? plan.error;
@@ -66,11 +68,17 @@ export function SharedBoard({ project, projects, path, children }: {
       </details>
     </div>
   );
+  const linkKey = project + "/" + spec.id;
+  const showLink = linking === linkKey;
   const planning = projects.find(p => p.id === spec.planningProject) ?? current;
   return <SharedActions spec={spec} project={project} projects={projects} ticket={path.split("/")[3]}>
     {props => children({
       ...props,
       heading: <>
+        {spec.pulls.map(p => <a className="text-sm underline" key={p.repository} title={p.branch}
+          href={`https://github.com/${p.repository}/pull/${p.number}`} target="_blank" rel="noreferrer">
+          {p.repository}#{p.number}
+        </a>)}
         {spec.docsPr ? <a className="text-sm underline" href={spec.docsPr} target="_blank" rel="noreferrer">
           Spec PR #{spec.docsPr.split("/").pop()}
         </a> : spec.docsCommit && <span className="text-sm text-muted-foreground">Planning docs pending · retry publish-docs in the spec thread</span>}
@@ -83,9 +91,21 @@ export function SharedBoard({ project, projects, path, children }: {
       specActions: <>
         <Button variant="secondary" onClick={() => { setTargetProject(planning?.id ?? project); editSpec(spec); }}>Edit spec</Button>
         <Button variant="ghost" onClick={() => setExporting(!exporting)}>{exporting ? "Hide export" : "Export Markdown"}</Button>
+        {!spec.pulls.some(p => p.project === project) &&
+          <Button variant="ghost" onClick={() => setLinking(showLink ? null : linkKey)}>{showLink ? "Cancel" : "Link PR"}</Button>}
         <DeleteItem spec={spec} project={project} />
       </>,
-      extra: <>{alert}{props.extra}{exporting && <textarea aria-label="Export Markdown" className={field} readOnly rows={8}
+      extra: <>{alert}{showLink && <form key={linkKey} className="space-y-2" onSubmit={e => {
+        e.preventDefault();
+        const url = String(new FormData(e.currentTarget).get("url"));
+        link.mutate({ id: spec.id, revision: spec.revision, project, url }).then(() => setLinking(null)).catch(() => undefined);
+      }}>
+        <label className="text-sm">All tickets in {current?.name} will start from and publish to this PR.
+          <input required type="url" name="url" placeholder="https://github.com/owner/repo/pull/123" className={field} />
+        </label>
+        {link.error && <p role="alert" className="text-sm text-destructive">{link.error.message}</p>}
+        <Button variant="secondary" type="submit" disabled={link.isPending}>Link PR</Button>
+      </form>}{props.extra}{exporting && <textarea aria-label="Export Markdown" className={field} readOnly rows={8}
         onFocus={e => e.currentTarget.select()} value={exportPlan(spec)} />}</>,
     })}
   </SharedActions>;

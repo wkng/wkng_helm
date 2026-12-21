@@ -16,6 +16,10 @@ const editable = z.object({ ...fields, id: id.optional(), revision: id.optional(
 export const specInput = editable.extend({ planningProject: assignment.project.optional() });
 export const ticketInput = editable.extend(assignment);
 export const storedTicket = z.object({ ...fields, ...saved, ...assignment, pr: z.string().nullable() });
+export const specPull = z.object({
+  spec: id, project: z.string(), repository: z.string(), number: id, branch: z.string(), base: z.string(), anchor: z.string(),
+});
+export type SpecPull = z.infer<typeof specPull>;
 export const storedSpec = z.object({ ...fields, ...saved, docsCommit: z.string().nullable(), docsPr: z.string().nullable(), thread: z.string().nullable(), planningProject: z.string().nullable(), branch: z.string() });
 export type StoredTicket = z.infer<typeof storedTicket>;
 export type StoredSpec = z.infer<typeof storedSpec>;
@@ -47,6 +51,11 @@ export const migrations = [
     (SELECT COALESCE(MAX(id),0)+1 FROM tickets) AS nextTicket`,
   "CREATE TRIGGER advanceSpec AFTER INSERT ON specs BEGIN UPDATE backlog_ids SET nextSpec=NEW.id+1; END",
   "CREATE TRIGGER advanceTicket AFTER INSERT ON tickets BEGIN UPDATE backlog_ids SET nextTicket=NEW.id+1; END",
+  `CREATE TABLE spec_pulls (
+    spec INTEGER NOT NULL REFERENCES specs(id), project TEXT NOT NULL, repository TEXT NOT NULL COLLATE NOCASE,
+    number INTEGER NOT NULL, branch TEXT NOT NULL, base TEXT NOT NULL, anchor TEXT NOT NULL,
+    PRIMARY KEY(spec,repository), UNIQUE(repository,number), UNIQUE(repository,branch)
+  )`,
 ];
 
 export type Database = { exec(sql: string): unknown; prepare(sql: string): {
@@ -72,9 +81,10 @@ export function createBacklog(db: Database, busy: (ticket: StoredTicket) => bool
       group.push(t);
       tickets.set(t.spec, group);
     }
+    const pulls = db.prepare("SELECT * FROM spec_pulls").all().map(row => specPull.parse(row));
     return db.prepare("SELECT * FROM specs ORDER BY id DESC").all().map(row => {
       const s = storedSpec.parse(row);
-      return { ...s, tickets: tickets.get(s.id) ?? [] };
+      return { ...s, pulls: pulls.filter(p => p.spec === s.id), tickets: tickets.get(s.id) ?? [] };
     });
   }
   function createPlan(thread: string, input: { title: string; body: string }, project: string | null = null) {
@@ -135,6 +145,7 @@ export function createBacklog(db: Database, busy: (ticket: StoredTicket) => bool
         if (parent.revision !== target.revision || revisions.size !== parent.tickets.length ||
             parent.tickets.some(t => revisions.get(t.id) !== t.revision)) throw stale;
         if (parent.tickets.some(busy)) throw active;
+        db.prepare("DELETE FROM spec_pulls WHERE spec=?").run(target.id);
         db.prepare("DELETE FROM scratch_imports WHERE spec=?").run(target.id);
         db.prepare("DELETE FROM tickets WHERE spec=?").run(target.id);
         db.prepare("DELETE FROM specs WHERE id=?").run(target.id);
@@ -145,8 +156,50 @@ export function createBacklog(db: Database, busy: (ticket: StoredTicket) => bool
       throw error;
     }
   }
+  function linkPull(link: SpecPull, revision: number) {
+    const plans = list();
+    const plan = plans.find(s => s.id === link.spec);
+    if (!plan || plan.revision !== revision) throw new Error("Spec changed. Reload before linking a PR.");
+    if (plan.tickets.some(busy)) throw new Error("Stop queued or running work before linking a PR.");
+    const prefix = `https://github.com/${link.repository}/pull/`.toLowerCase();
+    if (plans.some(s => s.id !== link.spec && (s.branch === link.branch ||
+        [s.docsPr, ...s.tickets.map(t => t.pr)].some(url => url?.toLowerCase() === prefix + link.number))))
+      throw new Error("That branch or PR belongs to another spec.");
+    if (plan.docsCommit && !plan.docsPr) throw new Error("Finish planning publication before linking a PR.");
+    if ([plan.docsPr, ...plan.tickets.map(t => t.pr)].some(url => url?.toLowerCase().startsWith(prefix)) ||
+        plan.pulls.some(p => p.repository.toLowerCase() === link.repository.toLowerCase()))
+      throw new Error("This spec already has a PR in that repository.");
+    db.exec("BEGIN IMMEDIATE");
+    try {
+      const row = db.prepare("UPDATE specs SET revision=revision+1 WHERE id=? AND revision=? RETURNING id").get(link.spec, revision);
+      if (!row) throw new Error("Spec changed. Reload before linking a PR.");
+      db.prepare("INSERT INTO spec_pulls(spec,project,repository,number,branch,base,anchor) VALUES(?,?,?,?,?,?,?)")
+        .run(link.spec, link.project, link.repository, link.number, link.branch, link.base, link.anchor);
+      db.exec("COMMIT");
+    } catch (error) {
+      db.exec("ROLLBACK");
+      throw error;
+    }
+  }
+
+  function runBranch(id: number, project: string, repository: string, base: string) {
+    const parent = list().find(s => s.id === id)!;
+    const repo = repository.toLowerCase();
+    const linked = parent.pulls.find(p => p.repository.toLowerCase() === repo);
+    if (linked) {
+      if (linked.base !== base) throw new Error("The linked PR targets a different base. Check project settings.");
+      return { branch: linked.branch, planningPr: linked.number, docsCommit: linked.anchor };
+    }
+    if (parent.pulls.some(p => p.project === project)) throw new Error("The project's linked PR belongs to another repository.");
+    const prefix = `https://github.com/${repo}/pull/`;
+    const url = [parent.docsPr, ...parent.tickets.map(t => t.pr)].find(u => u?.toLowerCase().startsWith(prefix));
+    return { branch: parent.branch, planningPr: url ? Number(url.split("/").pop()) : undefined,
+      docsCommit: url && url === parent.docsPr ? parent.docsCommit ?? undefined : undefined };
+  }
   function recordDocs(id: number, revision: number, commit: string, pr: string | null) {
-    if (list().find(s => s.id === id)?.tickets.some(busy)) throw new Error("Wait for running tickets before publishing docs.");
+    const plan = list().find(s => s.id === id);
+    if (plan?.pulls.length) throw new Error("Planning publication is unavailable after linking a PR.");
+    if (plan?.tickets.some(busy)) throw new Error("Wait for running tickets before publishing docs.");
     const row = db.prepare("UPDATE specs SET docsCommit=?,docsPr=?,revision=revision+1 WHERE id=? AND revision=? AND docsPr IS NULL RETURNING *")
       .get(commit, pr, id, revision);
     if (!row) throw new Error("Spec changed. Check show-plan before publishing docs.");
@@ -185,7 +238,7 @@ export function createBacklog(db: Database, busy: (ticket: StoredTicket) => bool
     if (!row) throw new Error("Use this command in a Ting planning thread.");
     return storedSpec.parse(row);
   }
-  return { remove, recordDocs, linkedPlan, list, spec, ticket, createPlan, saveSpec, saveTicket, prepareRun, passed, attach, forThread };
+  return { linkPull, runBranch, remove, recordDocs, linkedPlan, list, spec, ticket, createPlan, saveSpec, saveTicket, prepareRun, passed, attach, forThread };
 }
 
 export function exportPlan(spec: StoredSpec & { tickets: StoredTicket[] }) {

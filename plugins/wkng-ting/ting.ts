@@ -118,7 +118,7 @@ export type TingDeps = {
   pulls: PullRequests;
   agents: {
     /** Starts from `origin/<from>`, fetched fresh; `base` is the commit it starts at. */
-    spawnImplementer(ticket: Ticket, prompt: string, from: string): Promise<{ threadId: string; base: string }>;
+    spawnImplementer(ticket: Ticket, prompt: string, from: string, expectedTip?: string): Promise<{ threadId: string; base: string }>;
     spawnReviewer(ticket: Ticket, implementerId: string, baseBranch: string, round: number, prompt: string): Promise<string>;
     /** Resolves when the thread is idle; throws on timeout, error, or abort. */
     waitIdle(threadId: string, timeoutMs: number): Promise<void>;
@@ -286,7 +286,7 @@ async function runIssueSteps(
       }
     }
     signal.throwIfAborted();
-    const impl = await agents.spawnImplementer(ticket, implementerPrompt(ticket, notes), from);
+    const impl = await agents.spawnImplementer(ticket, implementerPrompt(ticket, notes), from, existing?.sha);
     implId = impl.threadId;
     const base = impl.base;
     deps.record(n, { type: "implementer", threadId: implId });
@@ -344,7 +344,7 @@ async function runIssueSteps(
         }
         // Not forced: on a spec branch that moved since `from` was fetched, the push fails.
         signal.throwIfAborted();
-        await git.push(ws.path, implHead, head, specPr?.managed?.expected);
+        await git.push(ws.path, implHead, head, specPr?.managed?.expected ?? (specPr?.planningPr ? base : undefined));
         if (specPr?.managed) pushed = implHead;
         const implSummary = await agents.output(implId);
         const pr = specPr

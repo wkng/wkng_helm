@@ -1,7 +1,7 @@
 import { cliCommand, type BbPluginApi } from "@get-bb/plugin-sdk";
 import { createCodeReader, type TicketCode } from "./code.ts";
 import { createBacklog, migrations, runId, type StoredTicket } from "./backlog.ts";
-import { openPlanningDraft } from "./shared-pr.ts";
+import { readSpecPull, openPlanningDraft } from "./shared-pr.ts";
 import { createGitHub } from "./github.ts";
 import { createGit, fetchBranch, githubRepository, originUrl } from "./git.ts";
 import { defaultBranch } from "./remote-files.ts";
@@ -77,21 +77,41 @@ export function backlogService(bb: BbPluginApi, ops: {
     return { code, githubToken, base };
   }
 
-  async function runTicket({ id, revision }: { id: number; revision: number }) {
-    const { project } = store.prepareRun(id);
+  async function runTicket({ id, revision, retry }: { id: number; revision: number; retry?: { project: string; spec: number; notes: string } }) {
+    const { project, specThread: planner } = store.prepareRun(id);
     if (store.ticket(id).revision !== revision) throw new Error("Ticket changed. Reload before running.");
+    if (retry) {
+      const t = store.ticket(id);
+      if (project !== retry.project || t.spec !== retry.spec || !retry.notes.trim()) throw new Error("Check the project, spec and retry notes.");
+      const previous = await ops.readRecord(project, runId(t));
+      if (previous?.outcome?.kind !== "stopped" && previous?.outcome?.kind !== "fail")
+        throw new Error("Only stopped or failed tickets can be retried.");
+    }
     const { code, githubToken, base } = await destination(project);
-    const { branch, title, ticket, specThread, docsPr, docsCommit } = store.prepareRun(id);
-    const planningPr = docsPr?.toLowerCase().startsWith(`https://github.com/${code.repository.toLowerCase()}/pull/`)
-      ? Number(docsPr.split("/").pop()) : undefined;
+    const parent = store.ticket(id).spec;
+    const initial = store.runBranch(parent, project, code.repository, base);
+    if (!initial.planningPr && planner) {
+      const thread = await bb.sdk.threads.get({ threadId: planner }).catch(() => null);
+      if (thread?.projectId === project && thread.environmentId) {
+        const env = await bb.sdk.environments.get({ environmentId: thread.environmentId }).catch(() => null);
+        const branch = env?.isWorktree && env.branchName;
+        if (branch && branch !== base && branch !== initial.branch) {
+          const open = await createGitHub(code.repository, githubToken, AbortSignal.timeout(30000)).findOpenPullRequest(branch);
+          if (open) throw new Error(`The planning branch has PR #${open.number}. Use Read spec → Link PR before starting tickets.`);
+        }
+      }
+    }
+    const { title, ticket, specThread } = store.prepareRun(id);
     const current = store.ticket(id);
     if (current.revision !== revision) throw new Error("Ticket changed. Reload before running.");
     if (current.pr && !current.pr.toLowerCase().startsWith(`https://github.com/${code.repository.toLowerCase()}/pull/`)) {
       throw new Error("This ticket already has a PR in a different repository.");
     }
+    const target = store.runBranch(current.spec, project, code.repository, base);
+    if (retry && !target.planningPr) throw new Error("Link the spec PR before retrying.");
     await ops.enqueue({
       project, githubToken, repository: code.repository, tracker: { kind: "ting", item: ticket, id, specThread },
-      pullRequests: "spec", specPr: { branch, title, base, planningPr, docsCommit: planningPr ? docsCommit ?? undefined : undefined }, notes: null, spec: ticket.spec, ticket: ticket.ticket,
+      pullRequests: "spec", specPr: { ...target, title, base }, notes: retry?.notes ?? null, spec: ticket.spec, ticket: ticket.ticket,
     });
     changed();
     return null;
@@ -193,7 +213,43 @@ ${spec.body}`,
   }
 
   const docsCommit = { type: "string", description: "Full SHA of the approved glossary and ADR commit to publish as a draft PR" } as const;
+  async function linkSpecPr({ id, revision, project, url }: { id: number; revision: number; project: string; url: string }) {
+    const { code, githubToken, base } = await destination(project);
+    const link = await readSpecPull(id, project, code.repository, base, url, githubToken);
+    if (publishing.has(id)) throw new Error("Wait for planning publication before linking.");
+    store.linkPull(link, revision);
+    changed();
+    return link;
+  }
+
   const commands = {
+    "retry-ticket": cliCommand({
+      summary: "Restart a stopped or failed ready ticket on its spec PR with recovery notes",
+      options: {
+        spec: { type: "integer", required: true, min: 1, max: 1000000000, description: "Spec number" },
+        ticket: { type: "integer", required: true, min: 1, max: 1000000000, description: "Ticket number" },
+        revision: { type: "integer", required: true, min: 1, max: 1000000000, description: "Current ticket revision" },
+        project: { type: "string", required: true, description: "Implementation project ID" },
+        notes: { type: "string", required: true, description: "Recovery instructions for the new worker" },
+      },
+      async run({ options }) {
+        await runTicket({ id: options.ticket, revision: options.revision, retry: options });
+        return { exitCode: 0, stdout: `Queued S-${options.spec}/T-${options.ticket}` };
+      },
+    }),
+    "link-pr": cliCommand({
+      summary: "Link an existing open GitHub PR to a shared spec in its implementation project",
+      options: {
+        spec: { type: "integer", required: true, min: 1, max: 1000000000, description: "Spec number" },
+        revision: { type: "integer", required: true, min: 1, max: 1000000000, description: "Current spec revision" },
+        project: { type: "string", required: true, description: "Implementation project ID" },
+        url: { type: "string", required: true, description: "Full GitHub PR URL" },
+      },
+      async run({ options }) {
+        const link = await linkSpecPr({ ...options, id: options.spec });
+        return { exitCode: 0, stdout: `S-${link.spec} · ${link.repository}#${link.number} · ${link.branch} → ${link.base} · ${link.anchor}` };
+      },
+    }),
     "import-scratch": cliCommand({
       summary: "Preview this project's .scratch plans or apply a reviewed preview to the shared Ting backlog",
       options: { apply: { type: "string", description: "Exact digest from the preview" } },
@@ -296,7 +352,7 @@ ${spec.body}`,
   };
   return {
     handlers: {
-      backlog, runTicket, stopTicket, planSpec, planStep,
+      backlog, runTicket, stopTicket, planSpec, planStep, linkSpecPr,
       async deleteBacklogItem(target: Parameters<typeof store.remove>[0]) {
         const id = target.kind === "spec" ? target.id : target.spec;
         const thread = store.spec(id).thread;

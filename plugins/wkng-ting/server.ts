@@ -113,7 +113,7 @@ export default async function plugin(bb: BbPluginApi) {
       log,
       record,
       agents: {
-        spawnImplementer: async (ticket, prompt, from) => {
+        spawnImplementer: async (ticket, prompt, from, expectedTip) => {
           const s = await settings.get();
           // A default base is local main when it is ahead of origin, and a pass would push those commits.
           // The full ref skips bb's host fetch, which the host's git login may not be allowed to make,
@@ -121,7 +121,7 @@ export default async function plugin(bb: BbPluginApi) {
           const checkout = (await defaultSource()).path;
           const base = await fetchBranch(checkout, remoteUrl, target.githubToken, from, signal);
           if (target.specPr?.docsCommit) await requirePlanningDocs(checkout, target.specPr.docsCommit, base);
-          const expected = target.specPr?.managed?.expected;
+          const expected = target.specPr?.managed?.expected ?? expectedTip;
           if (expected && base !== expected) throw new Error(`Remote ${from} moved. Expected ${expected}, fetched ${base}.`);
           record(ticketRun(ticket), { type: "base", commit: base });
           started(from);

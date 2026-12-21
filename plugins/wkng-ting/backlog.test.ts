@@ -151,3 +151,18 @@ test("a failed cascade rolls the ticket deletion back", () => {
   assert.throws(() => store.remove({ kind: "spec", ...original }), /rejected/);
   assert.deepEqual(store.list(), [original]);
 });
+
+test("linked PRs follow the repository, survive reopening and guard stale or active plans", () => {
+  const { db, store, spec } = setup();
+  const link = { spec: spec.id, project: "proj_web", repository: "Team/Web", number: 84,
+    branch: "bb/plan-s3", base: "main", anchor: "a".repeat(40) };
+  store.saveTicket({ spec: spec.id, title: "Test", body: "", project: link.project, status: "ready" });
+  assert.throws(() => createBacklog(db, () => true).linkPull(link, spec.revision), /running/);
+  store.linkPull(link, spec.revision);
+  assert.throws(() => store.linkPull(link, spec.revision), /changed/);
+  assert.deepEqual(createBacklog(db).runBranch(spec.id, link.project, "team/web", "main"),
+    { branch: link.branch, planningPr: 84, docsCommit: link.anchor });
+  assert.equal(store.runBranch(spec.id, "proj_api", "team/api", "dev").branch, spec.branch);
+  assert.throws(() => store.runBranch(spec.id, link.project, "team/api", "main"), /another repository/);
+  assert.throws(() => store.runBranch(spec.id, link.project, "team/web", "dev"), /base/);
+});

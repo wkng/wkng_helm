@@ -39,7 +39,7 @@ type FakeOpts = {
   /** Branches that exist on GitHub. */
   branches?: string[];
   /** Open PRs by head branch. */
-  openPrs?: Record<string, { number: number; base: string; body: string }>;
+  openPrs?: Record<string, { sha?: string; number: number; base: string; body: string }>;
 };
 
 function fake(opts: FakeOpts = {}) {
@@ -587,4 +587,18 @@ test("the first ticket uses the planning draft and stops if that PR closed or wa
       assert.match(edits[0]!.body, /^Planning docs/);
     }
   }
+});
+
+test("a later ticket builds on the latest linked PR commit and guards that tip when pushing", async () => {
+  const branch = "bb/plan-s3";
+  const sha = "base-of-" + branch;
+  const { deps, edits, prs } = fake({ openPrs: { [branch]: { number: 84, base: "main", body: "Ticket one", sha } } });
+  const pushes: unknown[] = [];
+  deps.git.push = async (_path, commit, head, expected) => { pushes.push({ commit, head, expected }); };
+  const result = await runIssue(deps, cfg, one, live(), { specPr: { ...specPr, branch, planningPr: 84 } });
+  assert.equal(result.outcome, "pass");
+  assert.deepEqual(pushes, [{ commit: "abc123", head: branch, expected: sha }]);
+  assert.equal(prs.length, 0);
+  assert.equal(edits[0].pr, 84);
+  assert.match(edits[0].body, /^Ticket one/);
 });

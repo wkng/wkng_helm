@@ -52,8 +52,7 @@ const commitRules = "Check your Git instructions before committing, including an
 export function implementerPrompt(ticket: Ticket, notes?: string): string {
   const retry = notes?.trim()
     ? `
-An earlier attempt failed review. A human read the review and left these notes for
-this attempt; follow them:
+An earlier attempt stopped or failed. Follow these notes for this attempt:
 
 <notes>
 ${notes.trim()}
