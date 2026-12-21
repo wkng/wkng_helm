@@ -1,6 +1,6 @@
 import { experimental_useRpcMutation, experimental_useRpcQuery, useBbNavigate, type PluginRpcResult } from "@get-bb/plugin-sdk/app";
-import { useState, useEffect } from "react";
-import { exportPlan } from "../backlog";
+import { useState, useEffect, useRef } from "react";
+import { exportPlan, type deletion } from "../backlog";
 import { rpcContract } from "../rpc";
 import { setupPrompt } from "./setup-prompt";
 import { PANEL_PATH } from "./route";
@@ -83,6 +83,7 @@ export function SharedBoard({ project, projects, path, children }: {
       specActions: <>
         <Button variant="secondary" onClick={() => { setTargetProject(planning?.id ?? project); editSpec(spec); }}>Edit spec</Button>
         <Button variant="ghost" onClick={() => setExporting(!exporting)}>{exporting ? "Hide export" : "Export Markdown"}</Button>
+        <DeleteItem spec={spec} project={project} />
       </>,
       extra: <>{alert}{props.extra}{exporting && <textarea aria-label="Export Markdown" className={field} readOnly rows={8}
         onFocus={e => e.currentTarget.select()} value={exportPlan(spec)} />}</>,
@@ -181,6 +182,7 @@ function SharedActions({ spec, projects, project, ticket, children }: {
         </span>
         {selected.running ? <Button variant="secondary" disabled={stop.isPending}
           onClick={() => stop.mutate({ id: selected.id }).catch(() => undefined)}>Stop</Button> : <>
+          <DeleteItem key={selected.id} spec={spec} project={project} ticket={selected} />
           <Button variant="secondary" onClick={() => begin(selected)}>Edit</Button>
           {(detail.status === "ready" || detail.status === "failed") && <Button variant="primary" disabled={run.isPending}
             onClick={() => implement(detail.id)}>{detail.status === "failed" ? "Retry" : "Implement"}</Button>}
@@ -188,4 +190,64 @@ function SharedActions({ spec, projects, project, ticket, children }: {
       </>,
     } : undefined,
   });
+}
+
+type Deletion = ReturnType<typeof deletion.parse>;
+
+function DeleteItem({ project, spec, ticket }: { project: string; spec: Spec; ticket?: Ticket }) {
+  const navigate = useBbNavigate();
+  const dialog = useRef<HTMLDialogElement>(null);
+  const remove = experimental_useRpcMutation({ contract: rpcContract, method: "deleteBacklogItem" });
+  const [confirmation, setConfirmation] = useState<{ target: Deletion; title: string }>();
+  const [error, setError] = useState("");
+  const running = ticket ? ticket.running : spec.tickets.some(t => t.running);
+  const label = ticket ? "Delete ticket" : "Delete spec";
+
+  useEffect(() => {
+    if (confirmation) dialog.current?.showModal();
+  }, [confirmation]);
+
+  function ask() {
+    // Capture the exact scope at click time, before any subsequent backlog refresh.
+    const target: Deletion = ticket
+      ? { kind: "ticket", spec: spec.id, id: ticket.id, revision: ticket.revision }
+      : { kind: "spec", id: spec.id, revision: spec.revision, tickets: spec.tickets.map(({ id, revision }) => ({ id, revision })) };
+    setConfirmation({ target, title: ticket?.title ?? spec.title });
+    setError("");
+  }
+
+  async function confirm(target: Deletion) {
+    try {
+      await remove.mutate(target);
+      dialog.current?.close();
+      navigate.toPluginPanel(PANEL_PATH, {
+        subPath: sharedPath(project, target.kind === "ticket" ? String(target.spec) : null), replace: true,
+      });
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : String(reason));
+    }
+  }
+
+  const target = confirmation?.target;
+  const count = target?.kind === "spec" ? target.tickets.length : 0;
+  return <>
+    <Button variant="ghost" className="text-destructive" onClick={ask} disabled={running}
+      title={running ? "Stop queued or running tickets first" : label}>{label}</Button>
+    <dialog ref={dialog} aria-label={label} onClose={() => setConfirmation(undefined)} onCancel={event => { if (remove.isPending) event.preventDefault(); }}
+      className="m-auto w-[400px] max-w-[90vw] rounded-xl border border-border bg-popover p-5 text-foreground shadow-xl backdrop:bg-black/40">
+      {target && <div className="flex flex-col gap-3 text-left text-sm">
+        <h2 className="text-base font-semibold">Delete {target.kind === "spec" ? "S" : "T"}-{target.id}
+          {count > 0 && ` and ${count} ${count === 1 ? "ticket" : "tickets"}`}?</h2>
+        <p className="break-words font-medium">{confirmation.title}</p>
+        <p className="text-muted-foreground">This permanently removes the {target.kind}{count > 0 && " and its tickets"} from
+          the shared Ting backlog across all projects. Threads, worktrees, files and GitHub PRs stay unchanged.</p>
+        {error && <p role="alert" className="text-destructive">{error}</p>}
+        <div className="flex justify-end gap-2">
+          <Button variant="secondary" disabled={remove.isPending} onClick={() => dialog.current?.close()}>Cancel</Button>
+          <Button variant="primary" className="bg-destructive text-white hover:bg-destructive/90"
+            disabled={remove.isPending || !!error || running} onClick={() => confirm(target)}>Confirm delete</Button>
+        </div>
+      </div>}
+    </dialog>
+  </>;
 }

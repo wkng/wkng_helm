@@ -51,6 +51,17 @@ its plan and tickets before uninstalling Ting, which removes plugin data.
 - Projects previously using markdown open the shared backlog by default. **Legacy markdown board**
   still reads existing files. Existing plans are not imported, deleted or modified by this change.
 
+### Deleting shared backlog items
+
+Open a ticket’s Details and choose **Delete ticket**, or choose **Read spec → Delete spec**
+to remove a whole spec and all its tickets. Check the ID, title and ticket count before
+**Confirm delete**. This affects the shared backlog in every project and cannot be undone.
+Use **Export Markdown** first if you need a copy.
+
+Stop queued or running work first. Change dependencies on other tickets before removing an
+individual prerequisite. Deleting a spec leaves bb threads, worktrees, GitHub PRs and source
+files intact. An imported spec can be imported again from its original files.
+
 ### Planning documents
 
 When the glossary or ADRs change, include the diff and draft PR in spec approval. In the linked

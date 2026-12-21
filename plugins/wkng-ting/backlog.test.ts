@@ -105,3 +105,49 @@ test("upgrading a project-scoped backlog preserves active plans and ticket assig
   assert.equal(store.prepareRun(1).project, "proj_api");
   assert.equal(store.prepareRun(1).docsPr, null);
 });
+
+test("ticket deletion checks ownership, dependencies and revision, and never recycles IDs", () => {
+  const { store, spec } = setup();
+  const add = (after?: number) => store.saveTicket({ spec: spec.id, title: "Work", body: "", status: "todo", project: null, after });
+  const a = add(), b = add(a.id);
+  const target = { kind: "ticket" as const, spec: spec.id, id: b.id, revision: b.revision };
+  assert.throws(() => store.remove({ ...target, id: a.id }), /T-2/);
+  assert.throws(() => store.remove({ ...target, spec: 123 }), /changed/);
+  assert.throws(() => store.remove({ ...target, revision: 3 }), /changed/);
+  store.remove(target);
+  assert.equal(store.list()[0].tickets.length, 1);
+  assert.ok(add().id > b.id);
+});
+
+test("spec deletion only removes the confirmed snapshot, and active work prevents deletion", () => {
+  const { store, db, spec } = setup();
+  store.attach(spec.id, "thr_plan", "proj_a");
+  const a = store.saveTicket({ spec: spec.id, title: "One", body: "", status: "ready", project: "proj_a" });
+  const target = { kind: "spec" as const, id: spec.id, revision: spec.revision, tickets: [a] };
+  const b = store.saveTicket({ ...a, id: undefined, title: "Two", after: a.id });
+  assert.throws(() => store.remove(target), /changed/);
+  target.tickets.push(b);
+  const active = createBacklog(db, t => t.id === b.id);
+  assert.throws(() => active.remove(target), /running/);
+  assert.throws(() => active.remove({ kind: "ticket", ...b }), /running/);
+  const revised = store.saveTicket({ ...b, title: "Edited" });
+  assert.throws(() => store.remove(target), /changed/);
+  assert.equal(store.list()[0].tickets.length, 2);
+  target.tickets[1] = revised;
+  store.remove(target);
+  assert.equal(store.linkedPlan("thr_plan"), null);
+  assert.deepEqual(store.list(), []);
+  const next = store.createPlan("thr_plan", { title: "Next", body: "" });
+  assert.ok(next.id > spec.id);
+  store.remove({ kind: "spec", id: next.id, revision: next.revision, tickets: [] });
+  assert.ok(store.saveSpec({ title: "New", body: "" }).id > next.id);
+});
+
+test("a failed cascade rolls the ticket deletion back", () => {
+  const { db, store, spec } = setup();
+  store.saveTicket({ spec: spec.id, title: "Test", body: "", status: "todo", project: null });
+  db.exec("CREATE TRIGGER rejectSpec BEFORE DELETE ON specs BEGIN SELECT RAISE(ABORT, 'rejected'); END");
+  const [original] = store.list();
+  assert.throws(() => store.remove({ kind: "spec", ...original }), /rejected/);
+  assert.deepEqual(store.list(), [original]);
+});

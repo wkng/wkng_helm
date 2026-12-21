@@ -297,6 +297,16 @@ ${spec.body}`,
   return {
     handlers: {
       backlog, runTicket, stopTicket, planSpec, planStep,
+      async deleteBacklogItem(target: Parameters<typeof store.remove>[0]) {
+        const id = target.kind === "spec" ? target.id : target.spec;
+        const thread = store.spec(id).thread;
+        if (starting.has(id) || publishing.has(id) || (thread && dispatching.has(thread)))
+          throw new Error("Wait for the planning operation to finish before deleting.");
+        store.remove(target);
+        if (thread && target.kind === "spec") legacyProjects.delete(thread);
+        changed();
+        return null;
+      },
       async saveSpec(input: Parameters<typeof saveSpec>[0]) { return saveSpec(input); },
       async saveTicket(input: Parameters<typeof saveTicket>[0]) { return saveTicket(input); },
     },

@@ -4,6 +4,10 @@ const id = z.number().int().positive();
 export const linkedPlanShape = z.object({ id, revision: id, next: z.enum(["to-spec", "to-tickets"]).nullable(), total: z.number(), completed: z.number() });
 const fields = { title: z.string().trim().min(1).max(200), body: z.string().trim().max(60000) };
 const saved = { id, revision: id };
+export const deletion = z.discriminatedUnion("kind", [
+  z.object({ kind: z.literal("spec"), ...saved, tickets: z.array(z.object(saved)) }),
+  z.object({ kind: z.literal("ticket"), ...saved, spec: id }),
+]);
 const assignment = {
   spec: id, after: id.nullable().default(null), project: z.string().regex(/^proj_[a-z0-9]+$/).nullable(),
   status: z.enum(["todo", "ready", "review", "done"]),
@@ -37,9 +41,16 @@ export const migrations = [
   "UPDATE specs SET needsSpec=1 WHERE revision=1 AND thread IS NOT NULL AND title=substr(body,1,length(title))",
   "ALTER TABLE specs ADD COLUMN docsCommit TEXT",
   "ALTER TABLE specs ADD COLUMN docsPr TEXT",
+  // SQLite can reuse the highest deleted rowid. Links and run records outlive the board entry.
+  `CREATE TABLE backlog_ids AS SELECT
+    (SELECT COALESCE(MAX(id),0)+1 FROM specs) AS nextSpec,
+    (SELECT COALESCE(MAX(id),0)+1 FROM tickets) AS nextTicket`,
+  "CREATE TRIGGER advanceSpec AFTER INSERT ON specs BEGIN UPDATE backlog_ids SET nextSpec=NEW.id+1; END",
+  "CREATE TRIGGER advanceTicket AFTER INSERT ON tickets BEGIN UPDATE backlog_ids SET nextTicket=NEW.id+1; END",
 ];
 
-export type Database = { prepare(sql: string): {
+export type Database = { exec(sql: string): unknown; prepare(sql: string): {
+  run(...args: (string | number | null)[]): unknown;
   get(...args: (string | number | null)[]): unknown;
   all(): unknown[];
 } };
@@ -68,7 +79,7 @@ export function createBacklog(db: Database, busy: (ticket: StoredTicket) => bool
   }
   function createPlan(thread: string, input: { title: string; body: string }, project: string | null = null) {
     const { title, body } = specInput.parse(input);
-    const row = db.prepare("INSERT INTO specs(title,body,thread,planningProject) VALUES(?,?,?,?) ON CONFLICT(thread) DO NOTHING RETURNING *")
+    const row = db.prepare("INSERT INTO specs(id,title,body,thread,planningProject) VALUES((SELECT nextSpec FROM backlog_ids),?,?,?,?) ON CONFLICT(thread) DO NOTHING RETURNING *")
       .get(title, body, thread, project);
     if (!row) throw new Error("This thread already has a plan. Use show-plan before editing it.");
     return storedSpec.parse(row);
@@ -78,7 +89,7 @@ export function createBacklog(db: Database, busy: (ticket: StoredTicket) => bool
     const row = id
       ? db.prepare("UPDATE specs SET title=?,body=?,needsSpec=COALESCE(?,needsSpec),planningProject=COALESCE(?,planningProject),revision=revision+1 WHERE id=? AND revision=? RETURNING *")
           .get(title, body, mode === "publish" ? 0 : null, planningProject ?? null, id, revision ?? null)
-      : db.prepare("INSERT INTO specs(title,body,needsSpec,planningProject) VALUES(?,?,?,?) RETURNING *")
+      : db.prepare("INSERT INTO specs(id,title,body,needsSpec,planningProject) VALUES((SELECT nextSpec FROM backlog_ids),?,?,?,?) RETURNING *")
           .get(title, body, Number(mode === "idea"), planningProject ?? null);
     if (!row) throw new Error("Spec changed. Reload before editing.");
     return storedSpec.parse(row);
@@ -100,10 +111,39 @@ export function createBacklog(db: Database, busy: (ticket: StoredTicket) => bool
     const row = id
       ? db.prepare("UPDATE tickets SET title=?,body=?,project=?,status=?,[after]=?,revision=revision+1 WHERE spec=? AND id=? AND revision=? RETURNING *")
           .get(title, body, project, status, after, parent, id, revision ?? null)
-      : db.prepare("INSERT INTO tickets(title,body,project,status,[after],spec) VALUES(?,?,?,?,?,?) RETURNING *")
+      : db.prepare("INSERT INTO tickets(id,title,body,project,status,[after],spec) VALUES((SELECT nextTicket FROM backlog_ids),?,?,?,?,?,?) RETURNING *")
           .get(title, body, project, status, after, parent);
     if (!row) throw new Error("Ticket changed. Reload before editing.");
     return storedTicket.parse(row);
+  }
+  function remove(target: z.infer<typeof deletion>) {
+    db.exec("BEGIN IMMEDIATE");
+    try {
+      const parent = list().find(s => s.id === (target.kind === "spec" ? target.id : target.spec));
+      const stale = new Error("The backlog changed. Review it again before deleting.");
+      if (!parent) throw stale;
+      const active = new Error("Stop queued or running work before deleting.");
+      if (target.kind === "ticket") {
+        const current = parent.tickets.find(t => t.id === target.id);
+        if (!current || current.revision !== target.revision) throw stale;
+        if (busy(current)) throw active;
+        const dependents = parent.tickets.filter(t => t.after === target.id).map(t => `T-${t.id}`);
+        if (dependents.length) throw new Error(`Change the dependency on ${dependents.join(", ")} before deleting T-${target.id}.`);
+        db.prepare("DELETE FROM tickets WHERE id=?").run(target.id);
+      } else {
+        const revisions = new Map(target.tickets.map(t => [t.id, t.revision]));
+        if (parent.revision !== target.revision || revisions.size !== parent.tickets.length ||
+            parent.tickets.some(t => revisions.get(t.id) !== t.revision)) throw stale;
+        if (parent.tickets.some(busy)) throw active;
+        db.prepare("DELETE FROM scratch_imports WHERE spec=?").run(target.id);
+        db.prepare("DELETE FROM tickets WHERE spec=?").run(target.id);
+        db.prepare("DELETE FROM specs WHERE id=?").run(target.id);
+      }
+      db.exec("COMMIT");
+    } catch (error) {
+      db.exec("ROLLBACK");
+      throw error;
+    }
   }
   function recordDocs(id: number, revision: number, commit: string, pr: string | null) {
     if (list().find(s => s.id === id)?.tickets.some(busy)) throw new Error("Wait for running tickets before publishing docs.");
@@ -145,7 +185,7 @@ export function createBacklog(db: Database, busy: (ticket: StoredTicket) => bool
     if (!row) throw new Error("Use this command in a Ting planning thread.");
     return storedSpec.parse(row);
   }
-  return { recordDocs, linkedPlan, list, spec, ticket, createPlan, saveSpec, saveTicket, prepareRun, passed, attach, forThread };
+  return { remove, recordDocs, linkedPlan, list, spec, ticket, createPlan, saveSpec, saveTicket, prepareRun, passed, attach, forThread };
 }
 
 export function exportPlan(spec: StoredSpec & { tickets: StoredTicket[] }) {

@@ -162,3 +162,16 @@ test("linked triage respects ticket ownership, revision, project choices and com
   const foreign = await handlers.saveTicket({ ...fields, spec: other.id });
   await assert.rejects(triage(foreign.id, 1), /this spec/);
 });
+
+test("deleting a shared spec clears its linked header without calls to GitHub or workers", async () => {
+  const { handlers, newIdea, linkedPlan, sent } = fixture();
+  const { threadId } = await newIdea("proj_a", "Example", "grill-me");
+  const [spec] = await handlers.backlog();
+  const ticket = await handlers.saveTicket({ spec: spec.id, title: "Task", status: "todo", project: null, body: "" });
+  await handlers.deleteBacklogItem({ kind: "ticket", ...ticket });
+  assert.equal(linkedPlan(threadId)?.total, 0);
+  await handlers.deleteBacklogItem({ kind: "spec", ...spec });
+  assert.equal(linkedPlan(threadId), null);
+  assert.deepEqual(sent, []);
+  assert.deepEqual(await handlers.backlog(), []);
+});
