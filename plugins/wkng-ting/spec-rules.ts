@@ -19,3 +19,7 @@ export function specAction(pr: "open" | "merged" | "closed") {
     case "closed": return "keep-until-drop";
   }
 }
+
+export function isTerraformState(path: string) {
+  return /\.tfstate/i.test(path);
+}

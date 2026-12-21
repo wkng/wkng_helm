@@ -294,3 +294,22 @@ test("a draft recovers after a real push, and the worker fetches exactly the app
   open = { number: 42, sha: tip, base: "other", body: "" };
   await assert.rejects(publish(), /different base/);
 });
+
+test("worker and markdown planning checks catch state removed before the final diff", async () => {
+  const dir = repo();
+  const base = sh(dir, "rev-parse", "HEAD");
+  sh(dir, "switch", "-qc", "bb/state");
+  mkdirSync(join(dir, "infra"));
+  writeFileSync(join(dir, "infra/main.tf"), "variable \"region\" {}");
+  sh(dir, "add", ".");
+  sh(dir, "commit", "-qm", "declare input");
+  assert.deepEqual((await planningCommit(dir, "bb/state", base))?.files, ["infra/main.tf"]);
+  const state = "infra/local.TFSTATE.backup";
+  writeFileSync(join(dir, state), "fixture");
+  sh(dir, "add", state);
+  sh(dir, "commit", "-qm", "accidental state");
+  sh(dir, "rm", "-q", state);
+  sh(dir, "commit", "-qm", "remove state");
+  await assert.rejects(git().changedFiles(dir, base), /Terraform state/);
+  await assert.rejects(planningCommit(dir, "bb/state", base), /Terraform state/);
+});

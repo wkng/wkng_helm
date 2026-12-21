@@ -133,8 +133,17 @@ Keep the PR open until the spec is complete. A human marks it ready and merges i
 
 ## Rules enforced in code
 
-Never merges a PR. Never pushes `main` or `master`. Fails any change under `infra/` or to
-Terraform state. A reviewer that changes files has its verdict discarded.
+Ting never merges a PR or pushes to `main` or `master`. It discards a review if the reviewer
+changes files. Infrastructure code under `infra/`, Terraform configuration and environment
+variable definitions follow the normal ticket review process. Ting rejects paths containing
+`.tfstate` (case-insensitive), including backups and files removed by a later commit.
+
+## Deployment approval
+
+Unattended workers must leave live operations such as deployment, apply and destroy for a
+separate, explicitly approved step. They report the required steps and keep secret values out
+of commits. These are worker instructions. Ting does not intercept shell commands. Configure
+deployment credentials and CI approval gates in the target project accordingly.
 
 ## Setup
 

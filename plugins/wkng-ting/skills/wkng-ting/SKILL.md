@@ -11,6 +11,10 @@ reviewer child thread under it for each round (at most 2). Ting handles
 feedback directly with parent notifications off. It opens a PR or labels the
 issue `needs-human` with a comment. It never merges and never pushes `main`.
 
+Workers may edit infrastructure code, Terraform configuration and environment variable
+definitions. Keep secrets and Terraform state out of commits. Never deploy, apply or destroy
+infrastructure during unattended work. Report the steps for separate human approval.
+
 ## Commands
 
 - `bb wkng-ting plan [--project <proj_id>]` — list the issues a run would pick now,

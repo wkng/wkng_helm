@@ -45,6 +45,8 @@ function issueBlock(issue: Issue): string {
   ].join("\n");
 }
 
+const infrastructureRules = "Infrastructure code, Terraform configuration and environment variable definitions are allowed. Never include secret values or modify Terraform state. Deployments, applies, destroys and other live infrastructure changes require separate explicit human approval. Do not execute them in this unattended run, including through scripts. Report any required operator steps.";
+
 const commitRules = "Check your Git instructions before committing, including any restrictions on Co-Authored-By trailers. Verify the commit message with git log -1 --format=%B.";
 
 export function implementerPrompt(ticket: Ticket, notes?: string): string {
@@ -77,7 +79,7 @@ Rules:
 
 - Do not push, open PRs, or call \`gh\`. Ting does that.
 - Never commit to or check out \`main\`. Stay on the branch you were given.
-- Never touch \`infra/\` or Terraform state. If the issue needs that, stop and say so.
+- ${infrastructureRules}
 - Never use \`--no-verify\`.
 - Keep the change to what the issue asks for.
 
@@ -105,8 +107,8 @@ Ting review constraints:
 - Scope: \`git --no-pager diff ${base}...HEAD\`. Commits below \`${base}\` are not part of this change.
 - Run the checks in \`AGENTS.md\` for every package the diff touches. Install dependencies only
   into ignored paths. Leave \`git status --porcelain\` empty.
-- Fail if required checks or either review axis cannot be completed, or the change touches
-  \`infra/\` or Terraform state.
+- ${infrastructureRules}
+- Fail if required checks or either review axis cannot be completed, or if the change includes Terraform state or secret values.
 
 Output: a numbered list of findings, each with file:line, what is wrong, and why it
 matters. Only list problems that must be fixed before merge. Then a line \`WHERE TO LOOK:\`
@@ -121,6 +123,7 @@ VERDICT: FAIL`;
 export function fixPrompt(findings: string): string {
   return `${command("tdd")} Fix the review findings below, commit, run the
 checks in AGENTS.md, leave the working tree clean, and reply with a short summary. ${commitRules}
+${infrastructureRules}
 
 <findings>
 ${findings}
@@ -128,5 +131,5 @@ ${findings}
 }
 
 export function commitNudgePrompt(): string {
-  return "Your working tree is not clean or has no commits on this branch. Commit your finished work to the current branch (never main, never --no-verify), leave the working tree clean, and reply with a one-line summary. " + commitRules;
+  return "Your working tree is not clean or has no commits on this branch. Commit your finished work to the current branch (never main, never --no-verify), leave the working tree clean, and reply with a one-line summary. " + commitRules + " " + infrastructureRules;
 }

@@ -15,6 +15,7 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
+import { isTerraformState } from "./spec-rules.ts";
 import type { TingDeps } from "./ting.ts";
 
 const run = promisify(execFile);
@@ -178,6 +179,16 @@ export async function fetchBranch(repoPath: string, remoteUrl: string, token: st
   }
 }
 
+// A net diff misses files added and removed in separate commits. Inspect every
+// incoming commit, including merge resolutions, before review or planning publication.
+async function rejectStateHistory(path: string, base: string, tip: string) {
+  const paths = await git(path, [
+    "log", "--format=", "--name-only", "-z", "--no-renames", "--diff-merges=first-parent",
+    "--root", `${base}..${tip}`, "--",
+  ]);
+  if (paths.split("\0").some(isTerraformState)) throw new Error("Change touches Terraform state.");
+}
+
 export function createGit(remoteUrl: string, token: () => Promise<string>, signal?: AbortSignal): TingDeps["git"] {
   return {
     async isClean(path) {
@@ -189,10 +200,11 @@ export function createGit(remoteUrl: string, token: () => Promise<string>, signa
     async commitsAhead(path, base) {
       return Number((await git(path, ["rev-list", "--count", `${base}..HEAD`])).trim());
     },
-    async changedFiles(path, base) {
+    async changedFiles(path, base, tip = "HEAD") {
+      await rejectStateHistory(path, base, tip);
       // NUL-separated and unquoted; renames split into delete + add so both paths are listed.
       const out = await git(path, [
-        "diff", "--name-only", "-z", "--no-renames", "--no-relative", "--ignore-submodules=all", `${base}...HEAD`,
+        "diff", "--name-only", "-z", "--no-renames", "--no-relative", "--ignore-submodules=all", `${base}...${tip}`,
       ]);
       return out.split("\0").filter(Boolean);
     },
@@ -240,6 +252,7 @@ export async function planningCommit(path: string, branch: string, base: string)
   const commit = (await git(path, ["rev-parse", "--verify", `refs/heads/${branch}^{commit}`])).trim();
   if (commit === base) return null;
   await git(path, ["merge-base", "--is-ancestor", base, commit]);
+  await rejectStateHistory(path, base, commit);
   const names = await git(path, ["diff", "--name-only", "-z", "--no-renames", "--diff-filter=AM", base, commit]);
   return { commit, files: names.split("\0").filter(Boolean) };
 }
@@ -287,7 +300,7 @@ export async function approvedDocs(path: string, commit: string, base: string) {
   const files: string[] = [];
   for (let i = 0; i < entries.length - 1; i += 2) {
     const file = entries[i + 1]!;
-    if (/\.tfstate/i.test(file) || !/^:(000000|100644) 100644 [a-f0-9]+ [a-f0-9]+ [AM]$/.test(entries[i]!) ||
+    if (isTerraformState(file) || !/^:(000000|100644) 100644 [a-f0-9]+ [a-f0-9]+ [AM]$/.test(entries[i]!) ||
         !/^(?:GLOSSARY(?:-MAP)?\.md|docs\/adr\/[\w.-]+\.md|src\/[\w-]+\/(?:GLOSSARY\.md|docs\/adr\/[\w.-]+\.md))$/.test(file))
       throw new Error("Only regular glossary and ADR additions or edits can seed a spec PR.");
     files.push(file);

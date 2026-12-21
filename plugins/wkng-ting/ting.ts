@@ -1,7 +1,7 @@
 // Ting's loop: pure control flow over injected tracker, pull-request, agent-thread and
 // git operations, so every rule here is enforced by code and covered by tests.
 import { commitNudgePrompt, fixPrompt, implementerPrompt, reviewerPrompt } from "./prompts.ts";
-import { canMerge } from "./spec-rules.ts";
+import { canMerge, isTerraformState } from "./spec-rules.ts";
 import { runLabel, type LookLine, type RunEvent, type RunTicket } from "./run-record.ts";
 
 export const SPEC_STOPPED = "spec-stopped";
@@ -9,7 +9,6 @@ export const MAX_ISSUES_CAP = 3;
 export const MAX_REVIEW_ROUNDS = 2;
 const SKIP_LABELS = ["in-progress", "needs-human", "blocked"];
 const PROTECTED_BRANCHES = ["main", "master"];
-const FORBIDDEN_PATH = /^infra\/|\.tfstate/i; // i: macOS paths are case-insensitive
 
 export type Issue = {
   number: number;
@@ -133,7 +132,7 @@ export type TingDeps = {
     isClean(path: string): Promise<boolean>;
     head(path: string): Promise<string>;
     commitsAhead(path: string, base: string): Promise<number>;
-    changedFiles(path: string, base: string): Promise<string[]>;
+    changedFiles(path: string, base: string, tip?: string): Promise<string[]>;
     // Pushes exactly `commit` (the reviewed HEAD), not whatever the worktree points at now.
     push(path: string, commit: string, branch: string, expected?: string): Promise<void>;
   };
@@ -296,12 +295,12 @@ async function runIssueSteps(
     signal.throwIfAborted();
     const ws = await agents.workspace(implId);
     deps.record(n, { type: "worktree", branch: ws.branch });
-    await ensureCommitted(implId, ws, base, ticket.kind);
+    let checked = await ensureCommitted(implId, ws, base, ticket.kind);
 
     let findings = "";
     for (let round = 1; round <= MAX_REVIEW_ROUNDS; round++) {
       rounds = round;
-      const implHead = await git.head(ws.path);
+      const implHead = checked.tip;
       signal.throwIfAborted();
       revId = await agents.spawnReviewer(
         ticket,
@@ -310,7 +309,7 @@ async function runIssueSteps(
         round,
         reviewerPrompt(ticket, ws.branch, base, round, MAX_REVIEW_ROUNDS),
       );
-      deps.record(n, { type: "review-started", round, threadId: revId, files: (await git.changedFiles(ws.path, base)).length });
+      deps.record(n, { type: "review-started", round, threadId: revId, files: checked.files });
       deps.log(`${label} reviewer ${revId} round ${round}`);
       let verdict: Verdict;
       try {
@@ -368,7 +367,7 @@ async function runIssueSteps(
       await agents.send(implId, fixPrompt(findings));
       await agents.waitIdle(implId, cfg.fixTimeoutMs);
       signal.throwIfAborted();
-      await ensureCommitted(implId, ws, base, ticket.kind);
+      checked = await ensureCommitted(implId, ws, base, ticket.kind);
     }
     throw new IssueFailure(`review failed after ${MAX_REVIEW_ROUNDS} rounds\n\n${findings}`);
   } catch (error) {
@@ -384,7 +383,7 @@ async function runIssueSteps(
     return { ...(pushed && { pushed }), id: n, outcome: "fail", reason, rounds };
   }
 
-  async function ensureCommitted(threadId: string, ws: Workspace, base: string, kind: Ticket["kind"]): Promise<void> {
+  async function ensureCommitted(threadId: string, ws: Workspace, base: string, kind: Ticket["kind"]) {
     const ok = async () =>
       (await deps.git.isClean(ws.path)) &&
       (await deps.git.commitsAhead(ws.path, base)) > 0;
@@ -393,14 +392,13 @@ async function runIssueSteps(
       await deps.agents.waitIdle(threadId, cfg.fixTimeoutMs);
       if (!(await ok())) throw new IssueFailure("implementer left no clean commits");
     }
-    const files = await deps.git.changedFiles(ws.path, base);
+    const tip = await deps.git.head(ws.path);
+    const files = await deps.git.changedFiles(ws.path, base, tip);
     if (kind === "ting" && files.some(path => path.startsWith(".scratch/"))) {
       throw new IssueFailure("Shared tickets cannot publish .scratch files.");
     }
-    const forbidden = files.filter(f => FORBIDDEN_PATH.test(f));
-    if (forbidden.length) {
-      throw new IssueFailure(`change touches infra/ or Terraform state: ${forbidden.join(", ")}`);
-    }
+    if (files.some(isTerraformState)) throw new IssueFailure("Change touches Terraform state.");
+    return { tip, files: files.length };
   }
 }
 

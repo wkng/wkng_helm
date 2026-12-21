@@ -227,8 +227,21 @@ test("never pushes main even when the review passes", async () => {
   assert.ok(!calls.some((c) => c.startsWith("push")));
 });
 
-test("changes under infra/ or Terraform state fail before any review", async () => {
-  for (const file of ["infra/main.tf", "envs/prod/terraform.tfstate"]) {
+test("infrastructure definitions use normal review and publication without deployment", async () => {
+  const { deps, calls, prompts } = fake({ changedFiles: ["infra/main.tf", "infra/variables.tf", "infra/.env.example"] });
+  const result = await runIssue(deps, cfg, one, live());
+  assert.equal(result.outcome, "pass");
+  assert.ok(calls.some(c => c.startsWith("spawn review")));
+  assert.ok(calls.some(c => c.startsWith("push")));
+  for (const prompt of prompts) {
+    assert.match(prompt, /Infrastructure code/);
+    assert.match(prompt, /explicit human approval/);
+    assert.match(prompt, /Terraform state/);
+  }
+});
+
+test("Terraform state and backups fail before any review", async () => {
+  for (const file of ["infra/terraform.tfstate.backup", "envs/prod/terraform.tfstate", "TEST.TFSTATE"]) {
     const { deps, calls } = fake({ changedFiles: ["src/a.ts", file] });
     const result = await runIssue(deps, cfg, one, live());
     assert.equal(result.outcome, "fail");
