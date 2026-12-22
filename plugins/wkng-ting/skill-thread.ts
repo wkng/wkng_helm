@@ -7,6 +7,8 @@ export function command(name: Skill | "to-spec" | "triage" | "tdd" | "code-revie
   return `/mattpocock-skills:${name}`;
 }
 
+export const shellGuidance = "Use literal commands for all shell work, including searches. Run rg or grep directly, e.g. rg -n -g '*.ts' -- 'pattern' src. Split long commands into separate calls. Never run generated shell scripts with bash, sh, zsh, source, dot or direct execution, including files in $TMPDIR. Pass this guidance to delegated workers. Respect Safety Net approvals.";
+
 export type GrillSkill = Exclude<Skill, "to-tickets">;
 export const DEFAULT_GRILL: GrillSkill = "grill-with-docs";
 
@@ -14,7 +16,7 @@ export function planningGrill(skill: GrillSkill = DEFAULT_GRILL) {
   const docs = skill === "grill-with-docs"
     ? "You may update the glossary and ADRs in this planning worktree as decisions are agreed. Report any changed paths. Do not edit other files."
     : "Do not write files.";
-  return `${command(skill)} Refine the idea below. Wait for me to request spec or ticket publication. ${docs}`;
+  return `${command(skill)} Refine the idea below. Wait for me to request spec or ticket publication. ${docs} ${shellGuidance}`;
 }
 
 /** Only tracker bindings belong here. The selected skill owns the conversation and approval steps. */
@@ -23,7 +25,7 @@ export function planningStep(step: "to-spec" | "to-tickets", id: number, provide
     ? "Save the approved spec with bb wkng-ting save-plan --revision N --title 'concise approved title' --body 'full text'. Use the revision from show-plan for N. If stale, review intervening edits with the user before saving again. If this planning worktree has agreed glossary or ADR changes and no spec PR yet, show their diff and include draft PR publication in the approval. Once approved, commit only those docs in one clean commit, then append --docs-commit FULL_SHA to save-plan. Ting pushes it and opens the draft. Report the PR link. Without doc changes omit the flag. Never push directly. Ting specs have no issue labels."
     : "If approved glossary or ADR changes still need publication and show-plan has no docsPr, first confirm their diff and draft publication with the user, commit only those docs together and run bb wkng-ting publish-docs --revision N --docs-commit FULL_SHA using the reviewed spec revision. Never push directly. After approval use bb wkng-ting add-ticket --title 'title' --body 'full text' --status ready|todo [--after N] in prerequisite order. Choose ready for ready-for-agent work with clear acceptance criteria and at most one tracked prerequisite. Choose todo for human decisions, missing inputs, external, unclear or multiple blockers. Record the role and blockers in the body. Tickets default to the planning project. Confirm cross-project assignments in Ting.";
   const invoke = provider === PROVIDER ? command(step) : `Use the /${step} skill.`;
-  return `${invoke} Use this conversation and Ting S-${id}. Check bb wkng-ting show-plan first. ${operation} Keep the skill's approval steps. Do not write tracker files, create GitHub issues or start implementation.`;
+  return `${invoke} Use this conversation and Ting S-${id}. Check bb wkng-ting show-plan first. ${operation} Keep the skill's approval steps. Do not write tracker files, create GitHub issues or start implementation. ${shellGuidance}`;
 }
 
 export const PROVIDER = "claude-code";
@@ -35,7 +37,7 @@ export function skillThread(p: { project: string; source: { hostId: string; path
     providerId: PROVIDER,
     permissionMode: "auto" as const,
     title: p.title,
-    prompt: `${command(p.skill)} ${p.argument}`,
+    prompt: `${command(p.skill)} ${p.argument}\n\n${shellGuidance}`,
     environment: { type: "host" as const, hostId: p.source.hostId, workspace: { type: "unmanaged" as const, path: p.source.path } },
   };
 }

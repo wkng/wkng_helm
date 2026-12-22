@@ -22,7 +22,7 @@ import { createTrackers, ghAccounts, switchAccount, type GithubProject, type Tic
 import { serial } from "./serial.ts";
 import { backlogService } from "./backlog-service.ts";
 import { createSpecThreads } from "./spec-threads.ts";
-import { PROVIDER, workerParent, command, DEFAULT_GRILL, skillThread, type GrillSkill, type Skill } from "./skill-thread.ts";
+import { PROVIDER, workerParent, command, shellGuidance, DEFAULT_GRILL, skillThread, type GrillSkill, type Skill } from "./skill-thread.ts";
 import { versionLine } from "./version.ts";
 
 const REASONING = ["low", "medium", "high", "xhigh", "max"];
@@ -415,7 +415,7 @@ export default async function plugin(bb: BbPluginApi) {
         triage: `${command("triage")} Triage ${target}. Record the outcome by updating its Status: line using the project's triage labels. Keep triage notes in the file.`,
         split: `${command("to-tickets")} Split ${target} into smaller tickets that replace it in the same spec's issues folder. Update dependencies.`,
       };
-      return plans.message(project, spec, t.specThreadId, commands[action]);
+      return plans.message(project, spec, t.specThreadId, commands[action] + " " + shellGuidance);
     }
 
     if (t.location.kind !== "github") throw new Error("Open the Ting planning thread.");
@@ -502,7 +502,7 @@ export default async function plugin(bb: BbPluginApi) {
       const s = await (await boardFor(project)).read.getSpec(spec);
       if (s.location.kind === "local") {
         if (!s.specThreadId) throw new experimental_PluginRpcRefusal({ code: "invalid", message: "This spec has no open spec thread." });
-        return plans.message(project, spec, s.specThreadId, `${command(skill)} Grill the spec in ${s.location.path} and record agreed changes there.`);
+        return plans.message(project, spec, s.specThreadId, `${command(skill)} Grill the spec in ${s.location.path} and record agreed changes there. ${shellGuidance}`);
       }
       if (s.location.kind !== "github") throw new Error("Open the Ting planning thread.");
       const threadId = await startSkillThread({

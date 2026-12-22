@@ -2,7 +2,7 @@
 // any thread joins at /to-spec. The row under the thread's header shows spec → tickets → build.
 import { z } from "zod";
 import type { TicketRow } from "./board.ts";
-import { skill, command } from "./skill-thread.ts";
+import { skill, command, shellGuidance } from "./skill-thread.ts";
 
 /**
  * Where the draft is; `running` says whether that stage's command is at work. Grilling comes before the row's stages.
@@ -82,7 +82,7 @@ export function afterDispatch(d: Draft | null, blocks: readonly { type: string; 
 export const grillSkill = skill.extract(["grill-me", "grill-with-docs"]);
 
 // Without this the closing-line request reads as leave to publish without asking.
-const KEEP_CHECKS = "Follow the skill's steps, including any where it checks with me first.";
+const KEEP_CHECKS = shellGuidance + " Follow the skill's steps, including any where it checks with me first.";
 
 // The skill's own output is free text, so each step asks for one closing line the plugin can read.
 const SPEC_LINE = "SPEC: #<number>";

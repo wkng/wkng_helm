@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import { backlogService } from "./backlog-service.ts";
-import { implementerPrompt, reviewerPrompt, fixPrompt, commitNudgePrompt } from "./prompts.ts";
+import { implementerPrompt, reviewerPrompt, fixPrompt, reconcilePrompt, commitNudgePrompt } from "./prompts.ts";
 
 function fixture() {
   const db = new DatabaseSync(":memory:");
@@ -94,7 +94,9 @@ test("implementation and fixes invoke TDD and leave review to Matt's dedicated r
 test("all worker prompts avoid sourcing temporary test setup and repeated approval requests", () => {
   const ticket = { kind: "ting" as const, spec: "S-7", ticket: "T-9", title: "Export", text: "Test", specText: "Scope" };
   for (const prompt of [implementerPrompt(ticket), reviewerPrompt(ticket, "branch", "abc123", 1, 2),
-    fixPrompt("missing check"), commitNudgePrompt()]) {
+    fixPrompt("missing check"), reconcilePrompt("a".repeat(40)), commitNudgePrompt()]) {
+    assert.match(prompt, /Never run generated shell scripts/);
+    assert.match(prompt, /rg -n/);
     assert.match(prompt, /Run checks directly/);
     assert.match(prompt, /Never source temporary shell scripts/);
     assert.match(prompt, /non-secret local test settings only/);
