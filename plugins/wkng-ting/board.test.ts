@@ -99,6 +99,7 @@ test("a /to-spec body splits into its sections, user stories numbered as written
       { n: 2, text: "As the owner, I review code without leaving bb." },
     ],
     outOfScope: "Merging.",
+    rest: "## Implementation Decisions\n- zod",
   });
 });
 
@@ -108,6 +109,16 @@ test("bulleted stories number from 1; a body without the sections gives null", (
     { n: 2, text: "Second" },
   ]);
   assert.equal(specSections("Just a note about the idea."), null);
+});
+
+test("the spec page drops nothing: intro, subheadings, code comments, prose stories and repeated headings all survive", () => {
+  const spec = specSections([
+    "Intro line", "## Problem", "Slow.", "### Who", "Everyone.", "```sh", "# not a heading", "```",
+    "## User Stories", "Prose only.", "## Testing Decisions", "Seam X", "## Problem", "Again.",
+  ].join("\n"));
+  assert.equal(spec?.problem, "Slow.\n### Who\nEveryone.\n```sh\n# not a heading\n```");
+  assert.deepEqual(spec?.stories, []);
+  assert.equal(spec?.rest, "Intro line\n## Testing Decisions\nSeam X\n## Problem\nAgain.\n\n## User Stories\nProse only.");
 });
 
 test("a spec's tickets with an open PR carry its size from GitHub; others don't", async (t) => {
@@ -171,12 +182,13 @@ test("a ticket body gives its What to build and the acceptance-criteria checklis
       { text: "A spec moves to Done", done: true },
       { text: "Selected tab survives a reload", done: true },
     ],
+    rest: "## Acceptance notes\n- not a checklist item",
   });
 });
 
 test("a ticket without an acceptance checklist has no criteria; one without either section gives null", () => {
-  assert.deepEqual(ticketSections("## What to build\nA thing.\n\n## Acceptance criteria\nIt works."), { whatToBuild: "A thing.", criteria: [] });
-  assert.deepEqual(ticketSections("## What to build\nA thing.\n\n## Notes\n- [ ] not criteria"), { whatToBuild: "A thing.", criteria: [] }, "a checklist under another heading");
+  assert.deepEqual(ticketSections("## What to build\nA thing.\n\n## Acceptance criteria\nIt works."), { whatToBuild: "A thing.", criteria: [], rest: "## Acceptance notes\nIt works." });
+  assert.deepEqual(ticketSections("## What to build\nA thing.\n\n## Notes\n- [ ] not criteria"), { whatToBuild: "A thing.", criteria: [], rest: "## Notes\n- [ ] not criteria" }, "a checklist under another heading");
   assert.equal(ticketSections("Just some words."), null);
 });
 

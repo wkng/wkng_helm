@@ -103,55 +103,72 @@ export function staleTickets(editedAt: string | null, tickets: readonly { create
 }
 
 export type UserStory = { n: number; text: string };
-/** The parts of a spec the Spec tab shows; each is null when the spec has no such section. */
-export type SpecSections = { problem: string | null; solution: string | null; stories: UserStory[]; outOfScope: string | null };
+/** The parts of a spec the Spec tab lays out, each null when absent; `rest` is everything else, as written. */
+export type SpecSections = { problem: string | null; solution: string | null; stories: UserStory[]; outOfScope: string | null; rest: string };
 
 /** A `/to-spec` body by its `##` sections (design B2), or null when it has none of the four. */
 export function specSections(body: string): SpecSections | null {
-  const find = sectionFinder(body);
-  const problem = find(/^problem/);
-  const solution = find(/^solution/);
-  const storyText = find(/^user stor/);
-  const outOfScope = find(/^out of scope/);
-  if (problem === null && solution === null && storyText === null && outOfScope === null) return null;
-  return { problem, solution, stories: storyText ? listItems(storyText) : [], outOfScope };
+  const { found, rest } = splitSections(body, { problem: /^problem/, solution: /^solution/, stories: /^user stor/, outOfScope: /^out of scope/ });
+  if (!Object.keys(found).length) return null;
+  const stories = listItems(found.stories?.text ?? "");
+  return {
+    problem: found.problem?.text ?? null, solution: found.solution?.text ?? null, stories, outOfScope: found.outOfScope?.text ?? null,
+    rest: joinSections(rest, found.stories && !stories.length ? found.stories.source : ""),
+  };
 }
 
-/** Looks up a markdown body's `#`–`###` sections by a pattern on the lowercased heading; empty sections read as null. */
-function sectionFinder(body: string): (heading: RegExp) => string | null {
-  const sections = new Map<string, string>();
-  let name: string | null = null;
-  let lines: string[] = [];
-  const flush = () => name !== null && sections.set(name, lines.join("\n").trim());
+const joinSections = (...parts: string[]) => parts.filter(Boolean).join("\n\n");
+
+/**
+ * Takes the first non-empty section matching each pattern (on the lowercased `#`–`###` heading) out of a
+ * markdown body. Deeper headings stay in their section; `#` lines in code fences aren't headings.
+ */
+function splitSections<K extends string>(body: string, known: Record<K, RegExp>) {
+  const found: Partial<Record<K, { text: string; source: string }>> = {};
+  const rest: string[] = [];
+  let current: { key: K; level: number; lines: string[] } | null = null;
+  let fence: string | null = null;
+  const flush = () => {
+    const text = current?.lines.slice(1).join("\n").trim();
+    if (current && text) found[current.key] = { text, source: current.lines.join("\n").trim() };
+  };
   for (const line of body.split(/\r?\n/)) {
-    const heading = /^#{1,3}\s+(.+?)\s*#*\s*$/.exec(line)?.[1];
-    if (heading !== undefined) {
+    const mark = /^\s*(```|~~~)/.exec(line)?.[1];
+    if (mark && (fence === null || fence === mark)) fence = fence === null ? mark : null;
+    const heading = fence === null ? /^(#{1,3})\s+(.+?)\s*#*\s*$/.exec(line) : null;
+    if (heading && !(current && heading[1]!.length > current.level)) {
       flush();
-      name = heading.toLowerCase();
-      lines = [];
-    } else lines.push(line);
+      const name = heading[2]!.toLowerCase();
+      const key = (Object.keys(known) as K[]).find((k) => !found[k] && known[k].test(name));
+      current = key ? { key, level: heading[1]!.length, lines: [] } : null;
+    }
+    (current?.lines ?? rest).push(line);
   }
   flush();
-  return (re) => [...sections].find(([k]) => re.test(k))?.[1] || null;
+  return { found, rest: rest.join("\n").trim() };
 }
 
 export type Criterion = { text: string; done: boolean };
-/** The parts of a ticket the Details tab shows (design B3). */
-export type TicketSections = { whatToBuild: string | null; criteria: Criterion[] };
+/** The parts of a ticket the Details tab lays out (design B3); `rest` is everything else, as written. */
+export type TicketSections = { whatToBuild: string | null; criteria: Criterion[]; rest: string };
 
 /** A `/to-tickets` body's What to build and the checklist under its Acceptance criteria heading, or null when it has neither section. */
 export function ticketSections(body: string): TicketSections | null {
-  const find = sectionFinder(body);
-  const whatToBuild = find(/^what to build/);
-  const accept = find(/^acceptance criteria/);
-  if (whatToBuild === null && accept === null) return null;
+  // The Links card shows the parent and the blockers.
+  const { found, rest } = splitSections(body, { whatToBuild: /^what to build/, accept: /^acceptance criteria/, parent: /^parent/, blockedBy: /^blocked by/ });
+  if (!found.whatToBuild && !found.accept) return null;
   const criteria: Criterion[] = [];
-  for (const line of (accept ?? "").split("\n")) {
+  const other: string[] = [];
+  for (const line of (found.accept?.text ?? "").split("\n")) {
     const item = /^\s{0,3}[-*+]\s+\[([ xX])\]\s+(.*)$/.exec(line);
     if (item) criteria.push({ text: item[2].trim(), done: item[1] !== " " });
     else if (/^\s+\S/.test(line) && criteria.length) criteria[criteria.length - 1].text += ` ${line.trim()}`; // indented: continues the item
+    else if (line.trim()) other.push(line);
   }
-  return { whatToBuild, criteria };
+  return {
+    whatToBuild: found.whatToBuild?.text ?? null, criteria,
+    rest: joinSections(other.length ? `## Acceptance notes\n${other.join("\n")}` : "", rest),
+  };
 }
 
 /** One line of a ticket's history (design B3). `detail` is the label, the spec ("#14") or the PR ("#23"); `by` is a login, "you", or null. */
