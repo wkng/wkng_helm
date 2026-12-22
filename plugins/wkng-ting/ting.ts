@@ -284,6 +284,18 @@ async function runIssueSteps(
   // Cleanup cannot invalidate a verdict or undo publication.
   const archive = (id: string) => agents.archive(id).catch(error => deps.log(`Could not archive ${id}: ${error}`));
 
+  // A worker that ran out of time is still working. Stop it before its slot goes to another ticket.
+  const settled = async (id: string, timeoutMs: number) => {
+    try {
+      await agents.waitIdle(id, timeoutMs);
+    } catch (error) {
+      if (signal.aborted) throw error; // the abort path stops both workers
+      const reason = error instanceof Error ? error.message : String(error);
+      const left = await agents.stop(id).then(() => "", (e) => ` It may still be running: ${e instanceof Error ? e.message : String(e)}`);
+      throw new IssueFailure(reason + left);
+    }
+  };
+
   deps.record(n, { type: "started" });
   await tracker.started(n);
   try {
@@ -323,7 +335,7 @@ async function runIssueSteps(
     let base = impl.base;
     deps.record(n, { type: "implementer", threadId: implId });
     deps.log(`${label} implementer ${implId} started`);
-    if (!reviewOnly) await agents.waitIdle(implId, cfg.implementerTimeoutMs);
+    if (!reviewOnly) await settled(implId, cfg.implementerTimeoutMs);
     signal.throwIfAborted();
     const ws = await agents.workspace(implId);
     if (reviewOnly && ws.branch !== reviewOnly.branch) throw new IssueFailure("The implementation branch changed.");
@@ -358,7 +370,7 @@ async function runIssueSteps(
       deps.record(n, { type: "review-started", round, threadId: revId, files: checked.files });
       deps.log(`${label} reviewer ${revId} round ${round}`);
       let verdict: Verdict;
-      await agents.waitIdle(revId, cfg.reviewerTimeoutMs);
+      await settled(revId, cfg.reviewerTimeoutMs);
       try {
         signal.throwIfAborted();
         const out = await agents.output(revId);
@@ -410,7 +422,7 @@ async function runIssueSteps(
             await git.fetchParent(ws.path, parent?.base ?? latest.branch, tip, base);
             signal.throwIfAborted();
             await agents.send(implId, reconcilePrompt(tip));
-            await agents.waitIdle(implId, cfg.fixTimeoutMs);
+            await settled(implId, cfg.fixTimeoutMs);
             signal.throwIfAborted();
             base = tip;
             deps.record(n, { type: "base", commit: base });
@@ -467,7 +479,7 @@ async function runIssueSteps(
       deps.record(n, { type: "fixing" });
       signal.throwIfAborted();
       await agents.send(implId, fixPrompt(findings));
-      await agents.waitIdle(implId, cfg.fixTimeoutMs);
+      await settled(implId, cfg.fixTimeoutMs);
       signal.throwIfAborted();
       checked = await ensureCommitted(implId, ws, base, ticket.kind);
       if (round === limit) {
@@ -498,7 +510,7 @@ async function runIssueSteps(
     if (!(await ok())) {
       if (reviewOnly) throw new IssueFailure("Commit your changes and leave the implementation worktree clean before re-review.");
       await deps.agents.send(threadId, commitNudgePrompt());
-      await deps.agents.waitIdle(threadId, cfg.fixTimeoutMs);
+      await settled(threadId, cfg.fixTimeoutMs);
       if (!(await ok())) throw new IssueFailure("implementer left no clean commits");
     }
     const tip = await deps.git.head(ws.path);

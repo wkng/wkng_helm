@@ -732,6 +732,25 @@ test("archive timeouts do not discard a verified review or turn a published PR i
   assert.equal(prs.length, 1);
 });
 
+test("a worker that outlives its wait is stopped once, and a failed stop is reported", async () => {
+  const cases = [
+    { verdicts: [], late: "impl-1", waits: 1 },
+    { verdicts: [], late: "rev-2", waits: 1 },
+    { verdicts: ["bug\nVERDICT: FAIL"], late: "impl-1", waits: 2 }, // the fix
+  ];
+  for (const { verdicts, late, waits } of cases) {
+    let seen = 0;
+    const { deps, calls } = fake({ verdicts, onWait(id) { if (id === late && ++seen === waits) throw Error("Thread did not finish within 1 minutes."); } });
+    const result = await runIssue(deps, cfg, one, live());
+    assert.ok(result.outcome === "fail" && result.reason.includes("did not finish"));
+    assert.deepEqual(calls.filter(c => c.startsWith("stop ")), ["stop " + late]);
+  }
+  const { deps } = fake({ onWait() { throw Error("Late."); } });
+  deps.agents.stop = async () => { throw Error("Host offline"); };
+  const result = await runIssue(deps, cfg, one, live());
+  assert.ok(result.outcome === "fail" && result.reason === "Late. It may still be running: Host offline");
+});
+
 test("a failed wait does not archive a still-active reviewer or push", async () => {
   const { deps, calls } = fake({ onWait(id) { if (id.startsWith("rev")) throw Error("BB unavailable"); } });
   assert.equal((await runIssue(deps, cfg, one, live())).outcome, "fail");
