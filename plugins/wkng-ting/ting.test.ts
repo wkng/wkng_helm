@@ -12,6 +12,7 @@ import {
   type TingDeps,
   type GitHubClient,
   type MarkdownTicket,
+  type PendingPublication,
 } from "./ting.ts";
 import { runLabel, type RunTicket } from "./run-record.ts";
 import { createGitHub, isTrusted } from "./github.ts";
@@ -69,10 +70,12 @@ function fake(opts: FakeOpts = {}) {
       findOpenPullRequest: async (head) => opts.openPrs?.[head] ?? null,
       editPullRequestBody: async (pr, body) => void edits.push({ pr, body }),
       branchExists: async (branch) => (opts.branches ?? []).includes(branch),
+      contains: async () => false,
       parentIssue: async () => null,
   };
   const md = opts.markdown;
   const deps: TingDeps = {
+    checkout: async () => "/checkout",
     landed: async () => null,
     log: () => {},
     record: (t, e) => void events.push(`${runLabel(t)} ${e.type}${"round" in e ? ` ${e.round}` : ""}${e.type === "done" ? ` ${e.outcome.kind}` : ""}`),
@@ -470,6 +473,19 @@ test("a spec PR retargeted to main during review receives no push", async () => 
   assert.ok(!calls.some(c => c.startsWith("push")));
 });
 
+test("GitHub reports whether a branch has a commit, and an unknown commit or branch as not", async (t) => {
+  const answers: Record<string, Response> = {
+    identical: Response.json({ status: "identical" }), ahead: Response.json({ status: "ahead" }),
+    diverged: Response.json({ status: "diverged" }), behind: Response.json({ status: "behind" }),
+    unknown: new Response("Not Found", { status: 404 }), down: new Response("busy", { status: 502 }),
+  };
+  t.mock.method(globalThis, "fetch", async (url: string) => answers[/compare\/(\w+)\.\.\.ting%2Fspec-7/.exec(url)![1]!]!);
+  const github = createGitHub("o/r", "token", live());
+  for (const commit of ["identical", "ahead", "diverged", "behind", "unknown"])
+    assert.equal(await github.contains("ting/spec-7", commit), ["identical", "ahead"].includes(commit), commit);
+  await assert.rejects(github.contains("ting/spec-7", "down"), /502/);
+});
+
 test("GitHub receives and returns the spec PR base", async (t) => {
   const github = createGitHub("o/r", "token", live());
   const base = "feat/drop-agentcore";
@@ -757,19 +773,145 @@ test("a failed wait does not archive a still-active reviewer or push", async () 
   assert.ok(!calls.some(c => c.startsWith("archive rev") || c.startsWith("push ")));
 });
 
-test("manual review uses the existing implementation once and never sends, pushes or archives the worker", async () => {
+test("manual review uses the existing implementation once, and only a pass publishes it", async () => {
   for (const verdict of ["PASS", "FAIL", "INTERRUPTED"]) {
     const { deps, calls, events } = fake({ verdicts: ["check\nVERDICT: " + verdict] });
     const ticket = { kind: "ting" as const, spec: "S-3", ticket: "T-5", title: "Follow-up", text: "", specText: "" };
     deps.tracker = boardTracker(async () => ticket);
     deps.git.requireAncestor = async (_, base, tip) => assert.deepEqual([base, tip], ["before", "abc123"]);
     const result = await runIssue(deps, cfg, ticket, live(), {
-      reviewOnly: { threadId: "original", branch: "bb/feature", base: "before", previousRounds: 2 },
+      specPr, reviewOnly: { threadId: "original", branch: "bb/feature", base: "before", previousRounds: 2 },
     });
-    assert.equal(result.outcome, verdict === "PASS" ? "approved" : verdict === "FAIL" ? "changes" : "fail");
+    assert.equal(result.outcome, verdict === "PASS" ? "pass" : verdict === "FAIL" ? "changes" : "fail");
     assert.ok(events.includes("S-3/T-5 review-started 3"));
-    assert.deepEqual(calls, ["spawn review r3 from bb/feature under original", "archive rev-1"]);
+    assert.deepEqual(calls, ["spawn review r3 from bb/feature under original", "archive rev-1",
+      ...(verdict === "PASS" ? ["push ting/spec-7", "pr ting/spec-7"] : [])]);
   }
+});
+
+test("a manual review reconciles with a moved spec branch before publishing, and stopping it then stops the implementer", async () => {
+  for (const stop of [false, true]) {
+    const { deps, calls } = fake({ verdicts: ["VERDICT: PASS", "VERDICT: PASS"] });
+    const ticket = { kind: "ting" as const, spec: "S-3", ticket: "T-5", title: "Follow-up", text: "", specText: "" };
+    deps.tracker = boardTracker(async () => ticket);
+    const controller = new AbortController();
+    const parent = "b".repeat(40);
+    let tip = "abc123";
+    deps.pulls.findOpenPullRequest = async () => ({ number: 84, base: "main", sha: parent, body: "Sibling" });
+    deps.reservePublication = async () => ({ ...specPr, planningPr: 84 });
+    deps.git.requireAncestor = async () => {};
+    deps.git.fetchParent = async () => {};
+    deps.git.head = async () => tip;
+    deps.agents.send = async () => {
+      tip = "c".repeat(40);
+      if (stop) controller.abort();
+    };
+    const result = await runIssue(deps, cfg, ticket, controller.signal, {
+      specPr: { ...specPr, planningPr: 84 }, reviewOnly: { threadId: "original", branch: "bb/feature", base: "before", previousRounds: 2 },
+    });
+    assert.equal(result.outcome, stop ? "stopped" : "pass");
+    assert.equal(calls.includes("push ting/spec-7"), !stop);
+    assert.equal(calls.includes("stop original"), stop);
+  }
+});
+
+/** GitHub as far as a publication changes it. The named step fails once, after taking effect when `late`. */
+function publishing(fault: { step: "push" | "pr" | "edit" | "label" | null; late: boolean }, start: { tip: string; body: string } | null) {
+  const f = fake();
+  const store: { saved: PendingPublication | null } = { saved: null };
+  const remote = { tip: start?.tip ?? null as string | null, history: start ? [start.tip] : [], pr: start && { number: 7, body: start.body } };
+  let failing = fault.step;
+  const step = async (name: typeof fault.step, effect: () => void) => {
+    const fail = failing === name;
+    if (fail) failing = null;
+    if (!fail || fault.late) effect();
+    if (fail) throw Error(`${name} failed: 502`);
+  };
+  const pushes: (string | undefined)[] = [];
+  f.deps.publication = {
+    load: async () => store.saved,
+    save: async (p) => void (store.saved = p),
+    discard: async () => void (store.saved = null),
+  };
+  f.deps.git.push = (path, commit, _branch, expected) => step("push", () => {
+    pushes.push(path);
+    assert.ok(!remote.history.includes(commit), "pushed twice");
+    if (expected !== undefined) assert.equal(expected, remote.tip ?? "0".repeat(expected.length));
+    remote.tip = commit;
+    remote.history.push(commit);
+  });
+  Object.assign(f.deps.pulls, {
+    contains: async (_: string, commit: string) => remote.history.includes(commit),
+    branchExists: async () => remote.tip !== null,
+    findOpenPullRequest: async () => remote.pr && { ...remote.pr, sha: remote.tip!, base: "main" },
+    openPullRequest: async ({ body }: { body: string }) => { await step("pr", () => { assert.equal(remote.pr, null); remote.pr = { number: 7, body }; }); return 7; },
+    editPullRequestBody: async (_: number, body: string) => step("edit", () => { remote.pr!.body = body; }),
+  } satisfies Partial<TingDeps["pulls"]>);
+  const passed = f.deps.tracker.passed;
+  f.deps.tracker.passed = async (t) => { await step("label", () => {}); await passed(t); };
+  const implementations = () => f.calls.filter(c => c.startsWith("spawn impl")).length;
+  return { ...f, store, remote, pushes, implementations };
+}
+
+test("an interrupted publication is finished by the next run: one push, one PR entry, no new implementer", async () => {
+  const branch = { tip: "base-of-ting/spec-7", body: "Ticket one" };
+  const linked = { ...specPr, planningPr: 7 };
+  const scenarios = [
+    { target: specPr, start: null, steps: ["push", "pr", "label"] },
+    { target: linked, start: branch, steps: ["push", "edit", "label"] },
+    { target: null, start: null, steps: ["push", "pr", "label"] },
+  ] as const;
+  for (const { target, start, steps } of scenarios) for (const step of steps) for (const late of [false, true]) {
+    const name = JSON.stringify({ target, step, late });
+    const run = publishing({ step, late }, start);
+    const first = await runIssue(run.deps, cfg, one, live(), { specPr: target });
+    assert.equal(first.outcome, "fail", name);
+    assert.ok(run.store.saved, name);
+    const second = await runIssue(run.deps, cfg, one, live(), { specPr: target, resume: true });
+    assert.ok(second.outcome === "pass" && second.pr === 7, name + JSON.stringify(second));
+    assert.equal(run.implementations(), 1, name);
+    assert.equal(run.pushes.length, 1, name);
+    assert.equal(run.remote.pr!.body.split("Closes #1").length, 2, name);
+    if (start) assert.match(run.remote.pr!.body, /^Ticket one/);
+  }
+});
+
+test("a branch that moved without the reviewed commit is never overwritten; one that moved past it still gets its PR entry", async () => {
+  const start = { tip: "base-of-ting/spec-7", body: "Ticket one" };
+  const target = { ...specPr, planningPr: 7 };
+  const ahead = publishing({ step: "edit", late: false }, start);
+  await runIssue(ahead.deps, cfg, one, live(), { specPr: target });
+  ahead.remote.tip = "sibling";
+  ahead.remote.history.push("sibling");
+  assert.equal((await runIssue(ahead.deps, cfg, one, live(), { specPr: target, resume: true })).outcome, "pass");
+  assert.equal(ahead.pushes.length, 1);
+
+  const moved = publishing({ step: "push", late: false }, start);
+  await runIssue(moved.deps, cfg, one, live(), { specPr: target });
+  moved.remote.tip = "sibling";
+  const result = await runIssue(moved.deps, cfg, one, live(), { specPr: target, resume: true });
+  assert.ok(result.outcome === "fail" && /moved before abc123 was pushed/.test(result.reason));
+  assert.equal(moved.pushes.length, 0);
+  assert.equal(moved.store.saved, null, "the next run may start over");
+});
+
+test("implementing again drops the earlier commit, so a later retry cannot publish it", async () => {
+  const run = publishing({ step: "push", late: false }, null);
+  await runIssue(run.deps, cfg, one, live(), { specPr });
+  assert.ok(run.store.saved);
+  run.deps.agents.output = async () => "VERDICT: FAIL";
+  assert.equal((await runIssue(run.deps, cfg, one, live(), { specPr, notes: "Do it differently" })).outcome, "changes");
+  assert.equal(run.store.saved, null);
+});
+
+test("a spec PR near GitHub's size limit gets a short entry that still closes the issue", async () => {
+  const run = publishing({ step: null, late: false }, { tip: "base-of-ting/spec-7", body: "x".repeat(65_300) });
+  run.deps.agents.output = async () => "y".repeat(500) + "\nVERDICT: PASS";
+  assert.equal((await runIssue(run.deps, cfg, one, live(), { specPr: { ...specPr, planningPr: 7 } })).outcome, "pass");
+  const { body } = run.remote.pr!;
+  assert.ok(body.length <= 65_536);
+  assert.match(body, /## #1: Issue 1\n\nCloses #1/);
+  assert.doesNotMatch(body, /Implementer summary/);
 });
 
 test("final follow-up commits await approval without another automatic round", async () => {

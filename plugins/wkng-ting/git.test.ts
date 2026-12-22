@@ -267,6 +267,7 @@ test("a draft recovers after a real push, and the worker fetches exactly the app
     findOpenPullRequest: async () => open,
     branchExists: async () => !!sh(remote, "branch", "--list", spec.branch),
     editPullRequestBody: async () => assert.fail("unexpected edit"),
+    contains: async () => assert.fail("unexpected comparison"),
     openPullRequest: async input => {
       assert.equal(input.draft, true);
       assert.equal(input.base, "main");

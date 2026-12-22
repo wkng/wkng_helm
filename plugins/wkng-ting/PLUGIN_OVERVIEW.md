@@ -20,7 +20,7 @@ Each review checks standards and the spec together. Ting gives the implementer b
 findings. After the last fix attempt it hands the work back as **Changes requested** without
 publishing or automatically starting another round. **Continue in thread** opens the worker.
 On shared tickets, **Re-review** checks clean commits in that idle worktree against its recorded
-base. It appends one read-only round and leaves publication and ticket status to the user.
+base. It appends one round. A pass publishes the commits and moves the ticket to Review.
 
 Ting keeps a single independent reviewer. Calling `implement` inside the worker would start another
 review. Whole-spec scheduling, prototypes and retrospectives remain manual. Ting owns GitHub
@@ -71,6 +71,10 @@ If another ticket advances the branch, Ting asks the worker to merge that exact 
 resolve conflicts within scope and run checks again. Ting verifies ancestry and sends the
 combined change through a fresh review against the new base before pushing. If integration
 fails, inspect the worker's worktree. Ting never force pushes or merges a PR.
+
+If publishing is interrupted after a passing review, **Retry** finishes it: Ting checks what already
+reached GitHub and does only the rest, without implementing again. Editing the ticket's text or project,
+or marking it Done, drops the reviewed commit and Retry starts over. On a GitHub issue, Retry with notes also starts over.
 
 ### Stacked PRs
 

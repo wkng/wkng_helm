@@ -63,6 +63,7 @@ export const migrations = [
     repository TEXT NOT NULL COLLATE NOCASE, project TEXT NOT NULL, number INTEGER NOT NULL,
     branch TEXT NOT NULL, UNIQUE(repository, number)
   )`,
+  // One reviewed commit per ticket on its way to its PR. Named before single PRs used it too.
   `CREATE TABLE stack_pending (
     ticket INTEGER PRIMARY KEY REFERENCES tickets(id) ON DELETE CASCADE,
     repository TEXT NOT NULL COLLATE NOCASE, base TEXT NOT NULL, parentTip TEXT, tip TEXT NOT NULL, body TEXT NOT NULL
@@ -135,7 +136,11 @@ export function createBacklog(db: Database, busy: (ticket: StoredTicket) => bool
       if (busy(current)) throw new Error("Stop this ticket before editing it.");
       if (plan.strategy === "stacked" && current.pr && status === "ready")
         throw new Error("This ticket already has a stack PR. Use another ticket for follow-up work.");
-      if (pending(id)) throw new Error("Retry the pending stack publication before editing.");
+      if (pending(id)) {
+        if (plan.strategy === "stacked") throw new Error("Retry the pending stack publication before editing.");
+        // The reviewed commit no longer answers the ticket, or a human finished it.
+        if (title !== current.title || body !== current.body || project !== current.project || status === "done") forget(id);
+      }
       if (current.pr && current.project !== project) throw new Error("A ticket with a PR cannot change projects.");
     }
     const row = id
@@ -190,7 +195,7 @@ export function createBacklog(db: Database, busy: (ticket: StoredTicket) => bool
       throw new Error("That branch or PR belongs to another spec.");
     if (db.prepare("SELECT 1 FROM stack_layers WHERE repository=? AND (spec=? OR number=? OR branch=?)")
           .get(link.repository, link.spec, link.number, link.branch) || plan.tickets.some(t => pending(t.id)))
-      throw new Error("Check existing stack publications before linking another PR.");
+      throw new Error("Finish existing publications before linking another PR.");
     if (plan.docsCommit && !plan.docsPr) throw new Error("Finish planning publication before linking a PR.");
     if ([plan.docsPr, ...plan.tickets.map(t => t.pr)].some(url => url?.toLowerCase().startsWith(prefix)) ||
         plan.pulls.some(p => p.repository.toLowerCase() === link.repository.toLowerCase()))
@@ -261,6 +266,7 @@ export function createBacklog(db: Database, busy: (ticket: StoredTicket) => bool
     const row = db.prepare("SELECT * FROM stack_pending WHERE ticket=?").get(id);
     return row == null ? null : z.object({ repository: z.string(), base: z.string(), parentTip: z.string().nullable(), tip: z.string(), body: z.string() }).parse(row);
   }
+  const forget = (id: number) => { db.prepare("DELETE FROM stack_pending WHERE ticket=?").run(id); };
   function remember(id: number, repository: string, base: string, parentTip: string | null, tip: string, body: string) {
     db.prepare("INSERT INTO stack_pending(ticket,repository,base,parentTip,tip,body) VALUES(?,?,?,?,?,?)").run(id, repository, base, parentTip, tip, body);
   }
@@ -297,8 +303,8 @@ export function createBacklog(db: Database, busy: (ticket: StoredTicket) => bool
       if (parent.strategy === "stacked") {
         db.prepare("INSERT INTO stack_layers(spec,repository,project,number,branch) VALUES(?,?,?,?,?)")
           .run(parent.id, repo, result.project, pr, `${parent.branch}-t${id}`);
-        db.prepare("DELETE FROM stack_pending WHERE ticket=?").run(id);
       }
+      forget(id);
       db.exec("COMMIT");
       return result;
     } catch (error) {
@@ -322,7 +328,7 @@ export function createBacklog(db: Database, busy: (ticket: StoredTicket) => bool
     if (!row) throw new Error("Use this command in a Ting planning thread.");
     return storedSpec.parse(row);
   }
-  return { codePull, stackPlan, remember, linkPull, runBranch, remove, recordDocs, linkedPlan, list, spec, ticket, createPlan, saveSpec, saveTicket, prepareRun, passed, attach, forThread };
+  return { codePull, stackPlan, pending, remember, forget, linkPull, runBranch, remove, recordDocs, linkedPlan, list, spec, ticket, createPlan, saveSpec, saveTicket, prepareRun, passed, attach, forThread };
 }
 
 export function exportPlan(spec: StoredSpec & { tickets: StoredTicket[] }) {

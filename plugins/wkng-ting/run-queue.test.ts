@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { createRunQueue, type Job } from "./run-queue.ts";
+import { applyEvent, queuedRecord, type RunRecord } from "./run-record.ts";
 
 const job = (ticket: string): Job => ({
   project: "proj_test", repository: "o/r", githubToken: "fixture", tracker: { kind: "github" },
@@ -242,4 +243,17 @@ test("shared tickets on the same PR start concurrently up to the global cap", as
   assert.deepEqual(queue.queued().map(j => j.ticket), ["T-9"]);
   await assert.rejects(queue.enqueue(shared(7)), /already queued/);
   await queue.dispose();
+});
+
+test("a run that finishes an earlier publication keeps its reviews and implementer", async () => {
+  const saved: RunRecord[] = [];
+  const queue = createRunQueue({ async save(r) { saved.push(r); }, async execute() {}, slotsChanged() {}, onError: assert.fail });
+  const now = "2026-12-22T00:00:00Z";
+  let earlier = queuedRecord("proj_test", { ticket: "1", spec: null }, null, now);
+  for (const e of [{ type: "implementer", threadId: "impl" }, { type: "base", commit: "base" }, { type: "worktree", branch: "bb/x" },
+    { type: "review-started", round: 1, threadId: "rev", files: 2 }] as const) earlier = applyEvent(earlier, e, now);
+  await queue.enqueue({ ...job("1"), resume: earlier });
+  const { implementer, baseCommit, branch, rounds, outcome } = saved[0]!;
+  assert.deepEqual({ implementer, baseCommit, branch, rounds, outcome },
+    { implementer: earlier.implementer, baseCommit: "base", branch: "bb/x", rounds: earlier.rounds, outcome: null });
 });

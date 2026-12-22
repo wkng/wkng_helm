@@ -52,19 +52,19 @@ For a new shared spec, choose Stacked PRs or pass `--stacked` to `create-plan` w
 Otherwise use Single PR. Independent Ready tickets can share the three global slots. Ting serializes publication per spec and repository, then rechecks and reviews reconciled changes. In stacked mode, publication order determines the layers. Ting opens
 one draft PR per ticket above the last open layer. Planning docs or a linked PR can seed the stack.
 With either strategy, a same-project prerequisite with a published PR in Review unblocks the next ticket. Other projects
-wait for Done. Leave merging to the human. Retry resumes interrupted stack registration.
+wait for Done. Leave merging to the human. Retry finishes an interrupted publication instead of implementing again.
 
 For an existing open PR, use Read spec → Link PR or
 `bb wkng-ting link-pr --spec N --revision R --project proj_ID --url URL` with the spec revision.
 Check `pulls` in show-plan. The link applies to tickets in that repository. Each run fetches its latest head.
 **Changes requested** means a reviewer found work to address. Ting sends findings from both
 rounds to the implementer, then hands back the worktree without pushing. Continue in thread
-to inspect the fixes. On a shared ticket use **Re-review** for one read-only review of the
-committed work. Approval does not publish or mark the ticket Done.
+to inspect the fixes. On a shared ticket use **Re-review** for one fresh review of the
+committed work. A pass publishes it like any other run and moves the ticket to Review.
 
 To recover a stopped or failed Ready ticket with a linked PR and user approval, use
 `bb wkng-ting retry-ticket --spec N --ticket T --revision R --project proj_ID --notes "Recovery instructions"`
-with the ticket revision. This starts a new worker and normal review and publication.
+with the ticket revision. This starts a new worker and normal review and publication, unless a reviewed commit is still waiting to be published. Then it only publishes that commit.
 In Single PR mode, keep the PR open until the spec is complete. A human marks it ready and merges it.
 
 Use the page to assign a project, mark Ready and implement. Mark Done after merge.

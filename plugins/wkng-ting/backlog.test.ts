@@ -227,3 +227,23 @@ test("Code finds the shared PR for a ticket without its own link, only in the as
   assert.equal(store.codePull(ticket, "team/web"), 84);
   assert.equal(store.codePull(ticket, "other/web"), undefined);
 });
+
+test("a single PR's pending publication survives reopening and status changes, until it passes, is reworded or is done", () => {
+  const { db, store, spec } = setup();
+  const add = () => store.saveTicket({ spec: spec.id, title: "API", body: "Build", project: "proj_web", status: "ready" });
+  const publish = (id: number) => store.remember(id, "org/web", "main", null, "a".repeat(40), "Section");
+  const kept = add();
+  publish(kept.id);
+  const reopened = createBacklog(db);
+  const paused = reopened.saveTicket({ ...kept, status: "todo" });
+  assert.equal(reopened.pending(kept.id)?.tip, "a".repeat(40));
+  reopened.saveTicket({ ...paused, status: "ready" });
+  reopened.passed(kept.id, "org/web", 7);
+  assert.equal(reopened.pending(kept.id), null);
+  for (const change of [{ title: "New" }, { body: "New" }, { project: "proj_api" }, { status: "done" as const }]) {
+    const ticket = add();
+    publish(ticket.id);
+    store.saveTicket({ ...ticket, ...change });
+    assert.equal(store.pending(ticket.id), null, JSON.stringify(change));
+  }
+});

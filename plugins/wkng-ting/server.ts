@@ -8,7 +8,7 @@ import {
   type BbPluginApi,
 } from "@get-bb/plugin-sdk";
 import { z } from "zod";
-import { MAX_ISSUES_CAP, formatResult, type SpecPr, githubTracker, boardTracker, runIssue, selectIssues, ticketRun, type TingDeps, type Tracker } from "./ting.ts";
+import { MAX_ISSUES_CAP, formatResult, type PendingPublication, type PublicationStore, type SpecPr, githubTracker, boardTracker, runIssue, selectIssues, ticketRun, type TingDeps, type Tracker } from "./ting.ts";
 import { createGit, fetchBranch, requirePlanningDocs } from "./git.ts";
 import { createGitHub } from "./github.ts";
 import { afterDispatch, afterIdle, draft, draftForSpec, grillingLog, makeTickets, openDrafts, specLinks, startDraft, withPublishedSpec, withTickets, writeSpec, type Draft } from "./drafts.ts";
@@ -108,6 +108,10 @@ export default async function plugin(bb: BbPluginApi) {
       return String(thread.id);
     }
     return {
+      publication: target.specPr?.stack ? undefined
+        : target.tracker.kind === "ting" ? shared.publication(target.tracker.id, target.repository, target.specPr!.branch)
+        : target.tracker.kind === "github" ? issuePublication(target) : undefined,
+      checkout: async () => (await defaultSource()).path,
       tracker: trackerFor(target, github, signal),
       landed: plans.landed,
       pulls: github,
@@ -154,6 +158,23 @@ export default async function plugin(bb: BbPluginApi) {
         },
       },
     };
+  }
+
+  // A GitHub issue's pending publication, like a shared ticket's in the backlog database.
+  const publicationKey = (project: string, t: RunTicket) => `publication:${jobKey(project, t)}`;
+  function issuePublication(job: Job): PublicationStore {
+    const key = publicationKey(job.project, job);
+    return {
+      load: async () => (await bb.storage.kv.get<PendingPublication>(key)) ?? null,
+      save: (p) => bb.storage.kv.set(key, p),
+      discard: () => bb.storage.kv.delete(key),
+    };
+  }
+
+  /** Queue a run from the board or the nightly. Without new notes it first finishes what an earlier run was publishing. */
+  async function enqueueRun(job: Job, releaseGate?: () => Promise<void>) {
+    const interrupted = job.tracker.kind === "github" && !job.notes && (await bb.storage.kv.get<unknown>(publicationKey(job.project, job)));
+    await enqueue({ ...job, resume: interrupted ? (await readRecord(job.project, job)) ?? undefined : undefined }, releaseGate);
   }
 
   async function threadWorkspace(threadId: string, signal: AbortSignal) {
@@ -256,11 +277,12 @@ export default async function plugin(bb: BbPluginApi) {
         { maxIssues: MAX_ISSUES_CAP, baseBranch: job.tracker.kind === "markdown" ? job.tracker.baseBranch : BASE_BRANCH, implementerTimeoutMs: 2 * 60 * 60_000, fixTimeoutMs: 60 * 60_000, reviewerTimeoutMs: 45 * 60_000 },
         { ticket: job.ticket, spec: job.spec },
         signal,
-        { notes: job.notes ?? undefined, specPr: job.specPr, reviewOnly: prior && {
+        { notes: job.notes ?? undefined, resume: !!job.resume, specPr: job.specPr, reviewOnly: prior && {
           threadId: prior.implementer!.threadId, branch: prior.branch!, base: prior.baseCommit!, previousRounds: prior.rounds.length,
         } },
       );
       if (job.tracker.kind === "ting" && result.outcome === "pass") shared.passed(job.tracker.id, job.repository, result.pr);
+      if (job.tracker.kind === "github" && result.outcome === "pass") await deps.publication!.discard();
       log(formatResult(result));
     } catch (error) {
       const reason = error instanceof Error ? error.message : String(error);
@@ -457,7 +479,7 @@ export default async function plugin(bb: BbPluginApi) {
       if (t.labels.includes("blocked")) throw new experimental_PluginRpcRefusal({ code: "invalid", message: `${t.label} is labelled blocked` });
       ready.push(run);
     }
-    for (const run of ready) await enqueue({ ...target, ...run, notes: null, specPr });
+    for (const run of ready) await enqueueRun({ ...target, ...run, notes: null, specPr });
     return { queued: ready.length };
   }
 
@@ -624,7 +646,7 @@ export default async function plugin(bb: BbPluginApi) {
       const releaseGate = target.tracker.kind === "github"
         ? () => createGitHub(target.repository, target.githubToken, signal).removeLabel(Number(run.ticket), "needs-human")
         : undefined;
-      await enqueue({ ...target, ...run, notes: notes.trim() || null, specPr }, releaseGate);
+      await enqueueRun({ ...target, ...run, notes: notes.trim() || null, specPr }, releaseGate);
       return null;
     },
     async markResolved({ project, spec, ticket }) {
@@ -665,7 +687,7 @@ export default async function plugin(bb: BbPluginApi) {
     for (const c of fresh) {
       const parent = target.pullRequests === "spec" ? await github.parentIssue(c.number) : null;
       const specPr = specPrFor(target, parent && { id: String(parent.number), title: parent.title });
-      await enqueue({ ...target, ...issueRun(c), notes: null, specPr });
+      await enqueueRun({ ...target, ...issueRun(c), notes: null, specPr });
     }
     log(fresh.length ? `${p.name}: queued ${fresh.map((c) => `#${c.number}`).join(", ")}` : `${p.name}: no eligible afk issues`);
     return fresh.length;
