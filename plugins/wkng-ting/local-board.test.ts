@@ -114,3 +114,13 @@ test("local board search finds specs and tickets by title or number, each ticket
   );
   assert.deepEqual(await board.search("feature"), [{ kind: "spec", id: "feat", label: ".scratch/feat", title: "Feature", spec: null }]);
 });
+
+test("spec and ticket RPC results omit absent thread IDs and preserve linked IDs", async () => {
+  for (const id of [undefined, "thr_plan"]) {
+    const board = createLocalBoard(fakeFiles(project), ".scratch", id);
+    for (const detail of [await board.getSpec("feat"), await board.getTicket("feat", "02")]) {
+      assert.equal(detail.specThreadId, id);
+      assert.deepEqual(detail, JSON.parse(JSON.stringify(detail)));
+    }
+  }
+});

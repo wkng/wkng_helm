@@ -426,7 +426,8 @@ ${spec.body}`,
       if (!number) return none(t.pr ? "The linked pull request belongs to a different repository." : "No pull request linked yet.");
       const reader = createCodeReader(code.repository, await ghToken(code.githubUser), signal);
       const diff = await reader.pullRequest(number);
-      return { ...diff, sharedSpec: store.spec(t.spec).strategy === "single" ? key.spec : undefined, reason: null, alsoResolves: [] };
+      const scope = store.spec(t.spec).strategy === "single" ? { sharedSpec: key.spec } : {};
+      return { ...diff, ...scope, reason: null, alsoResolves: [] };
     },
   };
 }
