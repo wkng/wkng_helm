@@ -1,11 +1,13 @@
+import { DocsToggle } from "./DocsToggle";
+import { useGrillMode } from "./useGrillMode";
 import { experimental_useRpcMutation, experimental_useRpcQuery, useBbNavigate, type PluginNavPanelProps, type PluginRpcResult } from "@get-bb/plugin-sdk/app";
-import { useEffect, useId, useState } from "react";
+import { Fragment, useEffect, useId, useState } from "react";
 import { cn } from "@/lib/utils";
 import { isDone } from "../board";
 import { rpcContract } from "../rpc";
 import { SpecSkeleton, SpinnerGlyph } from "./Loading";
 import { useProject } from "./useProject";
-import { SharedList } from "./SharedBoard";
+import { projectPlans, searchPlans, summary, sharedPath, type Plan } from "./shared";
 import { PANEL_PATH, routePath, sharedView } from "./route";
 import { TingRoot, ProgressBar, SearchGlyph, accentText } from "./ui";
 
@@ -76,36 +78,42 @@ export function SpecSidebar({ subPath }: PluginNavPanelProps) {
       </div>
       {error && <p className="px-3 text-xs text-destructive">{error.message}</p>}
       {project && !route.settings && (
-        <>
+        <Fragment key={project.id + (shared ? ":shared" : ":tracker")}>
           {project.tracker && project.tracker.kind !== "ting" && (
             <button className="rounded-md border border-border px-3 py-2 text-xs hover:bg-accent"
               onClick={() => navigate.toPluginPanel(PANEL_PATH, { subPath: project.id + (!shared ? "/~backlog" : project.tracker?.kind === "local" ? "/~legacy" : "") })}>
               {!shared ? "Shared Ting backlog" : project.tracker.kind === "github" ? "GitHub Issues" : "Legacy markdown board"}
             </button>
           )}
-          {shared ? <SharedList project={project.id} path={subPath} /> : (
+          {shared ? <>
+            <SpecList project={project.id} selected={subPath.split("/")[2] ? "S-" + subPath.split("/")[2] : null} shared={projects ?? []} />
+            <NewIdea project={project.id} shared />
+          </> : (
             <>
-              <SpecList key={project.id} project={project.id} selected={route.spec} />
-              {project.tracker?.kind === "github" && <NewIdea key={project.id} project={project.id} />}
+              <SpecList project={project.id} selected={route.spec} />
+              {project.tracker?.kind === "github" && <NewIdea project={project.id} />}
             </>
           )}
-        </>
+        </Fragment>
       )}
     </TingRoot>
   );
 }
 
 /** Start a thread that grills an idea (design B10); its header row then turns it into a spec and tickets. */
-function NewIdea({ project }: { project: string }) {
+function NewIdea({ project, shared }: { project: string; shared?: boolean }) {
   const navigate = useBbNavigate();
   const [idea, setIdea] = useState("");
-  const [withDocs, setWithDocs] = useState(false);
+  const [stacked, setStacked] = useState(false);
+  const { withDocs, setWithDocs, skill } = useGrillMode();
   const inputId = useId();
   const start = experimental_useRpcMutation({ contract: rpcContract, method: "newIdea" });
   const ready = idea.trim() !== "" && !start.isPending;
   const submit = async () => {
-    const { threadId } = await start.mutate({ project, idea: idea.trim(), skill: withDocs ? "grill-with-docs" : "grill-me" });
+    const { threadId } = await start.mutate({ project, shared, stacked: shared && stacked, idea: idea.trim(), skill });
     setIdea("");
+    setWithDocs(true);
+    setStacked(false);
     navigate.toThread(threadId);
   };
   const send = () => {
@@ -119,9 +127,13 @@ function NewIdea({ project }: { project: string }) {
       }}
       className="mt-auto flex shrink-0 flex-col gap-2"
     >
-      <label htmlFor={inputId} className="px-0.5 text-[10.5px] leading-3.5 font-semibold tracking-[0.09em] text-muted-foreground uppercase">
-        New idea
-      </label>
+      <div className="flex items-center justify-between">
+        <label htmlFor={inputId} className="px-0.5 text-[10.5px] leading-3.5 font-semibold tracking-[0.09em] text-muted-foreground uppercase">
+          New idea
+        </label>
+        {shared && <button type="button" className="text-xs text-muted-foreground hover:text-foreground"
+          onClick={() => navigate.toPluginPanel(PANEL_PATH, { subPath: sharedPath(project, "new") })}>New spec</button>}
+      </div>
       <div className="flex flex-col rounded-[12px] border border-border bg-popover [box-shadow:var(--ting-card-shadow,none)] focus-within:border-[var(--ting-accent-border,var(--ring))] focus-within:[box-shadow:0_0_0_3px_#ab9ff214,var(--ting-card-shadow,none)]">
         <textarea
           id={inputId}
@@ -144,21 +156,13 @@ function NewIdea({ project }: { project: string }) {
           )}
         />
         <div className="flex items-center gap-1.5 py-1.5 pr-1.5 pl-2">
-          <button
-            type="button"
-            aria-pressed={withDocs}
-            title="Grill with the glossary and ADRs"
-            onClick={() => setWithDocs(!withDocs)}
-            className={cn(
-              "flex h-6 shrink-0 items-center gap-1.25 rounded-[7px] border pr-2 pl-1.5 text-[11.5px] leading-3.5 font-medium",
-              withDocs
-                ? "border-[var(--ting-accent-border,var(--input))] bg-[var(--ting-accent-surface,var(--accent))] text-[var(--ting-accent,var(--foreground))]"
-                : "border-[var(--ting-control-border,var(--border))] bg-[var(--ting-control,transparent)] text-foreground/70 hover:text-foreground",
-            )}
-          >
-            {withDocs ? <TickGlyph /> : <DocGlyph />}
-            Docs
-          </button>
+          <DocsToggle withDocs={withDocs} onChange={setWithDocs} />
+          {shared && <select aria-label="Pull request strategy" value={stacked ? "stacked" : "single"}
+            className="min-w-0 bg-transparent text-xs text-muted-foreground" disabled={start.isPending}
+            onChange={event => setStacked(event.target.value === "stacked")}>
+            <option value="single">Single PR</option>
+            <option value="stacked">Stacked PRs</option>
+          </select>}
           <span className="flex-1" />
           <button
             type="submit"
@@ -207,47 +211,40 @@ function SlidersGlyph() {
   );
 }
 
-function DocGlyph() {
-  return (
-    <svg width="12" height="12" viewBox="0 0 16 16" aria-hidden className="shrink-0">
-      <g fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round">
-        <path d="M3 2.75h7.5L13 5.25v8H3z" />
-        <path d="M5.5 8h5M5.5 10.5h3.5" />
-      </g>
-    </svg>
-  );
-}
-
-function TickGlyph() {
-  return (
-    <svg width="12" height="12" viewBox="0 0 16 16" aria-hidden className="shrink-0">
-      <path d="M3.5 8.5l3 3 6-7" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
-    </svg>
-  );
-}
-
 type Tab = "active" | "drafts" | "done";
 
-function SpecList({ project, selected }: { project: string; selected: string | null }) {
+function SpecList({ project, selected, shared }: { shared?: PluginRpcResult<typeof rpcContract.projects>; project: string; selected: string | null }) {
   const navigate = useBbNavigate();
   const [tab, setTab] = useState<Tab>("active");
   const [query, setQuery] = useState("");
   const q = useDebounced(query.trim(), 250);
-  const { data, error, isLoading } = experimental_useRpcQuery({ contract: rpcContract, method: "specs", input: { project } });
-  const drafts = experimental_useRpcQuery({ contract: rpcContract, method: "drafts", input: { project } });
+  const local = experimental_useRpcQuery({ contract: rpcContract, method: "specs", input: { project }, enabled: !shared });
+  const backlog = experimental_useRpcQuery({ contract: rpcContract, method: "backlog", input: null, enabled: !!shared });
+  const { error, isLoading } = shared ? backlog : local;
+  const [allProjects, setAllProjects] = useState(false);
+  const plans = backlog.data && projectPlans(backlog.data, project, allProjects);
+  const data = shared ? plans && { specs: plans.map(s => summary(s, shared)), kind: "ting", source: "Ting" } : local.data;
+  const drafts = experimental_useRpcQuery({ contract: rpcContract, method: "drafts", enabled: !shared, input: { project } });
   const specs = data?.specs ?? [];
-  const byTab = { active: specs.filter((s) => !isDone(s)), done: specs.filter(isDone) };
+  const current = shared && specs.find(s => s.id === selected);
+  const selectedTab = current && (isDone(current) ? "done" : current.total ? "active" : "drafts");
+  useEffect(() => { if (selectedTab) setTab(selectedTab); }, [selected, selectedTab]);
+  const byTab = { active: specs.filter((s) => !isDone(s) && (!shared || s.total > 0)), drafts: specs.filter(s => !s.total), done: specs.filter(isDone) };
   const counts: Record<Tab, number | undefined> = {
     active: data && byTab.active.length,
-    drafts: drafts.data?.length,
+    drafts: shared ? byTab.drafts.length : drafts.data?.length,
     done: data && byTab.done.length,
   };
   // GitHub counts every closed sub-issue as completed, merged or not.
   const doneWord = data?.kind === "local" ? "resolved" : "done";
-  const open = (spec: string, ticket: string | null) => navigate.toPluginPanel(PANEL_PATH, { subPath: routePath({ project, spec, ticket }) });
+  const open = (spec: string, ticket: string | null) => navigate.toPluginPanel(PANEL_PATH, { subPath: shared ? sharedPath(project, spec, ticket) : routePath({ project, spec, ticket }) });
 
   return (
     <>
+      {shared && <label className="flex items-center gap-2 text-xs text-muted-foreground">
+        <input type="checkbox" checked={allProjects} onChange={e => setAllProjects(e.target.checked)} />
+        All projects
+      </label>}
       <label className="flex items-center gap-2 rounded-md border border-border bg-popover py-2 pr-2.5 pl-3 [box-shadow:var(--ting-control-shadow,none)] focus-within:border-ring">
         <SearchGlyph />
         <span className="sr-only">Search specs and tickets</span>
@@ -262,7 +259,7 @@ function SpecList({ project, selected }: { project: string; selected: string | n
       </label>
 
       {q ? (
-        <SearchResults project={project} query={q} selected={selected} onOpen={open} />
+        <SearchResults plans={shared ? plans ?? [] : undefined} project={project} query={q} selected={selected} onOpen={open} />
       ) : (
         <>
           <div role="tablist" aria-label="Specs" className="flex gap-0.5 rounded-md border border-border bg-popover p-[3px]">
@@ -283,14 +280,14 @@ function SpecList({ project, selected }: { project: string; selected: string | n
             ))}
           </div>
 
-          {tab === "drafts" ? (
+          {!shared && tab === "drafts" ? (
             <DraftList drafts={drafts.data} error={drafts.error} />
           ) : (
             <>
               {isLoading && <SpecSkeleton />}
               {error && <p className="px-3 text-xs text-destructive">{error.message}</p>}
               {data && byTab[tab].length === 0 && (
-                <p className="px-3 text-xs text-muted-foreground">{tab === "active" ? `No open specs in ${data.source}.` : "No finished specs."}</p>
+                <p className="px-3 text-xs text-muted-foreground">{tab === "active" ? `No open specs in ${data.source}.` : tab === "drafts" ? "No specs without tickets." : "No finished specs."}</p>
               )}
               <nav aria-label="Specs" className="-mx-0.5 flex min-h-0 flex-col gap-1 overflow-y-auto px-0.5">
                 {byTab[tab].map((s) => (
@@ -322,17 +319,21 @@ const rowClass = (current: boolean) =>
 
 /** Specs and tickets from the tracker; a ticket opens under its spec. */
 function SearchResults({
+  plans,
   project,
   query,
   selected,
   onOpen,
 }: {
   project: string;
+  plans?: Plan[];
   query: string;
   selected: string | null;
   onOpen: (spec: string, ticket: string | null) => void;
 }) {
-  const { data, error, isLoading } = experimental_useRpcQuery({ contract: rpcContract, method: "search", input: { project, query } });
+  const read = experimental_useRpcQuery({ contract: rpcContract, method: "search", input: { project, query }, enabled: !plans });
+  const { error, isLoading } = read;
+  const data = plans ? searchPlans(plans, query) : read.data;
   return (
     <>
       {isLoading && <p className="px-3 text-xs text-muted-foreground">Searching…</p>}

@@ -4,8 +4,10 @@ import { cn } from "@/lib/utils";
 import { rpcContract } from "../rpc";
 import { BoardLoading, ReadStatus } from "./Loading";
 import { useProject } from "./useProject";
-import { SharedBoard } from "./SharedBoard";
+import { sharedPath } from "./shared";
+import { SharedBoard, type SharedProps } from "./SharedBoard";
 import { sharedView, PANEL_PATH, routePath, type Route } from "./route";
+import { requestedChanges } from "../run-record";
 import { ago, changeNote, groupTickets, implementable, isQuiet, statusText, statusTone, type Group, type Status, type Ticket } from "./status";
 import { TicketPanel, type PanelTab } from "./TicketPanel";
 import { GrillingLogTab, SpecTab } from "./SpecDetails";
@@ -21,7 +23,9 @@ export function SpecPage({ subPath }: PluginNavPanelProps) {
     <TingRoot className="h-full bg-background text-foreground">
       {project ? (
         sharedView(subPath, project.tracker?.kind)
-          ? <SharedBoard key={subPath} path={subPath} project={project.id} projects={projects ?? []} />
+          ? <SharedBoard key={subPath.split("/").slice(0, 3).join("/")} path={subPath} project={project.id} projects={projects ?? []}>
+              {shared => <Spec shared={shared} list={undefined} route={{ project: project.id, spec: shared.data.id, ticket: shared.panel?.detail.id ?? null }} />}
+            </SharedBoard>
           : <ProjectPage key={project.id} project={project} route={{ ...route, project: project.id }} />
       ) : error ? (
         <Empty>{error.message}</Empty>
@@ -109,7 +113,8 @@ function ProjectPage({ project, route }: { project: Project; route: Route & { pr
   return <Spec key={route.spec} list={list.data} route={{ ...route, spec: route.spec }} />;
 }
 
-function Spec({ route, list }: {
+function Spec({ route, list, shared }: {
+  shared?: SharedProps;
   route: Route & { project: string; spec: string };
   list: PluginRpcResult<(typeof rpcContract)["specs"]> | undefined;
 }) {
@@ -117,15 +122,17 @@ function Spec({ route, list }: {
   const [tab, setTab] = useState<"tickets" | "spec" | "grilling">("tickets");
   // Kept here so moving between tickets stays on the same panel tab.
   const [panelTab, setPanelTab] = useState<PanelTab>("details");
-  const { data, error, isFetching } = experimental_useRpcQuery({ contract: rpcContract, method: "spec", input: { project: route.project, spec: route.spec } });
+  const read = experimental_useRpcQuery({ contract: rpcContract, enabled: !shared, method: "spec", input: { project: route.project, spec: route.spec } });
+  const { error, isFetching } = read;
+  const data = shared?.data ?? read.data;
   const heading = data ?? list?.specs.find((s) => s.id === route.spec);
-  const go = (r: Route) => navigate.toPluginPanel(PANEL_PATH, { subPath: routePath(r) });
+  const go = (r: Route) => navigate.toPluginPanel(PANEL_PATH, { subPath: shared ? sharedPath(route.project, r.spec, r.ticket) : routePath(r) });
   const open = (ticket: string, as: PanelTab) => {
     setPanelTab(as);
     go({ ...route, ticket });
   };
-  const doneWord = list?.kind === "local" ? "resolved" : "merged";
-  const { data: runList } = experimental_useRpcQuery({ contract: rpcContract, method: "runs", input: { project: route.project } });
+  const doneWord = shared ? "done" : list?.kind === "local" ? "resolved" : "merged";
+  const { data: runList } = experimental_useRpcQuery({ contract: rpcContract, method: "runs", enabled: !shared, input: { project: route.project } });
   // GitHub runs are keyed by issue number alone; a markdown ticket's `NN` only within its spec.
   const runs = list ? runsOnSpec(runList ?? [], list.kind === "github" ? null : route.spec) : new Map<string, Run>();
   const tickets = data?.tickets ?? [];
@@ -135,13 +142,14 @@ function Spec({ route, list }: {
   // Slots are Ting's, shared by every project.
   const { data: slots } = experimental_useRpcQuery({ contract: rpcContract, method: "slots", input: null });
   const canImplement = data?.location.kind === "github" || (!!data?.specThreadId && ![...runs.values()].some(isActive));
-  const actions: RowActions = { runs, onImplement: canImplement ? (id) => runIt([id]) : undefined };
+  const actions: RowActions = { runs, queue: !!slots && slots.used >= slots.max, onImplement: shared ? shared.implement : canImplement ? (id) => runIt([id]) : undefined };
 
   const panel =
     route.ticket === null ? null : (
       <TicketPanel
         key={route.ticket}
-        input={{ project: route.project, spec: route.spec, ticket: route.ticket }}
+        shared={shared?.panel}
+        input={{ project: shared?.panel?.project ?? route.project, spec: route.spec, ticket: route.ticket }}
         specLabel={data?.label ?? route.spec}
         canImplement={canImplement}
         tab={panelTab}
@@ -173,7 +181,9 @@ function Spec({ route, list }: {
               </h1>
             </div>
             {data && (
-              <div className="flex shrink-0 items-center gap-2">
+              <div className={shared ? "flex max-w-[55%] flex-wrap items-center justify-end gap-2" : "flex shrink-0 items-center gap-2"}>
+                {shared?.heading}
+                {shared && (tab === "spec" ? shared.specActions : shared.add)}
                 {data.specThreadId && (
                   <Button variant="secondary" onClick={() => navigate.toThread(data.specThreadId!)}>
                     Open spec thread
@@ -186,7 +196,7 @@ function Spec({ route, list }: {
                 )}
                 {data.location.kind === "github" && remaining.length > 0 && (
                   <Button variant="primary" onClick={() => runIt(remaining)} disabled={implement.isPending}>
-                    Implement remaining {remaining.length}
+                    {actions.queue ? "Queue" : "Implement"} remaining {remaining.length}
                   </Button>
                 )}
               </div>
@@ -217,6 +227,7 @@ function Spec({ route, list }: {
               {isFetching && <ReadStatus>{data.location.kind === "github" ? "Refreshing from GitHub" : "Refreshing…"}</ReadStatus>}
             </div>
 
+            {shared?.extra}
             {tab === "tickets" && <Tickets tickets={tickets} doneWord={doneWord} selected={route.ticket} onOpen={open} actions={actions} slots={slots ?? null} />}
             {tab === "spec" && <SpecTab spec={data} source={list?.source ?? null} input={{ project: route.project, spec: route.spec }} onOpenTicket={(id) => open(id, "details")} />}
             {tab === "grilling" && <GrillingLogTab input={{ project: route.project, spec: route.spec }} />}
@@ -232,7 +243,7 @@ function Spec({ route, list }: {
 type Legend = Segment & { label: string; text: string };
 
 /** What the rows need to show and start Ting runs. */
-type RowActions = { runs: Map<string, Run>; onImplement?: (id: string) => void };
+type RowActions = { queue: boolean; runs: Map<string, Run>; onImplement?: (id: string) => void };
 
 /** Ting's run slots in use, of its limit; null until loaded. */
 type Slots = { used: number; max: number } | null;
@@ -254,12 +265,12 @@ function Tickets({
 }) {
   if (tickets.length === 0) return <p className="text-sm text-muted-foreground">No tickets yet.</p>;
   const n = (...s: Status[]) => tickets.filter((t) => s.includes(t.status)).length;
-  const slotText = slots ? `${slots.used} / ${slots.max} slots` : null;
+  const slotText = slots ? `${slots.used} / ${slots.max} global slots` : null;
   const segments: Legend[] = [
     { key: "done", n: n("merged", "done"), label: doneWord, className: "bg-success", text: "text-success" },
     { key: "closed", n: n("closed"), label: "closed", className: "bg-muted-foreground/45", text: "text-muted-foreground" },
     { key: "needs-you", n: n("review", "failed", "triage"), label: "need you", className: "bg-warning", text: "text-warning" },
-    { key: "running", n: n("running"), label: slotText ? `running (${slotText})` : "running", className: "bg-[var(--ting-accent,var(--muted-foreground))]", text: accentText },
+    { key: "running", n: n("running"), label: "running", className: "bg-[var(--ting-accent,var(--muted-foreground))]", text: accentText },
     { key: "ready", n: n("ready"), label: "ready", className: "bg-muted-foreground/45", text: "text-muted-foreground" },
     { key: "human", n: n("human"), label: "for a human", className: "bg-muted-foreground/45", text: "text-muted-foreground" },
     { key: "waiting", n: n("waiting", "todo"), label: "waiting", className: "bg-muted", text: "text-subtle-foreground" },
@@ -275,6 +286,7 @@ function Tickets({
               {s.n} {s.label}
             </span>
           ))}
+          {!n("running") && slotText && <span className="text-muted-foreground">{slotText}</span>}
         </p>
       </div>
       <div className="flex flex-col gap-4">
@@ -349,7 +361,9 @@ function TicketRows({
         const run = actions.runs.get(t.id);
         const note = run ? runNote(run) : null;
         // Opening a running ticket shows its run; a failed one, its review (designs B6, B5).
-        const view: PanelTab = t.status === "failed" ? "review" : t.status === "running" || isActive(run) ? "run" : "details";
+        const approved = t.status === "triage" && t.note === "Approved";
+        const findings = t.status === "failed" && requestedChanges(run?.outcome ?? null);
+        const view: PanelTab = t.status === "failed" || (t.status === "triage" && !!run) ? "review" : t.status === "running" || isActive(run) ? "run" : "details";
         const size = changeNote(t, run);
         // Actions sit in one fixed-width lane, so the notes before them line up down the card.
         const action =
@@ -360,7 +374,7 @@ function TicketRows({
           ) : t.status === "ready" && actions.onImplement && !isActive(run) ? (
             <Button variant="secondary" size="sm" onClick={() => actions.onImplement?.(t.id)} className="pr-2.75 pl-2.25">
               <PlayGlyph />
-              Implement
+              {actions.queue ? "Queue" : "Implement"}
             </Button>
           ) : t.status === "failed" || t.status === "triage" ? (
             <Button variant="secondary" size="sm" onClick={() => onOpen(t.id, view)}>
@@ -371,7 +385,7 @@ function TicketRows({
           <li key={t.id}>
             <Row
               tone={tone}
-              icon={<StatusIcon status={t.status} />}
+              icon={<StatusIcon status={approved ? "done" : findings ? "triage" : t.status} />}
               number={t.label}
               title={t.title}
               quiet={isQuiet(t.status)}
@@ -383,7 +397,7 @@ function TicketRows({
                     {size && (size.tooBig || t.status === "review") ? (
                       <Size size={size} />
                     ) : (
-                      <span className={note ? "text-muted-foreground" : statusTone[t.status]}>{note ?? statusText(t)}</span>
+                      <span className={note ? "text-muted-foreground" : approved ? "text-success" : statusTone[findings ? "triage" : t.status]}>{note ?? (findings ? "Changes requested" : statusText(t))}</span>
                     )}
                   </span>
                   <span className="flex w-31 shrink-0 justify-end">{action}</span>

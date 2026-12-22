@@ -1,7 +1,8 @@
 // Ting's loop: pure control flow over injected tracker, pull-request, agent-thread and
 // git operations, so every rule here is enforced by code and covered by tests.
-import { commitNudgePrompt, fixPrompt, implementerPrompt, reviewerPrompt } from "./prompts.ts";
-import { canMerge } from "./spec-rules.ts";
+import type { ticketStack } from "./stack.ts";
+import { reconcilePrompt, commitNudgePrompt, fixPrompt, implementerPrompt, reviewerPrompt } from "./prompts.ts";
+import { canMerge, isTerraformState } from "./spec-rules.ts";
 import { runLabel, type LookLine, type RunEvent, type RunTicket } from "./run-record.ts";
 
 export const SPEC_STOPPED = "spec-stopped";
@@ -9,7 +10,6 @@ export const MAX_ISSUES_CAP = 3;
 export const MAX_REVIEW_ROUNDS = 2;
 const SKIP_LABELS = ["in-progress", "needs-human", "blocked"];
 const PROTECTED_BRANCHES = ["main", "master"];
-const FORBIDDEN_PATH = /^infra\/|\.tfstate/i; // i: macOS paths are case-insensitive
 
 export type Issue = {
   number: number;
@@ -86,8 +86,8 @@ export type PullRequests = {
   branchExists(branch: string): Promise<boolean>;
 };
 
-/** One PR per spec: each of the spec's tickets is pushed to `branch`, and the PR from it is titled `title`. */
-export type SpecPr = { branch: string; base: string; title: string; managed?: { number: number; expected: string; threadId: string } };
+/** Shared spec branch or a single ticket branch within a GitHub stack. */
+export type SpecPr = { stack?: ReturnType<typeof ticketStack>; planningPr?: number; docsCommit?: string; branch: string; base: string; title: string; managed?: { number: number; expected: string; threadId: string } };
 
 /** GitHub issues carry a run's state as labels: in-progress while it runs, needs-human and a comment when it fails. */
 export function githubTracker(github: GitHubClient): Tracker {
@@ -115,11 +115,12 @@ export function boardTracker(getTicket: (t: RunTicket) => Promise<MarkdownTicket
 }
 
 export type TingDeps = {
+  reservePublication?(): Promise<SpecPr>;
   tracker: Tracker;
   pulls: PullRequests;
   agents: {
     /** Starts from `origin/<from>`, fetched fresh; `base` is the commit it starts at. */
-    spawnImplementer(ticket: Ticket, prompt: string, from: string): Promise<{ threadId: string; base: string }>;
+    spawnImplementer(ticket: Ticket, prompt: string, from: string, expectedTip?: string, anchor?: string): Promise<{ threadId: string; base: string }>;
     spawnReviewer(ticket: Ticket, implementerId: string, baseBranch: string, round: number, prompt: string): Promise<string>;
     /** Resolves when the thread is idle; throws on timeout, error, or abort. */
     waitIdle(threadId: string, timeoutMs: number): Promise<void>;
@@ -130,10 +131,12 @@ export type TingDeps = {
     stop(threadId: string): Promise<void>;
   };
   git: {
+    fetchParent(path: string, branch: string, expected: string, base: string): Promise<void>;
+    requireAncestor(path: string, commit: string, tip: string): Promise<void>;
     isClean(path: string): Promise<boolean>;
     head(path: string): Promise<string>;
     commitsAhead(path: string, base: string): Promise<number>;
-    changedFiles(path: string, base: string): Promise<string[]>;
+    changedFiles(path: string, base: string, tip?: string): Promise<string[]>;
     // Pushes exactly `commit` (the reviewed HEAD), not whatever the worktree points at now.
     push(path: string, commit: string, branch: string, expected?: string): Promise<void>;
   };
@@ -156,6 +159,8 @@ export type TingConfig = {
 export type RunResult =
   | { id: RunTicket; outcome: "pass"; pr: number; rounds: number }
   | { id: RunTicket; outcome: "fail"; reason: string; rounds: number }
+  | { id: RunTicket; outcome: "changes"; updated: boolean; rounds: number }
+  | { id: RunTicket; outcome: "approved"; commit: string; rounds: number }
   | { id: RunTicket; outcome: "stopped"; rounds: number };
 
 export type Verdict = { pass: boolean; findings: string; look: LookLine[] };
@@ -185,6 +190,8 @@ export function formatResult(r: RunResult): string {
   const reviews = `${r.rounds} review${r.rounds === 1 ? "" : "s"}`;
   const label = runLabel(r.id);
   if (r.outcome === "pass") return `${label} PASS → PR #${r.pr} (${reviews})`;
+  if (r.outcome === "changes") return `${label} CHANGES REQUESTED (${reviews})`;
+  if (r.outcome === "approved") return `${label} APPROVED ${r.commit.slice(0, 8)} (${reviews})`;
   if (r.outcome === "stopped") return `${label} STOPPED (${reviews})`;
   return `${label} FAIL: ${r.reason}`;
 }
@@ -217,11 +224,12 @@ export async function runIssue(
   opts: {
     /** A human's notes for a retry, passed to the implementer. */
     notes?: string;
+    reviewOnly?: ReviewOnly;
     /** Set: the run adds to its spec's PR instead of opening its own. */
     specPr?: SpecPr | null;
   } = {},
 ): Promise<RunResult> {
-  const result = await runIssueSteps(deps, cfg, id, signal, opts.notes, opts.specPr ?? null);
+  const result = await runIssueSteps(deps, cfg, id, signal, opts.notes, opts.specPr ?? null, opts.reviewOnly);
   const managed = opts.specPr?.managed;
   if (managed) {
     const notes: string[] = [];
@@ -234,6 +242,7 @@ export async function runIssue(
         notes.push(`Spec sync failed: ${String(error)}`);
       }
     }
+    if (result.outcome === "changes") notes.push(`${id.ticket} changes requested. Continue in the implementation thread.`);
     if (result.outcome === "fail") notes.push(`${id.ticket} failed: ${result.reason}`);
     if (result.outcome === "stopped") notes.push(`${id.ticket} stopped`);
     const line = notes.join(" ").replace(/\s+/g, " ").slice(0, 500);
@@ -246,11 +255,15 @@ export async function runIssue(
     id,
     {
       type: "done",
-      outcome: result.outcome === "pass" ? { kind: "pass", pr: result.pr } : result.outcome === "fail" ? { kind: "fail", reason: result.reason } : { kind: "stopped" },
+      outcome: result.outcome === "changes" ? { kind: "changes", updated: result.updated }
+        : result.outcome === "approved" ? { kind: "approved", commit: result.commit }
+        : result.outcome === "pass" ? { kind: "pass", pr: result.pr } : result.outcome === "fail" ? { kind: "fail", reason: result.reason } : { kind: "stopped" },
     },
   );
   return result;
 }
+
+type ReviewOnly = { threadId: string; branch: string; base: string; previousRounds: number };
 
 async function runIssueSteps(
   deps: TingDeps,
@@ -259,6 +272,7 @@ async function runIssueSteps(
   signal: AbortSignal,
   notes: string | undefined,
   specPr: SpecPr | null,
+  reviewOnly?: ReviewOnly,
 ): Promise<RunResult & { pushed?: string }> {
   // A later PR edit or archive failure cannot undo a successful push.
   let pushed: string | undefined;
@@ -267,6 +281,8 @@ async function runIssueSteps(
   let rounds = 0;
   let implId: string | undefined;
   let revId: string | undefined;
+  // Cleanup cannot invalidate a verdict or undo publication.
+  const archive = (id: string) => agents.archive(id).catch(error => deps.log(`Could not archive ${id}: ${error}`));
 
   deps.record(n, { type: "started" });
   await tracker.started(n);
@@ -275,10 +291,25 @@ async function runIssueSteps(
     // A spec's later tickets build on its earlier ones; its first starts from the base branch.
     let from = cfg.baseBranch;
     let existing: OpenPullRequest | null = null;
-    if (specPr) {
+    let stack = specPr?.stack;
+    if (stack?.saved && deps.reservePublication) {
+      specPr = await deps.reservePublication();
+      stack = specPr.stack;
+    }
+    if (stack?.saved) {
+      const pr = await stack.publish(deps.pulls, specPr!.title, stack.saved, signal);
+      await tracker.passed(n);
+      return { id: n, outcome: "pass", pr, rounds };
+    }
+    let parent = await stack?.parent(signal);
+    if (specPr && parent) {
+      from = parent.base;
+      if (specPr.branch === from || await deps.pulls.branchExists(specPr.branch))
+        throw new IssueFailure(`Ticket branch ${specPr.branch} already exists. Check it before retrying.`);
+    } else if (specPr) {
       if (specPr.branch === specPr.base) throw new IssueFailure("The spec PR head and base must be different branches.");
       from = specPr.base;
-      if (specPr.managed || await deps.pulls.branchExists(specPr.branch)) {
+      if (specPr.planningPr || specPr.managed || await deps.pulls.branchExists(specPr.branch)) {
         existing = await matchingSpecPr(deps.pulls, specPr);
         if (!existing) {
           throw new IssueFailure(`${specPr.branch} exists without an open PR. Verify its base and open a PR to ${specPr.base} before retrying.`);
@@ -287,45 +318,62 @@ async function runIssueSteps(
       }
     }
     signal.throwIfAborted();
-    const impl = await agents.spawnImplementer(ticket, implementerPrompt(ticket, notes), from);
+    const impl = reviewOnly ?? await agents.spawnImplementer(ticket, implementerPrompt(ticket, notes), from, parent?.parentTip ?? existing?.sha, parent?.anchor);
     implId = impl.threadId;
-    const base = impl.base;
+    let base = impl.base;
     deps.record(n, { type: "implementer", threadId: implId });
     deps.log(`${label} implementer ${implId} started`);
-    await agents.waitIdle(implId, cfg.implementerTimeoutMs);
+    if (!reviewOnly) await agents.waitIdle(implId, cfg.implementerTimeoutMs);
     signal.throwIfAborted();
     const ws = await agents.workspace(implId);
+    if (reviewOnly && ws.branch !== reviewOnly.branch) throw new IssueFailure("The implementation branch changed.");
     deps.record(n, { type: "worktree", branch: ws.branch });
-    await ensureCommitted(implId, ws, base, ticket.kind);
+    let checked = await ensureCommitted(implId, ws, base, ticket.kind);
 
     let findings = "";
-    for (let round = 1; round <= MAX_REVIEW_ROUNDS; round++) {
+    const first = reviewOnly ? reviewOnly.previousRounds + 1 : 1;
+    let limit = reviewOnly ? first : MAX_REVIEW_ROUNDS;
+    let reserved = false;
+    let reconciled: string | undefined;
+    for (let round = first; round <= limit; round++) {
       rounds = round;
-      const implHead = await git.head(ws.path);
+      const implHead = checked.tip;
+      if (reviewOnly) {
+        await git.requireAncestor(ws.path, base, implHead);
+        if (!checked.files) throw new IssueFailure("No committed changes to review.");
+      }
+      if (reconciled) {
+        await git.requireAncestor(ws.path, base, implHead);
+        await git.requireAncestor(ws.path, reconciled, implHead);
+        if (!checked.files) throw new IssueFailure("No ticket changes remain after reconciliation.");
+      }
       signal.throwIfAborted();
       revId = await agents.spawnReviewer(
         ticket,
         implId,
         ws.branch,
         round,
-        reviewerPrompt(ticket, ws.branch, base, round, MAX_REVIEW_ROUNDS),
+        reviewerPrompt(ticket, ws.branch, base, round, limit),
       );
-      deps.record(n, { type: "review-started", round, threadId: revId, files: (await git.changedFiles(ws.path, base)).length });
+      deps.record(n, { type: "review-started", round, threadId: revId, files: checked.files });
       deps.log(`${label} reviewer ${revId} round ${round}`);
       let verdict: Verdict;
+      await agents.waitIdle(revId, cfg.reviewerTimeoutMs);
       try {
-        await agents.waitIdle(revId, cfg.reviewerTimeoutMs);
         signal.throwIfAborted();
         const out = await agents.output(revId);
         const revWs = await agents.workspace(revId);
         const untouched =
           (await git.isClean(revWs.path)) && (await git.head(revWs.path)) === implHead;
-        verdict = untouched
-          ? parseVerdict(out)
-          : { pass: false, findings: "The reviewer modified files; its review was discarded.", look: [] };
+        if (!untouched) throw new IssueFailure("The reviewer modified files. Review discarded.");
+        if (out.trim().endsWith("VERDICT: INTERRUPTED"))
+          throw new IssueFailure(`Review interrupted · ${out.split("\n")[0].slice(0, 300)}`);
+        if (!/^VERDICT:\s*(PASS|FAIL)$/i.test((out.trim().split("\n").at(-1) ?? "").replace(/\*/g, "").trim()))
+          throw new IssueFailure("Review interrupted. The reviewer returned no valid verdict.");
+        verdict = parseVerdict(out);
       } finally {
         if (!signal.aborted) {
-          await agents.archive(revId);
+          await archive(revId);
           revId = undefined;
         }
       }
@@ -333,11 +381,61 @@ async function runIssueSteps(
       signal.throwIfAborted();
       deps.record(n, { type: "review", round, pass: verdict.pass, findings: verdict.findings, look: verdict.look });
 
+      if (reviewOnly) {
+        if (await git.head(ws.path) !== implHead || !(await git.isClean(ws.path)))
+          throw new IssueFailure("The implementation changed during review. Request a fresh review.");
+        return verdict.pass ? { id: n, outcome: "approved", commit: implHead, rounds }
+          : { id: n, outcome: "changes", updated: false, rounds };
+      }
       if (verdict.pass) {
+        if (deps.reservePublication && !reserved) {
+          deps.record(n, { type: "publishing-wait" });
+          const latest = await deps.reservePublication();
+          reserved = true;
+          if (!specPr || specPr.branch !== latest.branch || specPr.base !== latest.base || !!stack !== !!latest.stack)
+            throw new IssueFailure("Spec destination changed during review.");
+          specPr = latest;
+          stack = latest.stack;
+          parent = await stack?.parent(signal);
+          const current = stack ? null : await matchingSpecPr(deps.pulls, latest);
+          if (existing && current?.number !== existing.number)
+            throw new IssueFailure("Spec PR changed during review.");
+          if (!existing && current && !latest.planningPr)
+            throw new IssueFailure("Unexpected PR on the spec branch. Verify it before retrying.");
+          existing = current;
+          const tip = parent?.parentTip ?? current?.sha;
+          if (current && !tip) throw new IssueFailure("Missing PR head.");
+          if (tip && tip !== base) {
+            deps.record(n, { type: "reconciling" });
+            await git.fetchParent(ws.path, parent?.base ?? latest.branch, tip, base);
+            signal.throwIfAborted();
+            await agents.send(implId, reconcilePrompt(tip));
+            await agents.waitIdle(implId, cfg.fixTimeoutMs);
+            signal.throwIfAborted();
+            base = tip;
+            deps.record(n, { type: "base", commit: base });
+            checked = await ensureCommitted(implId, ws, base, ticket.kind);
+            reconciled = implHead;
+            limit = round + MAX_REVIEW_ROUNDS;
+            continue;
+          }
+        }
         deps.record(n, { type: "pushing" });
         const head = specPr?.branch ?? ws.branch;
         if (PROTECTED_BRANCHES.includes(head)) {
           throw new IssueFailure(`refusing to push protected branch ${head}`);
+        }
+        if (stack && parent && specPr) {
+          const body = ticketSection(ticket, await agents.output(implId), verdict.findings, round);
+          await stack.verify(parent, signal);
+          signal.throwIfAborted();
+          await git.push(ws.path, implHead, head, "0".repeat(implHead.length));
+          const publication = { base: parent.base, parentTip: parent.parentTip, tip: implHead, body };
+          stack.remember(publication);
+          const pr = await stack.publish(deps.pulls, specPr.title, publication, signal);
+          await tracker.passed(n);
+          await archive(implId);
+          return { id: n, outcome: "pass", pr, rounds };
         }
         const open = specPr ? await matchingSpecPr(deps.pulls, specPr) : null;
         if (existing && open?.number !== existing.number) {
@@ -345,7 +443,10 @@ async function runIssueSteps(
         }
         // Not forced: on a spec branch that moved since `from` was fetched, the push fails.
         signal.throwIfAborted();
-        await git.push(ws.path, implHead, head, specPr?.managed?.expected);
+        if (reserved && open?.number !== existing?.number) throw new IssueFailure("Spec PR changed before publication.");
+        const expected = reserved ? (open ? base : "0".repeat(implHead.length))
+          : specPr?.managed?.expected ?? (specPr?.planningPr ? base : undefined);
+        await git.push(ws.path, implHead, head, expected);
         if (specPr?.managed) pushed = implHead;
         const implSummary = await agents.output(implId);
         const pr = specPr
@@ -357,23 +458,29 @@ async function runIssueSteps(
               body: prBody(ticket, implSummary, verdict.findings, round),
             });
         await tracker.passed(n);
-        await agents.archive(implId);
+        await archive(implId);
         return { ...(pushed && { pushed }), id: n, outcome: "pass", pr, rounds };
       }
 
       findings = verdict.findings;
-      if (round === MAX_REVIEW_ROUNDS) break;
+
       deps.record(n, { type: "fixing" });
       signal.throwIfAborted();
       await agents.send(implId, fixPrompt(findings));
       await agents.waitIdle(implId, cfg.fixTimeoutMs);
       signal.throwIfAborted();
-      await ensureCommitted(implId, ws, base, ticket.kind);
+      checked = await ensureCommitted(implId, ws, base, ticket.kind);
+      if (round === limit) {
+        const updated = checked.tip !== implHead;
+        const note = updated ? "Follow-up commits await review." : "Check the findings in the implementation thread.";
+        await tracker.failed(n, failComment(`Changes requested. ${note}\n\n${findings}`, rounds, implId));
+        return { id: n, outcome: "changes", updated, rounds };
+      }
     }
-    throw new IssueFailure(`review failed after ${MAX_REVIEW_ROUNDS} rounds\n\n${findings}`);
+    throw new IssueFailure("No review completed.");
   } catch (error) {
     if (signal.aborted) {
-      await Promise.all([revId, implId].map(id => id && agents.stop(id).catch(error => deps.log(`Could not stop ${id}: ${error}`))));
+      await Promise.all([revId, reviewOnly ? undefined : implId].map(id => id && agents.stop(id).catch(error => deps.log(`Could not stop ${id}: ${error}`))));
       if (revId) await agents.archive(revId).catch(error => deps.log(String(error)));
       await tracker.stopped(n);
       return { ...(pushed && { pushed }), id: n, outcome: "stopped", rounds };
@@ -384,23 +491,23 @@ async function runIssueSteps(
     return { ...(pushed && { pushed }), id: n, outcome: "fail", reason, rounds };
   }
 
-  async function ensureCommitted(threadId: string, ws: Workspace, base: string, kind: Ticket["kind"]): Promise<void> {
+  async function ensureCommitted(threadId: string, ws: Workspace, base: string, kind: Ticket["kind"]) {
     const ok = async () =>
       (await deps.git.isClean(ws.path)) &&
       (await deps.git.commitsAhead(ws.path, base)) > 0;
     if (!(await ok())) {
+      if (reviewOnly) throw new IssueFailure("Commit your changes and leave the implementation worktree clean before re-review.");
       await deps.agents.send(threadId, commitNudgePrompt());
       await deps.agents.waitIdle(threadId, cfg.fixTimeoutMs);
       if (!(await ok())) throw new IssueFailure("implementer left no clean commits");
     }
-    const files = await deps.git.changedFiles(ws.path, base);
+    const tip = await deps.git.head(ws.path);
+    const files = await deps.git.changedFiles(ws.path, base, tip);
     if (kind === "ting" && files.some(path => path.startsWith(".scratch/"))) {
       throw new IssueFailure("Shared tickets cannot publish .scratch files.");
     }
-    const forbidden = files.filter(f => FORBIDDEN_PATH.test(f));
-    if (forbidden.length) {
-      throw new IssueFailure(`change touches infra/ or Terraform state: ${forbidden.join(", ")}`);
-    }
+    if (files.some(isTerraformState)) throw new IssueFailure("Change touches Terraform state.");
+    return { tip, files: files.length };
   }
 }
 
@@ -453,6 +560,8 @@ function ticketSection(ticket: Ticket, implSummary: string, findings: string, ro
 
 async function matchingSpecPr(pulls: PullRequests, specPr: SpecPr) {
   const open = await pulls.findOpenPullRequest(specPr.branch);
+  if (specPr.planningPr && open?.number !== specPr.planningPr)
+    throw new IssueFailure(`Planning PR #${specPr.planningPr} changed or closed. Check the spec before running tickets.`);
   if (specPr.managed) {
     const { number, expected } = specPr.managed;
     if (open?.number !== number) throw new IssueFailure(`PR #${number} changed or closed. Refusing to push ${specPr.branch}.`);

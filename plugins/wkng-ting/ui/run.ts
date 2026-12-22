@@ -1,4 +1,5 @@
-// How a ticket's run reads on the Ting page (designs B5 "Failed review", B6 "Running ticket").
+// How a ticket's run reads on the Ting page (designs B5 "Changes requested", B6 "Running ticket").
+import { requestedChanges } from "../run-record.ts";
 import type { PluginRpcResult } from "@get-bb/plugin-sdk/app";
 import type { rpcContract } from "../rpc";
 
@@ -33,6 +34,8 @@ export function runNote(r: Run, now = Date.now()): string | null {
       return last ? `review round ${last.round} · ${elapsed(last.startedAt, now)}` : "reviewing";
     case "fixing":
       return `fixing round ${last?.round ?? 1} · ${elapsed(r.fixingSince ?? r.queuedAt, now)}`;
+    case "publishing-wait": return "waiting to publish";
+    case "reconciling": return "reconciling";
     case "pushing":
       return "opening PR";
     case "done":
@@ -40,7 +43,7 @@ export function runNote(r: Run, now = Date.now()): string | null {
   }
 }
 
-export type StepState = "done" | "active" | "todo" | "failed";
+export type StepState = "done" | "active" | "todo" | "failed" | "findings";
 export type Step = { label: string; state: StepState; aside: string | null };
 
 /** The Run tab's four steps (design B6), from the record. */
@@ -51,24 +54,24 @@ export function runSteps(
   now = Date.now(),
 ): Step[] {
   const over = r.phase === "done" || r.interrupted;
-  const failed = r.outcome?.kind === "fail" || r.outcome?.kind === "stopped" || r.interrupted;
-  const implementing = r.phase === "implementing" || r.phase === "fixing";
+  const failed = (!requestedChanges(r.outcome) && r.outcome?.kind === "fail") || r.outcome?.kind === "stopped" || r.interrupted;
+  const implementing = r.phase === "implementing" || r.phase === "fixing" || r.phase === "reconciling";
   const reviewed = r.rounds.length > 0;
   const last = r.rounds.at(-1);
 
   const worktree: StepState = r.implementer ? "done" : over ? "failed" : r.phase === "queued" ? "todo" : "active";
   const implementer: StepState = implementing && !over ? "active" : reviewed || r.phase === "pushing" ? "done" : over && r.implementer ? "failed" : "todo";
   const reviewer: StepState =
-    r.phase === "reviewing" && !over ? "active" : last?.pass ? "done" : over && reviewed && failed ? "failed" : reviewed ? "done" : "todo";
-  const push: StepState = r.outcome?.kind === "pass" ? "done" : r.phase === "pushing" && !over ? "active" : "todo";
+    r.phase === "reviewing" && !over ? "active" : last?.pass ? "done" : over && requestedChanges(r.outcome) ? "findings" : over && reviewed && failed ? "failed" : reviewed ? "done" : "todo";
+  const push: StepState = r.outcome?.kind === "pass" ? "done" : (r.phase === "pushing" || r.phase === "publishing-wait") && !over ? "active" : "todo";
 
   const implAside = r.phase === "fixing" && r.fixingSince ? `fixing · ${elapsed(r.fixingSince, now)}` : r.implementer && implementing && !over ? elapsed(r.implementer.startedAt, now) : null;
-  const reviewAside = last ? `round ${last.round} of ${maxRounds}` : `up to ${maxRounds} rounds`;
+  const reviewAside = last && last.round > maxRounds ? `round ${last.round}` : last && r.rounds.some(x => x.pass && x !== last) ? `integration review · round ${last.round}` : last ? `round ${last.round} of ${maxRounds}` : `up to ${maxRounds} rounds`;
   return [
-    { label: "Worktree from main", state: worktree, aside: r.baseCommit?.slice(0, 7) ?? null },
+    { label: "Worktree base", state: worktree, aside: r.baseCommit?.slice(0, 7) ?? null },
     { label: `Implementer · /tdd · ${reasoning.implementer}`, state: implementer, aside: implAside },
     { label: `Reviewer · ${reasoning.reviewer} · read only`, state: reviewer, aside: reviewAside },
-    { label: "Push branch and open PR", state: push, aside: r.outcome?.kind === "pass" ? `PR #${r.outcome.pr}` : null },
+    { label: "Push branch and open PR", state: push, aside: r.phase === "publishing-wait" ? "waiting to publish" : r.outcome?.kind === "pass" ? `PR #${r.outcome.pr}` : null },
   ];
 }
 
@@ -81,24 +84,39 @@ export function reviewSummary(
   r: Run,
   maxRounds: number,
   pr: { number: number; state: "open" | "merged" | "closed" } | null,
-): { tone: "fail" | "pass" | "quiet"; title: string; detail?: string } | null {
+  done = false,
+): { tone: "fail" | "pass" | "quiet" | "findings"; title: string; detail?: string } | null {
   // A GitHub run labels its issue (in-progress, needs-human); a markdown run leaves its ticket alone.
   const github = r.spec === null;
   if (r.interrupted) return { tone: "quiet", title: `The run stopped when the plugin reloaded.${github ? " Its in-progress label may still be on the issue." : ""}` };
   const o = r.outcome;
   if (!o) return null;
+  if (o.kind === "approved") return { tone: "pass", title: `Approved · ${o.commit.slice(0, 8)}`, detail: "Read-only review. Ting did not publish this commit." };
   if (o.kind === "pass") {
     const now = pr?.number === o.pr ? pr.state : null;
     const after = now === "merged" ? "was merged" : now === "closed" ? "was closed without merging" : now === "open" ? "is open for you" : "was opened";
-    return { tone: "pass", title: `The reviewer passed it in round ${r.rounds.length}. PR #${o.pr} ${after}.` };
+    return { tone: "pass", title: `Approved in round ${r.rounds.length}. PR #${o.pr} ${after}.` };
   }
+  if (done) return { tone: "pass", title: "Ticket marked done", detail: "Earlier review results are shown below." };
+  if (!r.resolvedAt && requestedChanges(o)) {
+    return { tone: "findings", title: "Changes requested",
+      detail: o.kind === "changes" && o.updated
+        ? "The implementer made follow-up commits. Review the changes in the thread."
+        : "Continue in the implementation thread to address the findings." };
+  }
+  const shared = r.spec?.startsWith("S-");
+  if (shared && o.kind === "fail" && /BB request timed out/i.test(o.reason)) {
+    return { tone: "quiet", title: "Ting lost contact with bb.",
+      detail: "Check the worker thread and the Code tab before retrying. The worker may have continued." };
+  }
+  if (shared && o.kind === "stopped") return { tone: "quiet", title: "The run was stopped." };
   if (o.kind === "stopped") return { tone: "quiet", title: "The run was stopped. Nothing was pushed." };
   if (r.resolvedAt) return { tone: "quiet", title: "Marked resolved: the work landed outside this run." };
-  const all = r.rounds.length === maxRounds && r.rounds.every((x) => x.pass === false);
+  if (o.kind !== "fail") return null;
   return {
     tone: "fail",
-    title: all ? `Failed review in ${maxRounds === 2 ? "both" : "all"} rounds` : `The run stopped: ${o.reason}`,
-    detail: github ? "Nothing was pushed. The issue is labelled needs-human." : "Nothing was pushed.",
+    title: `Run interrupted · ${o.reason}`,
+    detail: shared ? "Check the Code tab for published changes." : github ? "Nothing was pushed. The issue is labelled needs-human." : "Nothing was pushed.",
   };
 }
 

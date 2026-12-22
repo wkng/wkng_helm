@@ -1,4 +1,5 @@
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
+import { command as skillCommand } from "./skill-thread.ts";
 import type { Draft } from "./drafts.ts";
 import { createGit, fastForwardSpec, planningCommit, ensurePlanningTip } from "./git.ts";
 import { closeDraft, createGitHub } from "./github.ts";
@@ -165,7 +166,7 @@ export function createSpecThreads(bb: BbPluginApi, ops: {
       const d = await ops.readDraft(id);
       if (!d?.markdown || d.running || d.stage === "build") throw new Error("No pending planning step");
       const path = `${d.markdown.directory}/${d.markdown.slug}`;
-      const command = d.stage === "grilling" ? `/to-spec Write ${path}/spec.md` : `/to-tickets Split ${path}/spec.md into ${path}/issues/NN-title.md files`;
+      const command = d.stage === "grilling" ? `${skillCommand("to-spec")} Write ${path}/spec.md` : `${skillCommand("to-tickets")} Split ${path}/spec.md into ${path}/issues/NN-title.md files`;
       await sendPlanningCommand(d, `${command}.`);
       await ops.saveDraft({ ...d, running: true });
     });

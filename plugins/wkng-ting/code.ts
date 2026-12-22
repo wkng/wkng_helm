@@ -19,6 +19,7 @@ export type ChangedFile = z.infer<typeof changedFile>;
 const pr = z.object({ number: z.number(), url: z.string(), state: z.enum(["open", "merged", "closed"]), title: z.string() });
 
 export const ticketCode = z.object({
+  sharedSpec: z.string().optional(),
   source: z
     .discriminatedUnion("kind", [
       z.object({ kind: z.literal("pr"), pr }),

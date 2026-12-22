@@ -6,7 +6,7 @@ export type Ticket = PluginRpcResult<(typeof rpcContract)["spec"]>["tickets"][nu
 export type Status = Ticket["status"];
 
 /** Markdown planning needs a live spec thread. GitHub issues use a new thread. */
-export function canPlan(item: { location: { kind: "github" | "local" }; specThreadId?: string }) {
+export function canPlan(item: { location: { kind: "github" | "local" | "ting" }; specThreadId?: string }) {
   return item.location.kind === "github" || !!item.specThreadId;
 }
 
@@ -19,13 +19,13 @@ export function statusText(t: Pick<Ticket, "status" | "pr" | "waitsOn" | "note">
     case "closed":
       return "closed";
     case "review":
-      return `PR #${t.pr?.number} to review`;
+      return !t.pr ? "in review" : `PR #${t.pr?.number} to review`;
     case "failed":
-      return "failed review";
+      return "run interrupted";
     case "triage":
       return t.note ?? "needs triage";
     case "running":
-      return "running";
+      return t.note ?? "running";
     case "ready":
       return "ready";
     case "waiting":
@@ -33,7 +33,7 @@ export function statusText(t: Pick<Ticket, "status" | "pr" | "waitsOn" | "note">
     case "human":
       return "for a human";
     case "todo":
-      return "not afk";
+      return t.note ?? "not afk";
   }
 }
 
@@ -63,7 +63,7 @@ export function groupTickets(tickets: readonly Ticket[]): Group[] {
   return [
     { id: "needs-you" as const, title: "Needs you", tickets: pick("review", "failed", "triage") },
     { id: "running" as const, title: "Running", tickets: pick("running") },
-    { id: "next" as const, title: "Up next · in order", tickets: pick("ready", "waiting", "human", "todo") },
+    { id: "next" as const, title: "Up next", tickets: pick("ready", "waiting", "human", "todo") },
     { id: "done" as const, title: "Done", tickets: pick("merged", "done", "closed") },
   ].filter((g) => g.tickets.length > 0);
 }

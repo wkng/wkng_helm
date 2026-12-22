@@ -16,7 +16,7 @@ The issue tracker and triage label vocabulary should have been provided to you. 
 
 Check with the user that these seams match their expectations.
 
-3. For Ting, follow `docs/agents/issue-tracker.md`. Check `bb wkng-ting show-plan` first. Use `save-plan` for this thread’s linked spec or `create-plan` for a new one. Return the S- ID. The spec itself needs no GitHub label. Otherwise, write the spec using the template below, then publish it to the project issue tracker. Apply the `ready-for-agent` triage label - no need for additional triage.
+3. Write the spec using the template below, then publish it to the project issue tracker. Apply the `ready-for-agent` triage label - no need for additional triage.
 
 <spec-template>
 

@@ -15,6 +15,7 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
+import { isTerraformState } from "./spec-rules.ts";
 import type { TingDeps } from "./ting.ts";
 
 const run = promisify(execFile);
@@ -174,12 +175,28 @@ export async function fetchBranch(repoPath: string, remoteUrl: string, token: st
     if (now !== tip) throw new Error(`fetch: ${ref} is ${now}, expected ${tip}`);
     return tip;
   } finally {
-    await rm(bare, { recursive: true, force: true });
+    await rm(bare, { recursive: true, force: true, maxRetries: 3 });
   }
+}
+
+// A net diff misses files added and removed in separate commits. Inspect every
+// incoming commit, including merge resolutions, before review or planning publication.
+async function rejectStateHistory(path: string, base: string, tip: string) {
+  const paths = await git(path, [
+    "log", "--format=", "--name-only", "-z", "--no-renames", "--diff-merges=first-parent",
+    "--root", `${base}..${tip}`, "--",
+  ]);
+  if (paths.split("\0").some(isTerraformState)) throw new Error("Change touches Terraform state.");
 }
 
 export function createGit(remoteUrl: string, token: () => Promise<string>, signal?: AbortSignal): TingDeps["git"] {
   return {
+    async fetchParent(path, branch, expected, base) {
+      const tip = await fetchBranch(path, remoteUrl, await token(), branch, signal);
+      if (tip !== expected) throw new Error("The publication branch moved again. Retry the ticket.");
+      await requirePlanningDocs(path, base, tip);
+    },
+    requireAncestor: requirePlanningDocs,
     async isClean(path) {
       return (await git(path, ["status", "--porcelain", "--ignore-submodules=all"])).trim() === "";
     },
@@ -189,10 +206,11 @@ export function createGit(remoteUrl: string, token: () => Promise<string>, signa
     async commitsAhead(path, base) {
       return Number((await git(path, ["rev-list", "--count", `${base}..HEAD`])).trim());
     },
-    async changedFiles(path, base) {
+    async changedFiles(path, base, tip = "HEAD") {
+      await rejectStateHistory(path, base, tip);
       // NUL-separated and unquoted; renames split into delete + add so both paths are listed.
       const out = await git(path, [
-        "diff", "--name-only", "-z", "--no-renames", "--no-relative", "--ignore-submodules=all", `${base}...HEAD`,
+        "diff", "--name-only", "-z", "--no-renames", "--no-relative", "--ignore-submodules=all", `${base}...${tip}`,
       ]);
       return out.split("\0").filter(Boolean);
     },
@@ -223,7 +241,7 @@ fi
         }
         await runGit([...guard, "--git-dir", bare, "push", remoteUrl, `${commit}:refs/heads/${branch}`], authEnv(await token()), signal);
       } finally {
-        await rm(bare, { recursive: true, force: true });
+        await rm(bare, { recursive: true, force: true, maxRetries: 3 });
       }
     },
   };
@@ -240,6 +258,7 @@ export async function planningCommit(path: string, branch: string, base: string)
   const commit = (await git(path, ["rev-parse", "--verify", `refs/heads/${branch}^{commit}`])).trim();
   if (commit === base) return null;
   await git(path, ["merge-base", "--is-ancestor", base, commit]);
+  await rejectStateHistory(path, base, commit);
   const names = await git(path, ["diff", "--name-only", "-z", "--no-renames", "--diff-filter=AM", base, commit]);
   return { commit, files: names.split("\0").filter(Boolean) };
 }
@@ -266,4 +285,34 @@ export async function ensurePlanningTip(path: string, branch: string, expected?:
   }
   const notice = await fastForwardSpec(path, branch, expected);
   if (notice) throw new Error(`The spec worktree is behind. Save the uncommitted edits on ${branch} and sync it before retrying.`);
+}
+
+export async function requirePlanningDocs(path: string, commit: string, tip: string) {
+  if (!FULL_HASH.test(commit) || !FULL_HASH.test(tip)) throw new Error("Missing planning commit or spec branch tip.");
+  await git(path, ["merge-base", "--is-ancestor", commit, tip]);
+}
+
+/** Only a single, clean, explicitly approved documentation commit may seed a shared spec branch. */
+export async function approvedDocs(path: string, commit: string, base: string) {
+  if (!FULL_HASH.test(commit) || !FULL_HASH.test(base)) throw new Error("Provide the full planning commit SHA.");
+  if ((await git(path, ["rev-parse", "HEAD"])).trim() !== commit ||
+      (await git(path, ["status", "--porcelain", "--untracked-files=all"])).trim())
+    throw new Error("Expected a clean planning worktree at the approved commit.");
+  const parents = (await git(path, ["show", "-s", "--format=%P", commit])).trim();
+  if (!FULL_HASH.test(parents)) throw new Error("Expected one planning commit without merges.");
+  await git(path, ["merge-base", "--is-ancestor", parents, base]);
+  const raw = await git(path, ["diff-tree", "-r", "--raw", "--no-renames", "-z", parents, commit]);
+  const entries = raw.split("\0");
+  const files: string[] = [];
+  for (let i = 0; i < entries.length - 1; i += 2) {
+    const file = entries[i + 1]!;
+    if (isTerraformState(file) || !/^:(000000|100644) 100644 [a-f0-9]+ [a-f0-9]+ [AM]$/.test(entries[i]!) ||
+        !/^(?:GLOSSARY(?:-MAP)?\.md|docs\/adr\/[\w.-]+\.md|src\/[\w-]+\/(?:GLOSSARY\.md|docs\/adr\/[\w.-]+\.md))$/.test(file))
+      throw new Error("Only regular glossary and ADR additions or edits can seed a spec PR.");
+    files.push(file);
+  }
+  if (!files.length) throw new Error("The planning commit has no documentation changes.");
+  if (parents !== base && (await git(path, ["diff", "--name-only", parents, base, "--", ...files])).trim())
+    throw new Error("The base changed these documents. Reconcile and approve the changes again.");
+  return files;
 }

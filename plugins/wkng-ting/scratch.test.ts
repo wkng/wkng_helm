@@ -92,3 +92,17 @@ test("discover hidden plans directly in the default checkout and report skipped 
   const result = await scratchSource({ sdk } as unknown as Parameters<typeof scratchSource>[0], "proj_a");
   assert.deepEqual(result, { files, skipped: ["billing/notes.md"], labels: "labels" });
 });
+
+test("deleting an imported spec releases its import record without reusing IDs", () => {
+  const { db, store, files } = fixture();
+  const load = () => importScratch(db, "proj_a", files, importScratch(db, "proj_a", files).digest);
+  load();
+  const [spec] = store.list();
+  store.remove({ kind: "spec", ...spec });
+  assert.equal(store.list().length, 0);
+  load();
+  const [next] = store.list();
+  assert.ok(next.id > spec.id);
+  assert.ok(next.tickets[0].id > spec.tickets[1].id);
+  assert.equal(next.tickets[0].after, next.tickets[1].id);
+});

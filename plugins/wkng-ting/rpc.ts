@@ -1,6 +1,6 @@
 // RPC contract between the Ting page (app.tsx) and the server. The app imports only its type.
 import { defineRpcContract } from "@get-bb/plugin-sdk";
-import { specInput, ticketInput as sharedTicketInput, storedSpec, storedTicket } from "./backlog.ts";
+import { specPull, deletion, linkedPlanShape, specInput, ticketInput as sharedTicketInput, storedSpec, storedTicket } from "./backlog.ts";
 import { draft, grillSkill, grillingEntry } from "./drafts.ts";
 import { z } from "zod";
 import { searchHit, specDetail, specSummary, ticketDetail } from "./board.ts";
@@ -68,13 +68,17 @@ export const rpcContract = defineRpcContract({
   /** The gh accounts logged in on this Mac; the active one is what gh and git over HTTPS use. */
   backlog: {
     input: z.null(),
-    output: z.array(storedSpec.extend({ tickets: z.array(storedTicket.extend({ running: z.boolean(), result: z.string().nullable() })) })),
+    output: z.array(storedSpec.extend({ pulls: z.array(specPull), tickets: z.array(storedTicket.extend({ running: z.boolean(), result: z.string().nullable() })) })),
     tags: () => ["backlog"],
   },
+  linkSpecPr: { input: z.object({ id: z.number().int().positive(), revision: z.number().int().positive(),
+    project: projectId, url: z.string().max(512) }).strict(), output: specPull },
+  deleteBacklogItem: { input: deletion, output: z.null() },
   saveSpec: { input: specInput, output: storedSpec },
   saveTicket: { input: sharedTicketInput, output: storedTicket },
-  planSpec: { input: z.object({ id: z.number().int().positive(), project: projectId }), output: z.string() },
+  planSpec: { input: z.object({ id: z.number().int().positive(), project: projectId, skill: grillSkill.optional() }), output: z.string() },
   runTicket: { input: z.object({ id: z.number().int().positive(), revision: z.number().int().positive() }), output: z.null() },
+  reReview: { input: ticketInput, output: z.null() },
   stopTicket: { input: z.object({ id: z.number().int().positive() }), output: z.null() },
   githubAccounts: {
     input: z.null(),
@@ -134,7 +138,7 @@ export const rpcContract = defineRpcContract({
   code: {
     input: ticketInput,
     output: ticketCode,
-    tags: boardTag,
+    tags: input => /^T-\d+$/.test(input.ticket) ? ["backlog", ...boardTag(input)] : boardTag(input),
   },
   /** Path → the blob the user marked Viewed. Its own query, so a mark doesn't re-read the diff. */
   viewed: {
@@ -208,7 +212,7 @@ export const rpcContract = defineRpcContract({
   },
   /** Start a Claude Code thread that grills a new idea; the thread header then walks it to a spec and tickets. */
   newIdea: {
-    input: z.object({ project: projectId, idea: z.string().trim().min(1).max(4000), skill: grillSkill }).strict(),
+    input: z.object({ project: projectId, idea: z.string().trim().min(1).max(4000), shared: z.boolean().optional(), stacked: z.boolean().optional(), skill: grillSkill }).strict(),
     output: z.object({ threadId: z.string() }),
   },
   /** The grilling behind a spec made from New idea: its thread's questions and answers; null for any other spec. */
@@ -219,11 +223,11 @@ export const rpcContract = defineRpcContract({
   },
   /** Markdown planning uses the spec thread. GitHub issues use a new skill thread. */
   grillAgain: {
-    input: z.object({ project: projectId, spec: itemId }).strict(),
+    input: z.object({ project: projectId, spec: itemId, skill: grillSkill.optional() }).strict(),
     output: z.object({ threadId: z.string() }),
   },
   grillTicket: {
-    input: ticketInput,
+    input: ticketInput.extend({ skill: grillSkill.optional() }),
     output: z.object({ threadId: z.string() }),
   },
   triageTicket: {
@@ -237,8 +241,8 @@ export const rpcContract = defineRpcContract({
   /** The idea a thread is grilling, or null for any other thread. */
   draft: {
     input: z.object({ threadId: z.string().min(1).max(100) }).strict(),
-    output: draft.nullable(),
-    tags: draftTag,
+    output: z.union([draft, z.object({ shared: linkedPlanShape.extend({ idle: z.boolean() }) })]).nullable(),
+    tags: input => [...draftTag(input), "backlog"],
   },
   /** Managed markdown specs and unfinished GitHub ideas, newest first. */
   drafts: {
@@ -247,6 +251,11 @@ export const rpcContract = defineRpcContract({
     tags: draftsTag,
   },
   /** Send the draft's next step (/to-spec, then /to-tickets) to its thread. */
+  planStep: {
+    input: z.object({ threadId: z.string().min(1).max(100), id: z.number().int().positive(),
+      revision: z.number().int().positive(), step: z.enum(["to-spec", "to-tickets"]) }).strict(),
+    output: z.null(),
+  },
   advanceDraft: {
     input: z.object({ threadId: z.string().min(1).max(100) }).strict(),
     output: z.null(),

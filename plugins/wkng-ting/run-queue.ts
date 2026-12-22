@@ -2,8 +2,8 @@ import { canStartRun } from "./spec-rules.ts";
 import { applyEvent, queuedRecord, runKey, runLabel, type RunRecord, type RunTicket } from "./run-record.ts";
 import { MAX_ISSUES_CAP, SPEC_STOPPED, type SpecPr, type TingTicket } from "./ting.ts";
 
-export type Target = { pullRequests: "spec" | "ticket"; project: string; repository: string; githubToken: string; tracker: { kind: "ting"; item: TingTicket; id: number } | { kind: "github" } | { kind: "markdown"; directory: string; baseBranch: string } };
-export type Job = Target & RunTicket & { notes: string | null; specPr: SpecPr | null; from?: string };
+export type Target = { pullRequests: "spec" | "ticket"; project: string; repository: string; githubToken: string; tracker: { kind: "ting"; item: TingTicket; id: number; specThread: string | null } | { kind: "github" } | { kind: "markdown"; directory: string; baseBranch: string } };
+export type Job = Target & RunTicket & { notes: string | null; specPr: SpecPr | null; reviewOnly?: RunRecord; resolveTarget?: () => SpecPr; from?: string };
 export const jobKey = (project: string, t: RunTicket) => `${project}:${runKey(t)}`;
 
 type Operations = {
@@ -29,7 +29,10 @@ export function createRunQueue(ops: Operations) {
     if (disposed) throw new Error("Run queue disposed");
     const key = jobKey(job.project, job);
     if (isBusy(job.project, job)) throw new Error(`${runLabel(job)} is already queued or running`);
-    if (job.spec !== null) {
+    if (job.spec !== null && !job.reviewOnly && !(job.tracker.kind === "ting" && job.resolveTarget)) {
+      if (job.specPr?.stack && [...pending.values(), ...active.values()].some(({ job: other }) =>
+        other.spec === job.spec && other.repository.toLowerCase() === job.repository.toLowerCase()))
+        throw new Error("Wait for the previous stack ticket to finish.");
       const reserved = [...pending.values(), ...active.values()].flatMap(({ job: other }) =>
         other.spec === null ? [] : [{ project: other.project, spec: other.spec }]);
       if (!canStartRun({ project: job.project, spec: job.spec }, reserved)) {
@@ -38,6 +41,10 @@ export function createRunQueue(ops: Operations) {
     }
     const queuedAt = Date.now();
     const record = queuedRecord(job.project, job, job.notes, new Date(queuedAt).toISOString());
+    if (job.reviewOnly) {
+      const { rounds, baseCommit, implementer, branch } = job.reviewOnly;
+      Object.assign(record, { rounds, baseCommit, implementer, branch });
+    }
     // A GitHub retry must keep needs-human until its notes have been saved.
     const saved = ops.save(record).then(async () => {
       if (releaseGate && !disposed && !entry.stopping) {
@@ -70,7 +77,8 @@ export function createRunQueue(ops: Operations) {
       if (stopping) continue;
       if (!ready || active.size >= MAX_ISSUES_CAP) break;
       if (job.specPr && [...active.values()].some(({ job: other }) =>
-        other.repository === job.repository && other.specPr?.branch === job.specPr?.branch)) continue;
+        !(job.resolveTarget && other.resolveTarget && job.spec === other.spec) &&
+        other.repository.toLowerCase() === job.repository.toLowerCase() && other.specPr?.branch === job.specPr?.branch)) continue;
       pending.delete(key);
       const controller = new AbortController();
       const done = ops.execute(job, controller.signal).catch(ops.onError).finally(() => {

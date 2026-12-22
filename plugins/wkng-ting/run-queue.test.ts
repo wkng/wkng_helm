@@ -204,3 +204,42 @@ test("spec stop cancels only its own active or pending run and stays silent", as
   assert.equal(running[0]?.reason, "spec-stopped");
   await queue.dispose();
 });
+
+test("two bb projects sharing a repository cannot race to extend the same stack", async () => {
+  const queue = createRunQueue({
+    async save() {},
+    async execute(_, signal) { await new Promise<void>(resolve => signal.addEventListener("abort", () => resolve())); },
+    slotsChanged() {}, onError: assert.fail,
+  });
+  const stacked = (project: string): Job => ({
+    ...job(project), spec: "S-1", project,
+    specPr: { branch: project, base: "main", title: project, stack: {} as NonNullable<Job["specPr"]>["stack"] },
+  });
+  const first = queue.enqueue(stacked("proj_a"));
+  await assert.rejects(queue.enqueue(stacked("proj_b")), /previous stack ticket/);
+  await first;
+  await queue.dispose();
+});
+
+test("shared tickets on the same PR start concurrently up to the global cap", async () => {
+  const started: string[] = [];
+  const queue = createRunQueue({
+    async save() {},
+    async execute(job, signal) {
+      started.push(job.ticket);
+      await new Promise<void>(resolve => signal.addEventListener("abort", () => resolve()));
+    },
+    slotsChanged() {}, onError: assert.fail,
+  });
+  const specPr = { branch: "ting/spec-a", base: "main", title: "Test" };
+  const shared = (id: number): Job => ({
+    ...job("T-" + id), spec: "S-3", specPr, resolveTarget: () => specPr, pullRequests: "spec",
+    tracker: { kind: "ting", id, specThread: null, item: { kind: "ting", spec: "S-3", ticket: "T-" + id,
+      title: "Test", text: "", specText: "" } },
+  });
+  await Promise.all([6,7,8,9].map(n => queue.enqueue(shared(n))));
+  assert.deepEqual(started, ["T-6","T-7","T-8"]);
+  assert.deepEqual(queue.queued().map(j => j.ticket), ["T-9"]);
+  await assert.rejects(queue.enqueue(shared(7)), /already queued/);
+  await queue.dispose();
+});

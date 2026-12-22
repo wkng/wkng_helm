@@ -1,3 +1,4 @@
+import { command } from "./skill-thread.ts";
 import type { Issue, Ticket } from "./ting.ts";
 
 function ticketBlock(ticket: Ticket): string {
@@ -44,19 +45,24 @@ function issueBlock(issue: Issue): string {
   ].join("\n");
 }
 
+const infrastructureRules = "Infrastructure code, Terraform configuration and environment variable definitions are allowed. Never include secret values or modify Terraform state. Deployments, applies, destroys and other live infrastructure changes require separate explicit human approval. Do not execute them in this unattended run, including through scripts. Report any required operator steps.";
+
+const checkRules = "Run checks directly using the repository’s documented commands. Never source temporary shell scripts with dot or source, or use eval to set up tests. Use inherited settings, the project’s documented environment loader, or inline assignments for non-secret local test settings only. Keep secrets out of commands and logs. If a check needs approval, do not repeat the blocked command or bypass Safety Net. Report any check you could not run.";
+
+const commitRules = "Check your Git instructions before committing, including any restrictions on Co-Authored-By trailers. Verify the commit message with git log -1 --format=%B.";
+
 export function implementerPrompt(ticket: Ticket, notes?: string): string {
   const retry = notes?.trim()
     ? `
-An earlier attempt failed review. A human read the review and left these notes for
-this attempt; follow them:
+An earlier attempt stopped or failed. Follow these notes for this attempt:
 
 <notes>
 ${notes.trim()}
 </notes>
 `
     : "";
-  return `You are implementing ${what(ticket)} in this worktree. You are unattended: nobody
-will answer questions, so make reasonable decisions and record them in your summary.
+  return `${command("tdd")} Implement ${what(ticket)} in this worktree. This run is unattended. Use the approved scope and test seams in the supplied context.
+If an unresolved product decision blocks work, report it and stop. Ting handles review and publication. Return results in your final response only. Do not message the parent thread.
 
 <issue>
 ${ticketBlock(ticket)}
@@ -65,15 +71,17 @@ ${retry}
 Do this:
 
 1. Read \`AGENTS.md\` and the docs it points to for the area you touch.
-2. Implement the issue test-first with the \`/tdd\` skill.
+2. Use the supplied ticket as the source of truth. Keep the existing UI unless a change is requested.
 3. Run the checks in \`AGENTS.md\` (\`## Checks\`) for every package you changed. All must pass.
 ${commitStep(ticket)}
+   ${commitRules}
 
 Rules:
 
 - Do not push, open PRs, or call \`gh\`. Ting does that.
 - Never commit to or check out \`main\`. Stay on the branch you were given.
-- Never touch \`infra/\` or Terraform state. If the issue needs that, stop and say so.
+- ${infrastructureRules}
+- ${checkRules}
 - Never use \`--no-verify\`.
 - Keep the change to what the issue asks for.
 
@@ -83,7 +91,7 @@ and any decision you made without asking.`;
 
 /** `base`: the commit the implementer started from; the change is `base..HEAD`. */
 export function reviewerPrompt(ticket: Ticket, branch: string, base: string, round: number, maxRounds: number): string {
-  return `You are reviewing one change. You must NOT change, create, delete, stage or commit
+  return `${command("code-review")} Review against \`${base}\` using the supplied ticket as the spec. You must NOT change, create, delete, stage or commit
 any file, and must not push or call \`gh\`. Read and run checks only.
 
 Return your review only in your final response. Do not message the parent thread,
@@ -97,17 +105,14 @@ The ${ticket.kind === "github" ? "issue" : "ticket"} it implements:
 ${ticketBlock(ticket)}
 </issue>${ticket.kind === "markdown" ? `\n\nThe change is expected to set \`${ticket.path}\` to \`Status: resolved\`; that is how this tracker closes a ticket.` : ""}
 
-Do this:
-
-1. Read \`AGENTS.md\` and any \`CLAUDE.md\`, and the docs they point to for the touched area.
-2. Read the change: \`git --no-pager log --oneline ${base}..HEAD\` and \`git --no-pager diff ${base}...HEAD\`.
-   Commits below \`${base}\` are not part of this change.
-3. Review it with the \`/code-review\` skill against \`${base}\`, on both axes: our standards
-   (AGENTS.md / CLAUDE.md) and the issue (does it do what the issue asks, no more?).
-4. Run the checks in \`AGENTS.md\` (\`## Checks\`) for every package the diff touches.
-   Installing dependencies is fine only into gitignored paths; \`git status --porcelain\`
-   must be empty when you finish.
-5. Fail the change if it touches \`infra/\` or Terraform state.
+Ting review constraints:
+- Scope: \`git --no-pager diff ${base}...HEAD\`. Commits below \`${base}\` are not part of this change.
+- Run the checks in \`AGENTS.md\` for every package the diff touches. Install dependencies only
+  into ignored paths. Leave \`git status --porcelain\` empty.
+- ${infrastructureRules}
+- ${checkRules}
+- If required checks or either review axis cannot be completed, explain why and end with VERDICT: INTERRUPTED.
+- Request changes for broken checks, Terraform state or secret values.
 
 Output: a numbered list of findings, each with file:line, what is wrong, and why it
 matters. Only list problems that must be fixed before merge. Then a line \`WHERE TO LOOK:\`
@@ -116,12 +121,19 @@ followed by up to 5 lines, one per spot a human reviewer should read first, each
 Then, as the very last line, exactly one of:
 
 VERDICT: PASS
-VERDICT: FAIL`;
+VERDICT: FAIL
+VERDICT: INTERRUPTED`;
+}
+
+export function reconcilePrompt(commit: string) {
+  return `The spec advanced while you worked. Merge commit ${commit} into your current ticket branch with git merge --no-edit ${commit}. Preserve both tickets. Resolve conflicts only within the approved scope. If blocked, leave the worktree intact and report why. Run the required checks again and leave clean commits. No push, reset, rebase or gh. Ting reviews the combined result. ${checkRules} ${infrastructureRules} ${commitRules}`;
 }
 
 export function fixPrompt(findings: string): string {
-  return `A reviewer found the problems below. Fix them test-first with /tdd, commit, run the
-checks in AGENTS.md, leave the working tree clean, and reply with a short summary.
+  return `${command("tdd")} Fix the review findings below, commit, run the
+checks in AGENTS.md, leave the working tree clean, and reply with a short summary. ${commitRules}
+${infrastructureRules}
+${checkRules}
 
 <findings>
 ${findings}
@@ -129,5 +141,5 @@ ${findings}
 }
 
 export function commitNudgePrompt(): string {
-  return "Your working tree is not clean or has no commits on this branch. Commit your finished work to the current branch (never main, never --no-verify), leave the working tree clean, and reply with a one-line summary.";
+  return "Your working tree is not clean or has no commits on this branch. Commit your finished work to the current branch (never main, never --no-verify), leave the working tree clean, and reply with a one-line summary. " + commitRules + " " + infrastructureRules + " " + checkRules;
 }

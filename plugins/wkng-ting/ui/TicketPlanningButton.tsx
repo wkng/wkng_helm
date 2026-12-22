@@ -1,3 +1,5 @@
+import { DocsToggle } from "./DocsToggle";
+import { useGrillMode } from "./useGrillMode";
 import { experimental_useRpcMutation, useBbNavigate } from "@get-bb/plugin-sdk/app";
 import { rpcContract } from "../rpc";
 import { Button, RegrillGlyph } from "./ui";
@@ -13,13 +15,15 @@ export function TicketPlanningButton({ method, input }: {
   input: { project: string; spec: string; ticket: string };
 }) {
   const navigate = useBbNavigate();
+  const { withDocs, setWithDocs, skill } = useGrillMode();
   const action = experimental_useRpcMutation({ contract: rpcContract, method });
   return (
     <>
+      {method === "grillTicket" && <DocsToggle withDocs={withDocs} onChange={setWithDocs} />}
       <Button
         variant={method === "triageTicket" ? "primary" : "secondary"}
         disabled={action.isPending}
-        onClick={() => action.mutate(input).then(({ threadId }) => navigate.toThread(threadId)).catch(() => undefined)}
+        onClick={() => action.mutate(method === "grillTicket" ? { ...input, skill } : input).then(({ threadId }) => navigate.toThread(threadId)).catch(() => undefined)}
       >
         {method === "grillTicket" && <RegrillGlyph />}
         {method === "splitTicket" && (

@@ -11,6 +11,7 @@ import { rpcContract } from "../rpc";
 import { CodeView } from "./CodeView";
 import { isActive } from "./run";
 import { ImplementButton, ReviewTab, RunTab, useRun } from "./RunTabs";
+import { requestedChanges } from "../run-record";
 import { ago, canPlan, statusText } from "./status";
 import { TicketPlanningButton } from "./TicketPlanningButton";
 import { Card, Chip, CloseGlyph, SectionLabel, StatusIcon, Tabs, buttonClass } from "./ui";
@@ -23,6 +24,7 @@ export type PanelTab = "details" | "code" | "review" | "run";
 type Key = { project: string; spec: string; ticket: string };
 
 export function TicketPanel({
+  shared,
   input,
   specLabel,
   canImplement,
@@ -33,6 +35,7 @@ export function TicketPanel({
   onClose,
 }: {
   input: Key;
+  shared?: { detail: Detail; actions: ReactNode; editor?: ReactNode; result: string | null };
   specLabel: string;
   canImplement: boolean;
   tab: PanelTab;
@@ -41,14 +44,17 @@ export function TicketPanel({
   onOpenSpec: (spec: string) => void;
   onClose: () => void;
 }) {
-  const { data, error, isLoading } = experimental_useRpcQuery({ contract: rpcContract, method: "ticket", input });
+  const read = experimental_useRpcQuery({ contract: rpcContract, method: "ticket", input, enabled: !shared });
+  const { error, isLoading } = read;
+  const data = shared?.detail ?? read.data;
   // Same input as the Run and Review tabs' read; a GitHub issue reads ready while its run is queued.
   const { data: runData } = useRun(input);
   const run = runData?.record ?? null;
   // Same input as CodeView's read, so this shares its cache rather than asking twice.
   const { data: code } = experimental_useRpcQuery({ contract: rpcContract, method: "code", input, enabled: tab === "code" });
   const label = data?.label ?? input.ticket;
-  const status = data ? statusText({ ...data, waitsOn: data.blockedBy.filter((b) => b.state === "open").map((b) => b.label) }) : null;
+  const findings = data?.status === "failed" && requestedChanges(run?.outcome ?? null);
+  const status = findings ? "Changes requested" : data ? statusText({ ...data, waitsOn: data.blockedBy.filter((b) => b.state === "open").map((b) => b.label) }) : null;
   const labels = data && status ? data.labels.filter((l) => l !== status && l !== data.note) : [];
   const pr = code?.source?.pr ?? data?.pr ?? null;
 
@@ -64,19 +70,19 @@ export function TicketPanel({
             {tab === "code" ? (
               <>
                 {pr && ` · PR #${pr.number}`}
-                {code?.source && ` · ${code.files.length}${code.truncated ? "+" : ""} files`}
+                {code?.source && ` · ${code.files.length}${code.truncated ? "+" : ""} ${code.files.length === 1 && !code.truncated ? "file" : "files"}`}
                 {" · "}
                 <button onClick={() => onTab("details")} className="hover:text-foreground hover:underline">
                   ← back to {specLabel}
                 </button>
               </>
             ) : (
-              data && ` · ${data.location.kind === "github" ? "issue on GitHub" : "markdown file"}`
+              data && ` · ${shared ? "Ting" : data.location.kind === "github" ? "issue on GitHub" : "markdown file"}`
             )}
           </span>
           <span className="flex-1" />
           {data && status && (
-            <Chip icon={<StatusIcon status={data.status} className="size-3" />} className="first-letter:uppercase">
+            <Chip icon={<StatusIcon status={status === "Approved" ? "done" : findings ? "triage" : data.status} className="size-3" />} className="first-letter:uppercase">
               {status}
             </Chip>
           )}
@@ -104,17 +110,17 @@ export function TicketPanel({
         />
       </div>
 
-      {isLoading && <p className="px-5 py-4 text-sm text-muted-foreground">Loading…</p>}
+      {!shared && isLoading && <p className="px-5 py-4 text-sm text-muted-foreground">Loading…</p>}
       {error && <p className="px-5 py-4 text-sm text-destructive">{error.message}</p>}
       {data &&
         (tab === "code" ? (
           <CodeView input={input} canSplit={canPlan(data)} />
         ) : tab === "review" ? (
-          <ReviewTab input={input} pr={data.pr} canRetry={data.status === "failed"} canResolve={data.status === "failed" && data.location.kind === "local"} onClose={onClose} />
+          <ReviewTab done={data.status === "done"} input={input} pr={shared ? null : data.pr} canRetry={!shared && data.status === "failed"} canResolve={data.status === "failed" && data.location.kind === "local"} onClose={onClose} />
         ) : tab === "run" ? (
           <RunTab input={input} canImplement={canImplement && data.status === "ready"} tracker={data.location.kind} />
         ) : (
-          <Details data={data} input={input} canImplement={canImplement && data.status === "ready" && !isActive(run)} onOpen={onOpen} onOpenSpec={onOpenSpec} />
+          shared?.editor ?? <Details shared={shared} data={data} input={input} canImplement={canImplement && data.status === "ready" && !isActive(run)} onOpen={onOpen} onOpenSpec={onOpenSpec} />
         ))}
     </aside>
   );
@@ -124,12 +130,14 @@ const prose =
   "text-sm leading-5.75 text-foreground/75 [&_h1]:text-[11px] [&_h1]:font-semibold [&_h1]:tracking-[0.06em] [&_h1]:text-muted-foreground [&_h1]:uppercase [&_h2]:text-[11px] [&_h2]:font-semibold [&_h2]:tracking-[0.06em] [&_h2]:text-muted-foreground [&_h2]:uppercase [&_h3]:text-[11px] [&_h3]:font-semibold [&_h3]:tracking-[0.06em] [&_h3]:text-muted-foreground [&_h3]:uppercase";
 
 function Details({
+  shared,
   data,
   input,
   canImplement,
   onOpen,
   onOpenSpec,
 }: {
+  shared?: { actions: ReactNode; result: string | null };
   data: Detail;
   input: Key;
   canImplement: boolean;
@@ -141,6 +149,7 @@ function Details({
   return (
     <>
       <div className="flex min-h-0 flex-1 flex-col gap-7 overflow-y-auto px-5 py-5">
+        {shared?.result && <p className="text-sm break-words">{shared.result}</p>}
         {sections === null ? (
           data.body.trim() ? (
             <Markdown content={data.body} className={prose} />
@@ -182,7 +191,7 @@ function Details({
             {data.pr && (
               <Link label="PR" divider>
                 <UrlLink href={data.pr.url} className="text-[13px] text-foreground/85 hover:underline">
-                  #{data.pr.number} · {data.pr.state}
+                  #{data.pr.number}{!shared && " · " + data.pr.state}
                 </UrlLink>
               </Link>
             )}
@@ -191,6 +200,7 @@ function Details({
         {data.history.length > 0 && <History entries={data.history} />}
       </div>
       <div className="flex flex-wrap items-center gap-2 border-t border-border px-5 py-4">
+        {shared?.actions}
         {canImplement && <ImplementButton input={input} />}
         {data.canTriage && <TicketPlanningButton method="triageTicket" input={input} />}
         {canPlan(data) && <TicketPlanningButton method="grillTicket" input={input} />}
@@ -320,6 +330,7 @@ function ChevronRight() {
 
 /** "Edit on GitHub", or for a markdown tracker the file itself, at its displayed revision. */
 export function LocationButton({ location, className }: { location: Detail["location"]; className?: string }) {
+  if (location.kind === "ting") return null;
   if (location.kind === "github") {
     return (
       <UrlLink href={location.url} className={buttonClass({ variant: "secondary" }, className)}>

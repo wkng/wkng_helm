@@ -39,7 +39,7 @@ type FakeOpts = {
   /** Branches that exist on GitHub. */
   branches?: string[];
   /** Open PRs by head branch. */
-  openPrs?: Record<string, { number: number; base: string; body: string }>;
+  openPrs?: Record<string, { sha?: string; number: number; base: string; body: string }>;
 };
 
 function fake(opts: FakeOpts = {}) {
@@ -105,6 +105,8 @@ function fake(opts: FakeOpts = {}) {
       stop: async (id) => void calls.push(`stop ${id}`),
     },
     git: {
+      fetchParent: async () => assert.fail("unexpected fetch"),
+      requireAncestor: async () => assert.fail("unexpected ancestry check"),
       isClean: async (path) =>
         path.includes("rev-") ? !opts.reviewerDirty : nudges >= (opts.cleanAfterNudges ?? 0),
       head: async () => "abc123",
@@ -202,10 +204,11 @@ test("fail then pass: findings go to the same implementer, each review is a fres
   assert.ok(calls.includes("send impl-1"));
 });
 
-test("fail twice: labels needs-human, comments, and never pushes", async () => {
+test("two findings rounds: labels needs-human, comments, and never pushes", async () => {
   const { deps, calls } = fake({ verdicts: ["VERDICT: FAIL", "VERDICT: FAIL"] });
   const result = await runIssue(deps, cfg, one, live());
-  assert.equal(result.outcome, "fail");
+  assert.equal(result.outcome, "changes");
+  assert.equal(calls.filter(c => c === "send impl-1").length, 2);
   assert.equal(result.rounds, 2);
   assert.equal(calls.filter((c) => c.startsWith("spawn review")).length, 2);
   assert.ok(calls.includes("label+ #1 needs-human"));
@@ -227,8 +230,21 @@ test("never pushes main even when the review passes", async () => {
   assert.ok(!calls.some((c) => c.startsWith("push")));
 });
 
-test("changes under infra/ or Terraform state fail before any review", async () => {
-  for (const file of ["infra/main.tf", "envs/prod/terraform.tfstate"]) {
+test("infrastructure definitions use normal review and publication without deployment", async () => {
+  const { deps, calls, prompts } = fake({ changedFiles: ["infra/main.tf", "infra/variables.tf", "infra/.env.example"] });
+  const result = await runIssue(deps, cfg, one, live());
+  assert.equal(result.outcome, "pass");
+  assert.ok(calls.some(c => c.startsWith("spawn review")));
+  assert.ok(calls.some(c => c.startsWith("push")));
+  for (const prompt of prompts) {
+    assert.match(prompt, /Infrastructure code/);
+    assert.match(prompt, /explicit human approval/);
+    assert.match(prompt, /Terraform state/);
+  }
+});
+
+test("Terraform state and backups fail before any review", async () => {
+  for (const file of ["infra/terraform.tfstate.backup", "envs/prod/terraform.tfstate", "TEST.TFSTATE"]) {
     const { deps, calls } = fake({ changedFiles: ["src/a.ts", file] });
     const result = await runIssue(deps, cfg, one, live());
     assert.equal(result.outcome, "fail");
@@ -290,10 +306,10 @@ test("a run reports its steps in order, ending in its outcome", async () => {
   ]);
 });
 
-test("a failed run ends in a fail outcome; a retry's notes reach the implementer", async () => {
+test("findings end in a changes outcome; a retry's notes reach the implementer", async () => {
   const { deps, events, prompts } = fake({ verdicts: ["VERDICT: FAIL", "VERDICT: FAIL"] });
   await runIssue(deps, cfg, one, live(), { notes: "Reuse the 60s refresh. Don't poll." });
-  assert.equal(events.at(-1), "#1 done fail");
+  assert.equal(events.at(-1), "#1 done changes");
   assert.match(prompts[0]!, /Reuse the 60s refresh\. Don't poll\./);
 });
 
@@ -324,9 +340,9 @@ test("a markdown ticket that passes opens a PR titled by the ticket, naming its 
 
 test("a markdown ticket that fails or is stopped writes nothing to a tracker; the run record is its state", async () => {
   const failed = fake({ markdown: mdTicket, verdicts: ["VERDICT: FAIL", "VERDICT: FAIL"] });
-  assert.equal((await runIssue(failed.deps, cfg, md, live())).outcome, "fail");
+  assert.equal((await runIssue(failed.deps, cfg, md, live())).outcome, "changes");
   assert.deepEqual(trackerWrites(failed.calls), []);
-  assert.equal(failed.events.at(-1), "bulk-export/09 done fail");
+  assert.equal(failed.events.at(-1), "bulk-export/09 done changes");
 
   const controller = new AbortController();
   const stopped = fake({ markdown: mdTicket, onWait: () => { controller.abort(); throw new Error("aborted"); } });
@@ -557,4 +573,194 @@ test("a shared ticket never publishes changes to a legacy scratch tracker", asyn
   assert.equal(result.outcome, "fail");
   assert.equal(prs.length, 0);
   assert.ok(!calls.some(c => c.startsWith("push ")));
+});
+
+test("the first ticket uses the planning draft and stops if that PR closed or was replaced", async () => {
+  for (const number of [null, 11, 12]) {
+    const { deps, calls, prs, edits } = fake({
+      openPrs: number ? { [specPr.branch]: { number, base: "main", body: "Planning docs" } } : {},
+    });
+    const result = await runIssue(deps, cfg, one, live(), { specPr: { ...specPr, planningPr: 11 } });
+    assert.equal(result.outcome, number === 11 ? "pass" : "fail");
+    assert.equal(calls.some(c => c.startsWith("spawn impl")), number === 11);
+    assert.equal(prs.length, 0);
+    if (number === 11) {
+      assert.ok(calls.includes("spawn impl Issue 1 from ting/spec-7"));
+      assert.equal(edits[0]?.pr, 11);
+      assert.match(edits[0]!.body, /^Planning docs/);
+    }
+  }
+});
+
+test("a later ticket builds on the latest linked PR commit and guards that tip when pushing", async () => {
+  const branch = "bb/plan-s3";
+  const sha = "base-of-" + branch;
+  const { deps, edits, prs } = fake({ openPrs: { [branch]: { number: 84, base: "main", body: "Ticket one", sha } } });
+  const pushes: unknown[] = [];
+  deps.git.push = async (_path, commit, head, expected) => { pushes.push({ commit, head, expected }); };
+  const result = await runIssue(deps, cfg, one, live(), { specPr: { ...specPr, branch, planningPr: 84 } });
+  assert.equal(result.outcome, "pass");
+  assert.deepEqual(pushes, [{ commit: "abc123", head: branch, expected: sha }]);
+  assert.equal(prs.length, 0);
+  assert.equal(edits[0].pr, 84);
+  assert.match(edits[0].body, /^Ticket one/);
+});
+
+test("a stacked run publishes the reviewed ticket to a new branch and resumes registration after an API failure", async t => {
+  const { ticketStack } = await import("./stack.ts");
+  const { deps, calls, prs, edits } = fake();
+  const ticket = { kind: "ting" as const, spec: "S-1", ticket: "T-2", title: "Export", text: "Build", specText: "Design" };
+  deps.tracker = boardTracker(async () => ticket);
+  const branch = "ting/spec-abc-t2";
+  const base = "ting/spec-abc-t1";
+  const writes: unknown[] = [];
+  let registered = false;
+  t.mock.method(globalThis, "fetch", async (url: string, init: RequestInit) => {
+    const path = url.split("/repos/o/r")[1];
+    if (path === "/pulls/98") return Response.json({ state: "open", base: { ref: "main" },
+      head: { ref: base, sha: "parent", repo: { full_name: "o/r" } } });
+    if (path === "/git/ref/heads/" + branch) return Response.json({ object: { sha: "abc123" } });
+    if (path === "/stacks?pull_request=98") return Response.json([]);
+    assert.equal(path, "/stacks");
+    writes.push(JSON.parse(String(init.body)));
+    return registered ? Response.json({ number: 7 }) : new Response("busy", { status: 409 });
+  });
+  let saved: Parameters<typeof ticketStack>[0]["saved"] = null;
+  const stack = () => ticketStack({ branch, trunk: "main", layers: [{ number: 98, branch: base }], saved },
+    "o/r", "token", p => { saved = { ...p, repository: "o/r" }; });
+  const run = () => runIssue(deps, cfg, ticket, live(), { specPr: { branch, title: "Export", base: "main", stack: stack() } });
+  assert.equal((await run()).outcome, "fail");
+  assert.ok(calls.includes("spawn impl Export from " + base));
+  assert.equal(prs[0].head, branch);
+  assert.equal(prs[0].base, base);
+  assert.match(prs[0].body, /T-2/);
+  registered = true;
+  deps.pulls.findOpenPullRequest = async () => ({ number: 99, sha: "abc123", base, body: "" });
+  assert.equal((await run()).outcome, "pass");
+  assert.deepEqual(writes, [{ pull_requests: [98, 99] }, { pull_requests: [98, 99] }]);
+  assert.equal(calls.filter(c => c.startsWith("spawn impl")).length, 1);
+  assert.equal(calls.filter(c => c.startsWith("push ")).length, 1);
+  assert.equal(edits.length, 0);
+  assert.equal(prs.length, 1);
+});
+
+test("a sibling publication requires a verified merge and fresh review before the guarded push", async () => {
+  for (const outcome of ["pass", "conflict", "review-failed"]) {
+    const { deps, calls, events, edits, prompts } = fake({ verdicts: ["VERDICT: PASS",
+      outcome === "review-failed" ? "VERDICT: FAIL" : "VERDICT: PASS", "VERDICT: FAIL"] });
+    const ticket = { kind: "ting" as const, spec: "S-3", ticket: "T-7", title: "Parallel", text: "", specText: "" };
+    deps.tracker = boardTracker(async () => ticket);
+    let tip = "abc123";
+    const next = { ...specPr, planningPr: 84 };
+    const merged = "c".repeat(40);
+    const parent = "b".repeat(40);
+    deps.reservePublication = async () => {
+      deps.pulls.findOpenPullRequest = async () => ({ number: 84, base: "main", sha: parent, body: "Sibling" });
+      return next;
+    };
+    deps.git.fetchParent = async (_path, branch, expected, base) => {
+      assert.deepEqual([branch, expected, base], [next.branch, parent, "base-of-main"]);
+    };
+    deps.agents.send = async (_, message) => {
+      if (message.includes("git merge --no-edit " + parent) && outcome !== "conflict") tip = merged;
+    };
+    deps.git.head = async () => tip;
+    deps.git.requireAncestor = async (_, ancestor, head) => {
+      if (head !== merged || ![parent, "abc123"].includes(ancestor)) throw Error("unresolved conflict");
+    };
+    deps.git.push = async (_, commit, head, expected) => {
+      assert.deepEqual([commit, head, expected], [merged, specPr.branch, parent]);
+      calls.push("published");
+    };
+    const result = await runIssue(deps, cfg, ticket, live(), { specPr });
+    assert.equal(result.outcome, outcome === "pass" ? "pass" : outcome === "review-failed" ? "changes" : "fail");
+    assert.equal(calls.includes("published"), outcome === "pass");
+    assert.ok(events.includes("S-3/T-7 reconciling"));
+    if (outcome === "pass") {
+      assert.equal(result.rounds, 2);
+      assert.ok(prompts.at(-1)?.includes(parent));
+      assert.match(edits[0].body, /^Sibling/);
+    }
+  }
+});
+
+test("parallel stacked tickets append to the newly published layer after another review", async t => {
+  const { ticketStack } = await import("./stack.ts");
+  const { deps, prs } = fake({ verdicts: ["VERDICT: PASS", "VERDICT: PASS"] });
+  const ticket = { kind: "ting" as const, spec: "S-1", ticket: "T-2", title: "Export", text: "", specText: "" };
+  deps.tracker = boardTracker(async () => ticket);
+  const branch = "ting/spec-abc-t2";
+  const first = "ting/spec-abc-t1";
+  const parent = "b".repeat(40);
+  const merged = "c".repeat(40);
+  let tip = "abc123";
+  const target = (layers: { number: number; branch: string }[]) => ({
+    branch, base: "main", title: ticket.title,
+    stack: ticketStack({ branch, trunk: "main", layers, saved: null }, "o/r", "token", () => {}),
+  });
+  const writes: unknown[] = [];
+  t.mock.method(globalThis, "fetch", async (url: string, init: RequestInit) => {
+    const path = url.split("/repos/o/r")[1];
+    if (path === "/pulls/98") return Response.json({ state: "open", base: { ref: "main" },
+      head: { ref: first, sha: parent, repo: { full_name: "o/r" } } });
+    if (path === "/git/ref/heads/" + branch) return Response.json({ object: { sha: merged } });
+    if (path === "/stacks?pull_request=98") return Response.json([]);
+    assert.equal(path, "/stacks");
+    writes.push(JSON.parse(String(init.body)));
+    return Response.json({ number: 7 });
+  });
+  deps.reservePublication = async () => target([{ number: 98, branch: first }]);
+  deps.git.fetchParent = async (_, ref, sha) => { assert.deepEqual([ref, sha], [first, parent]); };
+  deps.agents.send = async (_, message) => { if (message.includes(parent)) tip = merged; };
+  deps.git.head = async () => tip;
+  deps.git.requireAncestor = async (_, ancestor, head) => {
+    assert.equal(head, merged);
+    assert.ok([parent, "abc123"].includes(ancestor));
+  };
+  const result = await runIssue(deps, cfg, ticket, live(), { specPr: target([]) });
+  assert.equal(result.outcome, "pass", JSON.stringify(result));
+  assert.equal(result.rounds, 2);
+  assert.equal(prs[0].base, first);
+  assert.deepEqual(writes, [{ pull_requests: [98, 99] }]);
+});
+
+test("archive timeouts do not discard a verified review or turn a published PR into a failed run", async () => {
+  const { deps, prs } = fake();
+  deps.agents.archive = async () => { throw Error("BB request timed out after 75 seconds."); };
+  const result = await runIssue(deps, cfg, one, live());
+  assert.equal(result.outcome, "pass");
+  assert.equal(prs.length, 1);
+});
+
+test("a failed wait does not archive a still-active reviewer or push", async () => {
+  const { deps, calls } = fake({ onWait(id) { if (id.startsWith("rev")) throw Error("BB unavailable"); } });
+  assert.equal((await runIssue(deps, cfg, one, live())).outcome, "fail");
+  assert.ok(!calls.some(c => c.startsWith("archive rev") || c.startsWith("push ")));
+});
+
+test("manual review uses the existing implementation once and never sends, pushes or archives the worker", async () => {
+  for (const verdict of ["PASS", "FAIL", "INTERRUPTED"]) {
+    const { deps, calls, events } = fake({ verdicts: ["check\nVERDICT: " + verdict] });
+    const ticket = { kind: "ting" as const, spec: "S-3", ticket: "T-5", title: "Follow-up", text: "", specText: "" };
+    deps.tracker = boardTracker(async () => ticket);
+    deps.git.requireAncestor = async (_, base, tip) => assert.deepEqual([base, tip], ["before", "abc123"]);
+    const result = await runIssue(deps, cfg, ticket, live(), {
+      reviewOnly: { threadId: "original", branch: "bb/feature", base: "before", previousRounds: 2 },
+    });
+    assert.equal(result.outcome, verdict === "PASS" ? "approved" : verdict === "FAIL" ? "changes" : "fail");
+    assert.ok(events.includes("S-3/T-5 review-started 3"));
+    assert.deepEqual(calls, ["spawn review r3 from bb/feature under original", "archive rev-1"]);
+  }
+});
+
+test("final follow-up commits await approval without another automatic round", async () => {
+  const { deps, calls } = fake({ verdicts: ["bug\nVERDICT: FAIL", "another bug\nVERDICT: FAIL"] });
+  let fixes = 0;
+  deps.agents.send = async () => { fixes++; };
+  deps.git.head = async () => "tip" + fixes;
+  const result = await runIssue(deps, cfg, one, live());
+  assert.deepEqual(result, { id: one, outcome: "changes", updated: true, rounds: 2 });
+  assert.equal(fixes, 2);
+  assert.equal(calls.filter(c => c.startsWith("spawn review")).length, 2);
+  assert.ok(!calls.some(c => c.startsWith("push")));
 });

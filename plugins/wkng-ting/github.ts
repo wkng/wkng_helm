@@ -20,7 +20,7 @@ type RawIssue = {
   sub_issues_summary?: { total?: number; completed?: number };
 };
 
-export function githubRest(token: string, signal: AbortSignal, prefix = "") {
+export function githubRest(token: string, signal: AbortSignal, prefix = "", version = "2022-11-28") {
   return async function call<T>(method: string, path: string, body?: unknown, requestSignal = signal): Promise<T> {
     const res = await fetch(`${API}${prefix}${path}`, {
       method,
@@ -28,7 +28,7 @@ export function githubRest(token: string, signal: AbortSignal, prefix = "") {
       headers: {
         authorization: `Bearer ${token}`,
         accept: "application/vnd.github+json",
-        "x-github-api-version": "2022-11-28",
+        "x-github-api-version": version,
         "user-agent": "bb-plugin-wkng-ting",
         ...(body === undefined ? {} : { "content-type": "application/json" }),
       },

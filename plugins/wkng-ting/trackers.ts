@@ -248,6 +248,7 @@ export function createTrackers(
 
   /** The run a page action names: a GitHub issue by its number, a markdown ticket by its spec and number. */
   async function pageRun(project: string, spec: string, ticket: string): Promise<RunTicket> {
+    if (/^S-\d+$/.test(spec) && /^T-\d+$/.test(ticket)) return { spec, ticket };
     const tracker = await requireTracker(project);
     return ticketRunId(tracker.kind, spec, ticket);
   }

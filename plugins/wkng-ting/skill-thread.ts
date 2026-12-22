@@ -1,17 +1,30 @@
-// A Claude Code thread started on one skill command, in the project's own checkout.
-// Skills that change no code (grilling, writing specs and tickets) need no worktree.
 import { z } from "zod";
 
-// grill-me is the repo's own skill; grill-with-docs comes from the mattpocock-skills plugin
-// and also writes the glossary and ADRs as decisions land. to-tickets (the repo's own) splits a ticket.
-export const COMMAND = {
-  "grill-me": "/grill-me",
-  "grill-with-docs": "/mattpocock-skills:grill-with-docs",
-  "to-tickets": "/to-tickets",
-} as const;
-
-export const skill = z.enum(Object.keys(COMMAND) as [keyof typeof COMMAND, ...(keyof typeof COMMAND)[]]);
+// Claude Code can expose unrelated commands under the same short name.
+export const skill = z.enum(["grill-me", "grill-with-docs", "to-tickets"]);
 export type Skill = z.infer<typeof skill>;
+export function command(name: Skill | "to-spec" | "triage" | "tdd" | "code-review" | "setup-matt-pocock-skills") {
+  return `/mattpocock-skills:${name}`;
+}
+
+export type GrillSkill = Exclude<Skill, "to-tickets">;
+export const DEFAULT_GRILL: GrillSkill = "grill-with-docs";
+
+export function planningGrill(skill: GrillSkill = DEFAULT_GRILL) {
+  const docs = skill === "grill-with-docs"
+    ? "You may update the glossary and ADRs in this planning worktree as decisions are agreed. Report any changed paths. Do not edit other files."
+    : "Do not write files.";
+  return `${command(skill)} Refine the idea below. Wait for me to request spec or ticket publication. ${docs}`;
+}
+
+/** Only tracker bindings belong here. The selected skill owns the conversation and approval steps. */
+export function planningStep(step: "to-spec" | "to-tickets", id: number, provider: string) {
+  const operation = step === "to-spec"
+    ? "Save the approved spec with bb wkng-ting save-plan --revision N --title 'concise approved title' --body 'full text'. Use the revision from show-plan for N. If stale, review intervening edits with the user before saving again. If this planning worktree has agreed glossary or ADR changes and no spec PR yet, show their diff and include draft PR publication in the approval. Once approved, commit only those docs in one clean commit, then append --docs-commit FULL_SHA to save-plan. Ting pushes it and opens the draft. Report the PR link. Without doc changes omit the flag. Never push directly. Ting specs have no issue labels."
+    : "If approved glossary or ADR changes still need publication and show-plan has no docsPr, first confirm their diff and draft publication with the user, commit only those docs together and run bb wkng-ting publish-docs --revision N --docs-commit FULL_SHA using the reviewed spec revision. Never push directly. After approval use bb wkng-ting add-ticket --title 'title' --body 'full text' --status ready|todo [--after N] in prerequisite order. Choose ready for ready-for-agent work with clear acceptance criteria and at most one tracked prerequisite. Choose todo for human decisions, missing inputs, external, unclear or multiple blockers. Record the role and blockers in the body. Tickets default to the planning project. Confirm cross-project assignments in Ting.";
+  const invoke = provider === PROVIDER ? command(step) : `Use the /${step} skill.`;
+  return `${invoke} Use this conversation and Ting S-${id}. Check bb wkng-ting show-plan first. ${operation} Keep the skill's approval steps. Do not write tracker files, create GitHub issues or start implementation.`;
+}
 
 export const PROVIDER = "claude-code";
 
@@ -22,7 +35,14 @@ export function skillThread(p: { project: string; source: { hostId: string; path
     providerId: PROVIDER,
     permissionMode: "auto" as const,
     title: p.title,
-    prompt: `${COMMAND[p.skill]} ${p.argument}`,
+    prompt: `${command(p.skill)} ${p.argument}`,
     environment: { type: "host" as const, hostId: p.source.hostId, workspace: { type: "unmanaged" as const, path: p.source.path } },
   };
+}
+
+// Parentage groups workers in bb. Ting controls when findings go back to the implementer.
+export function workerParent(parentThreadId?: string) {
+  return parentThreadId
+    ? { parentThreadId, parentNotifications: "off" as const, visibility: "visible" as const }
+    : {};
 }

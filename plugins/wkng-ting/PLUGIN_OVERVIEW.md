@@ -1,24 +1,115 @@
 Ting keeps a shared backlog in bb and also supports GitHub Issues.
 
+## Skill routing
+
+Ting uses the installed Matt Pocock skills in Claude Code. Enable the `mattpocock-skills` plugin for
+the worker account. Ting uses qualified command names to avoid collisions with other commands.
+The skills own the interview, spec format, ticket breakdown, test strategy and review criteria.
+
+| Action | Skill | Ting handles |
+| --- | --- | --- |
+| New idea or Plan | `grill-with-docs` by default, `grill-me` with Docs off | Project, worktree and linked thread |
+| Write spec | `to-spec` | SQLite spec and optional draft PR for approved docs |
+| Make tickets or Split | `to-tickets` | Tracker destination and dependency links |
+| Triage a markdown ticket | `triage` | File and thread selection |
+| Implement or fix findings | `tdd` | Approved ticket, branch, checks and commit |
+| Review | `code-review` | Independent worktree, base commit, verdict and retry |
+| Set up a project | `setup-matt-pocock-skills` | Tracker instructions and optional import preview |
+
+Each review checks standards and the spec together. Ting gives the implementer both rounds of
+findings. After the last fix attempt it hands the work back as **Changes requested** without
+publishing or automatically starting another round. **Continue in thread** opens the worker.
+On shared tickets, **Re-review** checks clean commits in that idle worktree against its recorded
+base. It appends one read-only round and leaves publication and ticket status to the user.
+
+Ting keeps a single independent reviewer. Calling `implement` inside the worker would start another
+review. Whole-spec scheduling, prototypes and retrospectives remain manual. Ting owns GitHub
+publication and the user decides when to merge.
+
 ## Shared backlog
 
 Open Ting and choose **New spec**. From a GitHub Issues board, choose **Shared Ting backlog** first.
-Specs and tickets live in the plugin’s SQLite database on this bb server. Switching projects changes
-the default execution target. The backlog stays shared. Use **Export Markdown** on a spec to copy
+Specs and tickets live in the plugin’s SQLite database on this bb server. The sidebar and search show specs planned in the
+selected project or with tickets targeting it. Choose **All projects** to see the shared backlog.
+**Edit spec** changes the default project for future tickets. Existing assignments stay intact. Use **Export Markdown** on a spec to copy
 its plan and tickets before uninstalling Ting, which removes plugin data.
 
 - Write the spec directly or open **Plan in …** for a persistent planning thread in a separate worktree.
-  From that thread, use `bb wkng-ting show-plan`, `save-plan --body …`, or `add-ticket --title … --body …`.
-  These commands operate on the thread’s own spec. No planning commit or PR is required.
+  When the thread is idle, an idea offers **Write spec**. A saved spec offers **Make tickets**.
+  Both use the same conversation and retain the skills’ approval steps. Once tickets exist the
+  header shows progress and **Open in Ting**.
+  From that thread, use `bb wkng-ting show-plan`, `save-plan --revision N --title … --body …`, or `add-ticket --title … --body … --status ready|todo`.
+  Use the revision from `show-plan` for N. Omit `--title` to preserve the existing title. The skill chooses Ready for well-defined agent work and To do for missing inputs or human decisions.
+  Omitting status defaults to To do. A tracked prerequisite normally needs to be Done before work starts.
+  For existing tickets use `triage-ticket --ticket N --revision R --status ready|todo` in the
+  linked thread with the ticket revision from show-plan. Add `--assign-default` to fill an empty assignment. You can change or clear the assignment before implementation.
+  These commands operate on the thread’s own spec. Plans without domain doc edits need no GitHub account.
+- If the spec already has an open PR, choose **Read spec → Link PR** in its implementation project.
+  Paste the GitHub PR URL. In Single PR mode, tickets for that repository use its latest head and append to the same PR.
+  A closed, replaced or rewritten branch that loses the linked commit stops the run. Other repositories keep their own branches.
 - Add tickets, choose an implementation project or leave them unassigned, and optionally select a
   prerequisite in the same spec. A dependency can span repositories. Mark it Done to unblock the next ticket.
 - In project settings, choose Ting and configure the GitHub repository and account to run code.
   An existing GitHub Issues project can also implement shared tickets using its configured repository.
   A Ready ticket with a project and no open dependency has an **Implement** button.
-- Workers implement and review in separate worktrees. Passing work opens or updates one code PR per
-  spec per repository. Ting records the link and moves the ticket to Review. Mark it Done after merge.
+- bb groups new implementation threads under the linked spec thread, with each review under its
+  implementer. If the spec thread is missing or archived, the implementation starts at the top level.
+  Worker results stay in Ting without waking the planning agent. Each worker uses a separate worktree.
+  Uncommitted files in the planning worktree are never inherited. Passing work publishes to GitHub using the strategy selected at spec creation. Ting records the link and moves the ticket to Review. Mark it Done after merge.
 - Projects previously using markdown open the shared backlog by default. **Legacy markdown board**
   still reads existing files. Existing plans are not imported, deleted or modified by this change.
+
+### Parallel tickets
+
+Three slots are shared across projects. Choose **Implement** on independent Ready tickets, even
+in the same shared spec. When all slots are in use, **Queue** reserves a place. Dependencies
+still gate admission. Implementation and review run in separate worktrees. Only one ticket at
+a time publishes for a spec and repository.
+
+If another ticket advances the branch, Ting asks the worker to merge that exact commit,
+resolve conflicts within scope and run checks again. Ting verifies ancestry and sends the
+combined change through a fresh review against the new base before pushing. If integration
+fails, inspect the worker's worktree. Ting never force pushes or merges a PR.
+
+### Stacked PRs
+
+Choose **Stacked PRs** in New idea or New spec, or use `bb wkng-ting create-plan --stacked`.
+Single PR remains the default. Each repository has its own sequence. A planning draft or linked
+PR forms the bottom layer when present. Otherwise the first ticket targets the configured base.
+
+Independent tickets can run together. Publication order follows review completion. Each passing ticket opens a
+draft PR above the latest open layer. Ting registers the GitHub stack when the second PR opens.
+A prerequisite in the same project can unblock the next ticket as soon as it has a PR in Review.
+Cross-project dependencies still require Done. Mark tickets Done after merging on GitHub.
+
+If registration fails after publishing a branch, **Retry** checks the saved commit and resumes
+publication. If a parent closed without merging or a layer diverged, check the stack on GitHub.
+Merge from the bottom. Ting reads the remaining branch chain again before the next run.
+Deleting a ticket leaves its published branch in the spec’s history.
+
+### Deleting shared backlog items
+
+Open a ticket’s Details and choose **Delete ticket**, or choose **Read spec → Delete spec**
+to remove a whole spec and all its tickets. Check the ID, title and ticket count before
+**Confirm delete**. This affects the shared backlog in every project and cannot be undone.
+Use **Export Markdown** first if you need a copy.
+
+Stop queued or running work first. Change dependencies on other tickets before removing an
+individual prerequisite. Deleting a spec leaves bb threads, worktrees, GitHub PRs and source
+files intact. An imported spec can be imported again from its original files.
+
+### Planning documents
+
+When the glossary or ADRs change, include the diff and draft PR in spec approval. In the linked
+planning worktree, commit only those approved files together. Append `--docs-commit FULL_SHA` to
+`save-plan`. Ting pushes that commit to the spec branch and opens a draft PR in the planning
+thread’s repository. Tickets in that repository build on the same branch. Other repositories
+keep separate PRs. With no doc changes, omit the flag. The first passing ticket opens the PR.
+
+For an existing plan or interrupted publication, review `bb wkng-ting show-plan` and use
+`bb wkng-ting publish-docs --revision N --docs-commit FULL_SHA` before the first implementation.
+A pending publication blocks implementation until resolved. Never push the planning branch directly.
+Keep the PR open until the spec is complete. A human marks it ready and merges it.
 
 ## GitHub Issues and legacy boards
 
@@ -74,10 +165,12 @@ its plan and tickets before uninstalling Ting, which removes plugin data.
   The Run tab follows a run live (the implementer's latest steps, the command it is running, files touched) and records its last test command's passed count and result, read from the output, and
   the Review tab shows its review rounds (verdict, files, time, reason) under a banner saying how it ended; a failed one
   offers notes for Retry with notes, Mark resolved (markdown tickets, for work that landed some other
-  way; the ticket then reads done), and Take over in thread opens the implementer thread.
-- For GitHub issues, **New idea** in the Ting sidebar starts a Claude Code thread in the project checkout that
-  grills the idea (`/grill-me`, or `/mattpocock-skills:grill-with-docs` with "with docs", which also
-  writes the glossary and ADRs). Write spec under its header sends `/to-spec`.
+  way; the ticket then reads done), and Continue in thread opens the implementer thread.
+- **Docs** starts on for new ideas, planning a shared spec and regrilling. It selects
+  `/mattpocock-skills:grill-with-docs` to update the glossary and ADRs. Turn it off for `/grill-me`.
+  Shared planning leaves documentation changes in the planning worktree for review.
+- For GitHub issues, **New idea** starts a Claude Code thread in the project checkout.
+  Write spec under its header sends `/to-spec`.
 - A stage row under the header of any thread in a GitHub-tracked project where `/to-spec` (or `/to-tickets #<spec>`) is sent,
   spotted by a `message.dispatch` hook that never holds or changes a message: Spec → Tickets → Build,
   each running or done, with one next step: none while writing, Read spec and Make tickets
@@ -87,8 +180,17 @@ its plan and tickets before uninstalling Ting, which removes plugin data.
 
 ## Rules enforced in code
 
-Never merges a PR. Never pushes `main` or `master`. Fails any change under `infra/` or to
-Terraform state. A reviewer that changes files has its verdict discarded.
+Ting never merges a PR or pushes to `main` or `master`. It discards a review if the reviewer
+changes files. Infrastructure code under `infra/`, Terraform configuration and environment
+variable definitions follow the normal ticket review process. Ting rejects paths containing
+`.tfstate` (case-insensitive), including backups and files removed by a later commit.
+
+## Deployment approval
+
+Unattended workers must leave live operations such as deployment, apply and destroy for a
+separate, explicitly approved step. They report the required steps and keep secret values out
+of commits. These are worker instructions. Ting does not intercept shell commands. Configure
+deployment credentials and CI approval gates in the target project accordingly.
 
 ## Setup
 

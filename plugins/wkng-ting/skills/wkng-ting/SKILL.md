@@ -7,9 +7,13 @@ description: Run or inspect Ting (the wkng-ting plugin), which tracks shared spe
 
 Ting is plugin code, not an agent. For each eligible issue it starts one
 fresh Claude Code implementer thread (own worktree, `/tdd`), then a fresh
-reviewer child thread under it for each round (at most 2). Ting handles
+reviewer child thread under it for each round (up to two per review base). Ting handles
 feedback directly with parent notifications off. It opens a PR or labels the
 issue `needs-human` with a comment. It never merges and never pushes `main`.
+
+Workers may edit infrastructure code, Terraform configuration and environment variable
+definitions. Keep secrets and Terraform state out of commits. Never deploy, apply or destroy
+infrastructure during unattended work. Report the steps for separate human approval.
 
 ## Commands
 
@@ -26,9 +30,43 @@ Run `plan` before `run` when the user wants to know what will happen.
 
 The **Ting** page in bb's navigation shows any bb project's specs and tickets.
 Choose **Shared Ting backlog** to plan across projects. In a Ting planning thread,
-`bb wkng-ting show-plan` reads its spec, `bb wkng-ting save-plan --body …`
-updates the description and `bb wkng-ting add-ticket --title … --body …`
-adds an unassigned ticket. Keep plans in bb. Do not write tracker files for these specs.
+`bb wkng-ting show-plan` reads its spec, `bb wkng-ting save-plan --revision N --title … --body …`
+updates the title and description at the reviewed revision N and `bb wkng-ting add-ticket --title … --body … --status ready|todo`
+adds a ticket in the planning project when available. Choose ready for fully specified agent work,
+todo for missing inputs, human work or unclear blockers. For existing work use
+`bb wkng-ting triage-ticket --ticket N --revision R --status ready|todo` with the ticket revision
+from show-plan. Use `--assign-default` to fill an empty assignment from the spec. Reassign or clear the project in Ting. Keep plans in bb. Do not write tracker files for these specs.
+### Planning documents
+
+When the glossary or ADRs change, include the diff and draft PR in spec approval. In the linked
+planning worktree, commit only those approved files together. Append `--docs-commit FULL_SHA` to
+`save-plan`. Ting pushes that commit to the spec branch and opens a draft PR in the planning
+thread’s repository. Tickets in that repository build on the same branch. Other repositories
+keep separate PRs. With no doc changes, omit the flag. The first passing ticket opens the PR.
+
+For an existing plan or interrupted publication, review `bb wkng-ting show-plan` and use
+`bb wkng-ting publish-docs --revision N --docs-commit FULL_SHA` before the first implementation.
+A pending publication blocks implementation until resolved. Never push the planning branch directly.
+
+For a new shared spec, choose Stacked PRs or pass `--stacked` to `create-plan` when requested.
+Otherwise use Single PR. Independent Ready tickets can share the three global slots. Ting serializes publication per spec and repository, then rechecks and reviews reconciled changes. In stacked mode, publication order determines the layers. Ting opens
+one draft PR per ticket above the last open layer. Planning docs or a linked PR can seed the stack.
+A same-project prerequisite with a published PR in Review unblocks the next ticket. Other projects
+wait for Done. Leave merging to the human. Retry resumes interrupted stack registration.
+
+For an existing open PR, use Read spec → Link PR or
+`bb wkng-ting link-pr --spec N --revision R --project proj_ID --url URL` with the spec revision.
+Check `pulls` in show-plan. The link applies to tickets in that repository. Each run fetches its latest head.
+**Changes requested** means a reviewer found work to address. Ting sends findings from both
+rounds to the implementer, then hands back the worktree without pushing. Continue in thread
+to inspect the fixes. On a shared ticket use **Re-review** for one read-only review of the
+committed work. Approval does not publish or mark the ticket Done.
+
+To recover a stopped or failed Ready ticket with a linked PR and user approval, use
+`bb wkng-ting retry-ticket --spec N --ticket T --revision R --project proj_ID --notes "Recovery instructions"`
+with the ticket revision. This starts a new worker and normal review and publication.
+In Single PR mode, keep the PR open until the spec is complete. A human marks it ready and merges it.
+
 Use the page to assign a project, mark Ready and implement. Mark Done after merge.
 The project settings offer Ting or GitHub Issues. Existing markdown projects
 retain a legacy board.

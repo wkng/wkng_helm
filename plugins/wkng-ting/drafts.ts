@@ -2,7 +2,7 @@
 // any thread joins at /to-spec. The row under the thread's header shows spec → tickets → build.
 import { z } from "zod";
 import type { TicketRow } from "./board.ts";
-import { skill } from "./skill-thread.ts";
+import { skill, command } from "./skill-thread.ts";
 
 /**
  * Where the draft is; `running` says whether that stage's command is at work. Grilling comes before the row's stages.
@@ -92,7 +92,7 @@ export function writeSpec(d: Draft): { draft: Draft; prompt: string } {
   if (d.stage !== "grilling") throw new Error("The spec is already being written or done");
   return {
     draft: { ...d, stage: "spec", running: true, typedAt: null },
-    prompt: `/to-spec\n\n${KEEP_CHECKS} Only in the reply where the spec issue is published, end with one line: ${SPEC_LINE}`,
+    prompt: `${command("to-spec")}\n\n${KEEP_CHECKS} Only in the reply where the spec issue is published, end with one line: ${SPEC_LINE}`,
   };
 }
 
@@ -100,7 +100,7 @@ export function makeTickets(d: Draft): { draft: Draft; prompt: string } {
   if (d.stage !== "tickets" || d.running || d.spec === null) throw new Error("write the spec first");
   return {
     draft: { ...d, running: true, typedAt: null },
-    prompt: `/to-tickets #${d.spec}\n\nMake each ticket a sub-issue of #${d.spec}. ${KEEP_CHECKS} Only in the reply where the tickets are published, end with one line: ${TICKETS_LINE}, #<number>, …`,
+    prompt: `${command("to-tickets")} #${d.spec}\n\nMake each ticket a sub-issue of #${d.spec}. ${KEEP_CHECKS} Only in the reply where the tickets are published, end with one line: ${TICKETS_LINE}, #<number>, …`,
   };
 }
 

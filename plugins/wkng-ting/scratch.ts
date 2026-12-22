@@ -38,7 +38,7 @@ export function importScratch(db: Database & { exec(sql: string): unknown }, pro
       const numbers = new Set(tickets.map(t => t.n));
       if (numbers.size !== tickets.length) throw new Error(`Duplicate ticket number in ${slug}. Resolve it before import.`);
       lines.push(`${slug} · ${title} · ${tickets.length} tickets`);
-      const spec = apply && store.saveSpec({ title, body });
+      const spec = apply && store.saveSpec({ title, body, planningProject: project });
       const ids = new Map<number, number>();
       for (const t of tickets) {
         const manual = t.blockers.length > 1 || t.blockers.some(n => !numbers.has(n));
