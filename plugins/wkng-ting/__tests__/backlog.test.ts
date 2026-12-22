@@ -247,3 +247,12 @@ test("a single PR's pending publication survives reopening and status changes, u
     assert.equal(store.pending(ticket.id), null, JSON.stringify(change));
   }
 });
+
+test("a refused ticket edit keeps its pending publication", () => {
+  const { store, spec } = setup();
+  const opened = store.saveTicket({ spec: spec.id, title: "API", body: "Build", project: "proj_web", status: "ready" });
+  store.remember(opened.id, "org/web", "main", null, "a".repeat(40), "Section");
+  store.saveTicket({ ...opened, status: "todo" });
+  assert.throws(() => store.saveTicket({ ...opened, body: "New" }), /Ticket changed/);
+  assert.equal(store.pending(opened.id)?.tip, "a".repeat(40));
+});

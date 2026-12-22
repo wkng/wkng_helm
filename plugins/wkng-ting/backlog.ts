@@ -131,6 +131,7 @@ export function createBacklog(db: Database, busy: (ticket: StoredTicket) => bool
       if (dependency.spec !== parent) throw new Error("Choose a dependency in the same spec.");
       next = dependency.after;
     }
+    let outdated = false;
     if (id) {
       const current = ticket(id);
       if (busy(current)) throw new Error("Stop this ticket before editing it.");
@@ -139,17 +140,28 @@ export function createBacklog(db: Database, busy: (ticket: StoredTicket) => bool
       if (pending(id)) {
         if (plan.strategy === "stacked") throw new Error("Retry the pending stack publication before editing.");
         // The reviewed commit no longer answers the ticket, or a human finished it.
-        if (title !== current.title || body !== current.body || project !== current.project || status === "done") forget(id);
+        outdated = title !== current.title || body !== current.body || project !== current.project || status === "done";
       }
       if (current.pr && current.project !== project) throw new Error("A ticket with a PR cannot change projects.");
     }
-    const row = id
-      ? db.prepare("UPDATE tickets SET title=?,body=?,project=?,status=?,[after]=?,revision=revision+1 WHERE spec=? AND id=? AND revision=? RETURNING *")
-          .get(title, body, project, status, after, parent, id, revision ?? null)
-      : db.prepare("INSERT INTO tickets(id,title,body,project,status,[after],spec) VALUES((SELECT nextTicket FROM backlog_ids),?,?,?,?,?,?) RETURNING *")
-          .get(title, body, project, status, after, parent);
-    if (!row) throw new Error("Ticket changed. Reload before editing.");
-    return storedTicket.parse(row);
+    // A savepoint, because the scratch import saves tickets inside its own transaction.
+    db.exec("SAVEPOINT saveTicket");
+    try {
+      const row = id
+        ? db.prepare("UPDATE tickets SET title=?,body=?,project=?,status=?,[after]=?,revision=revision+1 WHERE spec=? AND id=? AND revision=? RETURNING *")
+            .get(title, body, project, status, after, parent, id, revision ?? null)
+        : db.prepare("INSERT INTO tickets(id,title,body,project,status,[after],spec) VALUES((SELECT nextTicket FROM backlog_ids),?,?,?,?,?,?) RETURNING *")
+            .get(title, body, project, status, after, parent);
+      if (!row) throw new Error("Ticket changed. Reload before editing.");
+      if (outdated) forget(id!);
+      const saved = storedTicket.parse(row);
+      db.exec("RELEASE saveTicket");
+      return saved;
+    } catch (error) {
+      db.exec("ROLLBACK TO saveTicket");
+      db.exec("RELEASE saveTicket");
+      throw error;
+    }
   }
   function remove(target: z.infer<typeof deletion>) {
     db.exec("BEGIN IMMEDIATE");
