@@ -45,6 +45,6 @@
   "scripts": {
     "typecheck": "tsc -p .",
     "build": "bb plugin build .",
-    "test": "node --test ui/*.test.ts"
+    "test": "node --test \"__tests__/**/*.test.ts\""
   }
 }

@@ -1,0 +1,80 @@
+import { statusText } from "../../ui/status.ts";
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { specDetail, ticketDetail, isDone } from "../../board.ts";
+import { projectPlans, searchPlans, sharedPath, specView, summary, ticketView, type Plan } from "../../ui/shared.ts";
+
+const projects = [{ id: "proj_a", name: "One" }, { id: "proj_b", name: "Two" }];
+const first = { id: 8, revision: 1, title: "Build API", body: "", status: "ready" as const, after: null,
+  project: "proj_a", spec: 7, pr: null, running: false, result: null };
+const second = { ...first, id: 9, title: "Ship UI", project: "proj_b", after: 8 };
+const plan: Plan = { strategy: "single", docsCommit: null, docsPr: null, id: 7, branch: "test", title: "Release", body: "", thread: null, planningProject: null, revision: 1, tickets: [first, second] };
+
+test("original spec and ticket views preserve cross-project links and readiness", () => {
+  const view = specDetail.parse(specView(plan, projects));
+  assert.deepEqual(view.tickets.map(t => t.status), ["ready", "waiting"]);
+  assert.equal(summary(plan, projects).ready, 1);
+  assert.equal(ticketDetail.parse(ticketView(plan, second, projects)).blockedBy[0].id, "T-8");
+  assert.equal(ticketView(plan, first, projects).blocking[0].id, "T-9");
+  const done = { ...first, status: "done" as const };
+  assert.equal(summary({ ...plan, tickets: [done, second] }, projects).ready, 1);
+  assert.ok(isDone(summary({ ...plan, tickets: [done] }, projects)));
+  assert.ok(!isDone(summary({ ...plan, tickets: [] }, projects)));
+});
+
+test("shared search opens tickets in the current board even for a different target", () => {
+  for (const q of ["T-9", "ship ui", "9"]) {
+    const [hit] = searchPlans([plan], q);
+    assert.equal(sharedPath("proj_a", hit.spec?.id, hit.id), "proj_a/~backlog/7/T-9");
+  }
+  assert.equal(searchPlans([plan], "S-7")[0].kind, "spec");
+});
+
+test("unassigned and missing targets cannot launch, runs and PRs use the original groups", () => {
+  assert.equal(ticketView(plan, first, []).status, "todo");
+  assert.equal(ticketView(plan, { ...first, project: null }, projects).status, "todo");
+  assert.equal(ticketView(plan, { ...first, running: true }, projects).status, "running");
+  assert.equal(ticketView(plan, { ...first, result: "check failed" }, projects).status, "failed");
+  const t = ticketView(plan, { ...first, status: "review", pr: "https://github.com/a/b/pull/42" }, projects);
+  assert.equal(t.pr?.number, 42);
+  assert.equal(t.status, "review");
+});
+
+test("switching projects scopes shared lists and search while preserving cross-project tickets", () => {
+  const local = { ...plan, planningProject: "proj_a", tickets: [first] };
+  const draft = { ...plan, id: 8, planningProject: "proj_b", tickets: [] };
+  const cross = { ...plan, id: 9, planningProject: "proj_a", tickets: [second] };
+  const plans = [local, draft, cross];
+  for (const project of ["proj_a", "proj_b", "proj_a"]) {
+    const visible = projectPlans(plans, project, false);
+    assert.deepEqual(visible.map(p => p.id), project === "proj_a" ? [7, 9] : [8, 9]);
+    assert.equal(searchPlans(visible, "T-8").length, project === "proj_a" ? 1 : 0);
+    assert.deepEqual(projectPlans(plans, project, true), plans);
+  }
+});
+
+test("a published prerequisite unblocks only its own project, with either strategy", () => {
+  const reviewed = { ...first, status: "review" as const, pr: "https://github.com/o/r/pull/1" };
+  const local = { ...second, project: first.project };
+  const view = { ...plan, tickets: [reviewed, local] };
+  for (const strategy of ["single", "stacked"] as const) {
+    assert.equal(specView({ ...view, strategy }, projects).tickets[1].status, "ready");
+    assert.equal(specView({ ...view, strategy, tickets: [reviewed, second] }, projects).tickets[1].status, "waiting");
+  }
+});
+
+test("parallel spec rows show publication phases without unlocking dependent work", () => {
+  for (const [result, label] of [["publishing-wait", "waiting to publish"], ["reconciling", "reconciling"], ["pushing", "publishing"]]) {
+    const tickets = [{ ...first, running: true, result }, second, { ...first, id: 10 }];
+    const view = specDetail.parse(specView({ ...plan, tickets }, projects));
+    assert.deepEqual(view.tickets.map(statusText), [label, "waits on T-8", "ready"]);
+  }
+});
+
+test("review findings count as needing attention without a failure or another implementation", () => {
+  const tickets = [{ ...first, result: "Changes requested" }];
+  const spec = { ...plan, tickets };
+  const counts = summary(spec, projects);
+  assert.deepEqual([counts.needsYou, counts.failed, counts.ready], [1, 0, 0]);
+  assert.equal(statusText(specView(spec, projects).tickets[0]), "Changes requested");
+});
