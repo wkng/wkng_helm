@@ -88,10 +88,10 @@ export function reviewSummary(
 ): { tone: "fail" | "pass" | "quiet" | "findings"; title: string; detail?: string } | null {
   // A GitHub run labels its issue (in-progress, needs-human); a markdown run leaves its ticket alone.
   const github = r.spec === null;
-  if (r.interrupted) return { tone: "quiet", title: `The run stopped when the plugin reloaded.${github ? " Its in-progress label may still be on the issue." : ""}` };
+  if (r.interrupted) return { tone: "quiet", title: `The run stopped when the plugin reloaded.${github ? " Ting takes its in-progress label off within a minute." : ""}` };
   const o = r.outcome;
   if (!o) return null;
-  if (o.kind === "approved") return { tone: "pass", title: `Approved · ${o.commit.slice(0, 8)}`, detail: "Read-only review. Ting did not publish this commit." };
+  if (o.kind === "approved") return { tone: "pass", title: `Approved · ${o.commit.slice(0, 8)}`, detail: "Not published yet. Re-review to publish it." };
   if (o.kind === "pass") {
     const now = pr?.number === o.pr ? pr.state : null;
     const after = now === "merged" ? "was merged" : now === "closed" ? "was closed without merging" : now === "open" ? "is open for you" : "was opened";

@@ -4,6 +4,7 @@ import {
   PluginCliError,
   cliCommand,
   defineCli,
+  experimental_BbHttpError,
   experimental_PluginRpcRefusal,
   type BbPluginApi,
 } from "@get-bb/plugin-sdk";
@@ -18,7 +19,8 @@ import { readWorker, waitIdle } from "./worker-status.ts";
 import { publicationQueue } from "./publication.ts";
 import { createRunQueue, jobKey, type Job, type Target } from "./run-queue.ts";
 import { createRunStore } from "./run-store.ts";
-import { createTrackers, ghAccounts, switchAccount, type GithubProject, type TicketKey } from "./trackers.ts";
+import { createTrackers, ghAccounts, ghToken, switchAccount, type GithubProject, type TicketKey } from "./trackers.ts";
+import { recoverRuns } from "./recover.ts";
 import { serial } from "./serial.ts";
 import { backlogService } from "./backlog-service.ts";
 import { createSpecThreads } from "./spec-threads.ts";
@@ -211,7 +213,7 @@ export default async function plugin(bb: BbPluginApi) {
   }
 
   const BASE_BRANCH = "main";
-  const { projectRuns, readRecord, writeRecord, saveRecord, invalidateRunsSoon, implementer } = createRunStore(bb);
+  const { projectRuns, allRuns, readRecord, writeRecord, saveRecord, invalidateRunsSoon, implementer } = createRunStore(bb);
   const { active, queued, enqueue, isBusy, specRun, stopSpec, stopJob, stopAll, dispose } = createRunQueue({
     async save(r) {
       await saveRecord(r);
@@ -771,6 +773,34 @@ export default async function plugin(bb: BbPluginApi) {
   );
 
   bb.background.schedule("spec-cleanup", "*/5 * * * *", plans.reconcile);
+
+  // bb runs a missed schedule within seconds of starting. Once everything is settled, this process leaves no interrupted runs.
+  let recovered = false;
+  bb.background.schedule("recover-runs", "* * * * *", async () => {
+    if (recovered) return;
+    recovered = await recoverRuns({
+      records: allRuns,
+      isBusy: (r) => isBusy(r.project, r),
+      async stopWorker(threadId) {
+        try {
+          const { status } = await bb.sdk.threads.get({ threadId });
+          if (status !== "idle" && status !== "error") await bb.sdk.threads.stop({ threadId });
+        } catch (error) {
+          if (!(error instanceof experimental_BbHttpError && error.status === 404)) throw error;
+        }
+      },
+      async releaseIssue(r) {
+        const tracker = await savedTracker(r.project);
+        if (tracker?.kind !== "github") return;
+        await createGitHub(tracker.repository, await ghToken(tracker.githubUser), AbortSignal.timeout(30_000)).removeLabel(Number(r.ticket), "in-progress");
+      },
+      async save(r) {
+        await saveRecord(r);
+        bb.rpc.experimental_invalidate([...boardTag(r), "backlog"]);
+      },
+      log,
+    });
+  });
 
   bb.background.schedule("nightly", "0 2 * * *", async () => {
     for (const p of (await githubProjects()).filter((p) => p.tracker.nightly)) {
