@@ -53,6 +53,20 @@ test("dependencies gate work across repositories and cannot form cycles", () => 
   assert.equal(store.prepareRun(web.id).project, "proj_web");
 });
 
+test("a published prerequisite in the same project unblocks the next ticket for either PR strategy", () => {
+  for (const strategy of ["single", "stacked"] as const) {
+    const { store } = setup();
+    const spec = store.saveSpec({ title: "Flow", body: "", strategy });
+    const first = store.saveTicket({ spec: spec.id, title: "API", body: "", project: "proj_web", status: "ready" });
+    const next = store.saveTicket({ spec: spec.id, title: "Form", body: "", project: "proj_web", status: "ready", after: first.id });
+    const other = store.saveTicket({ spec: spec.id, title: "Docs", body: "", project: "proj_docs", status: "ready", after: first.id });
+    assert.throws(() => store.prepareRun(next.id), /Waiting for T-1/);
+    store.passed(first.id, "org/web", 7);
+    assert.equal(store.prepareRun(next.id).project, "proj_web");
+    assert.throws(() => store.prepareRun(other.id), /Waiting for T-1/, "another project's branch lacks the work");
+  }
+});
+
 test("a planning thread only addresses its own spec", () => {
   const { store, spec } = setup();
   assert.throws(() => store.forThread("other"), /planning thread/);

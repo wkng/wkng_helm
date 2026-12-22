@@ -40,7 +40,7 @@ its plan and tickets before uninstalling Ting, which removes plugin data.
   header shows progress and **Open in Ting**.
   From that thread, use `bb wkng-ting show-plan`, `save-plan --revision N --title … --body …`, or `add-ticket --title … --body … --status ready|todo`.
   Use the revision from `show-plan` for N. Omit `--title` to preserve the existing title. The skill chooses Ready for well-defined agent work and To do for missing inputs or human decisions.
-  Omitting status defaults to To do. A tracked prerequisite normally needs to be Done before work starts.
+  Omitting status defaults to To do. A tracked prerequisite must be published or Done before work starts (see Parallel tickets).
   For existing tickets use `triage-ticket --ticket N --revision R --status ready|todo` in the
   linked thread with the ticket revision from show-plan. Add `--assign-default` to fill an empty assignment. You can change or clear the assignment before implementation.
   These commands operate on the thread’s own spec. Plans without domain doc edits need no GitHub account.
@@ -48,7 +48,7 @@ its plan and tickets before uninstalling Ting, which removes plugin data.
   Paste the GitHub PR URL. In Single PR mode, tickets for that repository use its latest head and append to the same PR.
   A closed, replaced or rewritten branch that loses the linked commit stops the run. Other repositories keep their own branches.
 - Add tickets, choose an implementation project or leave them unassigned, and optionally select a
-  prerequisite in the same spec. A dependency can span repositories. Mark it Done to unblock the next ticket.
+  prerequisite in the same spec. A dependency can span repositories.
 - In project settings, choose Ting and configure the GitHub repository and account to run code.
   An existing GitHub Issues project can also implement shared tickets using its configured repository.
   A Ready ticket with a project and no open dependency has an **Implement** button.
@@ -63,7 +63,8 @@ its plan and tickets before uninstalling Ting, which removes plugin data.
 
 Three slots are shared across projects. Choose **Implement** on independent Ready tickets, even
 in the same shared spec. When all slots are in use, **Queue** reserves a place. Dependencies
-still gate admission. Implementation and review run in separate worktrees. Only one ticket at
+still gate admission: a prerequisite in the same project unblocks the next ticket once its PR is in Review,
+and one in another project once it is Done. Implementation and review run in separate worktrees. Only one ticket at
 a time publishes for a spec and repository.
 
 If another ticket advances the branch, Ting asks the worker to merge that exact commit,
@@ -79,8 +80,7 @@ PR forms the bottom layer when present. Otherwise the first ticket targets the c
 
 Independent tickets can run together. Publication order follows review completion. Each passing ticket opens a
 draft PR above the latest open layer. Ting registers the GitHub stack when the second PR opens.
-A prerequisite in the same project can unblock the next ticket as soon as it has a PR in Review.
-Cross-project dependencies still require Done. Mark tickets Done after merging on GitHub.
+Mark tickets Done after merging on GitHub.
 
 If registration fails after publishing a branch, **Retry** checks the saved commit and resumes
 publication. If a parent closed without merging or a layer diverged, check the stack on GitHub.

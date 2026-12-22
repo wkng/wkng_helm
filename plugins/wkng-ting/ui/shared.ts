@@ -17,7 +17,7 @@ export function sharedPath(project: string, spec?: string | null, ticket?: strin
 function row(plan: Plan, t: Ticket, projects: Projects): TicketRow {
   const id = "T-" + t.id;
   const assigned = projects.some(p => p.id === t.project);
-  const waitsOn = t.after && !plan.tickets.some(b => b.id === t.after && dependencyReady(plan, t, b)) ? ["T-" + t.after] : [];
+  const waitsOn = t.after && !plan.tickets.some(b => b.id === t.after && dependencyReady(t, b)) ? ["T-" + t.after] : [];
   const status = t.running ? "running" : t.status !== "ready" ? t.status
     : waitsOn.length ? "waiting" : !assigned ? "todo" : t.result === "Changes requested" || t.result === "Approved" ? "triage" : t.result ? "failed" : "ready";
   const number = Number(t.pr?.split("/").pop());

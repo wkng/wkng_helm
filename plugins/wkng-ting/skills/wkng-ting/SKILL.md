@@ -51,7 +51,7 @@ A pending publication blocks implementation until resolved. Never push the plann
 For a new shared spec, choose Stacked PRs or pass `--stacked` to `create-plan` when requested.
 Otherwise use Single PR. Independent Ready tickets can share the three global slots. Ting serializes publication per spec and repository, then rechecks and reviews reconciled changes. In stacked mode, publication order determines the layers. Ting opens
 one draft PR per ticket above the last open layer. Planning docs or a linked PR can seed the stack.
-A same-project prerequisite with a published PR in Review unblocks the next ticket. Other projects
+With either strategy, a same-project prerequisite with a published PR in Review unblocks the next ticket. Other projects
 wait for Done. Leave merging to the human. Retry resumes interrupted stack registration.
 
 For an existing open PR, use Read spec → Link PR or

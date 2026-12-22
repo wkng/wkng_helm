@@ -53,13 +53,14 @@ test("switching projects scopes shared lists and search while preserving cross-p
   }
 });
 
-test("a reviewed stack PR unblocks only its own project and only in stacked mode", () => {
+test("a published prerequisite unblocks only its own project, with either strategy", () => {
   const reviewed = { ...first, status: "review" as const, pr: "https://github.com/o/r/pull/1" };
   const local = { ...second, project: first.project };
   const view = { ...plan, tickets: [reviewed, local] };
-  assert.equal(specView(view, projects).tickets[1].status, "waiting");
-  assert.equal(specView({ ...view, strategy: "stacked" }, projects).tickets[1].status, "ready");
-  assert.equal(specView({ ...view, strategy: "stacked", tickets: [reviewed, second] }, projects).tickets[1].status, "waiting");
+  for (const strategy of ["single", "stacked"] as const) {
+    assert.equal(specView({ ...view, strategy }, projects).tickets[1].status, "ready");
+    assert.equal(specView({ ...view, strategy, tickets: [reviewed, second] }, projects).tickets[1].status, "waiting");
+  }
 });
 
 test("parallel spec rows show publication phases without unlocking dependent work", () => {

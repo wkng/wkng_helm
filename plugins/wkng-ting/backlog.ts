@@ -77,8 +77,9 @@ export type Database = { exec(sql: string): unknown; prepare(sql: string): {
 
 export const runId = (ticket: Pick<StoredTicket, "id" | "spec">) => ({ spec: `S-${ticket.spec}`, ticket: `T-${ticket.id}` });
 
-export function dependencyReady(plan: StoredSpec, current: StoredTicket, previous: StoredTicket) {
-  return previous.status === "done" || (plan.strategy === "stacked" && previous.status === "review" &&
+/** In one project the next ticket starts from the published branch, which already has the prerequisite's work. */
+export function dependencyReady(current: StoredTicket, previous: StoredTicket) {
+  return previous.status === "done" || (previous.status === "review" &&
     !!previous.pr && !!current.project && current.project === previous.project);
 }
 
@@ -248,7 +249,7 @@ export function createBacklog(db: Database, busy: (ticket: StoredTicket) => bool
     if (t.status !== "ready") throw new Error("Mark this ticket ready before running it.");
     if (!t.project) throw new Error("Choose a project to implement this ticket.");
     const parent = spec(t.spec);
-    if (t.after && !dependencyReady(parent, t, ticket(t.after))) throw new Error(`Waiting for T-${t.after} to finish.`);
+    if (t.after && !dependencyReady(t, ticket(t.after))) throw new Error(`Waiting for T-${t.after} to finish.`);
     if (parent.docsCommit && !parent.docsPr) throw new Error("Finish publishing the planning docs before starting tickets.");
     return {
       docsPr: parent.docsPr, docsCommit: parent.docsCommit,

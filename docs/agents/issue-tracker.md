@@ -38,7 +38,7 @@ Search the shared board by title or ID. Read the spec and ticket in Ting or use 
 its linked thread. Use Edit to assign a bb project to each ticket, record the role, update status
 and set a dependency. A spec can span repositories. Tickets default to the planning project when available. Change or clear the project in Ting.
 Follow `docs/agents/triage-labels.md` and preserve human approval gates.
-The skill selects `ready` for fully specified ready-for-agent tickets. One tracked prerequisite gates execution until Done.
+The skill selects `ready` for fully specified ready-for-agent tickets. One tracked prerequisite gates execution until its PR is in Review (same project) or it is Done (another project).
 Choose `todo` for missing inputs, unclear requirements, human work or untracked blockers. For existing tickets use
 `bb wkng-ting triage-ticket --ticket N --revision R --status ready|todo` with the ticket revision from `show-plan`.
 Include `--assign-default` to fill a missing assignment from the spec. This never starts work.
