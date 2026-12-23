@@ -8,6 +8,7 @@ import type { ReactNode } from "react";
 import { cn } from "@/lib/utils";
 import { storiesOf, ticketSections, type Criterion } from "../board";
 import { rpcContract } from "../rpc";
+import { EvidenceTab } from "./EvidenceTab";
 import { CodeView } from "./CodeView";
 import { isActive } from "./run";
 import { ImplementButton, ReviewTab, RunTab, useRun } from "./RunTabs";
@@ -20,7 +21,7 @@ import { Card, Chip, CloseGlyph, SectionLabel, StatusIcon, Tabs, buttonClass } f
 
 type Detail = PluginRpcResult<(typeof rpcContract)["ticket"]>;
 export type Ref = Detail["blockedBy"][number];
-export type PanelTab = "details" | "code" | "review" | "run";
+export type PanelTab = "details" | "code" | "review" | "evidence" | "run";
 type Key = { project: string; spec: string; ticket: string };
 
 export function TicketPanel({
@@ -105,6 +106,7 @@ export function TicketPanel({
             ["details", "Details"],
             ["code", "Code"],
             ["review", "Review"],
+            ["evidence", "Evidence"],
             ["run", "Run"],
           ]}
         />
@@ -117,6 +119,8 @@ export function TicketPanel({
           <CodeView input={input} canSplit={canPlan(data)} />
         ) : tab === "review" ? (
           <ReviewTab done={data.status === "done"} input={input} pr={shared ? null : data.pr} canRetry={!shared && data.status === "failed"} canResolve={data.status === "failed" && data.location.kind === "local"} onClose={onClose} />
+        ) : tab === "evidence" ? (
+          <EvidenceTab key={JSON.stringify(input)} input={input} />
         ) : tab === "run" ? (
           <RunTab input={input} canImplement={canImplement && data.status === "ready"} tracker={data.location.kind} />
         ) : (

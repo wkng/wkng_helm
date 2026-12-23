@@ -405,6 +405,13 @@ ${spec.body}`,
       async saveSpec(input: Parameters<typeof saveSpec>[0]) { return saveSpec(input); },
       async saveTicket(input: Parameters<typeof saveTicket>[0]) { return saveTicket(input); },
     },
+    evidenceTitle(id: number) { return store.ticket(id).title; },
+    codePull(spec: string, ticket: string, project: string, repository: string) {
+      const t = store.ticket(Number(ticket.slice(2)));
+      if (runId(t).spec !== spec || runId(t).ticket !== ticket || t.project !== project)
+        throw Error("The ticket assignment changed.");
+      return store.codePull(t, repository);
+    },
     commands, passed: store.passed, linkedPlan: store.linkedPlan,
     async newIdea(project: string, idea: string, skill: GrillSkill, stacked = false) {
       const spec = saveSpec({ strategy: stacked ? "stacked" : "single", title: idea.trim().split("\n")[0].slice(0, 200), body: idea, planningProject: project }, "idea");

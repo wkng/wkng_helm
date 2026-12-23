@@ -13,6 +13,7 @@ The skills own the interview, spec format, ticket breakdown, test strategy and r
 | Make tickets or Split | `to-tickets` | Tracker destination and dependency links |
 | Triage a markdown ticket | `triage` | File and thread selection |
 | Implement or fix findings | `tdd` | Approved ticket, branch, checks and commit |
+| Capture evidence | Repository `pr-evidence` when available | Pinned PR comparison, local preview and approved publication |
 | Review | `code-review` | Independent worktree, base commit, verdict and retry |
 | Set up a project | `setup-matt-pocock-skills` | Tracker instructions and optional import preview |
 
@@ -214,3 +215,28 @@ The import keeps the original text, assigns tickets to the source project, maps 
 to the new ID and leaves ambiguous open tickets in To do. Review multiple or missing dependencies
 before marking Ready. Duplicate ticket numbers, cycles and validation errors roll back the batch.
 Ting never deletes source files. Other checkout branches and notes outside this layout stay separate.
+
+## PR evidence
+
+Project settings → PR evidence starts **Off**. **Manual** enables capture on an open ticket PR.
+**Automatic** also starts capture following a successful Ting ticket push. External pushes
+require a refresh. Each capture starts a separate Claude Code thread in a managed worktree.
+Use the target project's setup prompt to document its mock commands and supported states.
+
+The Evidence tab reads a local preview from the capture thread's storage. Keep that thread
+and checkout until publication. The worker compares the actual PR base and head, including
+the parent branch of a stack. On shared PRs the ticket title narrows what to demonstrate.
+A new base or head makes that comparison stale, even for an unrelated change.
+
+Review the text, media and any HTML source for private data. The worker's mock-data declaration
+is not a privacy scan. Only confirm publication after checking the preview. Ting checks the
+content digest, worktree and PR again, publishes ticket-specific artifacts with the selected
+GitHub account and updates its own block in the PR body. The GitHub CLI extension
+`github/gh-pr-artifact` is required for publication. Check both the artifact and PR body
+after any upload error. Uploads and body edits are separate GitHub operations.
+
+The capture contract is a UTF-8 evidence.json at the root of BB_THREAD_STORAGE with plain text
+summary, before, after, verified and unverified, plus mockOnly set to true. Optional files
+are before.png, after.png, before.mp4, after.mp4 and demo.html. Total limit is 6 MiB,
+including up to 512,000 bytes for the standalone HTML demo. Ting displays HTML as source
+until published and links the interactive GitHub artifact afterward.

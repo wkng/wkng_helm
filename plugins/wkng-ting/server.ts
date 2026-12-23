@@ -15,6 +15,7 @@ import { afterDispatch, afterIdle, draft, draftForSpec, grillingLog, makeTickets
 import { boardTag, draftTag, draftsTag, ghAccountsTag, rpcContract, slotsTag, trackersTag, viewedTag } from "./rpc.ts";
 import { IMPLEMENTER_EVENT_TYPES, applyEvent, markResolved, queuedRecord, readImplementerEvents, runLabel, type RunRecord, type RunTicket } from "./run-record.ts";
 import { readWorker, waitIdle } from "./worker-status.ts";
+import { evidenceService } from "./evidence.ts";
 import { publicationQueue } from "./publication.ts";
 import { createRunQueue, jobKey, type Job, type Target } from "./run-queue.ts";
 import { createRunStore } from "./run-store.ts";
@@ -222,6 +223,24 @@ export default async function plugin(bb: BbPluginApi) {
   const view = (r: RunRecord) => ({ ...r, interrupted: r.phase !== "done" && !isBusy(r.project, r) });
 
   const acquire = publicationQueue();
+  const evidence = evidenceService(bb, {
+    tracker: requireTracker, acquire,
+    async title(key) {
+      if (key.spec && /^S-\d+$/.test(key.spec) && /^T-\d+$/.test(key.ticket))
+        return shared.evidenceTitle(Number(key.ticket.slice(2)));
+      const board = await boardFor(key.project);
+      return (await board.read.getTicket(key.spec ?? "", key.ticket)).title;
+    },
+    async pull(key, repo) {
+      if (key.spec && /^S-\d+$/.test(key.spec) && /^T-\d+$/.test(key.ticket))
+        return shared.codePull(key.spec, key.ticket, key.project, repo);
+      const run = await readRecord(key.project, key);
+      if (run?.outcome?.kind === "pass") return run.outcome.pr;
+      const board = await boardFor(key.project, AbortSignal.timeout(30000));
+      return (await board.read.getTicket(key.spec ?? "", key.ticket)).pr?.number;
+    },
+  });
+  const evidenceKey = async (k: TicketKey) => ({ project: k.project, ...await pageRun(k.project, k.spec, k.ticket) });
   async function executeJob(job: Job, signal: AbortSignal) {
     const k = jobKey(job.project, job);
     const changes = serial((error) => log(`${runLabel(job)} could not save its run record: ${error instanceof Error ? error.message : String(error)}`));
@@ -262,6 +281,12 @@ export default async function plugin(bb: BbPluginApi) {
       );
       if (job.tracker.kind === "ting" && result.outcome === "pass") shared.passed(job.tracker.id, job.repository, result.pr);
       log(formatResult(result));
+      if (result.outcome === "pass") {
+        release?.();
+        release = undefined;
+        await changes.drained();
+        await evidence.capture(job, true).catch(e => log("Evidence capture skipped: " + String(e)));
+      }
     } catch (error) {
       const reason = error instanceof Error ? error.message : String(error);
       log(`${runLabel(job)} run failed: ${reason}`);
@@ -463,6 +488,9 @@ export default async function plugin(bb: BbPluginApi) {
 
   bb.rpc.register(rpcContract, {
     ...shared.handlers,
+    async evidence(key) { return evidence.inspect(await evidenceKey(key)); },
+    async captureEvidence(key) { return evidence.capture(await evidenceKey(key)); },
+    async publishEvidence(key) { return evidence.publish(await evidenceKey(key), key.digest); },
     async stopSpec({ threadId }) {
       if (!(await readDraft(threadId))?.markdown) throw new Error("No markdown spec for this thread");
       await Promise.all([stopSpec(threadId), bb.sdk.threads.stop({ threadId })]);
@@ -561,7 +589,7 @@ export default async function plugin(bb: BbPluginApi) {
       const previous = await savedTracker(project);
       // Keep old board links and cleanup available when editing a legacy project's code target.
       const saved = previous?.kind === "local" && tracker.kind === "ting"
-        ? { ...previous, code: tracker.code } : tracker;
+        ? { ...previous, code: tracker.code, evidence: tracker.evidence ?? previous.evidence ?? "off" } : tracker;
       await bb.storage.kv.set(trackerKey(project), saved);
       bb.rpc.experimental_invalidate([trackersTag, ...boardTag({ project })]);
       return null;

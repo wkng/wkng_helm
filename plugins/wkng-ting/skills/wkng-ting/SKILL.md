@@ -103,3 +103,10 @@ Only after approval run the printed `--apply` command. Preserve the source and v
 For a new spec in an unlinked bb thread, use `bb wkng-ting create-plan --title … --body …`.
 For a single dependency use `add-ticket --after N` with the numeric part of the prerequisite ID.
 For multiple blockers record all IDs in the body and leave the ticket in To do until reviewed.
+
+## Evidence
+
+Project settings → PR evidence offers Off, Manual and Automatic. Automatic starts a separate
+capture thread after a successful Ting ticket push. Use the repository's pr-evidence skill for
+capture only. Use mock data and list unverified claims. Inspect the Evidence tab and confirm
+publication yourself. Do not publish on the user's behalf. Refresh after PR base or head changes.

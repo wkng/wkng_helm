@@ -27,6 +27,7 @@ function TrackerFields({ project, onDone, suggested, accounts }: FormProps & {
   const [repository, setRepository] = useState(start.repository);
   const [githubUser, setGithubUser] = useState(start.githubUser);
   const [baseBranch, setBaseBranch] = useState(t && t.kind !== "github" ? (t.code?.baseBranch ?? "") : "");
+  const [evidence, setEvidence] = useState(t?.evidence ?? "off");
   const [nightly, setNightly] = useState(t?.kind === "github" && t.nightly);
   const [pullRequests, setPullRequests] = useState<"ticket" | "spec">(t?.pullRequests ?? "ticket");
   const save = experimental_useRpcMutation({ contract: rpcContract, method: "setTracker" });
@@ -40,7 +41,7 @@ function TrackerFields({ project, onDone, suggested, accounts }: FormProps & {
       kind === "github"
         ? { kind, ...gh, nightly, pullRequests }
         : { kind, code: gh.repository ? { ...gh, baseBranch: baseBranch.trim() || null } : null, pullRequests: "spec" as const };
-    await save.mutate({ project: project.id, tracker });
+    await save.mutate({ project: project.id, tracker: { ...tracker, evidence } });
     onDone?.();
   }
 
@@ -97,6 +98,14 @@ function TrackerFields({ project, onDone, suggested, accounts }: FormProps & {
           {kind === "github" ? "GitHub" : "Implementation target (optional)"}
         </h2>
         <Card>
+          <Field label="PR evidence" htmlFor={ids.repo + "-evidence"} first>
+            <select id={ids.repo + "-evidence"} className={input} value={evidence} onChange={e => setEvidence(e.target.value as typeof evidence)}>
+              <option value="off">Off</option>
+              <option value="manual">Manual capture</option>
+              <option value="automatic">Automatic after a Ting push</option>
+            </select>
+          </Field>
+          <p className="px-4 pb-3 text-xs text-muted-foreground">Capture starts a separate Claude Code thread with mock data. Publishing always requires approval.</p>
           <Field label="Repository" htmlFor={ids.repo} first>
             <input
               id={ids.repo}

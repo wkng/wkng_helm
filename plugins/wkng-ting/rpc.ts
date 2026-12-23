@@ -4,6 +4,7 @@ import { specPull, deletion, linkedPlanShape, specInput, ticketInput as sharedTi
 import { draft, grillSkill, grillingEntry } from "./drafts.ts";
 import { z } from "zod";
 import { searchHit, specDetail, specSummary, ticketDetail } from "./board.ts";
+import { evidenceMode, evidenceView } from "./evidence-model.ts";
 import { ticketCode } from "./code.ts";
 import { ghAccount } from "./gh-accounts.ts";
 import { runRecordShape } from "./run-record.ts";
@@ -35,10 +36,10 @@ export const pullRequestMode = z.enum(["ticket", "spec"]);
  * and is where its tickets are read and runs build: on `baseBranch`, or the repo's default branch when that is null.
  */
 export const trackerConfig = z.discriminatedUnion("kind", [
-  z.object({ kind: z.literal("ting"), code: z.object({ ...github, baseBranch: branchName.nullable() }).nullable(), pullRequests: z.literal("spec") }).strict(),
+  z.object({ evidence: evidenceMode.optional(), kind: z.literal("ting"), code: z.object({ ...github, baseBranch: branchName.nullable() }).nullable(), pullRequests: z.literal("spec") }).strict(),
   // `nightly`: the 02:00 run takes this project's eligible afk issues.
-  z.object({ kind: z.literal("github"), ...github, nightly: z.boolean().default(false), pullRequests: pullRequestMode.default("ticket") }).strict(),
-  z.object({ kind: z.literal("local"), directory: relativeDir, code: z.object({ ...github, baseBranch: branchName.nullable().default(null) }).strict().nullable(), pullRequests: pullRequestMode.optional().transform(() => "spec" as const) }).strict(),
+  z.object({ evidence: evidenceMode.optional(), kind: z.literal("github"), ...github, nightly: z.boolean().default(false), pullRequests: pullRequestMode.default("ticket") }).strict(),
+  z.object({ evidence: evidenceMode.optional(), kind: z.literal("local"), directory: relativeDir, code: z.object({ ...github, baseBranch: branchName.nullable().default(null) }).strict().nullable(), pullRequests: pullRequestMode.optional().transform(() => "spec" as const) }).strict(),
 ]);
 export type TrackerConfig = z.infer<typeof trackerConfig>;
 
@@ -77,6 +78,9 @@ export const rpcContract = defineRpcContract({
   saveSpec: { input: specInput, output: storedSpec },
   saveTicket: { input: sharedTicketInput, output: storedTicket },
   planSpec: { input: z.object({ id: z.number().int().positive(), project: projectId, skill: grillSkill.optional() }), output: z.string() },
+  evidence: { input: ticketInput, output: evidenceView, tags: k => ["evidence:" + k.project, trackersTag, ...boardTag(k)] },
+  captureEvidence: { input: ticketInput, output: z.null() },
+  publishEvidence: { input: ticketInput.extend({ digest: z.string().regex(/^[a-f0-9]{64}$/) }), output: z.null() },
   runTicket: { input: z.object({ id: z.number().int().positive(), revision: z.number().int().positive() }), output: z.null() },
   reReview: { input: ticketInput, output: z.null() },
   stopTicket: { input: z.object({ id: z.number().int().positive() }), output: z.null() },
