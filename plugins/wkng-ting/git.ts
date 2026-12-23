@@ -247,7 +247,7 @@ fi
   };
 }
 
-async function requireSpecBranch(path: string, branch: string) {
+export async function requireSpecBranch(path: string, branch: string) {
   const ref = (await git(path, ["symbolic-ref", "HEAD"])).trim();
   if (ref !== `refs/heads/${branch}`) throw new Error(`Expected spec branch ${branch}, found ${ref}`);
 }

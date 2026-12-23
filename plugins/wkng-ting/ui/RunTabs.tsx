@@ -153,9 +153,11 @@ function StepMark({ line }: { line: string }) {
 }
 
 /** `canResolve`: a failed markdown ticket, whose work may have landed some other way. */
-export function ReviewTab({ input, done, pr, canRetry, canResolve, onClose }: { input: Key; done: boolean; pr: PullRequest | null; canRetry: boolean; canResolve: boolean; onClose: () => void }) {
+export function ReviewTab({ input, synced, done, pr, canRetry, canResolve, onClose }: { input: Key; synced?: string | null; done: boolean; pr: PullRequest | null; canRetry: boolean; canResolve: boolean; onClose: () => void }) {
   const { data, error, isLoading } = useRun(input);
   const navigate = useBbNavigate();
+  const sync = experimental_useRpcMutation({ contract: rpcContract, method: "syncTicket" });
+  const [message, setMessage] = useState("");
   const reReview = experimental_useRpcMutation({ contract: rpcContract, method: "reReview" });
   const retry = experimental_useRpcMutation({ contract: rpcContract, method: "retry" });
   const resolve = experimental_useRpcMutation({ contract: rpcContract, method: "markResolved" });
@@ -163,7 +165,10 @@ export function ReviewTab({ input, done, pr, canRetry, canResolve, onClose }: { 
   if (isLoading) return <Body>Loading review…</Body>;
   if (error) return <Body tone="error">{error.message}</Body>;
   const r = data?.record ?? null;
-  const summary = r ? reviewSummary(r, MAX_ROUNDS, pr, done) : null;
+  const summary = synced && !isActive(r) ? {
+    title: synced, tone: synced === "Approved" || synced === "Merged" ? "pass" : "quiet",
+    detail: "Earlier review results are shown below.",
+  } : r ? reviewSummary(r, MAX_ROUNDS, pr, done) : null;
   const retryable = canRetry && !isActive(r);
   return (
     <Shell
@@ -171,7 +176,7 @@ export function ReviewTab({ input, done, pr, canRetry, canResolve, onClose }: { 
       footerClassName="items-center py-4 pr-5 pl-7"
       footer={
         <>
-          {r?.implementer && r.branch && r.baseCommit && r.rounds.length > 0 && !isActive(r) && r.outcome?.kind !== "pass" && /^S-\d+$/.test(input.spec) && (
+          {!done && r?.implementer && r.branch && r.baseCommit && r.rounds.length > 0 && !isActive(r) && r.outcome?.kind !== "pass" && /^S-\d+$/.test(input.spec) && (
             <Button variant="primary" title="Review committed changes in the existing worktree without pushing" disabled={reReview.isPending}
               onClick={() => reReview.mutate(input).catch(() => undefined)}>Re-review</Button>
           )}
@@ -209,8 +214,9 @@ export function ReviewTab({ input, done, pr, canRetry, canResolve, onClose }: { 
           </Button>
         </>
       }
-      error={reReview.error?.message ?? retry.error?.message ?? resolve.error?.message}
+      error={sync.error?.message ?? reReview.error?.message ?? retry.error?.message ?? resolve.error?.message}
     >
+      {message && <p role="status" className="text-xs text-muted-foreground">{message}</p>}
       {summary &&
         (summary.tone === "fail" || summary.tone === "findings" ? (
           <div role="status" className={cn("flex gap-3 rounded-lg border px-4 py-3.5", summary.tone === "findings" ? "border-warning/25 bg-warning/7 text-warning" : "border-destructive/22 bg-destructive/7 text-destructive")}>
@@ -223,11 +229,19 @@ export function ReviewTab({ input, done, pr, canRetry, canResolve, onClose }: { 
         ) : (
           <p className={cn("text-[13px] leading-4.75", summary.tone === "pass" ? "text-success" : "text-muted-foreground")}>{summary.title} {summary.detail && <span className="block text-muted-foreground">{summary.detail}</span>}</p>
         ))}
+      <div className="flex items-center justify-between">
+        <SectionLabel>Review history</SectionLabel>
+          {!done && !isActive(r) && r?.implementer && /^S-\d+$/.test(input.spec) && (
+            <Button variant="secondary" disabled={sync.isPending} onClick={() => {
+              setMessage("");
+              void sync.mutate({ id: Number(input.ticket.slice(2)) }).then(setMessage).catch(() => undefined);
+            }}>{sync.isPending ? "Syncing…" : "Sync status"}</Button>
+          )}
+      </div>
       {!r || r.rounds.length === 0 ? (
         <p className="text-[13px] text-muted-foreground">{r && isActive(r) ? "No review yet: the implementer is still working." : "No reviews yet."}</p>
       ) : (
         <section className="flex flex-col gap-2.5">
-          <SectionLabel>Review history</SectionLabel>
           <Card label="Review history">
             {[...r.rounds].reverse().map((round, i) => (
               <details key={round.round} open={i === 0} className={cn("px-4 py-3.5", i > 0 && "border-t border-border-hairline")}>

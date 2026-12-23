@@ -77,3 +77,10 @@ test("review findings count as needing attention without a failure or another im
   assert.deepEqual([counts.needsYou, counts.failed, counts.ready], [1, 0, 0]);
   assert.equal(statusText(specView(spec, projects).tickets[0]), "Changes requested");
 });
+
+test("synced status replaces previous findings without prematurely releasing the next ticket", () => {
+  const t = { ...first, status: "review" as const, syncNote: "In review", pr: "https://github.com/o/r/pull/104" };
+  const view = specView({ ...plan, strategy: "stacked", tickets: [t, { ...second, project: t.project }] }, projects);
+  assert.deepEqual(view.tickets.map(statusText), ["In review", "waits on T-8"]);
+  assert.equal(statusText(specView({ ...plan, tickets: [{ ...first, result: "Awaiting re-review" }] }, projects).tickets[0]), "Awaiting re-review");
+});

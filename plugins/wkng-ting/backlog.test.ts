@@ -213,3 +213,29 @@ test("Code finds the shared PR for a ticket without its own link, only in the as
   assert.equal(store.codePull(ticket, "team/web"), 84);
   assert.equal(store.codePull(ticket, "other/web"), undefined);
 });
+
+test("sync adopts a linked root once and only its current approval releases the next ticket", () => {
+  const { store } = setup();
+  const plan = store.saveSpec({ title: "Work", strategy: "stacked", body: "" });
+  const link = { spec: plan.id, project: "proj_web", repository: "team/web", number: 104, branch: "worker", base: "main", anchor: "one" };
+  store.linkPull(link, plan.revision);
+  const t = store.saveTicket({ spec: plan.id, project: link.project, title: "Work", body: "", status: "ready" });
+  const next = store.saveTicket({ spec: plan.id, project: link.project, title: "Next", body: "", status: "ready", after: t.id });
+  assert.throws(() => store.sync(t, "Approved", "bad", { ...link, number: 105 }), /existing spec/);
+  assert.ok(store.sync(t, "In review", "one", link));
+  assert.throws(() => store.sync(t, "Approved", "one"), /changed/);
+  assert.throws(() => store.sync(next, "Approved", "one", link), /existing spec/);
+  const update = (note: string, head = "one") => store.sync(store.ticket(t.id), note, head);
+  assert.equal(update("In review"), false);
+  assert.throws(() => store.prepareRun(next.id), /Waiting/);
+  update("Approved");
+  store.prepareRun(next.id);
+  assert.deepEqual(store.stackPlan(next.id, link.repository, link.base)?.layers.map(l => l.number), [104]);
+  update("In review", "two");
+  assert.throws(() => store.prepareRun(next.id), /Waiting/);
+  update("Closed without merge", "two");
+  assert.throws(() => store.prepareRun(next.id), /Waiting/);
+  update("Merged", "two");
+  assert.equal(store.ticket(t.id).status, "done");
+  store.prepareRun(next.id);
+});

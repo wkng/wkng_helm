@@ -198,6 +198,9 @@ export default async function plugin(bb: BbPluginApi) {
       bb.rpc.experimental_invalidate(boardTag(r));
     },
     execute: executeJob,
+    completed(job) {
+      if (job.tracker.kind === "ting") void shared.reconcile(undefined, job.tracker.id).catch(e => log(String(e)));
+    },
     async notifyStopped(threadId, ticket) {
       await bb.sdk.threads.send({ threadId, mode: "auto", input: [{ type: "text", text: `${ticket} stopped`, mentions: [] }] });
     },
@@ -407,6 +410,7 @@ export default async function plugin(bb: BbPluginApi) {
   bb.events.on("thread.idle", async ({ thread, lastAssistantText }) => {
     const id = String(thread.id);
     if (shared.linkedPlan(id)) return bb.rpc.experimental_invalidate(draftTag({ threadId: id }));
+    void shared.reconcile(id).catch(e => bb.log.error(String(e)));
     if (plans.isPending(id)) return plans.publish(id);
     const d = await readDraft(id);
     if (d?.markdown) return plans.publish(id);
@@ -776,6 +780,7 @@ export default async function plugin(bb: BbPluginApi) {
     }),
   );
 
+  bb.background.schedule("ticket-sync", "*/5 * * * *", () => shared.reconcile());
   bb.background.schedule("spec-cleanup", "*/5 * * * *", plans.reconcile);
 
   bb.background.schedule("nightly", "0 2 * * *", async () => {

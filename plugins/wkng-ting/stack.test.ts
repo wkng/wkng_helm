@@ -66,3 +66,9 @@ test("follow retargeting after a merged prefix, fail closed for drift and start 
   top.merged = true;
   assert.equal((await stack.parent(signal)).base, "main");
 });
+
+test("a push after approval stops extending the stack even before the next refresh", async t => {
+  const stack = ticketStack({ ...plan, layers: [{ number: 10, branch: "docs", approvedHead: "a" }] }, "team/web", "token", () => assert.fail());
+  t.mock.method(globalThis, "fetch", async () => Response.json(pull("docs", "new", "main")));
+  await assert.rejects(stack.parent(signal), /changed since approval/);
+});

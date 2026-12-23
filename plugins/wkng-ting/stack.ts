@@ -26,6 +26,8 @@ export function ticketStack(plan: Plan, repository: string, token: string, remem
     for (const layer of plan.layers) {
       const pr = await call<Pull>("GET", `/pulls/${layer.number}`);
       if (pr.merged && !numbers.length) continue;
+      if (layer.approvedHead && layer.approvedHead !== pr.head.sha)
+        throw new Error(`Stack PR #${layer.number} changed since approval. Sync status before continuing.`);
       if (pr.state !== "open" || pr.head.ref !== layer.branch || pr.base.ref !== base ||
           pr.head.repo?.full_name.toLowerCase() !== repository.toLowerCase() || !pr.head.sha)
         throw new Error(`Stack PR #${layer.number} closed or changed. Check the stack before continuing.`);

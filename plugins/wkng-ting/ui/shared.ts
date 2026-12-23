@@ -19,13 +19,13 @@ function row(plan: Plan, t: Ticket, projects: Projects): TicketRow {
   const assigned = projects.some(p => p.id === t.project);
   const waitsOn = t.after && !plan.tickets.some(b => b.id === t.after && dependencyReady(plan, t, b)) ? ["T-" + t.after] : [];
   const status = t.running ? "running" : t.status !== "ready" ? t.status
-    : waitsOn.length ? "waiting" : !assigned ? "todo" : t.result === "Changes requested" || t.result === "Approved" ? "triage" : t.result ? "failed" : "ready";
+    : waitsOn.length ? "waiting" : !assigned ? "todo" : t.result === "Changes requested" || t.result === "Approved" || t.result === "Awaiting re-review" ? "triage" : t.result ? "failed" : "ready";
   const number = Number(t.pr?.split("/").pop());
   return {
     id, label: id, title: t.title, status, waitsOn, blockedBy: waitsOn.length,
-    note: status === "triage" ? t.result : status === "running" ? (t.result === "publishing-wait" ? "waiting to publish" :
+    note: status === "review" || status === "done" ? t.syncNote ?? null : status === "triage" ? t.result : status === "running" ? (t.result === "publishing-wait" ? "waiting to publish" :
       t.result === "pushing" ? "publishing" : t.result) : status === "todo" ? assigned ? "to do" : t.project ? "missing project" : "unassigned" : null,
-    pr: t.pr && number ? { url: t.pr, number, state: "open" } : null,
+    pr: t.pr && number ? { url: t.pr, number, state: t.syncNote === "Merged" ? "merged" : t.syncNote === "Closed without merge" ? "closed" : "open" } : null,
     createdAt: null, closedAt: null, stories: storiesOf(t.body), prSize: null,
   };
 }

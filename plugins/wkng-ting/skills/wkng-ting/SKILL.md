@@ -110,3 +110,13 @@ Project settings → PR evidence offers Off, Manual and Automatic. Automatic sta
 capture thread after a successful Ting ticket push. Use the repository's pr-evidence skill for
 capture only. Use mock data and list unverified claims. Inspect the Evidence tab and confirm
 publication yourself. Do not publish on the user's behalf. Refresh after PR base or head changes.
+
+### Sync follow-up work
+
+After committing follow-up fixes in a Ting implementation thread, run
+`bb wkng-ting sync-ticket --ticket 38` (replace 38 with the ticket number).
+The spec thread can request the same check. Ting verifies the worktree and
+GitHub PR itself. Use Review → Sync status to run the check manually.
+Never mark a ticket Done from a worker summary or passing checks. A clean
+follow-up can await re-review. A linked PR stays in review until verified
+approval or merge. Ting refreshes on thread idle and every five minutes.

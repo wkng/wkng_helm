@@ -355,7 +355,7 @@ async function runIssueSteps(
         round,
         reviewerPrompt(ticket, ws.branch, base, round, limit),
       );
-      deps.record(n, { type: "review-started", round, threadId: revId, files: checked.files });
+      deps.record(n, { type: "review-started", round, threadId: revId, commit: implHead, files: checked.files });
       deps.log(`${label} reviewer ${revId} round ${round}`);
       let verdict: Verdict;
       await agents.waitIdle(revId, cfg.reviewerTimeoutMs);

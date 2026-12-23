@@ -15,7 +15,7 @@ const assignment = {
 const editable = z.object({ ...fields, id: id.optional(), revision: id.optional() });
 export const specInput = editable.extend({ strategy: z.enum(["single", "stacked"]).optional(), planningProject: assignment.project.optional() });
 export const ticketInput = editable.extend(assignment);
-export const storedTicket = z.object({ ...fields, ...saved, ...assignment, pr: z.string().nullable() });
+export const storedTicket = z.object({ ...fields, ...saved, ...assignment, syncNote: z.string().nullish(), syncedHead: z.string().nullish(), pr: z.string().nullable() });
 export const specPull = z.object({
   spec: id, project: z.string(), repository: z.string(), number: id, branch: z.string(), base: z.string(), anchor: z.string(),
 });
@@ -67,6 +67,8 @@ export const migrations = [
     ticket INTEGER PRIMARY KEY REFERENCES tickets(id) ON DELETE CASCADE,
     repository TEXT NOT NULL COLLATE NOCASE, base TEXT NOT NULL, parentTip TEXT, tip TEXT NOT NULL, body TEXT NOT NULL
   )`,
+  `ALTER TABLE tickets ADD COLUMN syncNote TEXT`,
+  `ALTER TABLE tickets ADD COLUMN syncedHead TEXT`,
 ];
 
 export type Database = { exec(sql: string): unknown; prepare(sql: string): {
@@ -79,7 +81,7 @@ export const runId = (ticket: Pick<StoredTicket, "id" | "spec">) => ({ spec: `S-
 
 export function dependencyReady(plan: StoredSpec, current: StoredTicket, previous: StoredTicket) {
   return previous.status === "done" || (plan.strategy === "stacked" && previous.status === "review" &&
-    !!previous.pr && !!current.project && current.project === previous.project);
+    !!previous.pr && (!previous.syncNote || previous.syncNote === "Approved") && !!current.project && current.project === previous.project);
 }
 
 export function createBacklog(db: Database, busy: (ticket: StoredTicket) => boolean = () => false) {
@@ -270,9 +272,11 @@ export function createBacklog(db: Database, busy: (ticket: StoredTicket) => bool
     if (t.pr) throw new Error("Already published this ticket.");
     const repo = repository.toLowerCase();
     const prefix = `https://github.com/${repo}/pull/`;
+    if (plan.tickets.some(other => other.status !== "done" && other.pr?.toLowerCase().startsWith(prefix) &&
+        other.syncNote && other.syncNote !== "Approved")) throw Error("Wait for approval before extending this stack.");
     const saved = pending(id);
     if (saved && saved.repository.toLowerCase() !== repo) throw new Error("Restore the pending ticket’s repository.");
-    const layers: { number: number; branch: string; anchor?: string }[] = [];
+    const layers: { number: number; branch: string; anchor?: string; approvedHead?: string }[] = [];
     const linked = plan.pulls.find(p => p.repository.toLowerCase() === repo);
     if (linked) layers.push(linked);
     else if (plan.docsPr?.toLowerCase().startsWith(prefix))
@@ -285,12 +289,35 @@ export function createBacklog(db: Database, busy: (ticket: StoredTicket) => bool
     const history = db.prepare("SELECT number,branch FROM stack_layers WHERE spec=? AND repository=? ORDER BY position")
       .all(plan.id, repository);
     for (const row of history) layers.push(z.object({ number: z.number(), branch: z.string() }).parse(row));
+    for (const layer of layers) {
+      const owner = plan.tickets.find(other => other.pr?.toLowerCase() === prefix + layer.number);
+      if (owner?.syncNote === "Approved" && owner.syncedHead) layer.approvedHead = owner.syncedHead;
+    }
     return { layers, trunk: base, branch: `${plan.branch}-t${id}`, saved };
+  }
+  function sync(t: StoredTicket, note: string, head: string, link?: SpecPull) {
+    if (busy(t) || pending(t.id) || !t.project || !["ready", "review"].includes(t.status) || ticket(t.id).revision !== t.revision)
+      throw Error("Ticket changed or busy. Refresh before syncing.");
+    if (link) {
+      const plan = list().find(s => s.id === t.spec)!;
+      const root = plan.pulls.find(p => p.repository.toLowerCase() === link.repository.toLowerCase());
+      if (link.spec !== t.spec || link.project !== t.project || t.pr ||
+          (root && (root.number !== link.number || root.branch !== link.branch || root.base !== link.base || root.project !== link.project)) ||
+          (plan.strategy === "stacked" && plan.tickets.some(other => other.pr?.toLowerCase() === `https://github.com/${link.repository}/pull/${link.number}`.toLowerCase())))
+        throw Error("Check the existing spec PR before linking this ticket.");
+      if (!root) linkPull(link, plan.revision);
+    }
+    const pr = link ? `https://github.com/${link.repository}/pull/${link.number}` : t.pr;
+    const status = note === "Merged" ? "done" : pr ? "review" : t.status;
+    if (t.syncNote === note && t.syncedHead === head && t.status === status && t.pr === pr) return false;
+    db.prepare("UPDATE tickets SET status=?, pr=?, syncNote=?, syncedHead=?, revision=revision+1 WHERE id=? AND revision=?")
+      .run(status, pr, note, head, t.id, t.revision);
+    return true;
   }
   function passed(id: number, repo: string, pr: number) {
     db.exec("BEGIN IMMEDIATE");
     try {
-      const result = storedTicket.parse(db.prepare("UPDATE tickets SET status='review', pr=?, revision=revision+1 WHERE id=? RETURNING *")
+      const result = storedTicket.parse(db.prepare("UPDATE tickets SET status='review', syncNote=NULL, syncedHead=NULL, pr=?, revision=revision+1 WHERE id=? RETURNING *")
         .get(`https://github.com/${repo}/pull/${pr}`, id));
       const parent = spec(result.spec);
       if (parent.strategy === "stacked") {
@@ -321,7 +348,7 @@ export function createBacklog(db: Database, busy: (ticket: StoredTicket) => bool
     if (!row) throw new Error("Use this command in a Ting planning thread.");
     return storedSpec.parse(row);
   }
-  return { codePull, stackPlan, remember, linkPull, runBranch, remove, recordDocs, linkedPlan, list, spec, ticket, createPlan, saveSpec, saveTicket, prepareRun, passed, attach, forThread };
+  return { sync, codePull, stackPlan, remember, linkPull, runBranch, remove, recordDocs, linkedPlan, list, spec, ticket, createPlan, saveSpec, saveTicket, prepareRun, passed, attach, forThread };
 }
 
 export function exportPlan(spec: StoredSpec & { tickets: StoredTicket[] }) {

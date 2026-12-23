@@ -81,6 +81,7 @@ export const rpcContract = defineRpcContract({
   evidence: { input: ticketInput, output: evidenceView, tags: k => ["evidence:" + k.project, trackersTag, ...boardTag(k)] },
   captureEvidence: { input: ticketInput, output: z.null() },
   publishEvidence: { input: ticketInput.extend({ digest: z.string().regex(/^[a-f0-9]{64}$/) }), output: z.null() },
+  syncTicket: { input: z.object({ id: z.number().int().positive() }), output: z.string() },
   runTicket: { input: z.object({ id: z.number().int().positive(), revision: z.number().int().positive() }), output: z.null() },
   reReview: { input: ticketInput, output: z.null() },
   stopTicket: { input: z.object({ id: z.number().int().positive() }), output: z.null() },

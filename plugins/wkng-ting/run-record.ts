@@ -12,6 +12,7 @@ export const runRound = z.object({
   startedAt: z.string(),
   /** Files the change touched when this review started. */
   files: z.number(),
+  commit: z.string().optional(),
   finishedAt: z.string().nullable(),
   pass: z.boolean().nullable(),
   findings: z.string().nullable(),
@@ -94,7 +95,7 @@ export type RunEvent =
   | { type: "implementer"; threadId: string }
   | { type: "base"; commit: string }
   | { type: "worktree"; branch: string }
-  | { type: "review-started"; round: number; threadId: string; files: number }
+  | { type: "review-started"; round: number; threadId: string; files: number; commit?: string }
   | { type: "review"; round: number; pass: boolean; findings: string; look: LookLine[] }
   | { type: "fixing" }
   | { type: "publishing-wait" | "reconciling" }
@@ -143,7 +144,7 @@ export function applyEvent(r: RunRecord, e: RunEvent, now: string): RunRecord {
         ...r,
         phase: "reviewing",
         fixingSince: null,
-        rounds: [...r.rounds, { round: e.round, threadId: e.threadId, startedAt: now, files: e.files, finishedAt: null, pass: null, findings: null, look: [] }],
+        rounds: [...r.rounds, { round: e.round, threadId: e.threadId, startedAt: now, files: e.files, ...(e.commit && { commit: e.commit }), finishedAt: null, pass: null, findings: null, look: [] }],
       };
     case "review":
       return {

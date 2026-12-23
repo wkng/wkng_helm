@@ -10,6 +10,7 @@ type Operations = {
   save(record: RunRecord): Promise<void>;
   execute(job: Job, signal: AbortSignal): Promise<void>;
   notifyStopped?(threadId: string, ticket: string): Promise<void>;
+  completed?(job: Job): void;
   slotsChanged(): void;
   onError(error: unknown): void;
 };
@@ -83,6 +84,7 @@ export function createRunQueue(ops: Operations) {
       const controller = new AbortController();
       const done = ops.execute(job, controller.signal).catch(ops.onError).finally(() => {
         active.delete(key);
+        if (!disposed) ops.completed?.(job);
         ops.slotsChanged();
         pump();
       });

@@ -25,7 +25,7 @@ const what = (ticket: Ticket) => (ticket.kind === "github" ? "one GitHub issue" 
 function commitStep(ticket: Ticket): string {
   if (ticket.kind === "github") return `4. Commit to the current branch with a message that references #${ticket.number}.
    Leave the working tree clean.`;
-  if (ticket.kind === "ting") return `4. Commit the implementation referencing Ting ${ticket.ticket}. Leave the working tree clean.`;
+  if (ticket.kind === "ting") return `4. Commit the implementation referencing Ting ${ticket.ticket}. Leave the working tree clean. On later follow-ups after the automated run ends, request verification with \`bb wkng-ting sync-ticket --ticket ${ticket.ticket.slice(2)}\` after committing fixes.`;
   return `4. Commit to the current branch with a message that references ${ticket.spec}/${ticket.ticket}.
    In that commit, also set the \`Status:\` line of \`${ticket.path}\` to \`resolved\`: that is how
    this tracker closes a ticket. If the file is not in this worktree yet, add it as shown above

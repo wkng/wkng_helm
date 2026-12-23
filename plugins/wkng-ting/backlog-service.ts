@@ -3,8 +3,9 @@ import { createCodeReader, type TicketCode } from "./code.ts";
 import { createBacklog, migrations, runId, type StoredTicket } from "./backlog.ts";
 import { readSpecPull, openPlanningDraft } from "./shared-pr.ts";
 import { ticketStack } from "./stack.ts";
+import { inspectPull } from "./ticket-sync.ts";
 import { createGitHub } from "./github.ts";
-import { createGit, fetchBranch, githubRepository, originUrl } from "./git.ts";
+import { createGit, requireSpecBranch, fetchBranch, githubRepository, originUrl } from "./git.ts";
 import { defaultBranch } from "./remote-files.ts";
 import type { TrackerConfig } from "./rpc.ts";
 import type { Job } from "./run-queue.ts";
@@ -58,7 +59,7 @@ export function backlogService(bb: BbPluginApi, ops: {
       ...s, planningProject: await planningProject(s), tickets: await Promise.all(s.tickets.map(async t => {
         const run = t.project && await ops.readRecord(t.project, runId(t));
         const running = busy(t);
-        const result = !run ? null : running ? run.phase : t.status === "done" ? null
+        const result = running && run ? run.phase : t.status === "done" ? null : t.syncNote ? t.syncNote : !run ? null
           : requestedChanges(run.outcome) ? "Changes requested" : run.outcome?.kind === "approved" ? "Approved"
           : run.outcome?.kind === "fail" ? run.outcome.reason
           : run.outcome?.kind === "pass" ? null : run.outcome?.kind ?? "Interrupted";
@@ -80,6 +81,68 @@ export function backlogService(bb: BbPluginApi, ops: {
     return { code, githubToken, base };
   }
 
+  async function syncTicket({ id }: { id: number }, caller?: string) {
+    const t = store.ticket(id);
+    if (!t.project || !["ready", "review"].includes(t.status)) throw Error("Sync needs an assigned Ready or Review ticket.");
+    if (busy(t)) return "Run active. Ting will sync after review.";
+    const run = await ops.readRecord(t.project, runId(t));
+    if (!run?.implementer || !run.branch || !run.baseCommit) throw Error("No implementation to sync.");
+    if (caller && caller !== run.implementer.threadId && caller !== store.spec(t.spec).thread)
+      throw Error("Sync from the implementation or spec thread.");
+    const { code: { repository }, githubToken, base } = await destination(t.project);
+    const target = store.runBranch(t.spec, t.project, repository, base);
+    let number = t.pr ? store.codePull(t, repository) : undefined;
+    let local: string | undefined;
+    if (!t.pr) {
+      const thread = await bb.sdk.threads.get({ threadId: run.implementer.threadId });
+      if (thread.projectId !== t.project || !thread.environmentId || !["idle", "active"].includes(thread.status))
+        throw Error("Implementation thread unavailable.");
+      const env = await bb.sdk.environments.get({ environmentId: thread.environmentId });
+      if (!env.path || !env.isWorktree || env.branchName !== run.branch) throw Error("Implementation branch changed.");
+      const git = createGit("", async () => "");
+      await requireSpecBranch(env.path, run.branch);
+      local = await git.head(env.path);
+      if (local === run.baseCommit || !await git.isClean(env.path)) throw Error("Waiting for clean commits.");
+      await git.requireAncestor(env.path, run.baseCommit, local);
+      number = target.branch === run.branch ? target.planningPr :
+        (await createGitHub(repository, githubToken, AbortSignal.timeout(30000)).findOpenPullRequest(run.branch))?.number;
+    }
+    const save = async (note: string, head: string, link?: Parameters<typeof store.sync>[3]) => {
+      if ((await ops.readRecord(t.project!, runId(t)))?.queuedAt !== run.queuedAt) throw Error("Run changed during sync.");
+      if (store.sync(t, note, head, link)) changed();
+      return `T-${id} · ${note}${number ? " · #" + number : ""} · ${head.slice(0, 8)}`;
+    };
+    if (!number) {
+      if (!local) throw Error("Check the linked PR repository.");
+      const last = run.rounds.at(-1);
+      if (run.outcome?.kind === "approved" && run.outcome.commit === local) return save("Approved", local);
+      if ((last?.commit && last.commit !== local) || (run.outcome?.kind === "changes" && run.outcome.updated) ||
+          (run.outcome?.kind === "approved" && run.outcome.commit !== local))
+        return save("Awaiting re-review", local);
+      if (last?.commit === local && last.pass === false) return save("Changes requested", local);
+      return "No matching PR or new reviewed commit.";
+    }
+    const { pr, note } = await inspectPull(repository, githubToken, number, run);
+    if (t.pr) return save(note, pr.head.sha);
+    if (pr.head.sha !== local || pr.head.ref !== run.branch || pr.base.ref !== base || pr.state !== "open")
+      throw Error("Expected an open PR from the exact implementation commit to the project base.");
+    return save(note, local, { spec: t.spec, project: t.project, repository, number, base, branch: run.branch, anchor: local });
+  }
+
+  async function reconcile(threadId?: string, ticketId?: number) {
+    for (const t of store.list().flatMap(s => s.tickets)) {
+      if ((ticketId && t.id !== ticketId) || !t.project || busy(t) || !["ready", "review"].includes(t.status)) continue;
+      try {
+        const run = await ops.readRecord(t.project, runId(t));
+        if (!run?.implementer || (threadId && run.implementer.threadId !== threadId)) continue;
+        if (!t.pr && !requestedChanges(run.outcome) && run.outcome?.kind !== "approved") continue;
+        await syncTicket(t);
+      } catch (e) {
+        bb.log.warn(`T-${t.id} sync skipped: ${String(e).split("\n")[0]}`);
+      }
+    }
+  }
+
   async function runTicket({ id, revision, retry }: { id: number; revision: number; retry?: { project: string; spec: number; notes: string } }) {
     const { project, specThread: planner } = store.prepareRun(id);
     if (store.ticket(id).revision !== revision) throw new Error("Ticket changed. Reload before running.");
@@ -92,6 +155,12 @@ export function backlogService(bb: BbPluginApi, ops: {
     }
     const { code, githubToken, base } = await destination(project);
     const parent = store.ticket(id).spec;
+    if (store.spec(parent).strategy === "stacked") {
+      const plan = store.list().find(s => s.id === parent)!;
+      for (const previous of plan.tickets) {
+        if (previous.status === "review" && previous.pr && previous.project === project) await syncTicket(previous);
+      }
+    }
     const initial = store.runBranch(parent, project, code.repository, base);
     if (!initial.planningPr && planner) {
       const thread = await bb.sdk.threads.get({ threadId: planner }).catch(() => null);
@@ -261,6 +330,14 @@ ${spec.body}`,
   }
 
   const commands = {
+    "sync-ticket": cliCommand({
+      summary: "Verify implementation and PR status for this thread’s Ting ticket",
+      options: { ticket: { type: "integer", required: true, min: 1, max: 1000000000, description: "Ticket number" } },
+      async run({ options }, ctx) {
+        if (!ctx.threadId) throw Error("Run from a Ting implementation or spec thread.");
+        return { exitCode: 0, stdout: await syncTicket({ id: options.ticket }, ctx.threadId) };
+      },
+    }),
     "retry-ticket": cliCommand({
       summary: "Restart a stopped or failed ready ticket on its spec PR with recovery notes",
       options: {
@@ -390,8 +467,9 @@ ${spec.body}`,
     }),
   };
   return {
+    reconcile,
     handlers: {
-      backlog, runTicket, reReview, stopTicket, planSpec, planStep, linkSpecPr,
+      syncTicket: (input: { id: number }) => syncTicket(input), backlog, runTicket, reReview, stopTicket, planSpec, planStep, linkSpecPr,
       async deleteBacklogItem(target: Parameters<typeof store.remove>[0]) {
         const id = target.kind === "spec" ? target.id : target.spec;
         const thread = store.spec(id).thread;
