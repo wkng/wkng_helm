@@ -1,6 +1,6 @@
 # Third-party notices
 
-Skills in `.bb/skills/` copied unmodified from these repositories. bb loads them for every provider, so
+Skills in `.bb/skills/` copied from these repositories, unmodified unless noted. bb loads them for every provider, so
 the `skills` CLI and `skills-lock.json` do not manage them. To update one, copy it again and change the commit here.
 
 ## Better Interface skills (`better-*`, `interface-review`)
@@ -34,6 +34,9 @@ SOFTWARE.
 ## `emil-design-eng`
 
 https://github.com/emilkowalski/skills at `82d613b20ae1ef6e8c1951232d8f8edabf784f95`
+
+Modified: the description and an opening scope note limit it to swipe and drag, hold-to-delete, tooltip delays and
+keyboard actions, and two references to the uninstalled `choreograph` skill are removed. Reapply these when updating.
 
 ```text
 MIT License
