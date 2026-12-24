@@ -255,6 +255,34 @@ test("a verified follow-up branch is recorded once above the existing stack root
   assert.deepEqual(store.stackPlan(b.id, root.repository, "main")?.layers.map(l => l.number), [104, 105]);
 });
 
+test("merging a ticket into the open spec PR releases the next ticket without approving the spec PR", () => {
+  const { store } = setup();
+  const plan = store.saveSpec({ title: "Work", strategy: "stacked", body: "" });
+  const root = { spec: plan.id, project: "proj_web", repository: "Team/web", number: 104, branch: "worker", base: "main", anchor: "one" };
+  store.linkPull(root, plan.revision);
+  const add = (title: string, after: number | null) =>
+    store.saveTicket({ spec: plan.id, project: root.project, title, body: "", status: "ready", after });
+  const a = add("A", null), b = add("B", a.id), c = add("C", b.id), d = add("D", a.id);
+  const sync = (id: number, note: string, head: string) => store.sync(store.ticket(id), note, head);
+  store.sync(a, "Approved", "one", root);
+  store.syncLayer(b, "In review", { ...root, branch: "second", number: 105, base: root.branch, anchor: "two" }, "main", 104);
+  sync(a.id, "In review", "one");
+  assert.equal(store.ticket(a.id).syncNote, "In review");
+  assert.throws(() => store.prepareRun(d.id), /Waiting/);
+  sync(b.id, "Merged", "two");
+  assert.throws(() => store.stackPlan(c.id, root.repository, "main"), /Wait for approval/);
+  sync(a.id, "In review", "three");
+  assert.equal(store.ticket(a.id).status, "review");
+  assert.equal(store.ticket(a.id).syncNote, "Spec PR open");
+  store.prepareRun(c.id);
+  store.prepareRun(d.id);
+  assert.deepEqual(store.stackPlan(c.id, root.repository, "main")?.layers.map(l => l.number), [104, 105]);
+  sync(a.id, "Changes requested", "three");
+  assert.throws(() => store.stackPlan(c.id, root.repository, "main"), /Wait for approval/);
+  sync(a.id, "Merged", "three");
+  assert.equal(store.ticket(a.id).status, "done");
+});
+
 test("unmerged linked tickets cannot be marked done, and legacy mismatches are repairable", () => {
   const { db, store, spec } = setup();
   const a = store.saveTicket({ spec: spec.id, title: "First", body: "", status: "ready", project: "proj_web" });

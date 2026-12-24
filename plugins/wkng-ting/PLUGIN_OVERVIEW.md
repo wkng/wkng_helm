@@ -149,7 +149,14 @@ Cross-project dependencies still require Done. Ting verifies merges on GitHub.
 
 If registration fails after publishing a branch, **Retry** checks the saved commit and resumes
 publication. If a parent closed without merging or a layer diverged, check the stack on GitHub.
-Merge from the bottom. Ting reads the remaining branch chain again before the next run.
+Ting reads the remaining branch chain again before the next run.
+
+To keep one PR per spec, leave the bottom PR open and merge each ticket PR into it. The merged
+ticket becomes Done and the next ticket stacks on the bottom PR. If a ticket owns that PR, it
+shows **Spec PR open** and stays in Review until the PR merges into the base. Merge a ticket PR
+before starting the next one: a layer above it must be rebased first. Merging from the bottom
+into the base also works.
+
 Deleting a ticket leaves its published branch in the spec’s history.
 
 ### Deleting shared backlog items

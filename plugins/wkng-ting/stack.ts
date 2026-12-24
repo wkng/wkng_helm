@@ -17,6 +17,7 @@ export function ticketStack(plan: Plan, repository: string, token: string, remem
   }
 
   // Read live refs again after review. Merging a prefix retargets the remaining layers.
+  // A layer merged into the open layer below it is part of that layer now.
   async function parent(signal: AbortSignal) {
     const call = api(signal);
     const numbers: number[] = [];
@@ -25,7 +26,7 @@ export function ticketStack(plan: Plan, repository: string, token: string, remem
     let anchor: string | undefined;
     for (const layer of plan.layers) {
       const pr = await call<Pull>("GET", `/pulls/${layer.number}`);
-      if (pr.merged && !numbers.length) continue;
+      if (pr.merged && (!numbers.length || pr.base.ref === base)) continue;
       if (layer.approvedHead && layer.approvedHead !== pr.head.sha)
         throw new Error(`Stack PR #${layer.number} changed since approval. Sync status before continuing.`);
       if (pr.state !== "open" || pr.head.ref !== layer.branch || pr.base.ref !== base ||

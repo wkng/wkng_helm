@@ -67,6 +67,19 @@ test("follow retargeting after a merged prefix, fail closed for drift and start 
   assert.equal((await stack.parent(signal)).base, "main");
 });
 
+test("a ticket PR merged into the open spec PR leaves the spec PR as the parent", async t => {
+  const stack = ticketStack(plan, "team/web", "token", () => assert.fail());
+  const spec = pull("docs", "squashed", "main");
+  const ticket = { ...pull("first", "b", "docs"), state: "closed", merged: true };
+  t.mock.method(globalThis, "fetch", async (url: string) => Response.json(url.endsWith("/10") ? spec : ticket));
+  assert.deepEqual(await stack.parent(signal), { base: "docs", parentTip: "squashed", numbers: [10], anchor: "a" });
+  ticket.base.ref = "elsewhere";
+  await assert.rejects(stack.parent(signal), /closed or changed/);
+  ticket.base.ref = "docs";
+  ticket.merged = false;
+  await assert.rejects(stack.parent(signal), /closed or changed/);
+});
+
 test("a push after approval stops extending the stack even before the next refresh", async t => {
   const stack = ticketStack({ ...plan, layers: [{ number: 10, branch: "docs", approvedHead: "a" }] }, "team/web", "token", () => assert.fail());
   t.mock.method(globalThis, "fetch", async () => Response.json(pull("docs", "new", "main")));
