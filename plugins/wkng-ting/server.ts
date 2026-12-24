@@ -24,7 +24,7 @@ import { serial } from "./serial.ts";
 import { backlogService } from "./backlog-service.ts";
 import { createSpecThreads } from "./spec-threads.ts";
 import { PROVIDER, workerParent, command, shellGuidance, DEFAULT_GRILL, skillThread, type GrillSkill, type Skill } from "./skill-thread.ts";
-import { catalog, executionSchema, resolveSkills, resolveSpecialists, requireLoadable, noSpecialists, type Role, defaultSkills, skillName } from "./execution-skills.ts";
+import { catalog, providerCommands, executionSchema, resolveSkills, resolveSpecialists, requireLoadable, noSpecialists, type Role, defaultSkills, skillName } from "./execution-skills.ts";
 import { versionLine } from "./version.ts";
 
 const REASONING = ["low", "medium", "high", "xhigh", "max"];
@@ -225,7 +225,7 @@ export default async function plugin(bb: BbPluginApi) {
 
   async function skillCatalog(project: string) {
     const { skills } = await bb.sdk.skills.list({ projectId: project, environmentId: null });
-    return { defaults: executionSchema.strip().parse(await settings.get()), skills: catalog(skills) };
+    return { defaults: executionSchema.strip().parse(await settings.get()), skills: catalog(providerCommands(skills)) };
   }
 
   async function skillsFor(project: string, roles: Role[]) {
@@ -237,7 +237,7 @@ export default async function plugin(bb: BbPluginApi) {
     const workspace = { projectId: project, environmentId: null };
     const { skills } = await bb.sdk.skills.list(workspace);
     await Promise.all(names.map(async name => {
-      const skill = skills.find(s => s.name === name && s.providers.includes(PROVIDER));
+      const skill = providerCommands(skills).find(s => s.name === name && s.providers.includes(PROVIDER));
       if (!skill) throw Error(`/${name} is unavailable for ${PROVIDER} in this project. Check Ting project skills or enable the skill.`);
       requireLoadable(name, (await bb.sdk.skills.getContent({ ...workspace, skillId: skill.id, path: "SKILL.md" })).content);
     }));

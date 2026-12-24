@@ -33,6 +33,18 @@ export const executionSchema = z.object({ specSkill: skillName, ticketSkill: ski
 export type Role = keyof ExecutionSkills;
 export type InstalledSkill = { name: string; providers: string[]; description: string | null };
 
+const BB_PREFIX = "bb-global-skills:";
+/** bb injects its own skills into every provider and lists no providers for them. Claude Code sees them under a prefix. */
+export function providerCommands<T extends InstalledSkill & { scope: string }>(skills: T[]): T[] {
+  return skills.flatMap(s => s.scope.startsWith("bb-")
+    ? [{ ...s, name: BB_PREFIX + s.name, providers: ["claude-code"] }, { ...s, providers: ["codex"] }] : [s]);
+}
+
+/** Provider plugins live outside the worktree. Other skills can come from the branch under review. */
+export function mayLoadFromBranch(name: string) {
+  return !name.includes(":") || name.replace(/^\//, "").startsWith(BB_PREFIX);
+}
+
 const specialistName = skillName.refine(name => !name.startsWith("/"), "Omit the leading slash.");
 export const specialistNames = z.array(specialistName).max(5).refine(names => new Set(names).size === names.length, "Choose each specialist once.");
 /** The skills a project lets tickets add to the worker that runs each stage. */

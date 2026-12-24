@@ -1,6 +1,6 @@
 // Ting's loop: pure control flow over injected tracker, pull-request, agent-thread and
 // git operations, so every rule here is enforced by code and covered by tests.
-import { noSpecialists, type ExecutionSkills, type Specialists } from "./execution-skills.ts";
+import { mayLoadFromBranch, noSpecialists, type ExecutionSkills, type Specialists } from "./execution-skills.ts";
 import type { ticketStack } from "./stack.ts";
 import { reconcilePrompt, commitNudgePrompt, fixPrompt, implementerPrompt, reviewerPrompt } from "./prompts.ts";
 import { canMerge, isTerraformState } from "./spec-rules.ts";
@@ -362,7 +362,7 @@ async function runIssueSteps(
       signal.throwIfAborted();
       // The reviewer loads these skills from this branch. Only merged versions may judge the change,
       // including edits that an earlier ticket left on a shared or stacked branch.
-      if (specialists.review.length || (cfg.skills && !cfg.skills.reviewSkill.includes(":"))) {
+      if (specialists.review.length || (cfg.skills && mayLoadFromBranch(cfg.skills.reviewSkill))) {
         const edited = await git.unmergedAgentConfig(ws.path, specPr?.base ?? cfg.baseBranch, implHead);
         if (edited.length)
           throw new IssueFailure(`Review skills cannot be trusted. This branch has unmerged agent configuration (${edited.slice(0, 3).join(", ")}). Review it by hand, or merge those files first.`);

@@ -1,10 +1,11 @@
 # Third-party notices
 
-Skills copied from these repositories, pinned in [skills-lock.json](skills-lock.json).
+Skills in `.bb/skills/` copied unmodified from these repositories. bb loads them for every provider, so
+the `skills` CLI and `skills-lock.json` do not manage them. To update one, copy it again and change the commit here.
 
 ## Better Interface skills (`better-*`, `interface-review`)
 
-https://github.com/jakubkrehel/skills
+https://github.com/jakubkrehel/skills at `2c72762dbc0c87b787ee4ec3e8c9de2579e57c5a`
 
 ```text
 MIT License
@@ -32,7 +33,7 @@ SOFTWARE.
 
 ## `emil-design-eng`
 
-https://github.com/emilkowalski/skills
+https://github.com/emilkowalski/skills at `82d613b20ae1ef6e8c1951232d8f8edabf784f95`
 
 ```text
 MIT License
