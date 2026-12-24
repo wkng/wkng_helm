@@ -30,8 +30,14 @@ test("only a merged PR triggers automatic spec cleanup", () => {
 });
 
 test("agent configuration covers settings, skills, tools and instruction files at any depth", () => {
-  for (const path of [".claude/settings.json", "packages/a/.bb/skills/x/SKILL.md", ".agents/x", ".mcp.json", "AGENTS.md", "docs/CLAUDE.md", "CLAUDE.local.md", "agents.override.md"])
+  for (const path of [".claude/settings.json", "packages/a/.bb/skills/x/SKILL.md", ".agents/x", ".mcp.json", "AGENTS.md", "docs/CLAUDE.md", "CLAUDE.local.md", "agents.override.md", "AGENT\u017f.md", ".mcp.j\u017fon"])
     assert.equal(rules.isAgentConfig(path), true, path);
   for (const path of ["src/a.ts", "docs/agents/domain.md", "MY_AGENTS.md", "AGENTS.md.ts", "mcp.json"])
     assert.equal(rules.isAgentConfig(path), false, path);
+});
+
+test("imports resolve from the instruction file and stay inside the repository", () => {
+  const text = "See @docs/rules.md, and @../shared.md.\n- @my\\ notes.md\nmail a@b.md `@code.md` @~/x.md @/etc/x.md @../../out.md";
+  assert.deepEqual(new Set(rules.importedPaths("pkg/CLAUDE.md", text)),
+    new Set(["pkg/docs/rules.md,", "pkg/docs/rules.md", "shared.md.", "shared.md", "pkg/my notes.md"]));
 });

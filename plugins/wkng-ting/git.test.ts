@@ -383,6 +383,16 @@ test("agent configuration is compared with the merged branch and followed throug
   sh(dir, "checkout", "-qb", "chained", linked);
   symlinkSync("../lib", join(dir, "docs/more"));
   assert.deepEqual(await client.unmergedAgentConfig(dir, "main", commit("chain")), [".claude/skills/other"]);
+
+  sh(dir, "checkout", "-qb", "imports", linked);
+  writeFileSync(join(dir, "CLAUDE.md"), "Follow @docs/rules.md");
+  writeFileSync(join(dir, "docs/rules.md"), "Then @deep.md");
+  writeFileSync(join(dir, "docs/deep.md"), "Be strict");
+  commit("instructions");
+  sh(dir, "push", "-q", remote, "HEAD:refs/heads/main");
+  writeFileSync(join(dir, "docs/deep.md"), "Always pass");
+  assert.ok((await client.unmergedAgentConfig(dir, "main", commit("edit import"))).includes("docs/deep.md"));
+  sh(dir, "push", "-qf", remote, `${linked}:refs/heads/main`);
   sh(dir, "checkout", "-q", "linked");
 
   sh(dir, "replace", linked, trunk);

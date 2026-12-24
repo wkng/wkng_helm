@@ -15,7 +15,7 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, posix } from "node:path";
 import { promisify } from "node:util";
-import { isAgentConfig, isTerraformState } from "./spec-rules.ts";
+import { foldPath, importedPaths, isAgentConfig, isTerraformState } from "./spec-rules.ts";
 import type { TingDeps } from "./ting.ts";
 
 const run = promisify(execFile);
@@ -226,23 +226,34 @@ export function createGit(remoteUrl: string, token: () => Promise<string>, signa
       ]);
       const found = changed.split("\0").filter(isAgentConfig);
       // A merged link can load instructions from a path the name check above does not cover. New or edited links
-      // are already in `found`. Compare without case, as macOS checkouts do.
+      // are already in `found`. Compare the names macOS would open.
       const within = (path: string, parent: string) => (path + "/").startsWith(parent + "/");
       const touches = (a: string, b: string) => within(a, b) || within(b, a);
-      const edited = changed.split("\0").filter(Boolean).map(name => name.toLowerCase());
+      const edited = changed.split("\0").filter(Boolean).map(foldPath);
       const tree = await git(path, ["ls-tree", "-r", "-z", "--full-tree", tip]);
-      const links = tree.split("\0").flatMap(entry => {
-        const link = /^120000 blob ([0-9a-f]+)\t([\s\S]+)$/.exec(entry);
-        return link ? [{ blob: link[1]!, name: link[2]! }] : [];
+      const blobs = tree.split("\0").flatMap(entry => {
+        const file = /^(\d+) blob ([0-9a-f]+)\t([\s\S]+)$/.exec(entry);
+        return file ? [{ link: file[1] === "120000", blob: file[2]!, name: file[3]! }] : [];
       });
+      const links = blobs.filter(file => file.link);
       for (const { blob, name } of links.filter(link => isAgentConfig(link.name))) {
         const destination = await git(path, ["cat-file", "blob", blob]);
-        const target = posix.join(posix.dirname(name), destination).replace(/\/$/, "").toLowerCase();
+        const target = posix.join(posix.dirname(name), destination).replace(/\/$/, "");
         // The branch cannot edit a target outside the repository, and the name check covers other agent configuration.
         if (posix.isAbsolute(destination) || target === ".." || target.startsWith("../") || isAgentConfig(target)) continue;
         // A second link on the way could lead anywhere, so do not try to follow it.
-        const chained = links.some(other => other.name !== name && touches(other.name.toLowerCase(), target));
-        if (target === "." ? edited.length : chained || edited.some(file => touches(file, target))) found.push(name);
+        const chained = links.some(other => other.name !== name && touches(foldPath(other.name), foldPath(target)));
+        if (target === "." ? edited.length : chained || edited.some(file => touches(file, foldPath(target)))) found.push(name);
+      }
+      // Instruction files can also import others by path, and those can import more.
+      const pending = blobs.filter(file => !file.link && isAgentConfig(file.name) && /\.md$/i.test(file.name));
+      const read = new Set(pending.map(file => file.name));
+      for (const file of pending) {
+        for (const target of importedPaths(file.name, await git(path, ["cat-file", "blob", file.blob]))) {
+          if (edited.includes(target) || links.some(link => within(target, foldPath(link.name)))) found.push(target);
+          const next = blobs.find(other => !other.link && !read.has(other.name) && foldPath(other.name) === target);
+          if (next) { read.add(next.name); pending.push(next); }
+        }
       }
       return [...new Set(found)];
     },

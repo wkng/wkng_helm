@@ -88,7 +88,7 @@ markdown tickets have no specialists.
 
 Reviewers start in the branch under review and follow its agent settings, skills and instructions. Ting stops
 before every review, with or without specialists, if the branch changes `.claude`, `.agents`, `.bb`, `.mcp.json`,
-`CLAUDE.md` or `AGENTS.md` compared with the base branch, or edits files that a link in them points to.
+`CLAUDE.md` or `AGENTS.md` compared with the base branch, or edits files that they link to or import with `@path`.
 Review those tickets by hand, or merge the configuration first.
 
 ## Shared backlog
