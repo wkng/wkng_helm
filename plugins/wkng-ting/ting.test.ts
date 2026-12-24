@@ -812,3 +812,14 @@ test("specialists reach only the worker for their stage and are recorded once", 
   assert.ok(plain.prompts.every(p => !p.includes("Skill tool")));
   assert.ok(!plain.events.includes("#1 specialists"));
 });
+
+test("a change cannot rewrite the skills its review specialists load", async () => {
+  for (const path of [".claude/skills/audit/SKILL.md", "apps/web/.agents/skills/other/rules.md", ".bb/skills/audit"]) {
+    const { deps, calls } = fake({ changedFiles: [path] });
+    const result = await runIssue(deps, { ...cfg, specialists: { implement: [], review: ["audit"] } }, one, live());
+    assert.equal(result.outcome, "fail");
+    assert.ok(!calls.some(c => c.startsWith("spawn review") || c.startsWith("push")));
+  }
+  const plain = fake({ changedFiles: [".claude/skills/audit/SKILL.md"] });
+  assert.equal((await runIssue(plain.deps, cfg, one, live())).outcome, "pass");
+});

@@ -3,7 +3,7 @@
 import { noSpecialists, type ExecutionSkills, type Specialists } from "./execution-skills.ts";
 import type { ticketStack } from "./stack.ts";
 import { reconcilePrompt, commitNudgePrompt, fixPrompt, implementerPrompt, reviewerPrompt } from "./prompts.ts";
-import { canMerge, isTerraformState } from "./spec-rules.ts";
+import { canMerge, isProjectSkill, isTerraformState } from "./spec-rules.ts";
 import { runLabel, type LookLine, type RunEvent, type RunTicket } from "./run-record.ts";
 
 export const SPEC_STOPPED = "spec-stopped";
@@ -284,6 +284,7 @@ async function runIssueSteps(
   let pushed: string | undefined;
   const { tracker, agents, git } = deps;
   const label = runLabel(n);
+  const specialists = cfg.specialists ?? noSpecialists;
   let rounds = 0;
   let implId: string | undefined;
   let revId: string | undefined;
@@ -291,7 +292,6 @@ async function runIssueSteps(
   const archive = (id: string) => agents.archive(id).catch(error => deps.log(`Could not archive ${id}: ${error}`));
 
   deps.record(n, { type: "started" });
-  const specialists = cfg.specialists ?? noSpecialists;
   const requested = reviewOnly ? specialists.review : [...specialists.implement, ...specialists.review];
   if (requested.length) deps.record(n, { type: "specialists", names: requested });
   await tracker.started(n);
@@ -522,6 +522,9 @@ async function runIssueSteps(
     if (kind === "ting" && files.some(path => path.startsWith(".scratch/"))) {
       throw new IssueFailure("Shared tickets cannot publish .scratch files.");
     }
+    // The reviewer loads specialists from this branch, so the change must not rewrite its own review.
+    if (specialists.review.length && files.some(isProjectSkill))
+      throw new IssueFailure("Change edits project skills, so its review specialists cannot be trusted. Review it by hand or remove them.");
     if (files.some(isTerraformState)) throw new IssueFailure("Change touches Terraform state.");
     return { tip, files: files.length };
   }
