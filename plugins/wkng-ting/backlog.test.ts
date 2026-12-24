@@ -239,3 +239,18 @@ test("sync adopts a linked root once and only its current approval releases the 
   assert.equal(store.ticket(t.id).status, "done");
   store.prepareRun(next.id);
 });
+
+test("a verified follow-up branch is recorded once above the existing stack root", () => {
+  const { store } = setup();
+  const plan = store.saveSpec({ title: "Work", strategy: "stacked", body: "" });
+  const root = { spec: plan.id, project: "proj_web", repository: "team/web", number: 104, branch: "worker", base: "main", anchor: "one" };
+  store.linkPull(root, plan.revision);
+  const a = store.saveTicket({ spec: plan.id, project: root.project, title: "A", body: "", status: "ready" });
+  const b = store.saveTicket({ spec: plan.id, project: root.project, title: "B", body: "", status: "ready", after: a.id });
+  const next = { ...root, branch: "second", number: 105, base: root.branch, anchor: "two" };
+  assert.throws(() => store.syncLayer(a, "In review", next, "main", 103), /Stack changed/);
+  store.syncLayer(a, "In review", next, "main", 104);
+  assert.throws(() => store.prepareRun(b.id), /Waiting/);
+  store.sync(store.ticket(a.id), "Approved", "two");
+  assert.deepEqual(store.stackPlan(b.id, root.repository, "main")?.layers.map(l => l.number), [104, 105]);
+});

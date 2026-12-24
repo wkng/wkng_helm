@@ -4,7 +4,7 @@ import type { RunRecord } from "./run-record.ts";
 type Review = { user: { id: number } | null; state: string; commit_id: string };
 type Pull = {
   number: number; state: string; merged: boolean; user: { id: number };
-  base: { ref: string }; head: { ref: string; sha: string; repo: { full_name: string } | null };
+  base: { ref: string; sha?: string }; head: { ref: string; sha: string; repo: { full_name: string } | null };
 };
 
 export function reviewStatus(pr: Pull, reviews: Review[], run: Pick<RunRecord, "outcome" | "rounds">) {

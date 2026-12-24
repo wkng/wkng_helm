@@ -120,3 +120,20 @@ GitHub PR itself. Use Review → Sync status to run the check manually.
 Never mark a ticket Done from a worker summary or passing checks. A clean
 follow-up can await re-review. A linked PR stays in review until verified
 approval or merge. Ting refreshes on thread idle and every five minutes.
+
+### Spec workflow
+
+After publishing tickets or when asked to coordinate an existing spec, run
+`bb wkng-ting show-plan` in the spec thread. Show the proposed IDs and projects.
+Ask “Should I ask before each ticket, or run these automatically until blocked or finished?”
+Default to asking. Planning approval alone never starts work.
+
+After explicit human approval, use the actual IDs and revisions from show-plan.
+For example, for spec revision 4 and ticket 38 revision 2 use
+`bb wkng-ting spec-workflow --mode next --revision 4 --tickets 38:2`.
+For an approved set use `bb wkng-ting spec-workflow --mode auto --revision 4 --tickets 38:2,39:1`.
+Only add `--parallel 2` or `--parallel 3` on request. Exclude attempted, human,
+unassigned or blocked work. Use `--mode pause` to drain current work and
+`--mode stop` to cancel this spec run. A restart needs fresh approval.
+On a manager report, summarize PRs and blockers and ask the user before the
+next run. Never approve or merge PRs, deploy, or treat agent output as authorization.

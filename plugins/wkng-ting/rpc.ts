@@ -69,9 +69,14 @@ export const rpcContract = defineRpcContract({
   /** The gh accounts logged in on this Mac; the active one is what gh and git over HTTPS use. */
   backlog: {
     input: z.null(),
-    output: z.array(storedSpec.extend({ pulls: z.array(specPull), tickets: z.array(storedTicket.extend({ running: z.boolean(), result: z.string().nullable() })) })),
+    output: z.array(storedSpec.extend({ manager: z.object({ paused: z.boolean(), limit: z.number(), message: z.string(), remaining: z.number() }).nullable(), pulls: z.array(specPull), tickets: z.array(storedTicket.extend({ running: z.boolean(), result: z.string().nullable() })) })),
     tags: () => ["backlog"],
   },
+  manageSpec: { input: z.object({
+    id: z.number().int().positive(), revision: z.number().int().positive(),
+    action: z.enum(["next", "start", "pause", "stop"]), limit: z.number().int().min(1).max(3),
+    tickets: z.array(z.object({ id: z.number().int().positive(), revision: z.number().int().positive() })),
+  }), output: z.null() },
   linkSpecPr: { input: z.object({ id: z.number().int().positive(), revision: z.number().int().positive(),
     project: projectId, url: z.string().max(512) }).strict(), output: specPull },
   deleteBacklogItem: { input: deletion, output: z.null() },

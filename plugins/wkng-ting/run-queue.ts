@@ -3,7 +3,7 @@ import { applyEvent, queuedRecord, runKey, runLabel, type RunRecord, type RunTic
 import { MAX_ISSUES_CAP, SPEC_STOPPED, type SpecPr, type TingTicket } from "./ting.ts";
 
 export type Target = { pullRequests: "spec" | "ticket"; project: string; repository: string; githubToken: string; tracker: { kind: "ting"; item: TingTicket; id: number; specThread: string | null } | { kind: "github" } | { kind: "markdown"; directory: string; baseBranch: string } };
-export type Job = Target & RunTicket & { notes: string | null; specPr: SpecPr | null; reviewOnly?: RunRecord; resolveTarget?: () => SpecPr; from?: string };
+export type Job = Target & RunTicket & { manager?: object; notes: string | null; specPr: SpecPr | null; reviewOnly?: RunRecord; resolveTarget?: () => SpecPr; from?: string };
 export const jobKey = (project: string, t: RunTicket) => `${project}:${runKey(t)}`;
 
 type Operations = {

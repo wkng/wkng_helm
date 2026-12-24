@@ -200,6 +200,7 @@ export default async function plugin(bb: BbPluginApi) {
     execute: executeJob,
     completed(job) {
       if (job.tracker.kind === "ting") void shared.reconcile(undefined, job.tracker.id).catch(e => log(String(e)));
+      else shared.manager.refresh();
     },
     async notifyStopped(threadId, ticket) {
       await bb.sdk.threads.send({ threadId, mode: "auto", input: [{ type: "text", text: `${ticket} stopped`, mentions: [] }] });
@@ -218,7 +219,14 @@ export default async function plugin(bb: BbPluginApi) {
     runContext, pageRun, ticketRunId, githubProjects, projectTarget,
   } = createTrackers(bb, projectRuns, isBusy, readDraft);
 
-  const shared = backlogService(bb, { requireTracker, isBusy, readRecord, enqueue, stopJob });
+  const shared = backlogService(bb, { requireTracker, isBusy, readRecord, enqueue, stopJob,
+    capacity: () => active.size < MAX_ISSUES_CAP && queued().length === 0,
+    async stopManaged(id, session) {
+      const job = [...queued(), ...[...active.values()].map(a => a.job)].find(j =>
+        j.manager === session && j.tracker.kind === "ting" && j.tracker.id === id);
+      if (job) await stopJob(job.project, job);
+    },
+  });
 
   /** Each active run's record changes, one at a time and in order, so it is never written out of order. */
   const recordQueues = new Map<string, ReturnType<typeof serial>>();
@@ -278,7 +286,7 @@ export default async function plugin(bb: BbPluginApi) {
         { maxIssues: MAX_ISSUES_CAP, baseBranch: job.tracker.kind === "markdown" ? job.tracker.baseBranch : BASE_BRANCH, implementerTimeoutMs: 2 * 60 * 60_000, fixTimeoutMs: 60 * 60_000, reviewerTimeoutMs: 45 * 60_000 },
         { ticket: job.ticket, spec: job.spec },
         signal,
-        { notes: job.notes ?? undefined, specPr: job.specPr, reviewOnly: prior && {
+        { managedRun: !!job.manager, notes: job.notes ?? undefined, specPr: job.specPr, reviewOnly: prior && {
           threadId: prior.implementer!.threadId, branch: prior.branch!, base: prior.baseCommit!, previousRounds: prior.rounds.length,
         } },
       );
@@ -765,6 +773,8 @@ export default async function plugin(bb: BbPluginApi) {
         stop: cliCommand({
           summary: "Stop every run and clear the queue: stops their threads and removes GitHub issues' in-progress labels",
           async run() {
+            shared.manager.dispose();
+            bb.rpc.experimental_invalidate(["backlog"]);
             if (!active.size && !queued().length) return { exitCode: 0, stdout: "No run in progress." };
             await stopAll();
             return { exitCode: 0, stdout: "Stopping. Check with: bb wkng-ting status" };
@@ -791,6 +801,7 @@ export default async function plugin(bb: BbPluginApi) {
   });
 
   bb.onDispose(() => {
+    shared.manager.dispose();
     clearInterval(refresh);
     return dispose();
   });

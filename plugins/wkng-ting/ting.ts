@@ -224,12 +224,13 @@ export async function runIssue(
   opts: {
     /** A human's notes for a retry, passed to the implementer. */
     notes?: string;
+    managedRun?: boolean;
     reviewOnly?: ReviewOnly;
     /** Set: the run adds to its spec's PR instead of opening its own. */
     specPr?: SpecPr | null;
   } = {},
 ): Promise<RunResult> {
-  const result = await runIssueSteps(deps, cfg, id, signal, opts.notes, opts.specPr ?? null, opts.reviewOnly);
+  const result = await runIssueSteps(deps, cfg, id, signal, opts.notes, opts.specPr ?? null, opts.reviewOnly, opts.managedRun);
   const managed = opts.specPr?.managed;
   if (managed) {
     const notes: string[] = [];
@@ -273,6 +274,7 @@ async function runIssueSteps(
   notes: string | undefined,
   specPr: SpecPr | null,
   reviewOnly?: ReviewOnly,
+  managedRun = false,
 ): Promise<RunResult & { pushed?: string }> {
   // A later PR edit or archive failure cannot undo a successful push.
   let pushed: string | undefined;
@@ -333,6 +335,7 @@ async function runIssueSteps(
     let findings = "";
     const first = reviewOnly ? reviewOnly.previousRounds + 1 : 1;
     let limit = reviewOnly ? first : MAX_REVIEW_ROUNDS;
+    let recovery = false;
     let reserved = false;
     let reconciled: string | undefined;
     for (let round = first; round <= limit; round++) {
@@ -462,6 +465,7 @@ async function runIssueSteps(
         return { ...(pushed && { pushed }), id: n, outcome: "pass", pr, rounds };
       }
 
+      if (recovery && round === limit) return { id: n, outcome: "changes", updated: false, rounds };
       findings = verdict.findings;
 
       deps.record(n, { type: "fixing" });
@@ -472,6 +476,11 @@ async function runIssueSteps(
       checked = await ensureCommitted(implId, ws, base, ticket.kind);
       if (round === limit) {
         const updated = checked.tip !== implHead;
+        if (managedRun && updated && !recovery) {
+          recovery = true;
+          limit++;
+          continue;
+        }
         const note = updated ? "Follow-up commits await review." : "Check the findings in the implementation thread.";
         await tracker.failed(n, failComment(`Changes requested. ${note}\n\n${findings}`, rounds, implId));
         return { id: n, outcome: "changes", updated, rounds };

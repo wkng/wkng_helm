@@ -295,6 +295,27 @@ export function createBacklog(db: Database, busy: (ticket: StoredTicket) => bool
     }
     return { layers, trunk: base, branch: `${plan.branch}-t${id}`, saved };
   }
+  function syncLayer(t: StoredTicket, note: string, link: SpecPull, trunk: string, previous: number) {
+    const plan = stackPlan(t.id, link.repository, trunk);
+    const top = plan?.layers.at(-1);
+    if (!top || top.number !== previous || top.branch !== link.base || link.project !== t.project ||
+        t.spec !== link.spec || t.pr || plan?.layers.some(l => l.number === link.number || l.branch === link.branch) ||
+        db.prepare("SELECT 1 FROM spec_pulls WHERE repository=? AND (number=? OR branch=?)").get(link.repository, link.number, link.branch))
+      throw Error("Stack changed. Refresh before linking this PR.");
+    db.exec("BEGIN IMMEDIATE");
+    try {
+      sync(t, note, link.anchor);
+      db.prepare("INSERT INTO stack_layers(spec,repository,project,number,branch) VALUES(?,?,?,?,?)")
+        .run(t.spec, link.repository, t.project, link.number, link.branch);
+      db.prepare("UPDATE tickets SET status='review', pr=? WHERE id=?")
+        .run(`https://github.com/${link.repository}/pull/${link.number}`, t.id);
+      db.exec("COMMIT");
+      return true;
+    } catch (error) {
+      db.exec("ROLLBACK");
+      throw error;
+    }
+  }
   function sync(t: StoredTicket, note: string, head: string, link?: SpecPull) {
     if (busy(t) || pending(t.id) || !t.project || !["ready", "review"].includes(t.status) || ticket(t.id).revision !== t.revision)
       throw Error("Ticket changed or busy. Refresh before syncing.");
@@ -348,7 +369,7 @@ export function createBacklog(db: Database, busy: (ticket: StoredTicket) => bool
     if (!row) throw new Error("Use this command in a Ting planning thread.");
     return storedSpec.parse(row);
   }
-  return { sync, codePull, stackPlan, remember, linkPull, runBranch, remove, recordDocs, linkedPlan, list, spec, ticket, createPlan, saveSpec, saveTicket, prepareRun, passed, attach, forThread };
+  return { syncLayer, sync, codePull, stackPlan, remember, linkPull, runBranch, remove, recordDocs, linkedPlan, list, spec, ticket, createPlan, saveSpec, saveTicket, prepareRun, passed, attach, forThread };
 }
 
 export function exportPlan(spec: StoredSpec & { tickets: StoredTicket[] }) {

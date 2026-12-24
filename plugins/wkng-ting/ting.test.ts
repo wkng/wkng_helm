@@ -764,3 +764,17 @@ test("final follow-up commits await approval without another automatic round", a
   assert.equal(calls.filter(c => c.startsWith("spawn review")).length, 2);
   assert.ok(!calls.some(c => c.startsWith("push")));
 });
+
+test("managed runs verify the second fix once and never push unresolved findings", async () => {
+  for (const pass of [true, false]) {
+    const { deps, calls } = fake({ verdicts: ["bug\nVERDICT: FAIL", "bug\nVERDICT: FAIL", pass ? "VERDICT: PASS" : "bug\nVERDICT: FAIL"] });
+    let fixes = 0;
+    deps.agents.send = async () => { fixes++; };
+    deps.git.head = async () => "tip" + fixes;
+    const result = await runIssue(deps, cfg, one, live(), { managedRun: true });
+    assert.equal(result.outcome, pass ? "pass" : "changes");
+    assert.equal(fixes, 2);
+    assert.equal(calls.filter(c => c.startsWith("spawn review")).length, 3);
+    assert.equal(calls.some(c => c.startsWith("push")), pass);
+  }
+});

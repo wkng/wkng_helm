@@ -2,6 +2,7 @@ import { experimental_useRpcMutation, experimental_useRpcQuery, useBbNavigate, t
 import { useState, useEffect, useRef } from "react";
 import { exportPlan, type deletion } from "../backlog";
 import { rpcContract } from "../rpc";
+import { eligible, runnable } from "../spec-manager";
 import { setupPrompt } from "./setup-prompt";
 import { PANEL_PATH } from "./route";
 import { DocsToggle } from "./DocsToggle";
@@ -104,7 +105,7 @@ export function SharedBoard({ project, projects, path, children }: {
           <Button variant="ghost" onClick={() => setLinking(showLink ? null : linkKey)}>{showLink ? "Cancel" : "Link PR"}</Button>}
         <DeleteItem spec={spec} project={project} />
       </>,
-      extra: <>{alert}{showLink && <form key={linkKey} className="space-y-2" onSubmit={e => {
+      extra: <>{alert}<Workflow key={spec.id} spec={spec} />{showLink && <form key={linkKey} className="space-y-2" onSubmit={e => {
         e.preventDefault();
         const url = String(new FormData(e.currentTarget).get("url"));
         link.mutate({ id: spec.id, revision: spec.revision, project, url }).then(() => setLinking(null)).catch(() => undefined);
@@ -280,4 +281,42 @@ function DeleteItem({ project, spec, ticket }: { project: string; spec: Spec; ti
       </div>}
     </dialog>
   </>;
+}
+
+function Workflow({ spec }: { spec: Spec }) {
+  const request = experimental_useRpcMutation({ contract: rpcContract, method: "manageSpec" });
+  const [choosing, choose] = useState(false);
+  const [limit, setLimit] = useState(1);
+  const session = spec.manager;
+  const tickets = spec.tickets.filter(eligible);
+  const next = tickets.find(t => runnable(spec, t));
+  const active = spec.tickets.some(t => t.running);
+  if (!spec.thread || (!session && !next)) return null;
+  const control = (action: "start" | "next" | "pause" | "stop") => {
+    const selection = action === "next" && next ? [next] : action === "start" ? tickets : [];
+    void request.mutate({ id: spec.id, revision: spec.revision, action, limit,
+      tickets: selection.map(({ id, revision }) => ({ id, revision })) })
+      .then(() => choose(false)).catch(() => undefined);
+  };
+  return <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+    {session && !session.paused ? <>
+      <span className="flex-1">Spec running · {session.remaining} left to start · {session.limit} at a time</span>
+      <Button size="sm" variant="secondary" disabled={request.isPending} onClick={() => control("pause")}>Pause</Button>
+    </> : <>
+      <span className="flex-1">{session?.message || "Ticket by ticket"}</span>
+      {!active && next && !choosing && <Button size="sm" variant="secondary" onClick={() => choose(true)}>Start spec</Button>}
+      {choosing && next && !active && <div className="flex w-full flex-wrap items-center gap-2 rounded-lg border border-border p-3">
+        <p className="w-full font-medium text-foreground">How should this spec run?</p>
+        <p className="w-full">Ask after T-{next.id}, or run {tickets.map(t => "T-" + t.id).join(", ")} until blocked or finished. PR approval and merge stay with you.</p>
+        <Button size="sm" variant="primary" disabled={request.isPending} onClick={() => control("next")}>Run T-{next.id} and ask</Button>
+        <Button size="sm" variant="secondary" disabled={request.isPending} onClick={() => control("start")}>Run automatically</Button>
+        <select aria-label="Automatic parallelism" value={limit} onChange={e => setLimit(Number(e.target.value))}>
+          {[1, 2, 3].map(n => <option key={n} value={n}>{n} at a time</option>)}
+        </select>
+        <Button size="sm" variant="ghost" onClick={() => choose(false)}>Cancel</Button>
+      </div>}
+    </>}
+    {session && (!session.paused || active) && <Button size="sm" variant="ghost" disabled={request.isPending} onClick={() => control("stop")}>Stop spec</Button>}
+    {request.error && <p className="w-full text-destructive" role="alert">{request.error.message}</p>}
+  </div>;
 }

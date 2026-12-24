@@ -1,5 +1,6 @@
 import { cliCommand, type BbPluginApi } from "@get-bb/plugin-sdk";
 import { createCodeReader, type TicketCode } from "./code.ts";
+import { specManager, type Plan } from "./spec-manager.ts";
 import { createBacklog, migrations, runId, type StoredTicket } from "./backlog.ts";
 import { readSpecPull, openPlanningDraft } from "./shared-pr.ts";
 import { ticketStack } from "./stack.ts";
@@ -16,6 +17,8 @@ import { PROVIDER, planningGrill, planningStep, type GrillSkill } from "./skill-
 import { ghToken } from "./trackers.ts";
 
 export function backlogService(bb: BbPluginApi, ops: {
+  capacity(): boolean;
+  stopManaged(id: number, session: object): Promise<void>;
   requireTracker(project: string): Promise<TrackerConfig>;
   isBusy(project: string, ticket: RunTicket): boolean;
   readRecord(project: string, ticket: RunTicket): Promise<RunRecord | null>;
@@ -54,9 +57,37 @@ export function backlogService(bb: BbPluginApi, ops: {
     }
   }
 
+  const manager = specManager({
+    changed, capacity: ops.capacity, stop: ops.stopManaged,
+    async read(id): Promise<Plan> {
+      const plan = (await backlog()).find(s => s.id === id);
+      if (!plan?.thread) throw Error("Link a spec thread before starting.");
+      return plan;
+    },
+    async launch(ticket, allowed, session) {
+      const t = store.ticket(ticket.id);
+      const spec = store.spec(t.spec);
+      if (!spec.thread || (await bb.sdk.threads.get({ threadId: spec.thread })).archivedAt != null)
+        throw Error("The spec thread is unavailable.");
+      await runTicket(ticket, { allowed: () => allowed() && store.spec(t.spec).revision === spec.revision, session });
+    },
+    async report(id, ids, reason) {
+      const spec = store.spec(id);
+      if (!spec.thread) return;
+      const lines = await Promise.all(ids.map(async n => {
+        const t = store.ticket(n);
+        const run = t.project && await ops.readRecord(t.project, runId(t));
+        return [`T-${n}`, t.syncNote ?? t.status, t.pr, run && run.implementer?.threadId].filter(Boolean).join(" ");
+      }));
+      const text = [`Ting manager S-${id}. ${reason}`, ...lines,
+        "Check bb wkng-ting show-plan. Summarize progress and PR links. For blockers explain the decision needed and recommend a next step. Ask before starting another ticket. Never approve or merge PRs or deploy."].join("\n");
+      await bb.sdk.threads.send({ threadId: spec.thread, mode: "auto", input: [{ type: "text", text, mentions: [] }] });
+    },
+  });
+
   async function backlog() {
     return Promise.all(store.list().map(async s => ({
-      ...s, planningProject: await planningProject(s), tickets: await Promise.all(s.tickets.map(async t => {
+      ...s, manager: manager.state(s.id), planningProject: await planningProject(s), tickets: await Promise.all(s.tickets.map(async t => {
         const run = t.project && await ops.readRecord(t.project, runId(t));
         const running = busy(t);
         const result = running && run ? run.phase : t.status === "done" ? null : t.syncNote ? t.syncNote : !run ? null
@@ -93,6 +124,7 @@ export function backlogService(bb: BbPluginApi, ops: {
     const target = store.runBranch(t.spec, t.project, repository, base);
     let number = t.pr ? store.codePull(t, repository) : undefined;
     let local: string | undefined;
+    let worktree: string | undefined;
     if (!t.pr) {
       const thread = await bb.sdk.threads.get({ threadId: run.implementer.threadId });
       if (thread.projectId !== t.project || !thread.environmentId || !["idle", "active"].includes(thread.status))
@@ -100,6 +132,7 @@ export function backlogService(bb: BbPluginApi, ops: {
       const env = await bb.sdk.environments.get({ environmentId: thread.environmentId });
       if (!env.path || !env.isWorktree || env.branchName !== run.branch) throw Error("Implementation branch changed.");
       const git = createGit("", async () => "");
+      worktree = env.path;
       await requireSpecBranch(env.path, run.branch);
       local = await git.head(env.path);
       if (local === run.baseCommit || !await git.isClean(env.path)) throw Error("Waiting for clean commits.");
@@ -107,9 +140,10 @@ export function backlogService(bb: BbPluginApi, ops: {
       number = target.branch === run.branch ? target.planningPr :
         (await createGitHub(repository, githubToken, AbortSignal.timeout(30000)).findOpenPullRequest(run.branch))?.number;
     }
-    const save = async (note: string, head: string, link?: Parameters<typeof store.sync>[3]) => {
+    const save = async (note: string, head: string, link?: Parameters<typeof store.sync>[3], previous?: number) => {
       if ((await ops.readRecord(t.project!, runId(t)))?.queuedAt !== run.queuedAt) throw Error("Run changed during sync.");
-      if (store.sync(t, note, head, link)) changed();
+      const updated = previous && link ? store.syncLayer(t, note, link, base, previous) : store.sync(t, note, head, link);
+      if (updated) changed();
       return `T-${id} · ${note}${number ? " · #" + number : ""} · ${head.slice(0, 8)}`;
     };
     if (!number) {
@@ -124,8 +158,18 @@ export function backlogService(bb: BbPluginApi, ops: {
     }
     const { pr, note } = await inspectPull(repository, githubToken, number, run);
     if (t.pr) return save(note, pr.head.sha);
-    if (pr.head.sha !== local || pr.head.ref !== run.branch || pr.base.ref !== base || pr.state !== "open")
-      throw Error("Expected an open PR from the exact implementation commit to the project base.");
+    if (pr.head.sha !== local || pr.head.ref !== run.branch || pr.state !== "open" || !worktree)
+      throw Error("Expected an open PR from the exact implementation commit.");
+    if (pr.base.ref !== base) {
+      const plan = store.stackPlan(id, repository, base);
+      if (!plan) throw Error("Expected a PR targeting the project base.");
+      const parent = await ticketStack(plan, repository, githubToken, () => {}).parent(AbortSignal.timeout(30000));
+      const previous = parent.numbers.at(-1);
+      if (!previous || parent.base !== pr.base.ref || !parent.parentTip || parent.parentTip !== pr.base.sha || parent.parentTip === local)
+        throw Error("PR must target the current stack tip.");
+      await createGit("", async () => "").requireAncestor(worktree, parent.parentTip, local);
+      return save(note, local, { spec: t.spec, project: t.project, repository, number, base: parent.base, branch: run.branch, anchor: local }, previous);
+    }
     return save(note, local, { spec: t.spec, project: t.project, repository, number, base, branch: run.branch, anchor: local });
   }
 
@@ -141,9 +185,10 @@ export function backlogService(bb: BbPluginApi, ops: {
         bb.log.warn(`T-${t.id} sync skipped: ${String(e).split("\n")[0]}`);
       }
     }
+    manager.refresh();
   }
 
-  async function runTicket({ id, revision, retry }: { id: number; revision: number; retry?: { project: string; spec: number; notes: string } }) {
+  async function runTicket({ id, revision, retry }: { id: number; revision: number; retry?: { project: string; spec: number; notes: string } }, managed?: { allowed(): boolean; session: object }) {
     const { project, specThread: planner } = store.prepareRun(id);
     if (store.ticket(id).revision !== revision) throw new Error("Ticket changed. Reload before running.");
     if (retry) {
@@ -191,7 +236,11 @@ export function backlogService(bb: BbPluginApi, ops: {
       } : { ...target, title, base };
     };
     const specPr = resolveTarget();
+    if (managed && (!managed.allowed() || !specThread || await ops.readRecord(project, runId(current))))
+      throw Error("Ticket already attempted or automatic run paused.");
+    if (managed && (!managed.allowed() || store.ticket(id).revision !== revision)) throw Error("Run changed before launch.");
     await ops.enqueue({
+      manager: managed?.session,
       project, githubToken, repository: code.repository, tracker: { kind: "ting", item: ticket, id, specThread },
       pullRequests: "spec", specPr, resolveTarget, notes: retry?.notes ?? null, spec: ticket.spec, ticket: ticket.ticket,
     });
@@ -225,6 +274,7 @@ export function backlogService(bb: BbPluginApi, ops: {
 
   async function stopTicket({ id }: { id: number }) {
     const t = store.ticket(id);
+    if (manager.state(t.spec)) await manager.control({ id: t.spec, action: "pause", revision: 0, limit: 1, tickets: [] });
     if (t.project) await ops.stopJob(t.project, runId(t));
     changed();
     return null;
@@ -330,6 +380,27 @@ ${spec.body}`,
   }
 
   const commands = {
+    "spec-workflow": cliCommand({
+      summary: "Run the user's approved selection from this spec thread, pause or stop",
+      options: {
+        mode: { type: "string", required: true, description: "next, auto, pause or stop" },
+        tickets: { type: "string", description: "Approved ticket:revision pairs from show-plan, separated by commas" },
+        revision: { type: "integer", min: 1, max: 1000000000, description: "Approved spec revision" },
+        parallel: { type: "integer", min: 1, max: 3, description: "Maximum active tickets (default 1)" },
+      },
+      async run({ options }, ctx) {
+        const spec = store.forThread(ctx.threadId ?? "");
+        const action = options.mode === "auto" ? "start" : options.mode;
+        if (action !== "next" && action !== "start" && action !== "pause" && action !== "stop") throw Error("Choose next, auto, pause or stop.");
+        const tickets = options.tickets?.split(",").map(pair => {
+          if (!/^[1-9]\d*:[1-9]\d*$/.test(pair)) throw Error("Use ticket:revision pairs.");
+          const [id, revision] = pair.split(":").map(Number);
+          return { id: id!, revision: revision! };
+        }) ?? [];
+        await manager.control({ id: spec.id, action, revision: options.revision ?? 0, limit: options.parallel ?? 1, tickets });
+        return { exitCode: 0, stdout: `S-${spec.id} · ${options.mode} requested` };
+      },
+    }),
     "sync-ticket": cliCommand({
       summary: "Verify implementation and PR status for this thread’s Ting ticket",
       options: { ticket: { type: "integer", required: true, min: 1, max: 1000000000, description: "Ticket number" } },
@@ -398,7 +469,7 @@ ${spec.body}`,
       summary: "Show this planning thread's Ting spec and tickets",
       async run(_, ctx) {
         const spec = store.forThread(ctx.threadId ?? "");
-        const plan = store.list().find(s => s.id === spec.id);
+        const plan = (await backlog()).find(s => s.id === spec.id);
         return { exitCode: 0, stdout: JSON.stringify({ ...plan, planningProject: spec.planningProject ?? ctx.projectId ?? null }) };
       },
     }),
@@ -467,9 +538,10 @@ ${spec.body}`,
     }),
   };
   return {
-    reconcile,
+    reconcile, manager,
     handlers: {
-      syncTicket: (input: { id: number }) => syncTicket(input), backlog, runTicket, reReview, stopTicket, planSpec, planStep, linkSpecPr,
+      manageSpec: manager.control,
+      syncTicket: (input: { id: number }) => syncTicket(input), backlog, runTicket: (input: Parameters<typeof runTicket>[0]) => runTicket(input), reReview, stopTicket, planSpec, planStep, linkSpecPr,
       async deleteBacklogItem(target: Parameters<typeof store.remove>[0]) {
         const id = target.kind === "spec" ? target.id : target.spec;
         const thread = store.spec(id).thread;
