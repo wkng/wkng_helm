@@ -58,6 +58,9 @@ export function ticketNumber(path: string): number | null {
 }
 
 export function createLocalBoard(files: ProjectFiles, dir: string, specThreadId?: string, lookup?: (spec: string, id: string) => Promise<Applied | null>): Board {
+  // bb requires JSON values even for optional RPC fields.
+  const thread = specThreadId === undefined ? {} : { specThreadId };
+
   async function layout() {
     const specs = new Map<string, { spec: boolean; issues: Map<number, string> }>();
     for (const path of await files.list(dir)) {
@@ -185,7 +188,7 @@ export function createLocalBoard(files: ProjectFiles, dir: string, specThreadId?
     async getSpec(slug): Promise<SpecDetail> {
       const s = await spec(slug);
       return {
-        specThreadId,
+        ...thread,
         id: s.slug,
         label: `${dir}/${s.slug}`,
         title: s.specDoc?.title ?? s.slug,
@@ -206,7 +209,7 @@ export function createLocalBoard(files: ProjectFiles, dir: string, specThreadId?
       const row = toRow(t, s.tickets);
       const status = await role(t.doc.status);
       return {
-        specThreadId,
+        ...thread,
         canTriage: !!specThreadId && (status === "needs-triage" || status === "needs-info"),
         id: row.id,
         label: row.label,

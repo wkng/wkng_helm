@@ -18,7 +18,8 @@ Single-context: `GLOSSARY.md` + `docs/adr/` at root. See `docs/agents/domain.md`
 
 Run these for every package you change. All must pass before you commit.
 
-- `plugins/combined-diff/`: `npm ci` (worktrees start without `node_modules`), then `npm run typecheck` and `npm test`.
-- `plugins/wkng-ting/`: same: `npm ci`, then `npm run typecheck` and `npm test`.
+In `plugins/combined-diff/`, `plugins/wkng-ting/`, `plugins/wkng-pulse/` and `plugins/wkng-thread-status/`:
+`npm ci` (worktrees start without `node_modules`), then `npm run typecheck` and `npm test`.
+`.github/workflows/check.yml` runs the same on every PR.
 
 In the bb sandbox `~/.npm` is not writable; prefix npm commands with `npm_config_cache="$TMPDIR/npm-cache"`.

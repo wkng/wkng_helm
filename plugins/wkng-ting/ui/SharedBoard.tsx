@@ -1,7 +1,8 @@
 import { experimental_useRpcMutation, experimental_useRpcQuery, useBbNavigate, type PluginRpcResult } from "@get-bb/plugin-sdk/app";
 import { useState, useEffect, useRef } from "react";
-import { exportPlan, type deletion } from "../backlog";
+import { exportPlan, unmergedPull, type deletion } from "../backlog";
 import { rpcContract } from "../rpc";
+import { eligible, runnable } from "../spec-manager";
 import { setupPrompt } from "./setup-prompt";
 import { PANEL_PATH } from "./route";
 import { DocsToggle } from "./DocsToggle";
@@ -54,7 +55,7 @@ export function SharedBoard({ project, projects, path, children }: {
         {!editingSpec && <label className="text-sm">Pull request strategy
           <select className={field} value={strategy} onChange={e => setStrategy(e.target.value === "stacked" ? "stacked" : "single")}>
             <option value="single">Single PR per repository</option>
-            <option value="stacked">Stacked PRs · one PR per ticket</option>
+            <option value="stacked">Spec PR + one PR per ticket into it</option>
           </select>
         </label>}
         {editingSpec && <p className="text-xs text-muted-foreground">Existing ticket assignments stay unchanged.</p>}
@@ -83,7 +84,7 @@ export function SharedBoard({ project, projects, path, children }: {
     {props => children({
       ...props,
       heading: <>
-        {spec.strategy === "stacked" && <span className="text-xs text-muted-foreground" title="Each ticket builds on the latest open PR in its repository">Stacked PRs</span>}
+        {spec.strategy === "stacked" && <span className="text-xs text-muted-foreground" title="Each ticket gets its own PR into the spec PR">Spec PR + ticket PRs</span>}
         {spec.pulls.map(p => <a className="text-sm underline" key={p.repository} title={p.branch}
           href={`https://github.com/${p.repository}/pull/${p.number}`} target="_blank" rel="noreferrer">
           {p.repository}#{p.number}
@@ -104,12 +105,12 @@ export function SharedBoard({ project, projects, path, children }: {
           <Button variant="ghost" onClick={() => setLinking(showLink ? null : linkKey)}>{showLink ? "Cancel" : "Link PR"}</Button>}
         <DeleteItem spec={spec} project={project} />
       </>,
-      extra: <>{alert}{showLink && <form key={linkKey} className="space-y-2" onSubmit={e => {
+      extra: <>{alert}<Workflow key={spec.id} spec={spec} />{showLink && <form key={linkKey} className="space-y-2" onSubmit={e => {
         e.preventDefault();
         const url = String(new FormData(e.currentTarget).get("url"));
         link.mutate({ id: spec.id, revision: spec.revision, project, url }).then(() => setLinking(null)).catch(() => undefined);
       }}>
-        <label className="text-sm">{spec.strategy === "stacked" ? "Use this PR as the bottom of the stack" : "Publish tickets to this PR"} in {current?.name}.
+        <label className="text-sm">{spec.strategy === "stacked" ? "Use this PR as the spec PR" : "Publish tickets to this PR"} in {current?.name}.
           <input required type="url" name="url" placeholder="https://github.com/owner/repo/pull/123" className={field} />
         </label>
         {link.error && <p role="alert" className="text-sm text-destructive">{link.error.message}</p>}
@@ -130,6 +131,7 @@ export type SharedProps = {
   panel?: {
     project: string;
     detail: ReturnType<typeof ticketView>;
+    specialists: string[];
     actions: React.ReactNode;
     editor?: React.ReactNode;
     result: string | null;
@@ -165,7 +167,7 @@ function SharedActions({ spec, projects, project, ticket, children }: {
   const stop = experimental_useRpcMutation({ contract: rpcContract, method: "stopTicket" });
   const error = save.error ?? run.error ?? stop.error;
   const editor = (t?: Ticket) => <Editor ticket key={t?.id ?? "new"} initial={t} pending={save.isPending} cancel={() => edit(null)}
-    submit={fields => save.mutate({ ...fields, ...(t && { id: t.id, revision: t.revision }), spec: spec.id, project: target || null, status, after })
+    submit={fields => save.mutate({ ...fields, ...(t && { id: t.id, revision: t.revision }), spec: spec.id, project: target || null, status, after, specialists })
       .then(() => edit(null)).catch(() => undefined)}>
     <div className="flex flex-col gap-2">
       <select aria-label="Implementation project" className={field} disabled={!!t?.pr} value={target} onChange={e => setTarget(e.target.value)}>
@@ -180,15 +182,35 @@ function SharedActions({ spec, projects, project, ticket, children }: {
       <select aria-label="Status" className={field} value={status} onChange={e => setStatus(e.target.value as Ticket["status"])}>
         <option value="todo">To do</option><option value="ready">Ready</option><option value="review">Review</option><option value="done">Done</option>
       </select>
+      {approved.length + unapproved.length > 0 && <fieldset className="flex flex-col gap-1 rounded-md border border-border px-3 py-2 text-sm">
+        <legend className="px-1 text-xs text-muted-foreground">Specialists</legend>
+        {approved.map(s => <label key={s.name} className="flex items-center gap-2 py-1">
+          <input type="checkbox" checked={specialists.includes(s.name)}
+            onChange={e => setSpecialists(e.target.checked ? [...specialists, s.name] : specialists.filter(name => name !== s.name))} />
+          <span className="min-w-0 flex-1 wrap-anywhere">{s.name}</span>
+          <span className="text-xs text-muted-foreground">{s.stage === "implement" ? "Implement" : "Review"}</span>
+        </label>)}
+        {unapproved.map(name => <label key={name} className="flex items-center gap-2 py-1">
+          <input type="checkbox" checked onChange={() => setSpecialists(specialists.filter(other => other !== name))} />
+          <span className="min-w-0 flex-1 wrap-anywhere">{name}</span>
+          <span className="text-xs text-destructive">Not approved</span>
+        </label>)}
+        {unapproved.length > 0 && <p role="status" className="text-xs text-muted-foreground">
+          Runs stop until you untick these or approve them in the implementation project’s settings.</p>}
+      </fieldset>}
     </div>
   </Editor>;
   const [after, setAfter] = useState<number | null>(null);
   const [target, setTarget] = useState("");
+  const [specialists, setSpecialists] = useState<string[]>([]);
+  const approved = projects.find(p => p.id === target)?.tracker?.specialists?.skills ?? [];
+  const unapproved = specialists.filter(name => !approved.some(s => s.name === name));
   const [status, setStatus] = useState<Ticket["status"]>("todo");
   function begin(t?: Ticket) {
     setAfter(t?.after ?? null);
     setTarget(t ? t.project ?? "" : spec.planningProject ?? project);
     setStatus(t?.status ?? "todo");
+    setSpecialists(t?.specialists ?? []);
     edit(t ?? "new");
   }
   useEffect(() => { edit(null); }, [ticket]);
@@ -204,7 +226,7 @@ function SharedActions({ spec, projects, project, ticket, children }: {
     add: <Button variant="primary" disabled={!!editing} onClick={() => begin()}>Add ticket</Button>,
     extra: <>{alert}{editing === "new" && editor()}</>,
     panel: selected && detail ? {
-      project: selected.project ?? project, detail, result: selected.result,
+      project: selected.project ?? project, detail, specialists: selected.specialists, result: selected.result,
       editor: editing && editing !== "new" && editing.id === selected.id ? <div className="overflow-y-auto p-5">{alert}{editor(editing)}</div> : undefined,
       actions: <>
         <span className="min-w-0 flex-1 truncate text-xs text-muted-foreground">
@@ -280,4 +302,43 @@ function DeleteItem({ project, spec, ticket }: { project: string; spec: Spec; ti
       </div>}
     </dialog>
   </>;
+}
+
+function Workflow({ spec }: { spec: Spec }) {
+  const request = experimental_useRpcMutation({ contract: rpcContract, method: "manageSpec" });
+  const [choosing, choose] = useState(false);
+  const [limit, setLimit] = useState(1);
+  const session = spec.manager;
+  const tickets = spec.tickets.filter(eligible);
+  const next = tickets.find(t => runnable(spec, t));
+  const active = spec.tickets.some(t => t.running);
+  const merge = spec.strategy === "stacked" ? tickets.map(t => unmergedPull(spec.tickets, t)).find(Boolean) : undefined;
+  if (!spec.thread || (!session && !next && !merge)) return null;
+  const control = (action: "start" | "next" | "pause" | "stop") => {
+    const selection = action === "next" && next ? [next] : action === "start" ? tickets : [];
+    void request.mutate({ id: spec.id, revision: spec.revision, action, limit,
+      tickets: selection.map(({ id, revision }) => ({ id, revision })) })
+      .then(() => choose(false)).catch(() => undefined);
+  };
+  return <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+    {session && !session.paused ? <>
+      <span className="flex-1">{session.message || "Spec running"} · {session.remaining} left to start · {session.limit} at a time</span>
+      <Button size="sm" variant="secondary" disabled={request.isPending} onClick={() => control("pause")}>Pause</Button>
+    </> : <>
+      <span className="flex-1">{session?.message || (merge ? `T-${merge.id} has an open PR. It must merge before the next ticket.` : "Ticket by ticket")}</span>
+      {!active && next && !choosing && <Button size="sm" variant="secondary" onClick={() => choose(true)}>Start spec</Button>}
+      {choosing && next && !active && <div className="flex w-full flex-wrap items-center gap-2 rounded-lg border border-border p-3">
+        <p className="w-full font-medium text-foreground">How should this spec run?</p>
+        <p className="w-full">Ask after T-{next.id}, or run {tickets.map(t => "T-" + t.id).join(", ")} until blocked or finished. PR approval and merge stay with you.</p>
+        <Button size="sm" variant="primary" disabled={request.isPending} onClick={() => control("next")}>Run T-{next.id} and ask</Button>
+        <Button size="sm" variant="secondary" disabled={request.isPending} onClick={() => control("start")}>Run automatically</Button>
+        <select aria-label="Automatic parallelism" value={limit} onChange={e => setLimit(Number(e.target.value))}>
+          {[1, 2, 3].map(n => <option key={n} value={n}>{n} at a time</option>)}
+        </select>
+        <Button size="sm" variant="ghost" onClick={() => choose(false)}>Cancel</Button>
+      </div>}
+    </>}
+    {session && (!session.paused || active) && <Button size="sm" variant="ghost" disabled={request.isPending} onClick={() => control("stop")}>Stop spec</Button>}
+    {request.error && <p className="w-full text-destructive" role="alert">{request.error.message}</p>}
+  </div>;
 }

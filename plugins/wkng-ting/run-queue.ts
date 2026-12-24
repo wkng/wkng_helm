@@ -3,13 +3,14 @@ import { applyEvent, queuedRecord, runKey, runLabel, type RunRecord, type RunTic
 import { MAX_ISSUES_CAP, SPEC_STOPPED, type SpecPr, type TingTicket } from "./ting.ts";
 
 export type Target = { pullRequests: "spec" | "ticket"; project: string; repository: string; githubToken: string; tracker: { kind: "ting"; item: TingTicket; id: number; specThread: string | null } | { kind: "github" } | { kind: "markdown"; directory: string; baseBranch: string } };
-export type Job = Target & RunTicket & { notes: string | null; specPr: SpecPr | null; reviewOnly?: RunRecord; resolveTarget?: () => SpecPr; from?: string };
+export type Job = Target & RunTicket & { manager?: object; notes: string | null; specPr: SpecPr | null; reviewOnly?: RunRecord; /** The run whose saved publication this one finishes. */ resume?: RunRecord; resolveTarget?: () => SpecPr; from?: string; /** The merged branch, for a re-review that has no spec PR target. */ trunk?: string };
 export const jobKey = (project: string, t: RunTicket) => `${project}:${runKey(t)}`;
 
 type Operations = {
   save(record: RunRecord): Promise<void>;
   execute(job: Job, signal: AbortSignal): Promise<void>;
   notifyStopped?(threadId: string, ticket: string): Promise<void>;
+  completed?(job: Job): void;
   slotsChanged(): void;
   onError(error: unknown): void;
 };
@@ -41,8 +42,9 @@ export function createRunQueue(ops: Operations) {
     }
     const queuedAt = Date.now();
     const record = queuedRecord(job.project, job, job.notes, new Date(queuedAt).toISOString());
-    if (job.reviewOnly) {
-      const { rounds, baseCommit, implementer, branch } = job.reviewOnly;
+    const previous = job.reviewOnly ?? job.resume;
+    if (previous) {
+      const { rounds, baseCommit, implementer, branch } = previous;
       Object.assign(record, { rounds, baseCommit, implementer, branch });
     }
     // A GitHub retry must keep needs-human until its notes have been saved.
@@ -83,6 +85,7 @@ export function createRunQueue(ops: Operations) {
       const controller = new AbortController();
       const done = ops.execute(job, controller.signal).catch(ops.onError).finally(() => {
         active.delete(key);
+        if (!disposed) ops.completed?.(job);
         ops.slotsChanged();
         pump();
       });

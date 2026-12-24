@@ -1,0 +1,42 @@
+import { githubRest } from "./github.ts";
+import type { RunRecord } from "./run-record.ts";
+
+type Review = { user: { id: number } | null; state: string; commit_id: string };
+type Pull = {
+  number: number; state: string; merged: boolean; user: { id: number };
+  base: { ref: string; sha?: string }; head: { ref: string; sha: string; repo: { full_name: string } | null };
+};
+
+export function reviewStatus(pr: Pull, reviews: Review[], run: Pick<RunRecord, "outcome" | "rounds">) {
+  if (pr.merged) return "Merged";
+  if (pr.state !== "open") return "Closed without merge";
+  const votes = new Map<number, string>();
+  for (const r of reviews) {
+    if (!r.user || r.user.id === pr.user.id || r.commit_id !== pr.head.sha) continue;
+    if (r.state === "DISMISSED") votes.delete(r.user.id);
+    if (r.state === "APPROVED" || r.state === "CHANGES_REQUESTED") votes.set(r.user.id, r.state);
+  }
+  const last = run.rounds.at(-1);
+  if ([...votes.values()].includes("CHANGES_REQUESTED")) return "Changes requested";
+  if ([...votes.values()].includes("APPROVED")) return "Approved";
+  if (last?.commit === pr.head.sha && last.pass === false) return "Changes requested";
+  if (run.outcome?.kind === "approved" && run.outcome.commit === pr.head.sha ||
+      run.outcome?.kind === "pass" && last?.pass && last.commit === pr.head.sha) return "Approved";
+  return "In review";
+}
+
+export async function inspectPull(repository: string, token: string, number: number, run: RunRecord) {
+  const call = githubRest(token, AbortSignal.timeout(30000), `/repos/${repository}`);
+  const pr = await call<Pull>("GET", `/pulls/${number}`);
+  if (pr.number !== number || pr.head.repo?.full_name.toLowerCase() !== repository.toLowerCase() || !pr.head.sha)
+    throw Error("Cannot verify the PR head repository.");
+  const reviews: Review[] = [];
+  if (pr.state === "open") {
+    for (let page = 1; ; page++) {
+      const batch = await call<Review[]>("GET", `/pulls/${number}/reviews?per_page=100&page=${page}`);
+      reviews.push(...batch);
+      if (batch.length < 100) break;
+    }
+  }
+  return { pr, note: reviewStatus(pr, reviews, run) };
+}

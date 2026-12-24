@@ -1,6 +1,9 @@
 import { githubRest } from "./github.ts";
 import { approvedDocs } from "./git.ts";
+import { createGitHub } from "./github.ts";
 import type { PullRequests, SpecPr } from "./ting.ts";
+
+const TICKET_PULLS = "This is the spec PR. Each reviewed ticket gets its own PR into this branch. Merge this PR when every ticket is in.";
 
 export async function openPlanningDraft(
   spec: Pick<SpecPr, "branch" | "base" | "title"> & { id: number; strategy?: string }, path: string, commit: string, baseTip: string,
@@ -24,8 +27,37 @@ export async function openPlanningDraft(
   return pulls.openPullRequest({
     head: spec.branch, base: spec.base, title: spec.title, draft: true,
     body: [`## Ting S-${spec.id}`, "Approved planning documents", ...files.map(f => "- `" + f + "`"),
-      "", spec.strategy === "stacked" ? "This is the bottom PR. Each reviewed ticket gets its own PR above it." : "Reviewed tickets will be added to this branch. Mark ready for review when the spec is complete."].join("\n"),
+      "", spec.strategy === "stacked" ? TICKET_PULLS : "Reviewed tickets will be added to this branch. Mark ready for review when the spec is complete."].join("\n"),
   });
+}
+
+/** Open the draft spec PR that ticket PRs merge into. GitHub needs one commit for a PR, so the branch starts with an empty one. */
+export async function openSpecPull(spec: { id: number; title: string; branch: string }, project: string, repository: string, base: string, token: string) {
+  const { branch } = spec;
+  if (!/^ting\/spec-[0-9a-f]+$/.test(branch) || branch === base) throw new Error("Expected a dedicated Ting spec branch.");
+  const signal = AbortSignal.timeout(60000);
+  const call = githubRest(token, signal, `/repos/${repository}`);
+  const pulls = createGitHub(repository, token, signal);
+  const tip = async (ref: string) => (await call<{ object: { sha: string } }>("GET", `/git/ref/heads/${ref}`)).object.sha;
+  const open = await pulls.findOpenPullRequest(branch);
+  if (open && open.base !== base) throw new Error(`Spec PR #${open.number} targets ${open.base}, expected ${base}.`);
+  let anchor = open?.sha;
+  if (!open && await pulls.branchExists(branch)) {
+    // An earlier attempt can stop between creating the branch and opening the PR.
+    const { files, ahead_by } = await call<{ files?: unknown[]; ahead_by: number }>("GET", `/compare/${base}...${branch}`);
+    if (files?.length !== 0 || ahead_by !== 1) throw new Error(`${branch} has work but no open PR. Check it before starting tickets.`);
+    anchor = await tip(branch);
+  } else if (!open) {
+    const parent = await tip(base);
+    const { tree } = await call<{ tree: { sha: string } }>("GET", `/git/commits/${parent}`);
+    const commit = await call<{ sha: string }>("POST", "/git/commits", { message: `Start S-${spec.id} · ${spec.title}`, tree: tree.sha, parents: [parent] });
+    await call("POST", "/git/refs", { ref: `refs/heads/${branch}`, sha: commit.sha });
+    anchor = commit.sha;
+  }
+  if (!anchor) throw new Error("Missing spec PR head.");
+  const number = open?.number ?? await pulls.openPullRequest({ head: branch, base, title: `S-${spec.id} · ${spec.title}`, draft: true,
+    body: `## Ting S-${spec.id}\n\n${TICKET_PULLS}` });
+  return { spec: spec.id, project, repository, number, branch, base, anchor };
 }
 
 export async function readSpecPull(spec: number, project: string, repository: string, base: string, url: string, token: string) {

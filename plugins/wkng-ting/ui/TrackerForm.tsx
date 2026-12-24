@@ -1,6 +1,7 @@
 import { experimental_useRpcMutation, experimental_useRpcQuery, type PluginRpcResult } from "@get-bb/plugin-sdk/app";
 import { useId, useState, type ReactNode } from "react";
 import { cn } from "@/lib/utils";
+import { trialPrompt, type ExecutionSkills, type Role, type SpecialistConfig } from "../execution-skills";
 import { rpcContract } from "../rpc";
 import { Button, Card } from "./ui";
 
@@ -14,7 +15,7 @@ export function TrackerForm(props: FormProps) {
   const { data, error } = experimental_useRpcQuery({ contract: rpcContract, method: "suggestTracker", input: { project: props.project.id } });
   const { data: accounts } = experimental_useRpcQuery({ contract: rpcContract, method: "githubAccounts", input: null });
   if (!data) return error ? <p role="alert">{error.message}</p> : <p role="status">Reading project settings…</p>;
-  return <TrackerFields {...props} suggested={data} accounts={accounts} />;
+  return <TrackerFields key={props.project.id} {...props} suggested={data} accounts={accounts} />;
 }
 
 function TrackerFields({ project, onDone, suggested, accounts }: FormProps & {
@@ -22,11 +23,14 @@ function TrackerFields({ project, onDone, suggested, accounts }: FormProps & {
   accounts: PluginRpcResult<(typeof rpcContract)["githubAccounts"]> | undefined;
 }) {
   const t = project.tracker;
+  const [skills, setSkills] = useState<Partial<ExecutionSkills>>(t?.skills ?? {});
+  const [specialists, setSpecialists] = useState<SpecialistConfig>(t?.specialists ?? { mode: "suggest", skills: [] });
   const start = t?.kind === "github" ? t : t?.code ?? suggested;
   const [kind, setKind] = useState<"ting" | "github">(t?.kind === "github" ? "github" : "ting");
   const [repository, setRepository] = useState(start.repository);
   const [githubUser, setGithubUser] = useState(start.githubUser);
   const [baseBranch, setBaseBranch] = useState(t && t.kind !== "github" ? (t.code?.baseBranch ?? "") : "");
+  const [evidence, setEvidence] = useState(t?.evidence ?? "off");
   const [nightly, setNightly] = useState(t?.kind === "github" && t.nightly);
   const [pullRequests, setPullRequests] = useState<"ticket" | "spec">(t?.pullRequests ?? "ticket");
   const save = experimental_useRpcMutation({ contract: rpcContract, method: "setTracker" });
@@ -40,7 +44,7 @@ function TrackerFields({ project, onDone, suggested, accounts }: FormProps & {
       kind === "github"
         ? { kind, ...gh, nightly, pullRequests }
         : { kind, code: gh.repository ? { ...gh, baseBranch: baseBranch.trim() || null } : null, pullRequests: "spec" as const };
-    await save.mutate({ project: project.id, tracker });
+    await save.mutate({ project: project.id, tracker: { ...tracker, evidence, skills, specialists } });
     onDone?.();
   }
 
@@ -97,6 +101,14 @@ function TrackerFields({ project, onDone, suggested, accounts }: FormProps & {
           {kind === "github" ? "GitHub" : "Implementation target (optional)"}
         </h2>
         <Card>
+          <Field label="PR evidence" htmlFor={ids.repo + "-evidence"} first>
+            <select id={ids.repo + "-evidence"} className={input} value={evidence} onChange={e => setEvidence(e.target.value as typeof evidence)}>
+              <option value="off">Off</option>
+              <option value="manual">Manual capture</option>
+              <option value="automatic">Automatic after a Ting push</option>
+            </select>
+          </Field>
+          <p className="px-4 pb-3 text-xs text-muted-foreground">Capture starts a separate Claude Code thread with mock data. Publishing always requires approval.</p>
           <Field label="Repository" htmlFor={ids.repo} first>
             <input
               id={ids.repo}
@@ -169,6 +181,11 @@ function TrackerFields({ project, onDone, suggested, accounts }: FormProps & {
         </Card>
       </section>
 
+      <details className="text-xs">
+        <summary className="cursor-pointer font-medium">Project skills</summary>
+        <ProjectSkills project={project.id} skills={skills} change={setSkills} specialists={specialists} changeSpecialists={setSpecialists} />
+      </details>
+
       {kind === "github" && (
         <section className="flex flex-col gap-2.5">
           <h2 className="text-[10.5px] leading-3.5 font-semibold tracking-[0.09em] text-muted-foreground uppercase">Automation</h2>
@@ -238,4 +255,103 @@ function Field({
       {children}
     </div>
   );
+}
+
+const roles = [
+  ["specSkill", "Coordinate spec"], ["ticketSkill", "Implement and fix"], ["reviewSkill", "Review code"],
+] as const;
+const control = "w-full min-w-0 rounded-md border border-border bg-popover px-2 py-1.5 text-foreground";
+function ProjectSkills({ project, skills, change, specialists, changeSpecialists }: {
+  project: string; skills: Partial<ExecutionSkills>; change: (next: Partial<ExecutionSkills>) => void;
+  specialists: SpecialistConfig; changeSpecialists: (next: SpecialistConfig) => void;
+}) {
+  const { data, error } = experimental_useRpcQuery({ contract: rpcContract, method: "skillCatalog", input: { project } });
+  const [provider, setProvider] = useState<"claude-code" | "codex">("claude-code");
+  const [trial, setTrial] = useState("");
+  const [task, setTask] = useState("");
+  if (!data) return <p role="status">{error?.message ?? "Reading installed skills…"}</p>;
+  const available = data.skills.filter(s => s.providers.includes(provider));
+  const selected = available.find(s => s.name === trial);
+  const workers = data.skills.filter(s => s.providers.includes("claude-code"));
+  function update(role: Role, name: string) {
+    const next = { ...skills };
+    if (name) next[role] = name;
+    else delete next[role];
+    change(next);
+  }
+  return <div className="mt-4 flex flex-col gap-3 leading-4">
+    <strong>Try a skill</strong>
+    <p className="text-muted-foreground">Copy a feedback prompt into a separate thread. This keeps your automation settings unchanged.</p>
+    <div className="flex gap-2">
+      <select aria-label="Trial provider" className={control + " max-w-32"} value={provider}
+        onChange={e => { setProvider(e.target.value === "codex" ? "codex" : "claude-code"); setTrial(""); }}>
+        <option value="claude-code">Claude Code</option><option value="codex">Codex</option>
+      </select>
+      <select aria-label="Trial skill" className={control} value={trial} onChange={e => setTrial(e.target.value)}>
+        <option value="">{available.length ? "Choose a skill" : "No skills available"}</option>
+        {available.map(s => <option key={s.name}>{s.name}</option>)}
+      </select>
+    </div>
+    {selected && <>
+      <p className="max-h-24 overflow-auto text-muted-foreground">{selected.description}</p>
+      <textarea aria-label="Trial task" className={control} placeholder="What should the skill look at?"
+        value={task} onChange={e => setTask(e.target.value)} />
+      {task.trim() && <label>Prompt · select to copy
+        <textarea readOnly rows={6} className={control + " mt-1 font-mono"} onFocus={e => e.currentTarget.select()}
+          value={trialPrompt(selected.name, provider, task)} />
+      </label>}
+    </>}
+    <strong className="mt-1 border-t border-border pt-4">Claude Code automation</strong>
+    <p className="text-muted-foreground">Only choose skills that support the role’s workflow. Saving changes affects future runs in this project.</p>
+    {roles.map(([role, label]) => {
+      const current = skills[role]?.replace(/^\//, "") ?? "";
+      const inherited = data.defaults[role].replace(/^\//, "");
+      const missing = !workers.some(s => s.name === (current || inherited));
+      return <label key={role} className="flex flex-col gap-1">{label}
+        <select className={control} value={current} onChange={e => update(role, e.target.value)}>
+          <option value="">Inherit · {inherited}</option>
+          {current && missing && <option value={current}>{current}</option>}
+          {workers.map(s => <option key={s.name}>{s.name}</option>)}
+        </select>
+        {missing && <span role="alert">Unavailable in this project. Runs using this skill will stop.</span>}
+      </label>;
+    })}
+    <Specialists config={specialists} change={changeSpecialists} installed={workers.map(s => s.name)} loadable={data.specialists} />
+  </div>;
+}
+
+function Specialists({ config, change, installed, loadable }: {
+  config: SpecialistConfig; change: (next: SpecialistConfig) => void; installed: string[]; loadable: string[];
+}) {
+  const { mode, skills } = config;
+  const setSkills = (next: SpecialistConfig["skills"]) => change({ mode, skills: next });
+  return <>
+    <strong className="mt-1 border-t border-border pt-4">Specialists</strong>
+    <p className="text-muted-foreground">Extra skills a Ting ticket can add to its implementer or reviewer. Each one uses more tokens.</p>
+    <label className="flex flex-col gap-1">Who chooses
+      <select className={control} value={mode} onChange={e => change({ mode: e.target.value as SpecialistConfig["mode"], skills })}>
+        <option value="manual">Manual · you choose per ticket</option>
+        <option value="suggest">Suggest · the spec thread asks you</option>
+        <option value="automatic">Automatic · the spec thread chooses</option>
+      </select>
+    </label>
+    {skills.map(s => <div key={s.name} className="flex flex-col gap-1">
+      <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+        <span className="min-w-0 flex-[1_0_14rem] wrap-anywhere">{s.name}</span>
+        <select aria-label={`Stage for ${s.name}`} className={control + " max-w-32"} value={s.stage}
+          onChange={e => setSkills(skills.map(other => other === s ? { ...s, stage: e.target.value === "review" ? "review" : "implement" } : other))}>
+          <option value="implement">Implement</option><option value="review">Review</option>
+        </select>
+        <Button size="sm" variant="ghost" aria-label={`Remove ${s.name}`} onClick={() => setSkills(skills.filter(other => other !== s))}>Remove</Button>
+      </div>
+      {!installed.includes(s.name) && <span role="alert">Unavailable in this project. Tickets using this skill will stop.</span>}
+    </div>)}
+    <div className="flex flex-wrap gap-2">
+      {([["implement", "Add to Implement"], ["review", "Add to Review"]] as const).map(([stage, label]) =>
+        <select key={stage} aria-label={label} className={control + " flex-[1_1_12rem]"} value="" onChange={e => setSkills([...skills, { name: e.target.value, stage }])}>
+          <option value="" disabled>{label}</option>
+          {loadable.filter(name => !skills.some(s => s.name === name)).map(name => <option key={name}>{name}</option>)}
+        </select>)}
+    </div>
+  </>;
 }

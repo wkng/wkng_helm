@@ -1,3 +1,4 @@
+import { posix } from "node:path";
 import type { SpecKey } from "./spec-store.ts";
 
 export function specBase(chosen: string | null, trackerBase: string, repoDefault: string) {
@@ -18,6 +19,25 @@ export function specAction(pr: "open" | "merged" | "closed") {
     case "merged": return "archive-and-delete-worktree";
     case "closed": return "keep-until-drop";
   }
+}
+
+/** The name macOS would open: it ignores case and folds characters such as the long s and ß. */
+export function foldPath(path: string) {
+  return path.normalize("NFKC").replace(/\p{Default_Ignorable_Code_Point}/gu, "").toUpperCase().toLowerCase().replaceAll("ς", "σ");
+}
+
+/** Repository paths that an instruction file at `from` loads with Claude Code's `@path` imports, folded. */
+export function importedPaths(from: string, content: string) {
+  return [...content.matchAll(/(?:^|[\s(])@((?:\\ |[^\s`])+)/g)].flatMap(match => {
+    const name = match[1]!.replaceAll("\\ ", " ");
+    return [name, name.split("#")[0]!].flatMap(path => [path, path.replace(/[.,;:!?)*_]+$/, "")]);
+  }).filter(name => name && !/^[/~]/.test(name))
+    .map(name => foldPath(posix.join(posix.dirname(from), name))).filter(path => path !== ".." && !path.startsWith("../"));
+}
+
+/** Instructions, skills, commands, hooks, tools and settings a worktree supplies to its own agents. */
+export function isAgentConfig(path: string) {
+  return /(^|\/)(\.(claude|agents|bb)(\/|$)|(\.mcp\.json|(CLAUDE|AGENTS)(\.local|\.override)?\.md)$)/i.test(foldPath(path));
 }
 
 export function isTerraformState(path: string) {

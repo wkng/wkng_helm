@@ -13,9 +13,9 @@
 import { execFile } from "node:child_process";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, posix } from "node:path";
 import { promisify } from "node:util";
-import { isTerraformState } from "./spec-rules.ts";
+import { foldPath, importedPaths, isAgentConfig, isTerraformState } from "./spec-rules.ts";
 import type { TingDeps } from "./ting.ts";
 
 const run = promisify(execFile);
@@ -79,6 +79,8 @@ async function runGit(args: string[], extraEnv: Record<string, string> = {}, sig
         GIT_CONFIG_NOSYSTEM: "1",
         GIT_CONFIG_GLOBAL: "/dev/null",
         GIT_TERMINAL_PROMPT: "0",
+        // A worktree's refs/replace could show these checks different content than the commit holds.
+        GIT_NO_REPLACE_OBJECTS: "1",
         ...extraEnv,
       },
       maxBuffer: 16 * 1024 * 1024,
@@ -214,6 +216,54 @@ export function createGit(remoteUrl: string, token: () => Promise<string>, signa
       ]);
       return out.split("\0").filter(Boolean);
     },
+    async unmergedAgentConfig(path, trunk, tip) {
+      // The reviewer's checkout is made by bb, which would follow replacements that these calls ignore.
+      if ((await git(path, ["for-each-ref", "--count=1", "refs/replace/"])).trim())
+        throw new Error("The repository has git replace refs, so the reviewed files cannot be verified. Remove them and retry.");
+      const base = await fetchBranch(path, remoteUrl, await token(), trunk, signal);
+      const changed = await git(path, [
+        "diff", "--name-only", "-z", "--no-renames", "--no-relative", "--ignore-submodules=all", `${base}...${tip}`,
+      ]);
+      const found = changed.split("\0").filter(isAgentConfig);
+      // A merged link can load instructions from a path the name check above does not cover. New or edited links
+      // are already in `found`. Compare the names macOS would open.
+      const within = (path: string, parent: string) => (path + "/").startsWith(parent + "/");
+      const touches = (a: string, b: string) => within(a, b) || within(b, a);
+      const edited = changed.split("\0").filter(Boolean).map(foldPath);
+      const tree = await git(path, ["ls-tree", "-r", "-z", "--full-tree", tip]);
+      const blobs = tree.split("\0").flatMap(entry => {
+        const file = /^(\d+) blob ([0-9a-f]+)\t([\s\S]+)$/.exec(entry);
+        return file ? [{ link: file[1] === "120000", blob: file[2]!, name: file[3]! }] : [];
+      });
+      const links = blobs.filter(file => file.link);
+      const isMarkdown = (name: string) => /\.md$/.test(foldPath(name));
+      const pending = blobs.filter(file => !file.link && isAgentConfig(file.name) && isMarkdown(file.name)).map(file => ({ ...file, from: file.name }));
+      for (const { blob, name } of links.filter(link => isAgentConfig(link.name))) {
+        const destination = await git(path, ["cat-file", "blob", blob]);
+        const target = posix.join(posix.dirname(name), destination).replace(/\/$/, "");
+        if (posix.isAbsolute(destination) || target === ".." || target.startsWith("../")) continue; // The branch cannot edit these.
+        // Imports in a linked file may resolve from the link or from its target, so check both.
+        const goal = foldPath(target);
+        for (const file of blobs.filter(file => !file.link && isMarkdown(file.name) && within(foldPath(file.name), goal)))
+          pending.push({ ...file, from: foldPath(name) + foldPath(file.name).slice(goal.length) }, { ...file, from: file.name });
+        if (isAgentConfig(target)) continue; // The name check covers it.
+        // A second link on the way could lead anywhere, so do not try to follow it.
+        const chained = links.some(other => other.name !== name && touches(foldPath(other.name), foldPath(target)));
+        if (target === "." ? edited.length : chained || edited.some(file => touches(file, foldPath(target)))) found.push(name);
+      }
+      // Instruction files can also import others by path, and those can import more.
+      const read = new Set<string>();
+      for (const file of pending) {
+        if (read.has(foldPath(file.from))) continue;
+        read.add(foldPath(file.from));
+        for (const target of importedPaths(file.from, await git(path, ["cat-file", "blob", file.blob]))) {
+          if (edited.includes(target) || links.some(link => !isAgentConfig(link.name) && within(target, foldPath(link.name)))) found.push(target);
+          const next = blobs.find(other => !other.link && foldPath(other.name) === target);
+          if (next) pending.push({ ...next, from: next.name });
+        }
+      }
+      return [...new Set(found)];
+    },
     async push(path, commit, branch, expected) {
       if (!FULL_HASH.test(commit)) throw new Error("push: commit is not a full hash");
       if (!/^[\w][\w./-]*$/.test(branch) || branch.includes("..")) throw new Error("push: unexpected branch name");
@@ -247,7 +297,7 @@ fi
   };
 }
 
-async function requireSpecBranch(path: string, branch: string) {
+export async function requireSpecBranch(path: string, branch: string) {
   const ref = (await git(path, ["symbolic-ref", "HEAD"])).trim();
   if (ref !== `refs/heads/${branch}`) throw new Error(`Expected spec branch ${branch}, found ${ref}`);
 }

@@ -16,7 +16,7 @@ type Key = { project: string; spec: string };
 const prose =
   "text-[14.5px] leading-6 text-foreground/75 [&_a]:underline [&_h1]:text-[15px] [&_h1]:font-semibold [&_h1]:text-foreground [&_h2]:text-[15px] [&_h2]:font-semibold [&_h2]:text-foreground [&_h3]:text-sm [&_h3]:font-semibold [&_h3]:text-foreground";
 
-/** The Spec tab: Problem, Solution, User stories with the tickets that deliver each, Out of scope; source and actions beside. */
+/** The Spec tab: Problem, Solution, User stories with the tickets that deliver each, Out of scope, then the rest as written; source and actions beside. */
 export function SpecTab({ spec, source, input, onOpenTicket }: { spec: SpecData; source: string | null; input: Key; onOpenTicket: (id: string) => void }) {
   const sections = specSections(spec.body);
   return (
@@ -34,6 +34,7 @@ export function SpecTab({ spec, source, input, onOpenTicket }: { spec: SpecData;
             {sections.solution && <Section title="Solution">{sections.solution}</Section>}
             {sections.stories.length > 0 && <Stories stories={sections.stories} tickets={spec.tickets} onOpen={onOpenTicket} />}
             {sections.outOfScope && <Section title="Out of scope">{sections.outOfScope}</Section>}
+            {sections.rest && <Markdown content={sections.rest} className={prose} />}
           </>
         )}
       </div>

@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { specialistNames } from "./execution-skills.ts";
 
 const id = z.number().int().positive();
 export const linkedPlanShape = z.object({ id, revision: id, next: z.enum(["to-spec", "to-tickets"]).nullable(), total: z.number(), completed: z.number() });
@@ -14,8 +15,9 @@ const assignment = {
 };
 const editable = z.object({ ...fields, id: id.optional(), revision: id.optional() });
 export const specInput = editable.extend({ strategy: z.enum(["single", "stacked"]).optional(), planningProject: assignment.project.optional() });
-export const ticketInput = editable.extend(assignment);
-export const storedTicket = z.object({ ...fields, ...saved, ...assignment, pr: z.string().nullable() });
+// Omitted specialists keep the saved choice, so older callers cannot clear it.
+export const ticketInput = editable.extend({ ...assignment, specialists: specialistNames.optional() });
+export const storedTicket = z.object({ ...fields, ...saved, ...assignment, specialists: z.array(z.string()), syncNote: z.string().nullish(), syncedHead: z.string().nullish(), pr: z.string().nullable() });
 export const specPull = z.object({
   spec: id, project: z.string(), repository: z.string(), number: id, branch: z.string(), base: z.string(), anchor: z.string(),
 });
@@ -63,11 +65,19 @@ export const migrations = [
     repository TEXT NOT NULL COLLATE NOCASE, project TEXT NOT NULL, number INTEGER NOT NULL,
     branch TEXT NOT NULL, UNIQUE(repository, number)
   )`,
+  // One reviewed commit per ticket on its way to its PR. Named before single PRs used it too.
   `CREATE TABLE stack_pending (
     ticket INTEGER PRIMARY KEY REFERENCES tickets(id) ON DELETE CASCADE,
     repository TEXT NOT NULL COLLATE NOCASE, base TEXT NOT NULL, parentTip TEXT, tip TEXT NOT NULL, body TEXT NOT NULL
   )`,
+  `ALTER TABLE tickets ADD COLUMN syncNote TEXT`,
+  `ALTER TABLE tickets ADD COLUMN syncedHead TEXT`,
+  `ALTER TABLE tickets ADD COLUMN specialists TEXT NOT NULL DEFAULT '[]'`,
 ];
+
+// SQLite holds the list as JSON text.
+const storedRow = z.object({ specialists: z.string() }).loose()
+  .transform(row => ({ ...row, specialists: JSON.parse(row.specialists) as unknown })).pipe(storedTicket);
 
 export type Database = { exec(sql: string): unknown; prepare(sql: string): {
   run(...args: (string | number | null)[]): unknown;
@@ -77,9 +87,26 @@ export type Database = { exec(sql: string): unknown; prepare(sql: string): {
 
 export const runId = (ticket: Pick<StoredTicket, "id" | "spec">) => ({ spec: `S-${ticket.spec}`, ticket: `T-${ticket.id}` });
 
+export function canSync(t: StoredTicket) {
+  return t.status === "ready" || t.status === "review" || (t.status === "done" && !!t.pr && t.syncNote !== "Merged");
+}
+
+/**
+ * The note on a ticket whose own PR is the spec PR, once it is approved or a ticket PR merged into it.
+ * It stays open until the whole spec merges, so it never blocks the next ticket.
+ */
+export const SPEC_PR_OPEN = "Spec PR open";
+
+/** Another ticket's PR that must merge into the spec PR before `t` can start on a stacked spec. */
+export function unmergedPull<T extends StoredTicket>(tickets: T[], t: StoredTicket) {
+  return tickets.find(o => o.id !== t.id && o.project === t.project && o.status === "review" && !!o.pr && o.syncNote !== SPEC_PR_OPEN);
+}
+
 export function dependencyReady(plan: StoredSpec, current: StoredTicket, previous: StoredTicket) {
-  return previous.status === "done" || (plan.strategy === "stacked" && previous.status === "review" &&
-    !!previous.pr && !!current.project && current.project === previous.project);
+  if (previous.status === "done") return !previous.pr || previous.syncNote === "Merged";
+  if (previous.status !== "review" || !previous.pr || !current.project || current.project !== previous.project) return false;
+  return plan.strategy === "stacked" ? previous.syncNote === SPEC_PR_OPEN
+    : previous.syncNote === "Approved" && !!previous.syncedHead;
 }
 
 export function createBacklog(db: Database, busy: (ticket: StoredTicket) => boolean = () => false) {
@@ -87,12 +114,12 @@ export function createBacklog(db: Database, busy: (ticket: StoredTicket) => bool
     return storedSpec.parse(db.prepare("SELECT * FROM specs WHERE id=?").get(id));
   }
   function ticket(id: number) {
-    return storedTicket.parse(db.prepare("SELECT * FROM tickets WHERE id=?").get(id));
+    return storedRow.parse(db.prepare("SELECT * FROM tickets WHERE id=?").get(id));
   }
   function list() {
     const tickets = new Map<number, StoredTicket[]>();
     for (const row of db.prepare("SELECT * FROM tickets ORDER BY id").all()) {
-      const t = storedTicket.parse(row);
+      const t = storedRow.parse(row);
       const group = tickets.get(t.spec) ?? [];
       group.push(t);
       tickets.set(t.spec, group);
@@ -121,7 +148,8 @@ export function createBacklog(db: Database, busy: (ticket: StoredTicket) => bool
     return storedSpec.parse(row);
   }
   function saveTicket(input: z.input<typeof ticketInput>) {
-    const { id, revision, title, body, project, status, after, spec: parent } = ticketInput.parse(input);
+    const { id, revision, title, body, project, status, after, spec: parent, specialists } = ticketInput.parse(input);
+    const extra = specialists ? JSON.stringify(specialists) : null;
     const plan = spec(parent);
     for (let next = after; next !== null;) {
       if (next === id) throw new Error("This dependency would create a cycle.");
@@ -129,21 +157,39 @@ export function createBacklog(db: Database, busy: (ticket: StoredTicket) => bool
       if (dependency.spec !== parent) throw new Error("Choose a dependency in the same spec.");
       next = dependency.after;
     }
+    let outdated = false;
     if (id) {
       const current = ticket(id);
       if (busy(current)) throw new Error("Stop this ticket before editing it.");
+      if (current.pr && status === "done" && current.syncNote !== "Merged")
+        throw Error("Sync the merged PR before marking this ticket done.");
       if (plan.strategy === "stacked" && current.pr && status === "ready")
         throw new Error("This ticket already has a stack PR. Use another ticket for follow-up work.");
-      if (pending(id)) throw new Error("Retry the pending stack publication before editing.");
+      if (pending(id)) {
+        if (plan.strategy === "stacked") throw new Error("Retry the pending stack publication before editing.");
+        // The reviewed commit no longer answers the ticket, or a human finished it.
+        outdated = title !== current.title || body !== current.body || project !== current.project || status === "done";
+      }
       if (current.pr && current.project !== project) throw new Error("A ticket with a PR cannot change projects.");
     }
-    const row = id
-      ? db.prepare("UPDATE tickets SET title=?,body=?,project=?,status=?,[after]=?,revision=revision+1 WHERE spec=? AND id=? AND revision=? RETURNING *")
-          .get(title, body, project, status, after, parent, id, revision ?? null)
-      : db.prepare("INSERT INTO tickets(id,title,body,project,status,[after],spec) VALUES((SELECT nextTicket FROM backlog_ids),?,?,?,?,?,?) RETURNING *")
-          .get(title, body, project, status, after, parent);
-    if (!row) throw new Error("Ticket changed. Reload before editing.");
-    return storedTicket.parse(row);
+    // A savepoint, because the scratch import saves tickets inside its own transaction.
+    db.exec("SAVEPOINT saveTicket");
+    try {
+      const row = id
+        ? db.prepare("UPDATE tickets SET title=?,body=?,project=?,status=?,[after]=?,specialists=COALESCE(?,specialists),revision=revision+1 WHERE spec=? AND id=? AND revision=? RETURNING *")
+            .get(title, body, project, status, after, extra, parent, id, revision ?? null)
+        : db.prepare("INSERT INTO tickets(id,title,body,project,status,[after],spec,specialists) VALUES((SELECT nextTicket FROM backlog_ids),?,?,?,?,?,?,COALESCE(?,'[]')) RETURNING *")
+            .get(title, body, project, status, after, parent, extra);
+      if (!row) throw new Error("Ticket changed. Reload before editing.");
+      if (outdated) forget(id!);
+      const saved = storedRow.parse(row);
+      db.exec("RELEASE saveTicket");
+      return saved;
+    } catch (error) {
+      db.exec("ROLLBACK TO saveTicket");
+      db.exec("RELEASE saveTicket");
+      throw error;
+    }
   }
   function remove(target: z.infer<typeof deletion>) {
     db.exec("BEGIN IMMEDIATE");
@@ -178,28 +224,40 @@ export function createBacklog(db: Database, busy: (ticket: StoredTicket) => bool
       throw error;
     }
   }
-  function linkPull(link: SpecPull, revision: number) {
+  function requireLinkable(link: SpecPull) {
     const plans = list();
-    const plan = plans.find(s => s.id === link.spec);
-    if (!plan || plan.revision !== revision) throw new Error("Spec changed. Reload before linking a PR.");
-    if (plan.tickets.some(busy)) throw new Error("Stop queued or running work before linking a PR.");
+    const plan = plans.find(s => s.id === link.spec)!;
     const prefix = `https://github.com/${link.repository}/pull/`.toLowerCase();
     if (plans.some(s => s.id !== link.spec && (s.branch === link.branch ||
         [s.docsPr, ...s.tickets.map(t => t.pr)].some(url => url?.toLowerCase() === prefix + link.number))))
       throw new Error("That branch or PR belongs to another spec.");
     if (db.prepare("SELECT 1 FROM stack_layers WHERE repository=? AND (spec=? OR number=? OR branch=?)")
           .get(link.repository, link.spec, link.number, link.branch) || plan.tickets.some(t => pending(t.id)))
-      throw new Error("Check existing stack publications before linking another PR.");
+      throw new Error("Finish existing publications before linking another PR.");
     if (plan.docsCommit && !plan.docsPr) throw new Error("Finish planning publication before linking a PR.");
     if ([plan.docsPr, ...plan.tickets.map(t => t.pr)].some(url => url?.toLowerCase().startsWith(prefix)) ||
         plan.pulls.some(p => p.repository.toLowerCase() === link.repository.toLowerCase()))
       throw new Error("This spec already has a PR in that repository.");
+  }
+  function insertPull(link: SpecPull) {
+    db.prepare("INSERT INTO spec_pulls(spec,project,repository,number,branch,base,anchor) VALUES(?,?,?,?,?,?,?)")
+      .run(link.spec, link.project, link.repository, link.number, link.branch, link.base, link.anchor);
+  }
+  /** Save the spec PR that Ting opened. The approved plan is the same, so its revision stays. */
+  function recordSpecPull(link: SpecPull) {
+    requireLinkable(link);
+    insertPull(link);
+  }
+  function linkPull(link: SpecPull, revision: number) {
+    const plan = list().find(s => s.id === link.spec);
+    if (!plan || plan.revision !== revision) throw new Error("Spec changed. Reload before linking a PR.");
+    if (plan.tickets.some(busy)) throw new Error("Stop queued or running work before linking a PR.");
+    requireLinkable(link);
     db.exec("BEGIN IMMEDIATE");
     try {
       const row = db.prepare("UPDATE specs SET revision=revision+1 WHERE id=? AND revision=? RETURNING id").get(link.spec, revision);
       if (!row) throw new Error("Spec changed. Reload before linking a PR.");
-      db.prepare("INSERT INTO spec_pulls(spec,project,repository,number,branch,base,anchor) VALUES(?,?,?,?,?,?,?)")
-        .run(link.spec, link.project, link.repository, link.number, link.branch, link.base, link.anchor);
+      insertPull(link);
       db.exec("COMMIT");
     } catch (error) {
       db.exec("ROLLBACK");
@@ -248,7 +306,7 @@ export function createBacklog(db: Database, busy: (ticket: StoredTicket) => bool
     if (t.status !== "ready") throw new Error("Mark this ticket ready before running it.");
     if (!t.project) throw new Error("Choose a project to implement this ticket.");
     const parent = spec(t.spec);
-    if (t.after && !dependencyReady(parent, t, ticket(t.after))) throw new Error(`Waiting for T-${t.after} to finish.`);
+    if (t.after && !dependencyReady(parent, t, ticket(t.after))) throw new Error(`Waiting for T-${t.after} to finish${parent.strategy === "stacked" ? " and merge" : ""}.`);
     if (parent.docsCommit && !parent.docsPr) throw new Error("Finish publishing the planning docs before starting tickets.");
     return {
       docsPr: parent.docsPr, docsCommit: parent.docsCommit,
@@ -260,8 +318,35 @@ export function createBacklog(db: Database, busy: (ticket: StoredTicket) => bool
     const row = db.prepare("SELECT * FROM stack_pending WHERE ticket=?").get(id);
     return row == null ? null : z.object({ repository: z.string(), base: z.string(), parentTip: z.string().nullable(), tip: z.string(), body: z.string() }).parse(row);
   }
+  const forget = (id: number) => { db.prepare("DELETE FROM stack_pending WHERE ticket=?").run(id); };
   function remember(id: number, repository: string, base: string, parentTip: string | null, tip: string, body: string) {
     db.prepare("INSERT INTO stack_pending(ticket,repository,base,parentTip,tip,body) VALUES(?,?,?,?,?,?)").run(id, repository, base, parentTip, tip, body);
+  }
+  function stackLayers(spec: number, repository: string) {
+    return z.array(z.object({ number: z.number(), branch: z.string() })).parse(
+      db.prepare("SELECT number,branch FROM stack_layers WHERE spec=? AND repository=? COLLATE NOCASE ORDER BY position").all(spec, repository));
+  }
+  /** The spec's layers in one repository, bottom first. */
+  function layersOf(plan: ReturnType<typeof list>[number], repository: string): { number: number; branch: string; anchor?: string }[] {
+    const seed =
+      plan.pulls.find(p => p.repository.toLowerCase() === repository.toLowerCase()) ??
+      (plan.docsPr?.toLowerCase().startsWith(`https://github.com/${repository}/pull/`.toLowerCase())
+        ? { number: Number(plan.docsPr.split("/").pop()), branch: plan.branch, anchor: plan.docsCommit ?? undefined } : undefined);
+    return [...(seed ? [seed] : []), ...stackLayers(plan.id, repository)];
+  }
+  function needsSpecPull(id: number, repository: string) {
+    const plan = list().find(s => s.id === id)!;
+    return plan.strategy === "stacked" && !layersOf(plan, repository).length;
+  }
+  /** Whether this ticket's own PR is the lowest unmerged layer, and whether the layer that targets it has merged. */
+  function specPullOwner(t: StoredTicket) {
+    const plan = list().find(s => s.id === t.spec)!;
+    const repository = t.pr?.match(/github\.com\/([^/]+\/[^/]+)\/pull\//)?.[1];
+    if (plan.strategy !== "stacked" || !repository) return null;
+    const prefix = `https://github.com/${repository}/pull/`.toLowerCase();
+    const owners = layersOf(plan, repository).map(l => plan.tickets.find(other => other.pr?.toLowerCase() === prefix + l.number));
+    const bottom = owners.findIndex(o => o?.syncNote !== "Merged");
+    return owners[bottom]?.id === t.id ? { accepted: owners[bottom + 1]?.syncNote === "Merged" } : null;
   }
   function stackPlan(id: number, repository: string, base: string) {
     const t = ticket(id);
@@ -269,35 +354,73 @@ export function createBacklog(db: Database, busy: (ticket: StoredTicket) => bool
     if (plan.strategy !== "stacked") return null;
     if (t.pr) throw new Error("Already published this ticket.");
     const repo = repository.toLowerCase();
-    const prefix = `https://github.com/${repo}/pull/`;
+    const running = plan.tickets.find(other => other.id !== id && other.project === t.project && busy(other));
+    if (running) throw Error(`T-${running.id} is running. A stacked spec runs one ticket at a time.`);
+    const open = unmergedPull(plan.tickets, t);
+    if (open) throw Error(specPullOwner(open) ? `T-${open.id} owns the spec PR. Wait for its approval before starting the next ticket.`
+      : `Merge the PR for T-${open.id} into the spec PR before starting the next ticket.`);
     const saved = pending(id);
     if (saved && saved.repository.toLowerCase() !== repo) throw new Error("Restore the pending ticket’s repository.");
-    const layers: { number: number; branch: string; anchor?: string }[] = [];
-    const linked = plan.pulls.find(p => p.repository.toLowerCase() === repo);
-    if (linked) layers.push(linked);
-    else if (plan.docsPr?.toLowerCase().startsWith(prefix))
-      layers.push({ number: Number(plan.docsPr.split("/").pop()), branch: plan.branch, anchor: plan.docsCommit ?? undefined });
     const waiting = db.prepare(`SELECT t.id FROM tickets t JOIN stack_pending p ON p.ticket=t.id
       WHERE t.spec=? AND p.repository=? AND t.id<>?`).get(plan.id, repository, id);
     if (waiting) throw new Error(`Finish publishing T-${z.object({ id: z.number() }).parse(waiting).id} first.`);
     if (db.prepare("SELECT 1 FROM stack_layers WHERE spec=? AND project=? AND repository<>?").get(plan.id, t.project, repository))
       throw new Error("The project repository changed during the stack.");
-    const history = db.prepare("SELECT number,branch FROM stack_layers WHERE spec=? AND repository=? ORDER BY position")
-      .all(plan.id, repository);
-    for (const row of history) layers.push(z.object({ number: z.number(), branch: z.string() }).parse(row));
-    return { layers, trunk: base, branch: `${plan.branch}-t${id}`, saved };
+    return { layers: layersOf(plan, repository), trunk: base, branch: `${plan.branch}-t${id}`, saved };
+  }
+  function syncLayer(t: StoredTicket, note: string, link: SpecPull, trunk: string, previous: number) {
+    const plan = stackPlan(t.id, link.repository, trunk);
+    const top = plan?.layers.at(-1);
+    if (!top || top.number !== previous || top.branch !== link.base || link.project !== t.project ||
+        t.spec !== link.spec || t.pr || plan?.layers.some(l => l.number === link.number || l.branch === link.branch) ||
+        db.prepare("SELECT 1 FROM spec_pulls WHERE repository=? AND (number=? OR branch=?)").get(link.repository, link.number, link.branch))
+      throw Error("Stack changed. Refresh before linking this PR.");
+    db.exec("BEGIN IMMEDIATE");
+    try {
+      sync(t, note, link.anchor);
+      db.prepare("INSERT INTO stack_layers(spec,repository,project,number,branch) VALUES(?,?,?,?,?)")
+        .run(t.spec, link.repository, t.project, link.number, link.branch);
+      db.prepare("UPDATE tickets SET status='review', pr=? WHERE id=?")
+        .run(`https://github.com/${link.repository}/pull/${link.number}`, t.id);
+      db.exec("COMMIT");
+      return true;
+    } catch (error) {
+      db.exec("ROLLBACK");
+      throw error;
+    }
+  }
+  function sync(t: StoredTicket, reviewed: string, head: string, link?: SpecPull) {
+    const owner = reviewed === "Approved" || reviewed === "In review" ? specPullOwner(t) : null;
+    const note = owner && (owner.accepted || reviewed === "Approved") ? SPEC_PR_OPEN : reviewed;
+    if (busy(t) || pending(t.id) || !t.project || !canSync(t) || ticket(t.id).revision !== t.revision)
+      throw Error("Ticket changed or busy. Refresh before syncing.");
+    if (link) {
+      const plan = list().find(s => s.id === t.spec)!;
+      const root = plan.pulls.find(p => p.repository.toLowerCase() === link.repository.toLowerCase());
+      if (link.spec !== t.spec || link.project !== t.project || t.pr ||
+          (root && (root.number !== link.number || root.branch !== link.branch || root.base !== link.base || root.project !== link.project)) ||
+          (plan.strategy === "stacked" && plan.tickets.some(other => other.pr?.toLowerCase() === `https://github.com/${link.repository}/pull/${link.number}`.toLowerCase())))
+        throw Error("Check the existing spec PR before linking this ticket.");
+      if (!root) linkPull(link, plan.revision);
+    }
+    const pr = link ? `https://github.com/${link.repository}/pull/${link.number}` : t.pr;
+    const status = note === "Merged" ? "done" : pr ? "review" : t.status;
+    if (t.syncNote === note && t.syncedHead === head && t.status === status && t.pr === pr) return false;
+    db.prepare("UPDATE tickets SET status=?, pr=?, syncNote=?, syncedHead=?, revision=revision+1 WHERE id=? AND revision=?")
+      .run(status, pr, note, head, t.id, t.revision);
+    return true;
   }
   function passed(id: number, repo: string, pr: number) {
     db.exec("BEGIN IMMEDIATE");
     try {
-      const result = storedTicket.parse(db.prepare("UPDATE tickets SET status='review', pr=?, revision=revision+1 WHERE id=? RETURNING *")
+      const result = storedRow.parse(db.prepare("UPDATE tickets SET status='review', syncNote=NULL, syncedHead=NULL, pr=?, revision=revision+1 WHERE id=? RETURNING *")
         .get(`https://github.com/${repo}/pull/${pr}`, id));
       const parent = spec(result.spec);
       if (parent.strategy === "stacked") {
         db.prepare("INSERT INTO stack_layers(spec,repository,project,number,branch) VALUES(?,?,?,?,?)")
           .run(parent.id, repo, result.project, pr, `${parent.branch}-t${id}`);
-        db.prepare("DELETE FROM stack_pending WHERE ticket=?").run(id);
       }
+      forget(id);
       db.exec("COMMIT");
       return result;
     } catch (error) {
@@ -321,15 +444,17 @@ export function createBacklog(db: Database, busy: (ticket: StoredTicket) => bool
     if (!row) throw new Error("Use this command in a Ting planning thread.");
     return storedSpec.parse(row);
   }
-  return { codePull, stackPlan, remember, linkPull, runBranch, remove, recordDocs, linkedPlan, list, spec, ticket, createPlan, saveSpec, saveTicket, prepareRun, passed, attach, forThread };
+  return { needsSpecPull, recordSpecPull, syncLayer, sync, codePull, stackPlan, pending, remember, forget, linkPull, runBranch, remove, recordDocs, linkedPlan, list, spec, ticket, createPlan, saveSpec, saveTicket, prepareRun, passed, attach, forThread };
 }
 
 export function exportPlan(spec: StoredSpec & { tickets: StoredTicket[] }) {
   return [
-    `# S-${spec.id} · ${spec.title}`, spec.body,
+    `# S-${spec.id} · ${spec.title}`,
+    `${spec.tickets.filter(t => t.status === "done").length}/${spec.tickets.length} tickets done`,
+    spec.body,
     ...spec.tickets.flatMap(t => [
       `## T-${t.id} · ${t.title}`,
-      [t.status, t.project ?? "Unassigned", t.after && `After T-${t.after}`, t.pr].filter(Boolean).join(" · "),
+      [t.status, t.project ?? "Unassigned", t.after && `After T-${t.after}`, t.specialists.length && `Specialists ${t.specialists.join(", ")}`, t.pr].filter(Boolean).join(" · "),
       t.body,
     ]),
   ].join("\n\n");

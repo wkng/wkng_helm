@@ -38,19 +38,23 @@ Search the shared board by title or ID. Read the spec and ticket in Ting or use 
 its linked thread. Use Edit to assign a bb project to each ticket, record the role, update status
 and set a dependency. A spec can span repositories. Tickets default to the planning project when available. Change or clear the project in Ting.
 Follow `docs/agents/triage-labels.md` and preserve human approval gates.
-The skill selects `ready` for fully specified ready-for-agent tickets. One tracked prerequisite gates execution until Done.
+The skill selects `ready` for fully specified ready-for-agent tickets. A same-project prerequisite can release work on a verified approved PR head. Cross-project dependencies require Done.
 Choose `todo` for missing inputs, unclear requirements, human work or untracked blockers. For existing tickets use
 `bb wkng-ting triage-ticket --ticket N --revision R --status ready|todo` with the ticket revision from `show-plan`.
 Include `--assign-default` to fill a missing assignment from the spec. This never starts work.
+If `show-plan` lists specialists, follow its guidance and pass `--specialists name,name` to `add-ticket` or `triage-ticket`.
 For `/triage`, record reasons and comments in the ticket body. Use the mapped status and dependencies.
 For `/implement`, check the parent spec, assignment and prerequisites. A Ting worker uses the supplied context.
 Ting handles review, publication and status updates for workers.
-For `/implement-spec` on an S- ID, use Ting's per-ticket execution below and track one PR per repository.
-Leave unassigned or blocked tickets for a human. The skill's single-branch workflow applies to other trackers.
+For `/implement-spec` on an S- ID, read the approved graph with `bb wkng-ting show-plan`.
+When Ting supplies a one-use dispatch command, use it for the approved selection or report a blocker
+with `--blocked`. Ting provides isolated agents, integration and cleanup for shared or stacked PRs.
+Without a pending dispatch, ask the human to approve the scope and workflow before starting a run.
+Leave unassigned or blocked tickets for a human. Keep PR approval and merge with the user.
 
 Choose Implement for an explicitly requested Ready ticket with a target and no open prerequisite.
 Ting runs implementation and review in isolated worktrees. It groups code changes by spec and repository.
-Passing work moves to Review with a PR link. After merge, mark Done in Ting. During manual implementation,
+Passing work moves to Review with a PR link. Ting syncs Done after merge. During manual implementation,
 reference the Ting ticket ID in the commit and PR. Keep planning data in bb.
 
 ## Legacy data

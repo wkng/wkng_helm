@@ -1,9 +1,11 @@
+import { executionSchema, specialistConfig } from "./execution-skills.ts";
 // RPC contract between the Ting page (app.tsx) and the server. The app imports only its type.
 import { defineRpcContract } from "@get-bb/plugin-sdk";
 import { specPull, deletion, linkedPlanShape, specInput, ticketInput as sharedTicketInput, storedSpec, storedTicket } from "./backlog.ts";
 import { draft, grillSkill, grillingEntry } from "./drafts.ts";
 import { z } from "zod";
 import { searchHit, specDetail, specSummary, ticketDetail } from "./board.ts";
+import { evidenceMode, evidenceView } from "./evidence-model.ts";
 import { ticketCode } from "./code.ts";
 import { ghAccount } from "./gh-accounts.ts";
 import { runRecordShape } from "./run-record.ts";
@@ -35,10 +37,10 @@ export const pullRequestMode = z.enum(["ticket", "spec"]);
  * and is where its tickets are read and runs build: on `baseBranch`, or the repo's default branch when that is null.
  */
 export const trackerConfig = z.discriminatedUnion("kind", [
-  z.object({ kind: z.literal("ting"), code: z.object({ ...github, baseBranch: branchName.nullable() }).nullable(), pullRequests: z.literal("spec") }).strict(),
+  z.object({ skills: executionSchema.partial().optional(), specialists: specialistConfig.optional(), evidence: evidenceMode.optional(), kind: z.literal("ting"), code: z.object({ ...github, baseBranch: branchName.nullable() }).nullable(), pullRequests: z.literal("spec") }).strict(),
   // `nightly`: the 02:00 run takes this project's eligible afk issues.
-  z.object({ kind: z.literal("github"), ...github, nightly: z.boolean().default(false), pullRequests: pullRequestMode.default("ticket") }).strict(),
-  z.object({ kind: z.literal("local"), directory: relativeDir, code: z.object({ ...github, baseBranch: branchName.nullable().default(null) }).strict().nullable(), pullRequests: pullRequestMode.optional().transform(() => "spec" as const) }).strict(),
+  z.object({ skills: executionSchema.partial().optional(), specialists: specialistConfig.optional(), evidence: evidenceMode.optional(), kind: z.literal("github"), ...github, nightly: z.boolean().default(false), pullRequests: pullRequestMode.default("ticket") }).strict(),
+  z.object({ skills: executionSchema.partial().optional(), specialists: specialistConfig.optional(), evidence: evidenceMode.optional(), kind: z.literal("local"), directory: relativeDir, code: z.object({ ...github, baseBranch: branchName.nullable().default(null) }).strict().nullable(), pullRequests: pullRequestMode.optional().transform(() => "spec" as const) }).strict(),
 ]);
 export type TrackerConfig = z.infer<typeof trackerConfig>;
 
@@ -68,15 +70,24 @@ export const rpcContract = defineRpcContract({
   /** The gh accounts logged in on this Mac; the active one is what gh and git over HTTPS use. */
   backlog: {
     input: z.null(),
-    output: z.array(storedSpec.extend({ pulls: z.array(specPull), tickets: z.array(storedTicket.extend({ running: z.boolean(), result: z.string().nullable() })) })),
+    output: z.array(storedSpec.extend({ manager: z.object({ paused: z.boolean(), limit: z.number(), message: z.string(), remaining: z.number() }).nullable(), pulls: z.array(specPull), tickets: z.array(storedTicket.extend({ running: z.boolean(), result: z.string().nullable() })) })),
     tags: () => ["backlog"],
   },
+  manageSpec: { input: z.object({
+    id: z.number().int().positive(), revision: z.number().int().positive(),
+    action: z.enum(["next", "start", "pause", "stop"]), limit: z.number().int().min(1).max(3),
+    tickets: z.array(z.object({ id: z.number().int().positive(), revision: z.number().int().positive() })),
+  }), output: z.null() },
   linkSpecPr: { input: z.object({ id: z.number().int().positive(), revision: z.number().int().positive(),
     project: projectId, url: z.string().max(512) }).strict(), output: specPull },
   deleteBacklogItem: { input: deletion, output: z.null() },
   saveSpec: { input: specInput, output: storedSpec },
   saveTicket: { input: sharedTicketInput, output: storedTicket },
   planSpec: { input: z.object({ id: z.number().int().positive(), project: projectId, skill: grillSkill.optional() }), output: z.string() },
+  evidence: { input: ticketInput, output: evidenceView, tags: k => ["evidence:" + k.project, trackersTag, ...boardTag(k)] },
+  captureEvidence: { input: ticketInput, output: z.null() },
+  publishEvidence: { input: ticketInput.extend({ digest: z.string().regex(/^[a-f0-9]{64}$/) }), output: z.null() },
+  syncTicket: { input: z.object({ id: z.number().int().positive() }), output: z.string() },
   runTicket: { input: z.object({ id: z.number().int().positive(), revision: z.number().int().positive() }), output: z.null() },
   reReview: { input: ticketInput, output: z.null() },
   stopTicket: { input: z.object({ id: z.number().int().positive() }), output: z.null() },
@@ -109,6 +120,12 @@ export const rpcContract = defineRpcContract({
       githubUser: z.string(),
     }),
     tags: () => [ghAccountsTag],
+  },
+  skillCatalog: {
+    input: z.object({ project: projectId }).strict(),
+    output: z.object({ defaults: executionSchema, skills: z.array(z.object({
+      name: z.string(), description: z.string().nullable(), providers: z.array(z.string()),
+    })), specialists: z.array(z.string()) }),
   },
   setTracker: {
     input: z.object({ project: projectId, tracker: trackerConfig }).strict(),

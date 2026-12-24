@@ -69,7 +69,7 @@ export function runSteps(
   const reviewAside = last && last.round > maxRounds ? `round ${last.round}` : last && r.rounds.some(x => x.pass && x !== last) ? `integration review · round ${last.round}` : last ? `round ${last.round} of ${maxRounds}` : `up to ${maxRounds} rounds`;
   return [
     { label: "Worktree base", state: worktree, aside: r.baseCommit?.slice(0, 7) ?? null },
-    { label: `Implementer · /tdd · ${reasoning.implementer}`, state: implementer, aside: implAside },
+    { label: `Implementer · ${reasoning.implementer}`, state: implementer, aside: implAside },
     { label: `Reviewer · ${reasoning.reviewer} · read only`, state: reviewer, aside: reviewAside },
     { label: "Push branch and open PR", state: push, aside: r.phase === "publishing-wait" ? "waiting to publish" : r.outcome?.kind === "pass" ? `PR #${r.outcome.pr}` : null },
   ];
@@ -88,10 +88,10 @@ export function reviewSummary(
 ): { tone: "fail" | "pass" | "quiet" | "findings"; title: string; detail?: string } | null {
   // A GitHub run labels its issue (in-progress, needs-human); a markdown run leaves its ticket alone.
   const github = r.spec === null;
-  if (r.interrupted) return { tone: "quiet", title: `The run stopped when the plugin reloaded.${github ? " Its in-progress label may still be on the issue." : ""}` };
+  if (r.interrupted) return { tone: "quiet", title: `The run stopped when the plugin reloaded.${github ? " Ting takes its in-progress label off within a minute." : ""}` };
   const o = r.outcome;
   if (!o) return null;
-  if (o.kind === "approved") return { tone: "pass", title: `Approved · ${o.commit.slice(0, 8)}`, detail: "Read-only review. Ting did not publish this commit." };
+  if (o.kind === "approved") return { tone: "pass", title: `Approved · ${o.commit.slice(0, 8)}`, detail: pr ? "Ting reviewed this commit and pushed nothing." : "Not published yet. Re-review to publish it." };
   if (o.kind === "pass") {
     const now = pr?.number === o.pr ? pr.state : null;
     const after = now === "merged" ? "was merged" : now === "closed" ? "was closed without merging" : now === "open" ? "is open for you" : "was opened";

@@ -23,6 +23,7 @@
     }
   },
   "include": [
+    "__tests__",
     "*.ts",
     "app.tsx",
     "ui",

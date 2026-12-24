@@ -17,6 +17,7 @@
     "allowImportingTsExtensions": true
   },
   "include": [
+    "__tests__",
     "*.ts",
     "*.tsx"
   ]
