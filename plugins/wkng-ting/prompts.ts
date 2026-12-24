@@ -52,6 +52,9 @@ const checkRules = shellGuidance + " Run checks directly using the repository’
 
 const commitRules = "Check your Git instructions before committing, including any restrictions on Co-Authored-By trailers. Verify the commit message with git log -1 --format=%B.";
 
+/** For changes a user can see. The reviewer opens the app too, so the check does not rest on the implementer's word. */
+const browserRules = "If the change affects what a user sees or does in a web UI, check it in bb's built-in browser. Load the `browser-automation` skill and open a local headless session. Do not use another browser tool, or a desktop session, which carries the user's sign-ins. Start the app the way the repository documents, with seeded data and its documented test sign-in only. Go through the changed flow, and check it at phone and desktop width. Look for console errors. Close the session and stop only the servers you started. Say what you checked and what you saw. If the app cannot run or needs a sign-in you do not have, say exactly what was not checked. Never claim an unchecked result.";
+
 const workerRole = "Use the supplied ticket as the tracker record. Ting runs the independent review after your commit. Do not start another review, spawn workers, push or open PRs.";
 
 const listSkills = (names: string[]) => names.map(name => `\`${name}\``).join(", ");
@@ -89,11 +92,12 @@ Rules:
 - Never commit to or check out \`main\`. Stay on the branch you were given.
 - ${infrastructureRules}
 - ${checkRules}
+- ${browserRules}
 - Never use \`--no-verify\`.
 - Keep the change to what the issue asks for.
 
 Finish with a short summary: what changed, tests added, checks run and their result,
-and any decision you made without asking.`, `<issue>
+what you saw in the browser, and any decision you made without asking.`, `<issue>
 ${ticketBlock(ticket)}
 </issue>${retry}`);
 }
@@ -116,6 +120,8 @@ Ting review constraints:
   into ignored paths. Leave \`git status --porcelain\` empty.
 - ${infrastructureRules}
 - ${checkRules}
+- ${browserRules} Save screenshots outside the worktree. A UI you could not open is not a reason for
+  VERDICT: INTERRUPTED. Report it above the findings.
 - If required checks or either review axis cannot be completed, explain why and end with VERDICT: INTERRUPTED.
 - Request changes for broken checks, Terraform state or secret values.
 ${specialists.length ? `- Also review the diff with these specialist skills, loaded with the Skill tool: ${listSkills(specialists)}.
@@ -145,6 +151,7 @@ export function fixPrompt(findings: string, skill = defaultSkills.ticketSkill): 
 checks in AGENTS.md, leave the working tree clean, and reply with a short summary. ${commitRules}
 ${infrastructureRules}
 ${checkRules}
+${browserRules}
 ${workerRole}`, `<findings>
 ${findings}
 </findings>`);

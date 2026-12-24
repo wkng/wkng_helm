@@ -57,6 +57,10 @@ a new fix once more. Unresolved findings return to the user. **Re-review** check
 in the existing worktree without pushing. Ting handles publication. PR approval and merge
 remain with the user.
 
+For changes to a web UI, the implementer and the reviewer each check the running app in bb's built-in
+browser, headless and in their own thread. A UI they could not open is reported, not failed. For
+useful checks, document how to start the app with test data and a test sign-in in `AGENTS.md`.
+
 ### Specialists
 
 A Ting ticket can add specialist skills, such as one for interface polish while building or an
