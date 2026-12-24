@@ -11,6 +11,8 @@ and the **Ting** plugin (`wkng-ting`) turns GitHub issues labelled `afk` into re
 | `wkng-ting` plugin | installed from `plugins/wkng-ting/` (a local path, so a rebuild plus `bb plugin reload wkng-ting` picks up changes) |
 | `combined-diff` plugin | installed from `plugins/combined-diff/` |
 | Matt Pocock's skills | `.claude/skills/` and `.agents/skills/`, pinned in `skills-lock.json` |
+| Better Interface and `emil-design-eng` skills | `.agents/skills/`, pinned in `skills-lock.json`, licenses in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) |
+| `build-paper` skill | `.bb/skills/build-paper/`, our own Paper version of `build-design` |
 | Git hooks | `.githooks/`, enabled with `git config core.hooksPath .githooks`: `pre-commit` refuses `infra/` and Terraform state, `pre-push` refuses `main` and `master` |
 | `gh` | the GitHub logins Ting reads tokens from (`gh auth token --user <account>`) |
 
