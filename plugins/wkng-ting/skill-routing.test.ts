@@ -7,7 +7,9 @@ import { invokeSkill } from "./execution-skills.ts";
 import { backlogService, reportStatus } from "./backlog-service.ts";
 import { implementerPrompt, reviewerPrompt, fixPrompt, reconcilePrompt, commitNudgePrompt } from "./prompts.ts";
 
-function fixture() {
+type Approved = Awaited<ReturnType<Parameters<typeof backlogService>[1]["specialists"]>>;
+
+function fixture(approved: Approved = null) {
   const db = new DatabaseSync(":memory:");
   const sent: string[] = [];
   let status = "idle";
@@ -28,7 +30,7 @@ function fixture() {
   };
   const unexpected = async (): Promise<never> => { throw new Error("Planning must not touch workers or code trackers"); };
   const shared = backlogService(bb as unknown as BbPluginApi, {
-    specSkill: async () => "mattpocock-skills:implement-spec", capacity: () => true, stopManaged: unexpected, isBusy: () => false, requireTracker: unexpected, readRecord: async () => null, enqueue: unexpected, stopJob: unexpected,
+    specSkill: async () => "mattpocock-skills:implement-spec", specialists: async () => approved, capacity: () => true, stopManaged: unexpected, isBusy: () => false, requireTracker: unexpected, readRecord: async () => null, enqueue: unexpected, stopJob: unexpected,
   });
   return { ...shared, sent, busy: () => { status = "active"; } };
 }
@@ -198,7 +200,7 @@ test("New idea remembers stacked PRs for this plan only", async () => {
 });
 
 test("spec reports show queue and worker outcomes over stale ready status", () => {
-  const t = { id: 1, spec: 1, revision: 1, title: "Test", body: "", status: "ready" as const, after: null, project: "proj_a", pr: null };
+  const t = { id: 1, spec: 1, revision: 1, title: "Test", body: "", status: "ready" as const, after: null, project: "proj_a", specialists: [], pr: null };
   assert.equal(reportStatus(t, true, { phase: "queued", outcome: null }), "Queued");
   assert.equal(reportStatus(t, true, { phase: "reviewing", outcome: null }), "Running");
   assert.equal(reportStatus(t, false, { phase: "done", outcome: { kind: "changes", updated: false } }), "Changes requested");
@@ -223,4 +225,42 @@ test("a spec workflow sends the wrapped skill to the planning thread and blocks 
   const run = sent[0].match(/dispatch-spec --run ([a-f0-9-]+)/)![1];
   await commands["dispatch-spec"].run({ ...args, options: { run, blocked: true } }, ctx);
   assert.equal((await handlers.backlog())[0].manager?.paused, true);
+});
+
+const approved = (mode: "manual" | "suggest" | "automatic") => ({ mode, skills: [
+  { name: "polish", stage: "implement" as const, description: "Motion and states" },
+  { name: "audit", stage: "review" as const, description: "Accessibility" },
+] });
+
+test("planning threads see approved specialists and can only assign those", async () => {
+  const { commands, handlers } = fixture(approved("suggest"));
+  const ctx = { threadId: "thr_a", projectId: "proj_a" };
+  const args = { positionals: {}, passthrough: [], help: "" };
+  await commands["create-plan"].run({ ...args, options: { title: "Work", body: "Scope" } }, ctx);
+  const add = async (specialists?: string) => commands["add-ticket"].run({ ...args,
+    options: { title: "Form", body: "", status: "ready", specialists } }, ctx);
+  await add();
+  await add("polish, audit");
+  await assert.rejects(add("unknown"), /not an approved specialist/);
+  await assert.rejects(add("polish,polish"), /once/);
+  const tickets = async () => (await handlers.backlog())[0].tickets;
+  assert.deepEqual((await tickets()).map(t => t.specialists), [[], ["polish", "audit"]]);
+  const triage = async (revision: number, specialists?: string) => commands["triage-ticket"].run({ ...args,
+    options: { ticket: 2, revision, status: "ready", specialists } }, ctx);
+  await triage(1);
+  assert.deepEqual((await tickets())[1].specialists, ["polish", "audit"]);
+  await triage(2, "none");
+  assert.deepEqual((await tickets())[1].specialists, []);
+  const shown = JSON.parse(String((await commands["show-plan"].run({ ...args, options: {} }, ctx)).stdout));
+  assert.deepEqual(shown.specialists.approved, approved("suggest").skills);
+  assert.match(shown.specialists.guidance, /user approved/);
+});
+
+test("manual projects keep agents from assigning specialists", async () => {
+  const { commands } = fixture(approved("manual"));
+  const ctx = { threadId: "thr_a", projectId: "proj_a" };
+  const args = { positionals: {}, passthrough: [], help: "" };
+  await commands["create-plan"].run({ ...args, options: { title: "Work", body: "Scope" } }, ctx);
+  await assert.rejects(async () => commands["add-ticket"].run({ ...args,
+    options: { title: "Form", body: "", specialists: "polish" } }, ctx), /by hand/);
 });

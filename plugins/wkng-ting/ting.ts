@@ -1,6 +1,6 @@
 // Ting's loop: pure control flow over injected tracker, pull-request, agent-thread and
 // git operations, so every rule here is enforced by code and covered by tests.
-import type { ExecutionSkills } from "./execution-skills.ts";
+import { noSpecialists, type ExecutionSkills, type Specialists } from "./execution-skills.ts";
 import type { ticketStack } from "./stack.ts";
 import { reconcilePrompt, commitNudgePrompt, fixPrompt, implementerPrompt, reviewerPrompt } from "./prompts.ts";
 import { canMerge, isTerraformState } from "./spec-rules.ts";
@@ -150,6 +150,8 @@ export type TingDeps = {
 
 export type TingConfig = {
   skills?: ExecutionSkills;
+  /** Extra skills chosen for this ticket, by the stage that loads them. */
+  specialists?: Specialists;
   maxIssues: number;
   /** The branch PRs merge into. */
   baseBranch: string;
@@ -289,6 +291,9 @@ async function runIssueSteps(
   const archive = (id: string) => agents.archive(id).catch(error => deps.log(`Could not archive ${id}: ${error}`));
 
   deps.record(n, { type: "started" });
+  const specialists = cfg.specialists ?? noSpecialists;
+  const requested = reviewOnly ? specialists.review : [...specialists.implement, ...specialists.review];
+  if (requested.length) deps.record(n, { type: "specialists", names: requested });
   await tracker.started(n);
   try {
     const ticket = await tracker.getTicket(n);
@@ -322,7 +327,7 @@ async function runIssueSteps(
       }
     }
     signal.throwIfAborted();
-    const impl = reviewOnly ?? await agents.spawnImplementer(ticket, implementerPrompt(ticket, notes, cfg.skills?.ticketSkill), from, parent?.parentTip ?? existing?.sha, parent?.anchor);
+    const impl = reviewOnly ?? await agents.spawnImplementer(ticket, implementerPrompt(ticket, notes, cfg.skills?.ticketSkill, specialists.implement), from, parent?.parentTip ?? existing?.sha, parent?.anchor);
     implId = impl.threadId;
     let base = impl.base;
     deps.record(n, { type: "implementer", threadId: implId });
@@ -358,7 +363,7 @@ async function runIssueSteps(
         implId,
         ws.branch,
         round,
-        reviewerPrompt(ticket, ws.branch, base, round, limit, cfg.skills?.reviewSkill),
+        reviewerPrompt(ticket, ws.branch, base, round, limit, cfg.skills?.reviewSkill, specialists.review),
       );
       deps.record(n, { type: "review-started", round, threadId: revId, commit: implHead, files: checked.files });
       deps.log(`${label} reviewer ${revId} round ${round}`);

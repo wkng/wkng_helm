@@ -42,6 +42,7 @@ The skill selects `ready` for fully specified ready-for-agent tickets. A same-pr
 Choose `todo` for missing inputs, unclear requirements, human work or untracked blockers. For existing tickets use
 `bb wkng-ting triage-ticket --ticket N --revision R --status ready|todo` with the ticket revision from `show-plan`.
 Include `--assign-default` to fill a missing assignment from the spec. This never starts work.
+If `show-plan` lists specialists, follow its guidance and pass `--specialists name,name` to `add-ticket` or `triage-ticket`.
 For `/triage`, record reasons and comments in the ticket body. Use the mapped status and dependencies.
 For `/implement`, check the parent spec, assignment and prerequisites. A Ting worker uses the supplied context.
 Ting handles review, publication and status updates for workers.

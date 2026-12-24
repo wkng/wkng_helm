@@ -5,7 +5,7 @@ import { specManager, type Plan, type Item } from "./spec-manager.ts";
 
 function fixture(autoDispatch = true) {
   const item = (id: number): Item => ({ id, spec: 7, revision: 1, title: "Work", body: "", status: "ready",
-    project: "proj_web", after: null, pr: null, running: false, result: null });
+    project: "proj_web", after: null, specialists: [], pr: null, running: false, result: null });
   const a = item(1), b = item(2);
   const plan: Plan = { id: 7, title: "Spec", body: "", revision: 1, docsCommit: null, docsPr: null,
     thread: "thr_spec", branch: "spec", planningProject: "proj_web", strategy: "single", tickets: [a, b] };

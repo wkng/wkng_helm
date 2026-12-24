@@ -795,3 +795,20 @@ test("custom skill settings drive the implementer, fixes and each review", async
   assert.deepEqual(prompts.map(p => p.split(" ")[0]), ["/local:build", "/local:check", "/local:build", "/local:check"]);
   assert.ok(prompts.every(p => p.includes("<ting>") && p.includes("</ting>")));
 });
+
+test("specialists reach only the worker for their stage and are recorded once", async () => {
+  const { deps, prompts, events } = fake();
+  const specialists = { implement: ["polish"], review: ["audit"] };
+  await runIssue(deps, { ...cfg, specialists }, one, live());
+  const [impl, review] = prompts;
+  assert.match(impl, /Skill tool: `polish`/);
+  assert.doesNotMatch(impl, /audit/);
+  assert.match(review, /Skill tool: `audit`/);
+  assert.doesNotMatch(review, /polish/);
+  assert.equal(events.filter(e => e === "#1 specialists").length, 1);
+
+  const plain = fake();
+  await runIssue(plain.deps, cfg, one, live());
+  assert.ok(plain.prompts.every(p => !p.includes("Skill tool")));
+  assert.ok(!plain.events.includes("#1 specialists"));
+});

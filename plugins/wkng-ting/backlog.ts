@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { specialistNames } from "./execution-skills.ts";
 
 const id = z.number().int().positive();
 export const linkedPlanShape = z.object({ id, revision: id, next: z.enum(["to-spec", "to-tickets"]).nullable(), total: z.number(), completed: z.number() });
@@ -14,8 +15,9 @@ const assignment = {
 };
 const editable = z.object({ ...fields, id: id.optional(), revision: id.optional() });
 export const specInput = editable.extend({ strategy: z.enum(["single", "stacked"]).optional(), planningProject: assignment.project.optional() });
-export const ticketInput = editable.extend(assignment);
-export const storedTicket = z.object({ ...fields, ...saved, ...assignment, syncNote: z.string().nullish(), syncedHead: z.string().nullish(), pr: z.string().nullable() });
+// Omitted specialists keep the saved choice, so older callers cannot clear it.
+export const ticketInput = editable.extend({ ...assignment, specialists: specialistNames.optional() });
+export const storedTicket = z.object({ ...fields, ...saved, ...assignment, specialists: z.array(z.string()), syncNote: z.string().nullish(), syncedHead: z.string().nullish(), pr: z.string().nullable() });
 export const specPull = z.object({
   spec: id, project: z.string(), repository: z.string(), number: id, branch: z.string(), base: z.string(), anchor: z.string(),
 });
@@ -69,7 +71,12 @@ export const migrations = [
   )`,
   `ALTER TABLE tickets ADD COLUMN syncNote TEXT`,
   `ALTER TABLE tickets ADD COLUMN syncedHead TEXT`,
+  `ALTER TABLE tickets ADD COLUMN specialists TEXT NOT NULL DEFAULT '[]'`,
 ];
+
+// SQLite holds the list as JSON text.
+const storedRow = z.object({ specialists: z.string() }).loose()
+  .transform(row => ({ ...row, specialists: JSON.parse(row.specialists) as unknown })).pipe(storedTicket);
 
 export type Database = { exec(sql: string): unknown; prepare(sql: string): {
   run(...args: (string | number | null)[]): unknown;
@@ -95,12 +102,12 @@ export function createBacklog(db: Database, busy: (ticket: StoredTicket) => bool
     return storedSpec.parse(db.prepare("SELECT * FROM specs WHERE id=?").get(id));
   }
   function ticket(id: number) {
-    return storedTicket.parse(db.prepare("SELECT * FROM tickets WHERE id=?").get(id));
+    return storedRow.parse(db.prepare("SELECT * FROM tickets WHERE id=?").get(id));
   }
   function list() {
     const tickets = new Map<number, StoredTicket[]>();
     for (const row of db.prepare("SELECT * FROM tickets ORDER BY id").all()) {
-      const t = storedTicket.parse(row);
+      const t = storedRow.parse(row);
       const group = tickets.get(t.spec) ?? [];
       group.push(t);
       tickets.set(t.spec, group);
@@ -129,7 +136,8 @@ export function createBacklog(db: Database, busy: (ticket: StoredTicket) => bool
     return storedSpec.parse(row);
   }
   function saveTicket(input: z.input<typeof ticketInput>) {
-    const { id, revision, title, body, project, status, after, spec: parent } = ticketInput.parse(input);
+    const { id, revision, title, body, project, status, after, spec: parent, specialists } = ticketInput.parse(input);
+    const extra = specialists ? JSON.stringify(specialists) : null;
     const plan = spec(parent);
     for (let next = after; next !== null;) {
       if (next === id) throw new Error("This dependency would create a cycle.");
@@ -148,12 +156,12 @@ export function createBacklog(db: Database, busy: (ticket: StoredTicket) => bool
       if (current.pr && current.project !== project) throw new Error("A ticket with a PR cannot change projects.");
     }
     const row = id
-      ? db.prepare("UPDATE tickets SET title=?,body=?,project=?,status=?,[after]=?,revision=revision+1 WHERE spec=? AND id=? AND revision=? RETURNING *")
-          .get(title, body, project, status, after, parent, id, revision ?? null)
-      : db.prepare("INSERT INTO tickets(id,title,body,project,status,[after],spec) VALUES((SELECT nextTicket FROM backlog_ids),?,?,?,?,?,?) RETURNING *")
-          .get(title, body, project, status, after, parent);
+      ? db.prepare("UPDATE tickets SET title=?,body=?,project=?,status=?,[after]=?,specialists=COALESCE(?,specialists),revision=revision+1 WHERE spec=? AND id=? AND revision=? RETURNING *")
+          .get(title, body, project, status, after, extra, parent, id, revision ?? null)
+      : db.prepare("INSERT INTO tickets(id,title,body,project,status,[after],spec,specialists) VALUES((SELECT nextTicket FROM backlog_ids),?,?,?,?,?,?,COALESCE(?,'[]')) RETURNING *")
+          .get(title, body, project, status, after, parent, extra);
     if (!row) throw new Error("Ticket changed. Reload before editing.");
-    return storedTicket.parse(row);
+    return storedRow.parse(row);
   }
   function remove(target: z.infer<typeof deletion>) {
     db.exec("BEGIN IMMEDIATE");
@@ -346,7 +354,7 @@ export function createBacklog(db: Database, busy: (ticket: StoredTicket) => bool
   function passed(id: number, repo: string, pr: number) {
     db.exec("BEGIN IMMEDIATE");
     try {
-      const result = storedTicket.parse(db.prepare("UPDATE tickets SET status='review', syncNote=NULL, syncedHead=NULL, pr=?, revision=revision+1 WHERE id=? RETURNING *")
+      const result = storedRow.parse(db.prepare("UPDATE tickets SET status='review', syncNote=NULL, syncedHead=NULL, pr=?, revision=revision+1 WHERE id=? RETURNING *")
         .get(`https://github.com/${repo}/pull/${pr}`, id));
       const parent = spec(result.spec);
       if (parent.strategy === "stacked") {
@@ -385,7 +393,7 @@ export function exportPlan(spec: StoredSpec & { tickets: StoredTicket[] }) {
     `# S-${spec.id} · ${spec.title}`, spec.body,
     ...spec.tickets.flatMap(t => [
       `## T-${t.id} · ${t.title}`,
-      [t.status, t.project ?? "Unassigned", t.after && `After T-${t.after}`, t.pr].filter(Boolean).join(" · "),
+      [t.status, t.project ?? "Unassigned", t.after && `After T-${t.after}`, t.specialists.length && `Specialists ${t.specialists.join(", ")}`, t.pr].filter(Boolean).join(" · "),
       t.body,
     ]),
   ].join("\n\n");

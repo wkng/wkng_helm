@@ -24,7 +24,7 @@ import { serial } from "./serial.ts";
 import { backlogService } from "./backlog-service.ts";
 import { createSpecThreads } from "./spec-threads.ts";
 import { PROVIDER, workerParent, command, shellGuidance, DEFAULT_GRILL, skillThread, type GrillSkill, type Skill } from "./skill-thread.ts";
-import { catalog, executionSchema, resolveSkills, type Role, defaultSkills, skillName } from "./execution-skills.ts";
+import { catalog, executionSchema, resolveSkills, resolveSpecialists, requireLoadable, noSpecialists, type Role, defaultSkills, skillName } from "./execution-skills.ts";
 import { versionLine } from "./version.ts";
 
 const REASONING = ["low", "medium", "high", "xhigh", "max"];
@@ -233,8 +233,31 @@ export default async function plugin(bb: BbPluginApi) {
     return resolveSkills(defaults, (await savedTracker(project))?.skills, skills, roles, PROVIDER);
   }
 
+  async function requireSpecialists(project: string, names: string[]) {
+    const workspace = { projectId: project, environmentId: null };
+    const { skills } = await bb.sdk.skills.list(workspace);
+    await Promise.all(names.map(async name => {
+      const skill = skills.find(s => s.name === name && s.providers.includes(PROVIDER));
+      if (!skill) throw Error(`/${name} is unavailable for ${PROVIDER} in this project. Check Ting project skills or enable the skill.`);
+      requireLoadable(name, (await bb.sdk.skills.getContent({ ...workspace, skillId: skill.id, path: "SKILL.md" })).content);
+    }));
+  }
+
+  async function specialistsFor(project: string, names: string[]) {
+    if (!names.length) return noSpecialists;
+    const chosen = resolveSpecialists((await savedTracker(project))?.specialists, names);
+    await requireSpecialists(project, names);
+    return chosen;
+  }
+
   const shared = backlogService(bb, { requireTracker, isBusy, readRecord, enqueue, stopJob,
     specSkill: async project => (await skillsFor(project, ["specSkill"])).specSkill,
+    async specialists(project) {
+      const config = (await savedTracker(project))?.specialists;
+      if (!config?.skills.length) return null;
+      const { skills } = await skillCatalog(project);
+      return { mode: config.mode, skills: config.skills.map(s => ({ ...s, description: skills.find(i => i.name === s.name)?.description ?? null })) };
+    },
     capacity: () => active.size < MAX_ISSUES_CAP && queued().length === 0,
     async stopManaged(id, session) {
       const job = [...queued(), ...[...active.values()].map(a => a.job)].find(j =>
@@ -298,7 +321,7 @@ export default async function plugin(bb: BbPluginApi) {
       }
       const result = await runIssue(
         deps,
-        { skills: await skillsFor(job.project, prior ? ["reviewSkill"] : ["ticketSkill", "reviewSkill"]), maxIssues: MAX_ISSUES_CAP, baseBranch: job.tracker.kind === "markdown" ? job.tracker.baseBranch : BASE_BRANCH, implementerTimeoutMs: 2 * 60 * 60_000, fixTimeoutMs: 60 * 60_000, reviewerTimeoutMs: 45 * 60_000 },
+        { skills: await skillsFor(job.project, prior ? ["reviewSkill"] : ["ticketSkill", "reviewSkill"]), specialists: await specialistsFor(job.project, job.tracker.kind === "ting" ? shared.specialists(job.tracker.id) : []), maxIssues: MAX_ISSUES_CAP, baseBranch: job.tracker.kind === "markdown" ? job.tracker.baseBranch : BASE_BRANCH, implementerTimeoutMs: 2 * 60 * 60_000, fixTimeoutMs: 60 * 60_000, reviewerTimeoutMs: 45 * 60_000 },
         { ticket: job.ticket, spec: job.spec },
         signal,
         { managedRun: !!job.manager, notes: job.notes ?? undefined, specPr: job.specPr, reviewOnly: prior && {
@@ -621,9 +644,12 @@ export default async function plugin(bb: BbPluginApi) {
         const { defaults, skills } = await skillCatalog(project);
         resolveSkills(defaults, tracker.skills, skills, changed, PROVIDER);
       }
+      tracker.specialists ??= previous?.specialists;
+      const known = new Set(previous?.specialists?.skills.map(s => s.name));
+      await requireSpecialists(project, (tracker.specialists?.skills ?? []).map(s => s.name).filter(name => !known.has(name)));
       // Keep old board links and cleanup available when editing a legacy project's code target.
       const saved = previous?.kind === "local" && tracker.kind === "ting"
-        ? { ...previous, skills: tracker.skills, code: tracker.code, evidence: tracker.evidence ?? previous.evidence ?? "off" } : tracker;
+        ? { ...previous, skills: tracker.skills, specialists: tracker.specialists, code: tracker.code, evidence: tracker.evidence ?? previous.evidence ?? "off" } : tracker;
       await bb.storage.kv.set(trackerKey(project), saved);
       bb.rpc.experimental_invalidate([trackersTag, ...boardTag({ project })]);
       return null;

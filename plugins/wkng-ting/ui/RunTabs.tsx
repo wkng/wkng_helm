@@ -86,6 +86,7 @@ export function RunTab({ input, canImplement, tracker }: { input: Key; canImplem
           </div>
         ))}
       </Card>
+      {r.specialists.length > 0 && <p className="text-[13px] text-muted-foreground">Specialists requested: {r.specialists.join(", ")}</p>}
       {r.interrupted && <p className="text-[13px] text-muted-foreground">{reviewSummary(r, MAX_ROUNDS, null)?.title}</p>}
       {data.live && <Live run={r} live={data.live} />}
     </Shell>

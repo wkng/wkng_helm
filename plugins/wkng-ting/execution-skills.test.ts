@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { catalog, defaultSkills, resolveSkills, trialPrompt } from "./execution-skills.ts";
+import { catalog, defaultSkills, requireLoadable, resolveSkills, resolveSpecialists, trialPrompt } from "./execution-skills.ts";
 import { trackerConfig } from "./rpc.ts";
 
 const installed = catalog([
@@ -41,4 +41,18 @@ test("manual trials keep commands first with an advisory scope and no dispatch",
     assert.ok(prompt.endsWith("</ting>\n\nCheck hover"));
     assert.doesNotMatch(prompt, /dispatch-spec/);
   }
+});
+
+test("ticket specialists split by stage and must be approved for the project", () => {
+  const { specialists } = trackerConfig.parse({ kind: "ting", code: null, pullRequests: "spec", specialists: {
+    mode: "suggest", skills: [{ name: "team:polish", stage: "implement" }, { name: "audit", stage: "review" }],
+  } });
+  assert.deepEqual(resolveSpecialists(specialists, ["audit", "team:polish"]), { implement: ["team:polish"], review: ["audit"] });
+  assert.throws(() => resolveSpecialists(specialists, ["other"]), /not an approved specialist/);
+  assert.throws(() => resolveSpecialists(undefined, ["audit"]), /not an approved specialist/);
+});
+
+test("skills reserved for a person cannot be specialists", () => {
+  assert.throws(() => requireLoadable("audit", "---\nname: audit\ndisable-model-invocation: true\n---\nBody"), /only be started by a person/);
+  requireLoadable("audit", "---\nname: audit\n---\ndisable-model-invocation: true");
 });

@@ -36,6 +36,11 @@ adds a ticket in the planning project when available. Choose ready for fully spe
 todo for missing inputs, human work or unclear blockers. For existing work use
 `bb wkng-ting triage-ticket --ticket N --revision R --status ready|todo` with the ticket revision
 from show-plan. Use `--assign-default` to fill an empty assignment from the spec. Reassign or clear the project in Ting. Keep plans in bb. Do not write tracker files for these specs.
+
+When show-plan returns `specialists`, follow its guidance before assigning any. Pass approved names to
+`add-ticket` or `triage-ticket` with `--specialists name,name`, or `none` to clear. Assign them before
+requesting a spec workflow, because the change updates the ticket revision.
+
 ### Planning documents
 
 When the glossary or ADRs change, include the diff and draft PR in spec approval. In the linked

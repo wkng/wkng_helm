@@ -36,7 +36,7 @@ export function TicketPanel({
   onClose,
 }: {
   input: Key;
-  shared?: { detail: Detail; actions: ReactNode; editor?: ReactNode; result: string | null };
+  shared?: { detail: Detail; specialists: string[]; actions: ReactNode; editor?: ReactNode; result: string | null };
   specLabel: string;
   canImplement: boolean;
   tab: PanelTab;
@@ -141,7 +141,7 @@ function Details({
   onOpen,
   onOpenSpec,
 }: {
-  shared?: { actions: ReactNode; result: string | null };
+  shared?: { specialists: string[]; actions: ReactNode; result: string | null };
   data: Detail;
   input: Key;
   canImplement: boolean;
@@ -192,6 +192,15 @@ function Details({
             <Link label="Waits on" divider>
               <Refs refs={data.blockedBy} onOpen={onOpen} />
             </Link>
+            {!!shared?.specialists.length && (
+              <Link label="Specialists" divider>
+                <span className="flex min-w-0 flex-wrap gap-2">
+                  {shared.specialists.map((name) => (
+                    <Chip key={name} className="font-mono text-[11px] font-normal">{name}</Chip>
+                  ))}
+                </span>
+              </Link>
+            )}
             {data.pr && (
               <Link label="PR" divider>
                 <UrlLink href={data.pr.url} className="text-[13px] text-foreground/85 hover:underline">

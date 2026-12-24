@@ -1,4 +1,4 @@
-import { defaultSkills, invokeSkill } from "./execution-skills.ts";
+import { defaultSkills, invokeSkill, noSpecialists } from "./execution-skills.ts";
 import { shellGuidance } from "./skill-thread.ts";
 import type { Issue, Ticket } from "./ting.ts";
 
@@ -54,7 +54,9 @@ const commitRules = "Check your Git instructions before committing, including an
 
 const workerRole = "Use the supplied ticket as the tracker record. Ting runs the independent review after your commit. Do not start another review, spawn workers, push or open PRs.";
 
-export function implementerPrompt(ticket: Ticket, notes?: string, skill = defaultSkills.ticketSkill): string {
+const listSkills = (names: string[]) => names.map(name => `\`${name}\``).join(", ");
+
+export function implementerPrompt(ticket: Ticket, notes?: string, skill = defaultSkills.ticketSkill, specialists = noSpecialists.implement): string {
   const retry = notes?.trim()
     ? `
 An earlier attempt stopped or failed. Follow these notes for this attempt:
@@ -73,7 +75,10 @@ Do this:
 
 1. Read \`AGENTS.md\` and the docs it points to for the area you touch.
 2. Use the supplied ticket as the source of truth. Keep the existing UI unless a change is requested.
-3. Run the checks in \`AGENTS.md\` (\`## Checks\`) for every package you changed. All must pass.
+${specialists.length ? `   Before editing, load these specialist skills with the Skill tool: ${listSkills(specialists)}.
+   Apply them only within the ticket's scope. The ticket, repository rules and Ting's workflow win over their
+   advice. If one cannot be loaded, stop without committing and report it.
+` : ""}3. Run the checks in \`AGENTS.md\` (\`## Checks\`) for every package you changed. All must pass.
 ${commitStep(ticket)}
    ${commitRules}
 
@@ -93,7 +98,7 @@ ${ticketBlock(ticket)}
 }
 
 /** `base`: the commit the implementer started from; the change is `base..HEAD`. */
-export function reviewerPrompt(ticket: Ticket, branch: string, base: string, round: number, maxRounds: number, skill = defaultSkills.reviewSkill): string {
+export function reviewerPrompt(ticket: Ticket, branch: string, base: string, round: number, maxRounds: number, skill = defaultSkills.reviewSkill, specialists = noSpecialists.review): string {
   return invokeSkill(skill, `Review against \`${base}\` using the supplied ticket as the spec. You must NOT change, create, delete, stage or commit
 any file, and must not push or call \`gh\`. Read and run checks only.
 
@@ -112,7 +117,11 @@ Ting review constraints:
 - ${checkRules}
 - If required checks or either review axis cannot be completed, explain why and end with VERDICT: INTERRUPTED.
 - Request changes for broken checks, Terraform state or secret values.
-
+${specialists.length ? `- Also review the diff with these specialist skills, loaded with the Skill tool: ${listSkills(specialists)}.
+  Report only problems this change introduced or made worse. Use Ting's output and verdict format in place of
+  theirs. Start each of their findings with the skill name. If one cannot be loaded or completed, end with
+  VERDICT: INTERRUPTED.
+` : ""}
 Output: a numbered list of findings, each with file:line, what is wrong, and why it
 matters. Only list problems that must be fixed before merge. Then a line \`WHERE TO LOOK:\`
 followed by up to 5 lines, one per spot a human reviewer should read first, each exactly

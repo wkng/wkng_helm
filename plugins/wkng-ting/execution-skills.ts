@@ -33,6 +33,46 @@ export const executionSchema = z.object({ specSkill: skillName, ticketSkill: ski
 export type Role = keyof ExecutionSkills;
 export type InstalledSkill = { name: string; providers: string[]; description: string | null };
 
+const specialistName = skillName.refine(name => !name.startsWith("/"), "Omit the leading slash.");
+export const specialistNames = z.array(specialistName).max(5).refine(names => new Set(names).size === names.length, "Choose each specialist once.");
+/** The skills a project lets tickets add to the worker that runs each stage. */
+export const specialistConfig = z.object({
+  mode: z.enum(["manual", "suggest", "automatic"]),
+  skills: z.array(z.object({ name: specialistName, stage: z.enum(["implement", "review"]) }).strict()).max(20)
+    .refine(skills => new Set(skills.map(s => s.name)).size === skills.length, "Add each specialist once."),
+}).strict();
+export type SpecialistConfig = z.infer<typeof specialistConfig>;
+export type Specialists = Record<SpecialistConfig["skills"][number]["stage"], string[]>;
+export const noSpecialists: Specialists = { implement: [], review: [] };
+
+export function resolveSpecialists(config: SpecialistConfig | undefined, names: string[]): Specialists {
+  const chosen = names.map(name => {
+    const found = config?.skills.find(s => s.name === name);
+    if (!found) throw Error(`/${name} is not an approved specialist in this project. Edit the ticket or check Ting project skills.`);
+    return found;
+  });
+  return {
+    implement: chosen.filter(s => s.stage === "implement").map(s => s.name),
+    review: chosen.filter(s => s.stage === "review").map(s => s.name),
+  };
+}
+
+/** Workers load specialists through the Skill tool, which refuses skills reserved for a person. */
+export function requireLoadable(name: string, content: string) {
+  const frontmatter = /^---\r?\n([\s\S]*?)\r?\n---/.exec(content)?.[1] ?? "";
+  if (/^disable-model-invocation:\s*true\s*$/m.test(frontmatter))
+    throw Error(`/${name} can only be started by a person, so Ting cannot use it as a specialist.`);
+}
+
+export function selectionGuidance(mode: SpecialistConfig["mode"]) {
+  const pick = "Match each ticket's acceptance criteria to the descriptions. Most tickets need none. Each specialist costs extra tokens.";
+  switch (mode) {
+    case "manual": return "The user assigns specialists in Ting. Do not choose any.";
+    case "suggest": return `${pick} Show the suggested specialists with the ticket breakdown. Pass --specialists only for choices the user approved.`;
+    case "automatic": return `${pick} Pass your choices with --specialists and report them with the ticket IDs.`;
+  }
+}
+
 export function catalog(entries: InstalledSkill[]) {
   const commands = new Map<string, InstalledSkill>();
   for (const { name, description, providers } of entries) {

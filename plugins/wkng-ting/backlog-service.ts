@@ -1,6 +1,6 @@
 import { cliCommand, type BbPluginApi } from "@get-bb/plugin-sdk";
 import { createCodeReader, type TicketCode } from "./code.ts";
-import { specExecutionPrompt } from "./execution-skills.ts";
+import { resolveSpecialists, selectionGuidance, specExecutionPrompt, specialistNames, type SpecialistConfig } from "./execution-skills.ts";
 import { specManager, type Plan } from "./spec-manager.ts";
 import { canSync, createBacklog, migrations, runId, type StoredTicket } from "./backlog.ts";
 import { readSpecPull, openPlanningDraft } from "./shared-pr.ts";
@@ -29,6 +29,8 @@ export function reportStatus(t: StoredTicket, busy: boolean, run: Pick<RunRecord
 
 export function backlogService(bb: BbPluginApi, ops: {
   specSkill(project: string): Promise<string>;
+  /** The project's approved specialists with their descriptions, or null when it has none. */
+  specialists(project: string): Promise<{ mode: SpecialistConfig["mode"]; skills: (SpecialistConfig["skills"][number] & { description: string | null })[] } | null>;
   capacity(): boolean;
   stopManaged(id: number, session: object): Promise<void>;
   requireTracker(project: string): Promise<TrackerConfig>;
@@ -52,6 +54,15 @@ export function backlogService(bb: BbPluginApi, ops: {
     manager.refresh();
     changed();
     return saved;
+  }
+
+  async function chooseSpecialists(project: string | null, option: string) {
+    if (!project) throw Error("Assign a project before choosing specialists.");
+    const names = specialistNames.parse(option === "none" ? [] : option.split(",").map(name => name.trim()));
+    const approved = await ops.specialists(project);
+    if (approved?.mode === "manual") throw Error("This project assigns specialists by hand in Ting.");
+    resolveSpecialists(approved ? { mode: approved.mode, skills: approved.skills } : undefined, names);
+    return names;
   }
 
   // Pre-migration specs only stored the thread ID. Resolve their original project
@@ -365,6 +376,7 @@ ${spec.body}`,
     }
   }
 
+  const specialists = { type: "string", description: "Approved specialist skills from show-plan, separated by commas, or none" } as const;
   const readiness = { type: "enum", values: ["ready", "todo"], description: "Skill assessment of implementation readiness" } as const;
   const publishing = new Set<number>();
   async function publishDocs(threadId: string, revision: number, commit: string) {
@@ -516,7 +528,10 @@ ${spec.body}`,
       async run(_, ctx) {
         const spec = store.forThread(ctx.threadId ?? "");
         const plan = (await backlog()).find(s => s.id === spec.id);
-        return { exitCode: 0, stdout: JSON.stringify({ ...plan, planningProject: spec.planningProject ?? ctx.projectId ?? null }) };
+        const planningProject = spec.planningProject ?? ctx.projectId ?? null;
+        const approved = planningProject && await ops.specialists(planningProject);
+        const specialists = approved && { guidance: selectionGuidance(approved.mode), approved: approved.skills };
+        return { exitCode: 0, stdout: JSON.stringify({ ...plan, planningProject, ...(specialists && { specialists }) }) };
       },
     }),
     "save-plan": cliCommand({
@@ -553,6 +568,7 @@ ${spec.body}`,
         ticket: { type: "integer", required: true, min: 1, max: 1000000000, description: "Ticket number" },
         revision: { type: "integer", required: true, min: 1, max: 1000000000, description: "Ticket revision from show-plan" },
         status: { ...readiness, required: true },
+        specialists,
         "assign-default": { type: "boolean", description: "Assign the planning project if unassigned" },
       },
       async run({ options }, ctx) {
@@ -562,7 +578,8 @@ ${spec.body}`,
           throw new Error("Choose a To do or Ready ticket without a PR in this spec.");
         const project = ticket.project ?? (options["assign-default"] ? spec.planningProject ?? ctx.projectId ?? null : null);
         if (!project && options.status === "ready") throw new Error("Assign a project before marking Ready.");
-        const saved = saveTicket({ ...ticket, revision: options.revision, project, status: options.status });
+        const chosen = options.specialists === undefined ? ticket.specialists : await chooseSpecialists(project, options.specialists);
+        const saved = saveTicket({ ...ticket, revision: options.revision, project, status: options.status, specialists: chosen });
         return { exitCode: 0, stdout: `T-${saved.id} · ${saved.status}` };
       },
     }),
@@ -572,13 +589,15 @@ ${spec.body}`,
         title: { type: "string", required: true, description: "Ticket title" },
         body: { type: "string", required: true, description: "Ticket text" },
         status: readiness,
+        specialists,
         after: { type: "integer", min: 1, max: 1000000000, description: "Prerequisite ticket number in this spec" },
       },
       async run(input, ctx) {
         const spec = store.forThread(ctx.threadId ?? "");
         const project = spec.planningProject ?? ctx.projectId ?? null;
         const status = project && input.options.status === "ready" ? "ready" : "todo";
-        const saved = saveTicket({ ...input.options, spec: spec.id, project, status });
+        const chosen = input.options.specialists === undefined ? [] : await chooseSpecialists(project, input.options.specialists);
+        const saved = saveTicket({ ...input.options, spec: spec.id, project, status, specialists: chosen });
         return { exitCode: 0, stdout: `Created T-${saved.id}` };
       },
     }),
@@ -601,6 +620,7 @@ ${spec.body}`,
       async saveSpec(input: Parameters<typeof saveSpec>[0]) { return saveSpec(input); },
       async saveTicket(input: Parameters<typeof saveTicket>[0]) { return saveTicket(input); },
     },
+    specialists(id: number) { return store.ticket(id).specialists; },
     evidenceTitle(id: number) { return store.ticket(id).title; },
     codePull(spec: string, ticket: string, project: string, repository: string) {
       const t = store.ticket(Number(ticket.slice(2)));

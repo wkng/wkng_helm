@@ -273,3 +273,13 @@ test("unmerged linked tickets cannot be marked done, and legacy mismatches are r
   store.sync(store.ticket(a.id), "Merged", "two");
   store.prepareRun(b.id);
 });
+
+test("editing a ticket without naming specialists keeps the saved choice", () => {
+  const { store, spec } = setup();
+  const ticket = store.saveTicket({ spec: spec.id, title: "Form", body: "", project: null, status: "todo", specialists: ["polish"] });
+  const { specialists: _, ...rest } = ticket;
+  const edited = store.saveTicket({ ...rest, title: "New form" });
+  assert.deepEqual(edited.specialists, ["polish"]);
+  assert.match(exportPlan(store.list()[0]), /Specialists polish/);
+  assert.deepEqual(store.saveTicket({ ...edited, specialists: [] }).specialists, []);
+});

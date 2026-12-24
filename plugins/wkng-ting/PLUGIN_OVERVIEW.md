@@ -57,6 +57,28 @@ a new fix once more. Unresolved findings return to the user. **Re-review** check
 in the existing worktree without pushing. Ting handles publication. PR approval and merge
 remain with the user.
 
+### Specialists
+
+A Ting ticket can add specialist skills, such as one for interface polish while building or an
+accessibility check during review. Under **Project skills → Specialists**, approve installed Claude Code
+skills and pick the stage that loads each one. Then choose who assigns them.
+
+| Mode | Who assigns |
+| --- | --- |
+| Manual | You, when editing the ticket. Agents cannot |
+| Suggest | The spec thread proposes them with the ticket breakdown and waits for your approval |
+| Automatic | The spec thread assigns them and reports its choices |
+
+Edit a ticket to override its specialists in any mode. The approved list belongs to the ticket's
+implementation project. In the spec thread, `show-plan` lists the approved skills with guidance for the mode.
+`add-ticket` and `triage-ticket` accept `--specialists name,name`, or `none` to clear.
+
+The specialist runs inside the existing implementer or reviewer thread through the Skill tool. The
+configured ticket and review skills still lead, and Ting keeps its own verdict. Ting stops a run when a
+chosen skill is missing, no longer approved or reserved for a person to start. The Run tab shows which
+specialists Ting requested. Check the worker's thread to confirm it loaded them. GitHub and legacy
+markdown tickets have no specialists.
+
 ## Shared backlog
 
 Open Ting and choose **New spec**. From a GitHub Issues board, choose **Shared Ting backlog** first.
