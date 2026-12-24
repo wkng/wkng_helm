@@ -609,38 +609,33 @@ test("a later ticket builds on the latest linked PR commit and guards that tip w
   assert.match(edits[0].body, /^Ticket one/);
 });
 
-test("a stacked run publishes the reviewed ticket to a new branch and resumes registration after an API failure", async t => {
+test("a stacked run publishes the reviewed ticket to a new branch and resumes after opening its PR failed", async t => {
   const { ticketStack } = await import("./stack.ts");
   const { deps, calls, prs, edits } = fake();
   const ticket = { kind: "ting" as const, spec: "S-1", ticket: "T-2", title: "Export", text: "Build", specText: "Design" };
   deps.tracker = boardTracker(async () => ticket);
   const branch = "ting/spec-abc-t2";
   const base = "ting/spec-abc-t1";
-  const writes: unknown[] = [];
-  let registered = false;
-  t.mock.method(globalThis, "fetch", async (url: string, init: RequestInit) => {
+  t.mock.method(globalThis, "fetch", async (url: string) => {
     const path = url.split("/repos/o/r")[1];
     if (path === "/pulls/98") return Response.json({ state: "open", base: { ref: "main" },
       head: { ref: base, sha: "parent", repo: { full_name: "o/r" } } });
-    if (path === "/git/ref/heads/" + branch) return Response.json({ object: { sha: "abc123" } });
-    if (path === "/stacks?pull_request=98") return Response.json([]);
-    assert.equal(path, "/stacks");
-    writes.push(JSON.parse(String(init.body)));
-    return registered ? Response.json({ number: 7 }) : new Response("busy", { status: 409 });
+    assert.equal(path, "/git/ref/heads/" + branch);
+    return Response.json({ object: { sha: "abc123" } });
   });
   let saved: Parameters<typeof ticketStack>[0]["saved"] = null;
   const stack = () => ticketStack({ branch, trunk: "main", layers: [{ number: 98, branch: base }], saved },
     "o/r", "token", p => { saved = { ...p, repository: "o/r" }; });
   const run = () => runIssue(deps, cfg, ticket, live(), { specPr: { branch, title: "Export", base: "main", stack: stack() } });
+  const open = deps.pulls.openPullRequest;
+  deps.pulls.openPullRequest = async () => { throw Error("busy"); };
   assert.equal((await run()).outcome, "fail");
   assert.ok(calls.includes("spawn impl Export from " + base));
+  deps.pulls.openPullRequest = open;
+  assert.equal((await run()).outcome, "pass");
   assert.equal(prs[0].head, branch);
   assert.equal(prs[0].base, base);
   assert.match(prs[0].body, /T-2/);
-  registered = true;
-  deps.pulls.findOpenPullRequest = async () => ({ number: 99, sha: "abc123", base, body: "" });
-  assert.equal((await run()).outcome, "pass");
-  assert.deepEqual(writes, [{ pull_requests: [98, 99] }, { pull_requests: [98, 99] }]);
   assert.equal(calls.filter(c => c.startsWith("spawn impl")).length, 1);
   assert.equal(calls.filter(c => c.startsWith("push ")).length, 1);
   assert.equal(edits.length, 0);
@@ -701,16 +696,12 @@ test("parallel stacked tickets append to the newly published layer after another
     branch, base: "main", title: ticket.title,
     stack: ticketStack({ branch, trunk: "main", layers, saved: null }, "o/r", "token", () => {}),
   });
-  const writes: unknown[] = [];
-  t.mock.method(globalThis, "fetch", async (url: string, init: RequestInit) => {
+  t.mock.method(globalThis, "fetch", async (url: string) => {
     const path = url.split("/repos/o/r")[1];
     if (path === "/pulls/98") return Response.json({ state: "open", base: { ref: "main" },
       head: { ref: first, sha: parent, repo: { full_name: "o/r" } } });
-    if (path === "/git/ref/heads/" + branch) return Response.json({ object: { sha: merged } });
-    if (path === "/stacks?pull_request=98") return Response.json([]);
-    assert.equal(path, "/stacks");
-    writes.push(JSON.parse(String(init.body)));
-    return Response.json({ number: 7 });
+    assert.equal(path, "/git/ref/heads/" + branch);
+    return Response.json({ object: { sha: merged } });
   });
   deps.reservePublication = async () => target([{ number: 98, branch: first }]);
   deps.git.fetchParent = async (_, ref, sha) => { assert.deepEqual([ref, sha], [first, parent]); };
@@ -724,7 +715,6 @@ test("parallel stacked tickets append to the newly published layer after another
   assert.equal(result.outcome, "pass", JSON.stringify(result));
   assert.equal(result.rounds, 2);
   assert.equal(prs[0].base, first);
-  assert.deepEqual(writes, [{ pull_requests: [98, 99] }]);
 });
 
 test("archive timeouts do not discard a verified review or turn a published PR into a failed run", async () => {

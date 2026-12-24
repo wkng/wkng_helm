@@ -136,27 +136,25 @@ resolve conflicts within scope and run checks again. Ting verifies ancestry and 
 combined change through a fresh review against the new base before pushing. If integration
 fails, inspect the worker's worktree. Ting never force pushes or merges a PR.
 
-### Stacked PRs
+### One spec PR with a PR per ticket
 
-Choose **Stacked PRs** in New idea or New spec, or use `bb wkng-ting create-plan --stacked`.
-Single PR remains the default. Each repository has its own sequence. A planning draft or linked
-PR forms the bottom layer when present. Otherwise the first ticket targets the configured base.
+Choose **Spec PR + ticket PRs** in New idea or New spec, or use `bb wkng-ting create-plan --stacked`.
+Single PR remains the default.
 
-Independent tickets can run together. Publication order follows review completion. Each passing ticket opens a
-draft PR above the latest open layer. Ting registers the GitHub stack when the second PR opens.
-A prerequisite in the same project can unblock the next ticket as soon as it has a PR in Review.
-Cross-project dependencies still require Done. Ting verifies merges on GitHub.
+Each repository gets one draft spec PR into the configured base. A planning PR or linked PR is used
+when present. Otherwise Ting opens one when the first ticket starts. GitHub needs a commit to open
+a PR, so that branch starts with an empty one.
 
-If registration fails after publishing a branch, **Retry** checks the saved commit and resumes
-publication. If a parent closed without merging or a layer diverged, check the stack on GitHub.
-Ting reads the remaining branch chain again before the next run.
+Tickets in a project run one at a time. Each passing ticket opens a draft PR into the spec PR. Ting does not
+register a GitHub stack, because merging a stacked PR also merges the spec PR into the base. Merge the ticket PR into the spec PR to finish the ticket. **Start spec → Run
+automatically** then starts the next one after the next sync. Setting a ticket to Done checks GitHub right away.
+When every ticket is in, merge the spec PR into the base. Ting never merges.
 
-To keep one PR per spec, leave the bottom PR open and merge each ticket PR into it. The merged
-ticket becomes Done and the next ticket stacks on the bottom PR. If a ticket owns that PR, it
-shows **Spec PR open** and stays in Review until the PR merges into the base. Merge a ticket PR
-before starting the next one: a layer above it must be rebased first. Merging from the bottom
-into the base also works.
+If a ticket owns the spec PR, for example after linking a PR, it shows **Spec PR open** and stays in
+Review until the spec PR merges. Cross-project dependencies always require Done.
 
+If opening the spec PR or a ticket PR fails, start or **Retry** the ticket again and Ting continues from the
+saved commit. If a PR closed without merging or a branch diverged, check it on GitHub.
 Deleting a ticket leaves its published branch in the spec’s history.
 
 ### Deleting shared backlog items

@@ -161,7 +161,7 @@ function NewIdea({ project, shared }: { project: string; shared?: boolean }) {
             className="min-w-0 bg-transparent text-xs text-muted-foreground" disabled={start.isPending}
             onChange={event => setStacked(event.target.value === "stacked")}>
             <option value="single">Single PR</option>
-            <option value="stacked">Stacked PRs</option>
+            <option value="stacked">Spec PR + ticket PRs</option>
           </select>}
           <span className="flex-1" />
           <button

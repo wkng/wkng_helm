@@ -1,6 +1,6 @@
 import { experimental_useRpcMutation, experimental_useRpcQuery, useBbNavigate, type PluginRpcResult } from "@get-bb/plugin-sdk/app";
 import { useState, useEffect, useRef } from "react";
-import { exportPlan, type deletion } from "../backlog";
+import { exportPlan, unmergedPull, type deletion } from "../backlog";
 import { rpcContract } from "../rpc";
 import { eligible, runnable } from "../spec-manager";
 import { setupPrompt } from "./setup-prompt";
@@ -55,7 +55,7 @@ export function SharedBoard({ project, projects, path, children }: {
         {!editingSpec && <label className="text-sm">Pull request strategy
           <select className={field} value={strategy} onChange={e => setStrategy(e.target.value === "stacked" ? "stacked" : "single")}>
             <option value="single">Single PR per repository</option>
-            <option value="stacked">Stacked PRs · one PR per ticket</option>
+            <option value="stacked">Spec PR + one PR per ticket into it</option>
           </select>
         </label>}
         {editingSpec && <p className="text-xs text-muted-foreground">Existing ticket assignments stay unchanged.</p>}
@@ -84,7 +84,7 @@ export function SharedBoard({ project, projects, path, children }: {
     {props => children({
       ...props,
       heading: <>
-        {spec.strategy === "stacked" && <span className="text-xs text-muted-foreground" title="Each ticket builds on the latest open PR in its repository">Stacked PRs</span>}
+        {spec.strategy === "stacked" && <span className="text-xs text-muted-foreground" title="Each ticket gets its own PR into the spec PR">Spec PR + ticket PRs</span>}
         {spec.pulls.map(p => <a className="text-sm underline" key={p.repository} title={p.branch}
           href={`https://github.com/${p.repository}/pull/${p.number}`} target="_blank" rel="noreferrer">
           {p.repository}#{p.number}
@@ -110,7 +110,7 @@ export function SharedBoard({ project, projects, path, children }: {
         const url = String(new FormData(e.currentTarget).get("url"));
         link.mutate({ id: spec.id, revision: spec.revision, project, url }).then(() => setLinking(null)).catch(() => undefined);
       }}>
-        <label className="text-sm">{spec.strategy === "stacked" ? "Use this PR as the bottom of the stack" : "Publish tickets to this PR"} in {current?.name}.
+        <label className="text-sm">{spec.strategy === "stacked" ? "Use this PR as the spec PR" : "Publish tickets to this PR"} in {current?.name}.
           <input required type="url" name="url" placeholder="https://github.com/owner/repo/pull/123" className={field} />
         </label>
         {link.error && <p role="alert" className="text-sm text-destructive">{link.error.message}</p>}
@@ -180,7 +180,7 @@ function SharedActions({ spec, projects, project, ticket, children }: {
           <option key={item.id} value={item.id}>After T-{item.id} · {item.title}</option>)}
       </select>
       <select aria-label="Status" className={field} value={status} onChange={e => setStatus(e.target.value as Ticket["status"])}>
-        <option value="todo">To do</option><option value="ready">Ready</option><option value="review">Review</option><option value="done" disabled={!!t?.pr && t.syncNote !== "Merged"}>Done</option>
+        <option value="todo">To do</option><option value="ready">Ready</option><option value="review">Review</option><option value="done">Done</option>
       </select>
       {approved.length + unapproved.length > 0 && <fieldset className="flex flex-col gap-1 rounded-md border border-border px-3 py-2 text-sm">
         <legend className="px-1 text-xs text-muted-foreground">Specialists</legend>
@@ -312,7 +312,8 @@ function Workflow({ spec }: { spec: Spec }) {
   const tickets = spec.tickets.filter(eligible);
   const next = tickets.find(t => runnable(spec, t));
   const active = spec.tickets.some(t => t.running);
-  if (!spec.thread || (!session && !next)) return null;
+  const merge = spec.strategy === "stacked" ? tickets.map(t => unmergedPull(spec.tickets, t)).find(Boolean) : undefined;
+  if (!spec.thread || (!session && !next && !merge)) return null;
   const control = (action: "start" | "next" | "pause" | "stop") => {
     const selection = action === "next" && next ? [next] : action === "start" ? tickets : [];
     void request.mutate({ id: spec.id, revision: spec.revision, action, limit,
@@ -324,7 +325,7 @@ function Workflow({ spec }: { spec: Spec }) {
       <span className="flex-1">{session.message || "Spec running"} · {session.remaining} left to start · {session.limit} at a time</span>
       <Button size="sm" variant="secondary" disabled={request.isPending} onClick={() => control("pause")}>Pause</Button>
     </> : <>
-      <span className="flex-1">{session?.message || "Ticket by ticket"}</span>
+      <span className="flex-1">{session?.message || (merge ? `T-${merge.id} has an open PR. It must merge before the next ticket.` : "Ticket by ticket")}</span>
       {!active && next && !choosing && <Button size="sm" variant="secondary" onClick={() => choose(true)}>Start spec</Button>}
       {choosing && next && !active && <div className="flex w-full flex-wrap items-center gap-2 rounded-lg border border-border p-3">
         <p className="w-full font-medium text-foreground">How should this spec run?</p>

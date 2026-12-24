@@ -1,4 +1,4 @@
-import { dependencyReady, type StoredSpec, type StoredTicket } from "./backlog.ts";
+import { dependencyReady, unmergedPull, type StoredSpec, type StoredTicket } from "./backlog.ts";
 
 export type Item = StoredTicket & { running: boolean; result: string | null };
 export type Plan = StoredSpec & { tickets: Item[] };
@@ -11,7 +11,7 @@ type Session = {
 
 export function runnable(plan: Plan, t: Item) {
   const prior = plan.tickets.find(other => other.id === t.after);
-  return eligible(t) && (!t.after || !!prior && dependencyReady(plan, t, prior));
+  return eligible(t) && !(plan.strategy === "stacked" && unmergedPull(plan.tickets, t)) && (!t.after || !!prior && dependencyReady(plan, t, prior));
 }
 
 export function eligible(t: Item) {
@@ -101,6 +101,12 @@ export function specManager(ops: {
         });
         if (!next) {
           if (active.length) return;
+          const merge = plan.strategy === "stacked" && candidates.map(t => unmergedPull(plan.tickets, t)).find(o => o && (!o.syncNote || o.syncNote === "Approved"));
+          if (merge) {
+            const message = `Merge the PR for T-${merge.id} into the spec PR to continue`;
+            if (s.message !== message) { s.message = message; ops.changed(); }
+            return;
+          }
           const waiting = candidates.find(t => plan.tickets.some(p => p.id === t.after && p.status === "review" &&
             p.pr && p.syncNote !== "Changes requested" && p.syncNote !== "Closed without merge"));
           if (waiting) {

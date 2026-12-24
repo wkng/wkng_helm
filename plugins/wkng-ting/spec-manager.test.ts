@@ -60,6 +60,12 @@ test("automatic mode respects stack order, scope and concurrent wakeups", async 
   f.plan.tickets.push({ ...f.b, id: 3, after: null });
   assert.deepEqual(f.events, ["start 1"]);
   await f.finish();
+  assert.deepEqual(f.events, ["start 1"]);
+  assert.equal(f.manager.state(7)?.message, "Merge the PR for T-1 into the spec PR to continue");
+  assert.equal(f.manager.state(7)?.paused, false);
+  Object.assign(f.a, { status: "done", syncNote: "Merged" });
+  f.manager.refresh();
+  await tick();
   assert.deepEqual(f.events, ["start 1", "start 2"]);
 });
 

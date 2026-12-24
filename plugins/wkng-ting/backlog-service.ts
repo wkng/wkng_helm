@@ -3,7 +3,7 @@ import { createCodeReader, type TicketCode } from "./code.ts";
 import { resolveSpecialists, selectionGuidance, specExecutionPrompt, specialistNames, type SpecialistConfig } from "./execution-skills.ts";
 import { specManager, type Plan } from "./spec-manager.ts";
 import { canSync, createBacklog, migrations, runId, type StoredTicket } from "./backlog.ts";
-import { readSpecPull, openPlanningDraft } from "./shared-pr.ts";
+import { openSpecPull, readSpecPull, openPlanningDraft } from "./shared-pr.ts";
 import { ticketStack } from "./stack.ts";
 import { inspectPull } from "./ticket-sync.ts";
 import { createGitHub } from "./github.ts";
@@ -38,6 +38,7 @@ export function backlogService(bb: BbPluginApi, ops: {
   readRecord(project: string, ticket: RunTicket): Promise<RunRecord | null>;
   enqueue(job: Job): Promise<void>;
   stopJob(project: string, ticket: RunTicket): Promise<void>;
+  token?: typeof ghToken;
 }) {
   const db = bb.storage.database();
   bb.storage.migrate(db, migrations);
@@ -139,7 +140,7 @@ export function backlogService(bb: BbPluginApi, ops: {
     if (!source || githubRepository(await originUrl(source.path) ?? "")?.toLowerCase() !== code.repository.toLowerCase()) {
       throw new Error("The project checkout and configured repository must match.");
     }
-    const githubToken = await ghToken(code.githubUser);
+    const githubToken = await (ops.token ?? ghToken)(code.githubUser);
     const base = code.baseBranch ?? await defaultBranch(code.repository, githubToken, AbortSignal.timeout(30000));
     return { code, githubToken, base };
   }
@@ -226,7 +227,18 @@ export function backlogService(bb: BbPluginApi, ops: {
     manager.checkSlot(spec, plan.tickets.filter(busy).map(t => t.id));
   }
 
-  async function runTicket({ id, revision, retry }: { id: number; revision: number; retry?: { project: string; spec: number; notes: string } }, managed?: { allowed(): boolean; session: object }) {
+  // A stacked spec starts one ticket per project at a time, so two starts cannot both open the spec PR.
+  const launching = new Set<string>();
+  async function runTicket(input: Parameters<typeof launchTicket>[0], managed?: Parameters<typeof launchTicket>[1]) {
+    const t = store.ticket(input.id);
+    if (store.spec(t.spec).strategy !== "stacked") return launchTicket(input, managed);
+    const key = `${t.spec}:${t.project}`;
+    if (launching.has(key)) throw Error("Another ticket in this spec is starting.");
+    launching.add(key);
+    try { return await launchTicket(input, managed); } finally { launching.delete(key); }
+  }
+
+  async function launchTicket({ id, revision, retry }: { id: number; revision: number; retry?: { project: string; spec: number; notes: string } }, managed?: { allowed(): boolean; session: object }) {
     checkSlot(store.ticket(id).spec);
     const { project, specThread: planner } = store.prepareRun(id);
     if (store.ticket(id).revision !== revision) throw new Error("Ticket changed. Reload before running.");
@@ -262,6 +274,11 @@ export function backlogService(bb: BbPluginApi, ops: {
     if (current.revision !== revision) throw new Error("Ticket changed. Reload before running.");
     if (current.pr && !current.pr.toLowerCase().startsWith(`https://github.com/${code.repository.toLowerCase()}/pull/`)) {
       throw new Error("This ticket already has a PR in a different repository.");
+    }
+    if (managed && !managed.allowed()) throw Error("Automatic run paused.");
+    if (store.needsSpecPull(parent, code.repository)) {
+      store.recordSpecPull(await openSpecPull(plan, project, code.repository, base, githubToken));
+      changed();
     }
     const resolveTarget = () => {
       store.prepareRun(id); // Dependencies may change while queued or under review.
@@ -338,7 +355,7 @@ export function backlogService(bb: BbPluginApi, ops: {
       title: `Plan S-${id} · ${spec.title.slice(0, 60)}`,
       prompt: `${planningGrill(skill)}
 This thread owns Ting S-${id}. Use bb wkng-ting show-plan to read it. Keep specs and tickets in Ting even if this repository uses another tracker. Do not commit during grilling. Never push or create issues directly. At spec approval Ting can publish an approved documentation commit.
-${spec.strategy === "stacked" ? "Ting will publish one stacked PR per ticket in each repository. Keep tickets independently reviewable and identify sequential dependencies." : ""}
+${spec.strategy === "stacked" ? "Ting opens one spec PR per repository and gives each ticket its own PR into it, one at a time. Keep tickets independently reviewable and identify sequential dependencies." : ""}
 
 ${spec.title}
 ${spec.body}`,
@@ -514,7 +531,7 @@ ${spec.body}`,
       options: {
         title: { type: "string", required: true, description: "Spec title" },
         body: { type: "string", required: true, description: "Full spec text" },
-        stacked: { type: "boolean", description: "Publish one stacked PR per ticket" },
+        stacked: { type: "boolean", description: "Open one spec PR, with one PR per ticket into it" },
       },
       async run(input, ctx) {
         if (!ctx.threadId) throw new Error("Run create-plan in a bb thread.");
@@ -622,7 +639,15 @@ ${spec.body}`,
         return null;
       },
       async saveSpec(input: Parameters<typeof saveSpec>[0]) { return saveSpec(input); },
-      async saveTicket(input: Parameters<typeof saveTicket>[0]) { return saveTicket(input); },
+      async saveTicket(input: Parameters<typeof saveTicket>[0]) {
+        const current = input.id && input.status === "done" ? store.ticket(input.id) : null;
+        if (!current?.pr || current.syncNote === "Merged" || current.revision !== input.revision) return saveTicket(input);
+        // Ask GitHub now instead of waiting for the scheduled sync.
+        await syncTicket(current);
+        const { syncNote, revision } = store.ticket(current.id);
+        if (syncNote !== "Merged") throw Error("GitHub shows this PR is not merged yet. Merge it, then mark the ticket done.");
+        return saveTicket({ ...input, revision });
+      },
     },
     specialists(id: number) { return store.ticket(id).specialists; },
     evidenceTitle(id: number) { return store.ticket(id).title; },

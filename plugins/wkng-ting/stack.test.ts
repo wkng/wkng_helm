@@ -13,7 +13,7 @@ const pull = (ref: string, sha: string, base: string) => ({
   head: { ref, sha, repo: { full_name: "team/web" } }, state: "open", base: { ref: base }, merged: false,
 });
 
-test("first ticket creates a draft on the trunk without requesting a one-PR stack", async t => {
+test("first ticket creates a draft on the trunk", async t => {
   const stack = ticketStack({ ...plan, layers: [] }, "team/web", "token", () => assert.fail());
   const title = "Create";
   t.mock.method(globalThis, "fetch", async (url: string, init: RequestInit) => {
@@ -26,30 +26,25 @@ test("first ticket creates a draft on the trunk without requesting a one-PR stac
   assert.equal(await stack.publish(pulls, title, { ...publication, base: "main", parentTip: null }, signal), 10);
 });
 
-test("append only the new PR to an existing stack, tolerate a lost response and reject another top", async t => {
+test("a ticket PR targets the layer below without a GitHub stack, and a lost response reuses it", async t => {
   const stack = ticketStack(plan, "team/web", "token", () => assert.fail());
-  const order = [10, 11];
+  let existing: object[] = [];
   let writes = 0;
   t.mock.method(globalThis, "fetch", async (url: string, init: RequestInit) => {
     if (url.endsWith("/pulls/10")) return Response.json(pull("docs", "a", "main"));
     if (url.endsWith("/pulls/11")) return Response.json(pull("first", "b", "docs"));
     if (url.endsWith("/compare/a...b")) return Response.json({ status: "ahead" });
     if (url.endsWith("/git/ref/heads/" + branch)) return Response.json({ object: { sha: "c" } });
-    if (url.includes("/pulls?")) return Response.json([{ ...pull(branch, "c", "first"), number: 12 }]);
-    if (url.endsWith("/stacks?pull_request=11")) return Response.json([{ number: 7, open: true, base: { ref: "main" },
-      pull_requests: order.map(number => ({ number, state: "open" })) }]);
-    assert.ok(url.endsWith("/stacks/7/add"));
-    assert.equal(init.method, "POST");
-    assert.deepEqual(JSON.parse(String(init.body)), { pull_requests: [12] });
+    if (url.includes("/pulls?")) return Response.json(existing);
+    assert.ok(url.endsWith("/pulls"));
+    assert.equal(JSON.parse(String(init.body)).base, "first");
     writes++;
-    return Response.json({});
+    return Response.json({ number: 12 });
   });
   assert.equal((await stack.parent(signal)).anchor, "a");
   assert.equal(await stack.publish(pulls, "Next", publication, signal), 12);
-  order.push(12);
+  existing = [{ ...pull(branch, "c", "first"), number: 12 }];
   assert.equal(await stack.publish(pulls, "Next", publication, signal), 12);
-  order[2] = 15;
-  await assert.rejects(stack.publish(pulls, "Next", publication, signal), /Another PR/);
   assert.equal(writes, 1);
 });
 
@@ -78,10 +73,4 @@ test("a ticket PR merged into the open spec PR leaves the spec PR as the parent"
   ticket.base.ref = "docs";
   ticket.merged = false;
   await assert.rejects(stack.parent(signal), /closed or changed/);
-});
-
-test("a push after approval stops extending the stack even before the next refresh", async t => {
-  const stack = ticketStack({ ...plan, layers: [{ number: 10, branch: "docs", approvedHead: "a" }] }, "team/web", "token", () => assert.fail());
-  t.mock.method(globalThis, "fetch", async () => Response.json(pull("docs", "new", "main")));
-  await assert.rejects(stack.parent(signal), /changed since approval/);
 });

@@ -181,6 +181,9 @@ test("stack plans persist their strategy and follow publication order per reposi
   const api = add("proj_api", first.id);
   assert.throws(() => fresh.prepareRun(dependent.id), /Waiting/);
   fresh.passed(first.id, "Team/Web", 12);
+  assert.throws(() => fresh.prepareRun(dependent.id), /Waiting/);
+  fresh.sync(fresh.ticket(first.id), "Approved", "one");
+  assert.equal(fresh.ticket(first.id).syncNote, "Spec PR open");
   assert.equal(fresh.prepareRun(dependent.id).project, "proj_web");
   assert.throws(() => fresh.prepareRun(api.id), /Waiting/);
   const published = fresh.passed(later.id, "team/web", 14);
@@ -192,6 +195,10 @@ test("stack plans persist their strategy and follow publication order per reposi
   const another = add("proj_web");
   assert.throws(() => fresh.stackPlan(another.id, "team/web", "main"), /Finish publishing/);
   fresh.passed(dependent.id, "team/web", 15);
+  assert.throws(() => fresh.stackPlan(another.id, "team/web", "main"), /Merge the PR for T-3/);
+  fresh.sync(fresh.ticket(dependent.id), "Approved", "new");
+  assert.throws(() => fresh.stackPlan(another.id, "team/web", "main"), /Merge the PR for T-3/);
+  fresh.sync(fresh.ticket(dependent.id), "Merged", "new");
   assert.equal(fresh.stackPlan(another.id, "team/web", "main")?.layers.length, 3);
 });
 
@@ -251,7 +258,7 @@ test("a verified follow-up branch is recorded once above the existing stack root
   assert.throws(() => store.syncLayer(a, "In review", next, "main", 103), /Stack changed/);
   store.syncLayer(a, "In review", next, "main", 104);
   assert.throws(() => store.prepareRun(b.id), /Waiting/);
-  store.sync(store.ticket(a.id), "Approved", "two");
+  store.sync(store.ticket(a.id), "Merged", "two");
   assert.deepEqual(store.stackPlan(b.id, root.repository, "main")?.layers.map(l => l.number), [104, 105]);
 });
 
@@ -264,13 +271,14 @@ test("merging a ticket into the open spec PR releases the next ticket without ap
     store.saveTicket({ spec: plan.id, project: root.project, title, body: "", status: "ready", after });
   const a = add("A", null), b = add("B", a.id), c = add("C", b.id), d = add("D", a.id);
   const sync = (id: number, note: string, head: string) => store.sync(store.ticket(id), note, head);
-  store.sync(a, "Approved", "one", root);
+  store.sync(a, "In review", "one", root);
+  sync(a.id, "Approved", "one");
   store.syncLayer(b, "In review", { ...root, branch: "second", number: 105, base: root.branch, anchor: "two" }, "main", 104);
   sync(a.id, "In review", "one");
   assert.equal(store.ticket(a.id).syncNote, "In review");
   assert.throws(() => store.prepareRun(d.id), /Waiting/);
   sync(b.id, "Merged", "two");
-  assert.throws(() => store.stackPlan(c.id, root.repository, "main"), /Wait for approval/);
+  assert.throws(() => store.stackPlan(c.id, root.repository, "main"), /T-1 owns the spec PR/);
   sync(a.id, "In review", "three");
   assert.equal(store.ticket(a.id).status, "review");
   assert.equal(store.ticket(a.id).syncNote, "Spec PR open");
@@ -278,25 +286,9 @@ test("merging a ticket into the open spec PR releases the next ticket without ap
   store.prepareRun(d.id);
   assert.deepEqual(store.stackPlan(c.id, root.repository, "main")?.layers.map(l => l.number), [104, 105]);
   sync(a.id, "Changes requested", "three");
-  assert.throws(() => store.stackPlan(c.id, root.repository, "main"), /Wait for approval/);
+  assert.throws(() => store.stackPlan(c.id, root.repository, "main"), /T-1 owns the spec PR/);
   sync(a.id, "Merged", "three");
   assert.equal(store.ticket(a.id).status, "done");
-});
-
-test("a merge into a middle layer does not release the spec PR below it", () => {
-  const { store } = setup();
-  const plan = store.saveSpec({ title: "Work", strategy: "stacked", body: "" });
-  const root = { spec: plan.id, project: "proj_web", repository: "team/web", number: 104, branch: "worker", base: "main", anchor: "one" };
-  store.linkPull(root, plan.revision);
-  const add = (title: string) => store.saveTicket({ spec: plan.id, project: root.project, title, body: "", status: "ready" });
-  const a = add("A"), b = add("B"), c = add("C"), next = add("Next");
-  store.sync(a, "Approved", "one", root);
-  store.syncLayer(b, "Approved", { ...root, branch: "second", number: 105, base: root.branch, anchor: "two" }, "main", 104);
-  store.syncLayer(c, "Approved", { ...root, branch: "third", number: 106, base: "second", anchor: "three" }, "main", 105);
-  store.sync(store.ticket(c.id), "Merged", "three");
-  store.sync(store.ticket(a.id), "In review", "four");
-  assert.equal(store.ticket(a.id).syncNote, "In review");
-  assert.throws(() => store.stackPlan(next.id, root.repository, "main"), /Wait for approval/);
 });
 
 test("unmerged linked tickets cannot be marked done, and legacy mismatches are repairable", () => {

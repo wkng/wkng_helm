@@ -1,5 +1,5 @@
 import { countTickets, matchesSearch, storiesOf, type SpecDetail, type SpecSummary, type TicketDetail, type TicketRow, type SearchHit } from "../board.ts";
-import { dependencyReady, type StoredSpec, type StoredTicket } from "../backlog.ts";
+import { dependencyReady, unmergedPull, type StoredSpec, type StoredTicket } from "../backlog.ts";
 
 type Ticket = StoredTicket & { running: boolean; result: string | null };
 export type Plan = StoredSpec & { tickets: Ticket[] };
@@ -17,7 +17,10 @@ export function sharedPath(project: string, spec?: string | null, ticket?: strin
 function row(plan: Plan, t: Ticket, projects: Projects): TicketRow {
   const id = "T-" + t.id;
   const assigned = projects.some(p => p.id === t.project);
-  const waitsOn = t.after && !plan.tickets.some(b => b.id === t.after && dependencyReady(plan, t, b)) ? ["T-" + t.after] : [];
+  const ahead = plan.strategy !== "stacked" || t.status !== "ready" || t.running ? undefined
+    : unmergedPull(plan.tickets, t) ?? plan.tickets.find(o => o.id !== t.id && o.project === t.project && o.running);
+  const waitsOn = t.after && !plan.tickets.some(b => b.id === t.after && dependencyReady(plan, t, b)) ? ["T-" + t.after]
+    : ahead ? ["T-" + ahead.id] : [];
   const status = t.running ? "running" : t.status !== "ready" ? t.status
     : waitsOn.length ? "waiting" : !assigned ? "todo" : t.result === "Changes requested" || t.result === "Approved" || t.result === "Awaiting re-review" ? "triage" : t.result ? "failed" : "ready";
   const number = Number(t.pr?.split("/").pop());

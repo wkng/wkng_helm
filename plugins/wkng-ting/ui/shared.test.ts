@@ -1,3 +1,4 @@
+import { SPEC_PR_OPEN } from "../backlog.ts";
 import { statusText } from "./status.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -53,12 +54,16 @@ test("switching projects scopes shared lists and search while preserving cross-p
   }
 });
 
-test("a reviewed stack PR unblocks only its own project and only in stacked mode", () => {
+test("an open ticket PR holds the next stacked ticket, but the spec PR itself does not", () => {
   const reviewed = { ...first, status: "review" as const, pr: "https://github.com/o/r/pull/1" };
   const local = { ...second, project: first.project };
   const view = { ...plan, tickets: [reviewed, local] };
   assert.equal(specView(view, projects).tickets[1].status, "waiting");
-  assert.equal(specView({ ...view, strategy: "stacked" }, projects).tickets[1].status, "ready");
+  assert.equal(specView({ ...view, strategy: "stacked" }, projects).tickets[1].status, "waiting");
+  const independent = { ...local, after: null };
+  assert.deepEqual(specView({ ...view, strategy: "stacked", tickets: [reviewed, independent] }, projects).tickets[1].waitsOn, ["T-" + reviewed.id]);
+  const specPr = { ...reviewed, syncNote: SPEC_PR_OPEN };
+  assert.equal(specView({ ...view, strategy: "stacked", tickets: [specPr, local] }, projects).tickets[1].status, "ready");
   assert.equal(specView({ ...view, strategy: "stacked", tickets: [reviewed, second] }, projects).tickets[1].status, "waiting");
 });
 
