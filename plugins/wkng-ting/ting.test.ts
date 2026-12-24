@@ -12,6 +12,7 @@ import {
   type TingDeps,
   type GitHubClient,
   type MarkdownTicket,
+  unavailableSpecialist,
 } from "./ting.ts";
 import { runLabel, type RunTicket } from "./run-record.ts";
 import { createGitHub, isTrusted } from "./github.ts";
@@ -815,17 +816,26 @@ test("specialists reach only the worker for their stage and are recorded once", 
   assert.ok(!plain.events.includes("#1 specialists"));
 });
 
-test("unmerged agent configuration stops reviews that load skills from the branch", async () => {
-  const specialists = { implement: [], review: ["audit"] };
-  const skills = { ticketSkill: "team:build", specSkill: "team:spec", reviewSkill: "review" };
-  for (const extra of [{ specialists }, { skills }]) {
-    const { deps, calls } = fake({ agentConfig: [".claude/skills/audit/SKILL.md"] });
+test("unmerged agent configuration stops every review, whichever skills are used", async () => {
+  const skills = { ticketSkill: "team:build", specSkill: "team:spec", reviewSkill: "team:review" };
+  for (const extra of [{}, { skills }, { specialists: { implement: [], review: ["audit"] } }]) {
+    const { deps, calls } = fake({ agentConfig: [".claude/settings.json"] });
     const result = await runIssue(deps, { ...cfg, ...extra }, one, live());
     assert.match(result.outcome === "fail" ? result.reason : "", /unmerged agent configuration/);
     assert.ok(!calls.some(c => c.startsWith("spawn review") || c.startsWith("push")));
+    assert.equal((await runIssue(fake().deps, { ...cfg, ...extra }, one, live())).outcome, "pass");
   }
-  const plugin = fake({ agentConfig: [".claude/skills/audit/SKILL.md"] });
-  assert.equal((await runIssue(plugin.deps, { ...cfg, skills: { ...skills, reviewSkill: "team:review" } }, one, live())).outcome, "pass");
-  const clean = fake();
-  assert.equal((await runIssue(clean.deps, { ...cfg, specialists }, one, live())).outcome, "pass");
+});
+
+test("an implementer that cannot load a specialist stops the run by name, without a commit nudge", async () => {
+  const { deps, calls } = fake({ cleanAfterNudges: 1 });
+  deps.agents.output = async () => "Skill tool: unknown skill.\n\n**SPECIALIST UNAVAILABLE: `team:polish`**\n";
+  const result = await runIssue(deps, { ...cfg, specialists: { implement: ["team:polish"], review: [] } }, one, live());
+  assert.match(result.outcome === "fail" ? result.reason : "", /could not load \/team:polish/);
+  assert.ok(!calls.some(c => c.startsWith("send") || c.startsWith("spawn review") || c.startsWith("push")));
+});
+
+test("only a requested specialist on the last line counts as unavailable", () => {
+  assert.equal(unavailableSpecialist("SPECIALIST UNAVAILABLE: other", ["polish"]), null);
+  assert.equal(unavailableSpecialist("SPECIALIST UNAVAILABLE: polish\nLoaded on retry. Done.", ["polish"]), null);
 });

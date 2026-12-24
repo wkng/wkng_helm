@@ -70,20 +70,26 @@ skills and pick the stage that loads each one. Then choose who assigns them.
 | Automatic | The spec thread assigns them and reports its choices |
 
 Skills in a repository’s `.bb/skills/` work for every provider. Claude Code lists them as
-`bb-global-skills:<name>`. Ting reads the approved list from the project’s default checkout.
+`bb-global-skills:<name>`. The picker lists skills installed in the project’s default checkout and leaves out
+those reserved for a person to start.
 
 Edit a ticket to override its specialists in any mode. The approved list belongs to the ticket's
-implementation project. In the spec thread, `show-plan` lists the approved skills with guidance for the mode.
+implementation project. In the spec thread, `show-plan` lists approved skills by project, with guidance for the mode.
 `add-ticket` and `triage-ticket` accept `--specialists name,name`, or `none` to clear.
 
 The specialist runs inside the existing implementer or reviewer thread through the Skill tool. The
 configured ticket and review skills still lead, and Ting keeps its own verdict. Ting stops a run when a
-chosen skill is missing, no longer approved or reserved for a person to start. Reviewers read
-project skills from the branch under review. With review specialists, or a review skill that is unprefixed or starts with `bb-global-skills:`, Ting
-stops before review if that branch has `.claude`, `.agents` or `.bb` changes missing from the base branch,
-or links there that point elsewhere. The Run tab shows which
+chosen skill is missing, no longer approved or reserved for a person to start. It also stops when the
+implementer reports that a skill would not load. The Run tab shows which
 specialists Ting requested. Check the worker's thread to confirm it loaded them. GitHub and legacy
 markdown tickets have no specialists.
+
+### Changes to agent configuration
+
+Reviewers start in the branch under review and follow its agent settings, skills and instructions. Ting stops
+before every review, with or without specialists, if the branch changes `.claude`, `.agents`, `.bb`, `.mcp.json`,
+`CLAUDE.md` or `AGENTS.md` compared with the base branch, or edits files that a link in them points to.
+Review those tickets by hand, or merge the configuration first.
 
 ## Shared backlog
 

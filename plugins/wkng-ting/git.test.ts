@@ -373,8 +373,17 @@ test("agent configuration is compared with the merged branch and followed throug
   symlinkSync("../../docs", join(dir, ".claude/skills/other"));
   symlinkSync("/tmp/skill", join(dir, ".claude/skills/absolute"));
   const linked = commit("link");
+  const added = [".claude/skills/absolute", ".claude/skills/other"];
+  assert.deepEqual(await client.unmergedAgentConfig(dir, "main", linked), added);
   sh(dir, "push", "-q", remote, "HEAD:refs/heads/main");
-  assert.deepEqual(await client.unmergedAgentConfig(dir, "main", linked), [".claude/skills/absolute", ".claude/skills/other"]);
+  assert.deepEqual(await client.unmergedAgentConfig(dir, "main", linked), [], "merged links are trusted");
+
+  writeFileSync(join(dir, "docs/SKILL.md"), "edited behind the link");
+  assert.deepEqual(await client.unmergedAgentConfig(dir, "main", commit("edit target")), [".claude/skills/other"]);
+  sh(dir, "checkout", "-qb", "chained", linked);
+  symlinkSync("../lib", join(dir, "docs/more"));
+  assert.deepEqual(await client.unmergedAgentConfig(dir, "main", commit("chain")), [".claude/skills/other"]);
+  sh(dir, "checkout", "-q", "linked");
 
   sh(dir, "replace", linked, trunk);
   assert.deepEqual(await client.changedFiles(dir, trunk, linked).then(files => files.includes("docs/SKILL.md")), true);

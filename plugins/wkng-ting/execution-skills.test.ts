@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { catalog, defaultSkills, mayLoadFromBranch, providerCommands, requireLoadable, resolveSkills, resolveSpecialists, trialPrompt } from "./execution-skills.ts";
+import { catalog, defaultSkills, providerCommands, isLoadable, resolveSkills, resolveSpecialists, trialPrompt } from "./execution-skills.ts";
 import { trackerConfig } from "./rpc.ts";
 
 const installed = catalog([
@@ -53,8 +53,8 @@ test("ticket specialists split by stage and must be approved for the project", (
 });
 
 test("skills reserved for a person cannot be specialists", () => {
-  assert.throws(() => requireLoadable("audit", "---\nname: audit\ndisable-model-invocation: true\n---\nBody"), /only be started by a person/);
-  requireLoadable("audit", "---\nname: audit\n---\ndisable-model-invocation: true");
+  assert.equal(isLoadable("---\nname: audit\ndisable-model-invocation: true\n---\nBody"), false);
+  assert.equal(isLoadable("---\nname: audit\n---\ndisable-model-invocation: true"), true);
 });
 
 test("bb skills are available to each provider under the name it uses", () => {
@@ -65,9 +65,4 @@ test("bb skills are available to each provider under the name it uses", () => {
   assert.deepEqual(skills.map(s => [s.name, s.providers]), [
     ["bb-global-skills:polish", ["claude-code"]], ["polish", ["codex"]], ["team:build", ["claude-code"]],
   ]);
-});
-
-test("only provider plugin skills are independent of the reviewed branch", () => {
-  assert.deepEqual(["review", "/review", "bb-global-skills:review", "/bb-global-skills:review", "team:review"].map(mayLoadFromBranch),
-    [true, true, true, true, false]);
 });

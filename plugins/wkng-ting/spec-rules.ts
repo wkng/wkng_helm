@@ -20,9 +20,9 @@ export function specAction(pr: "open" | "merged" | "closed") {
   }
 }
 
-/** Skills, commands, hooks and settings a worktree supplies to its own agents. */
+/** Instructions, skills, commands, hooks, tools and settings a worktree supplies to its own agents. */
 export function isAgentConfig(path: string) {
-  return /(^|\/)\.(claude|agents|bb)(\/|$)/i.test(path);
+  return /(^|\/)(\.(claude|agents|bb)(\/|$)|(\.mcp\.json|(CLAUDE|AGENTS)(\.local|\.override)?\.md)$)/i.test(path);
 }
 
 export function isTerraformState(path: string) {

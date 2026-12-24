@@ -125,7 +125,7 @@ export const rpcContract = defineRpcContract({
     input: z.object({ project: projectId }).strict(),
     output: z.object({ defaults: executionSchema, skills: z.array(z.object({
       name: z.string(), description: z.string().nullable(), providers: z.array(z.string()),
-    })) }),
+    })), specialists: z.array(z.string()) }),
   },
   setTracker: {
     input: z.object({ project: projectId, tracker: trackerConfig }).strict(),

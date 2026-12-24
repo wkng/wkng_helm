@@ -252,8 +252,12 @@ test("planning threads see approved specialists and can only assign those", asyn
   await triage(2, "none");
   assert.deepEqual((await tickets())[1].specialists, []);
   const shown = JSON.parse(String((await commands["show-plan"].run({ ...args, options: {} }, ctx)).stdout));
-  assert.deepEqual(shown.specialists.approved, approved("suggest").skills);
-  assert.match(shown.specialists.guidance, /user approved/);
+  assert.deepEqual(shown.specialists.proj_a.approved, approved("suggest").skills);
+  assert.match(shown.specialists.proj_a.guidance, /user approved/);
+  const [spec] = await handlers.backlog();
+  await handlers.saveTicket({ spec: spec.id, title: "API", body: "", project: "proj_api", status: "todo", after: null });
+  const both = JSON.parse(String((await commands["show-plan"].run({ ...args, options: {} }, ctx)).stdout));
+  assert.deepEqual(Object.keys(both.specialists), ["proj_a", "proj_api"]);
 });
 
 test("manual projects keep agents from assigning specialists", async () => {

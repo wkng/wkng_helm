@@ -225,14 +225,24 @@ export function createGit(remoteUrl: string, token: () => Promise<string>, signa
         "diff", "--name-only", "-z", "--no-renames", "--no-relative", "--ignore-submodules=all", `${base}...${tip}`,
       ]);
       const found = changed.split("\0").filter(isAgentConfig);
-      // A link can load instructions from a path the name check above does not cover.
+      // A merged link can load instructions from a path the name check above does not cover. New or edited links
+      // are already in `found`. Compare without case, as macOS checkouts do.
+      const within = (path: string, parent: string) => (path + "/").startsWith(parent + "/");
+      const touches = (a: string, b: string) => within(a, b) || within(b, a);
+      const edited = changed.split("\0").filter(Boolean).map(name => name.toLowerCase());
       const tree = await git(path, ["ls-tree", "-r", "-z", "--full-tree", tip]);
-      for (const entry of tree.split("\0")) {
+      const links = tree.split("\0").flatMap(entry => {
         const link = /^120000 blob ([0-9a-f]+)\t([\s\S]+)$/.exec(entry);
-        if (!link || !isAgentConfig(link[2]!)) continue;
-        const destination = await git(path, ["cat-file", "blob", link[1]!]);
-        const target = posix.join(posix.dirname(link[2]!), destination);
-        if (posix.isAbsolute(destination) || target.startsWith("..") || !isAgentConfig(target)) found.push(link[2]!);
+        return link ? [{ blob: link[1]!, name: link[2]! }] : [];
+      });
+      for (const { blob, name } of links.filter(link => isAgentConfig(link.name))) {
+        const destination = await git(path, ["cat-file", "blob", blob]);
+        const target = posix.join(posix.dirname(name), destination).replace(/\/$/, "").toLowerCase();
+        // The branch cannot edit a target outside the repository, and the name check covers other agent configuration.
+        if (posix.isAbsolute(destination) || target === ".." || target.startsWith("../") || isAgentConfig(target)) continue;
+        // A second link on the way could lead anywhere, so do not try to follow it.
+        const chained = links.some(other => other.name !== name && touches(other.name.toLowerCase(), target));
+        if (target === "." ? edited.length : chained || edited.some(file => touches(file, target))) found.push(name);
       }
       return [...new Set(found)];
     },

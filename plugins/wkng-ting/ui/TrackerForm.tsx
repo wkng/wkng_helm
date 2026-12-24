@@ -316,12 +316,12 @@ function ProjectSkills({ project, skills, change, specialists, changeSpecialists
         {missing && <span role="alert">Unavailable in this project. Runs using this skill will stop.</span>}
       </label>;
     })}
-    <Specialists config={specialists} change={changeSpecialists} installed={workers.map(s => s.name)} />
+    <Specialists config={specialists} change={changeSpecialists} installed={workers.map(s => s.name)} loadable={data.specialists} />
   </div>;
 }
 
-function Specialists({ config, change, installed }: {
-  config: SpecialistConfig; change: (next: SpecialistConfig) => void; installed: string[];
+function Specialists({ config, change, installed, loadable }: {
+  config: SpecialistConfig; change: (next: SpecialistConfig) => void; installed: string[]; loadable: string[];
 }) {
   const { mode, skills } = config;
   const setSkills = (next: SpecialistConfig["skills"]) => change({ mode, skills: next });
@@ -336,8 +336,8 @@ function Specialists({ config, change, installed }: {
       </select>
     </label>
     {skills.map(s => <div key={s.name} className="flex flex-col gap-1">
-      <div className="flex items-center gap-2">
-        <span className="min-w-0 flex-1 truncate" title={s.name}>{s.name}</span>
+      <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+        <span className="min-w-0 flex-[1_0_14rem] wrap-anywhere">{s.name}</span>
         <select aria-label={`Stage for ${s.name}`} className={control + " max-w-32"} value={s.stage}
           onChange={e => setSkills(skills.map(other => other === s ? { ...s, stage: e.target.value === "review" ? "review" : "implement" } : other))}>
           <option value="implement">Implement</option><option value="review">Review</option>
@@ -346,9 +346,12 @@ function Specialists({ config, change, installed }: {
       </div>
       {!installed.includes(s.name) && <span role="alert">Unavailable in this project. Tickets using this skill will stop.</span>}
     </div>)}
-    <select aria-label="Add a specialist" className={control} value="" onChange={e => setSkills([...skills, { name: e.target.value, stage: "implement" }])}>
-      <option value="" disabled>Add a specialist</option>
-      {installed.filter(name => !skills.some(s => s.name === name)).map(name => <option key={name}>{name}</option>)}
-    </select>
+    <div className="flex flex-wrap gap-2">
+      {([["implement", "Add to Implement"], ["review", "Add to Review"]] as const).map(([stage, label]) =>
+        <select key={stage} aria-label={label} className={control + " flex-[1_1_12rem]"} value="" onChange={e => setSkills([...skills, { name: e.target.value, stage }])}>
+          <option value="" disabled>{label}</option>
+          {loadable.filter(name => !skills.some(s => s.name === name)).map(name => <option key={name}>{name}</option>)}
+        </select>)}
+    </div>
   </>;
 }

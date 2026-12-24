@@ -77,7 +77,8 @@ Do this:
 2. Use the supplied ticket as the source of truth. Keep the existing UI unless a change is requested.
 ${specialists.length ? `   Before editing, load these specialist skills with the Skill tool: ${listSkills(specialists)}.
    Apply them only within the ticket's scope. The ticket, repository rules and Ting's workflow win over their
-   advice. If one cannot be loaded, stop without committing and report it.
+   advice. If one cannot be loaded, stop without committing. Explain why, then end with exactly this line, using
+   the name above: SPECIALIST UNAVAILABLE: <name>
 ` : ""}3. Run the checks in \`AGENTS.md\` (\`## Checks\`) for every package you changed. All must pass.
 ${commitStep(ticket)}
    ${commitRules}

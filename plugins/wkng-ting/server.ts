@@ -24,7 +24,7 @@ import { serial } from "./serial.ts";
 import { backlogService } from "./backlog-service.ts";
 import { createSpecThreads } from "./spec-threads.ts";
 import { PROVIDER, workerParent, command, shellGuidance, DEFAULT_GRILL, skillThread, type GrillSkill, type Skill } from "./skill-thread.ts";
-import { catalog, providerCommands, executionSchema, resolveSkills, resolveSpecialists, requireLoadable, noSpecialists, type Role, defaultSkills, skillName } from "./execution-skills.ts";
+import { catalog, providerCommands, executionSchema, resolveSkills, resolveSpecialists, isLoadable, noSpecialists, type Role, defaultSkills, skillName } from "./execution-skills.ts";
 import { versionLine } from "./version.ts";
 
 const REASONING = ["low", "medium", "high", "xhigh", "max"];
@@ -239,8 +239,20 @@ export default async function plugin(bb: BbPluginApi) {
     await Promise.all(names.map(async name => {
       const skill = providerCommands(skills).find(s => s.name === name && s.providers.includes(PROVIDER));
       if (!skill) throw Error(`/${name} is unavailable for ${PROVIDER} in this project. Check Ting project skills or enable the skill.`);
-      requireLoadable(name, (await bb.sdk.skills.getContent({ ...workspace, skillId: skill.id, path: "SKILL.md" })).content);
+      const { content } = await bb.sdk.skills.getContent({ ...workspace, skillId: skill.id, path: "SKILL.md" });
+      if (!isLoadable(content)) throw Error(`/${name} can only be started by a person, so Ting cannot use it as a specialist.`);
     }));
+  }
+
+  /** Installed skills a worker may load itself, for the specialist picker. */
+  async function loadableSkills(project: string) {
+    const workspace = { projectId: project, environmentId: null };
+    const { skills } = await bb.sdk.skills.list(workspace);
+    const names = await Promise.all(providerCommands(skills).filter(s => s.providers.includes(PROVIDER)).map(async s => {
+      const { content } = await bb.sdk.skills.getContent({ ...workspace, skillId: s.id, path: "SKILL.md" });
+      return isLoadable(content) ? s.name : null;
+    }));
+    return catalog(names.flatMap(name => name ? [{ name, description: null, providers: [PROVIDER] }] : [])).map(s => s.name);
   }
 
   async function specialistsFor(project: string, names: string[]) {
@@ -634,7 +646,7 @@ export default async function plugin(bb: BbPluginApi) {
       bb.rpc.experimental_invalidate([ghAccountsTag]);
       return null;
     },
-    async skillCatalog({ project }) { return skillCatalog(project); },
+    async skillCatalog({ project }) { return { ...await skillCatalog(project), specialists: await loadableSkills(project) }; },
     async setTracker({ project, tracker }) {
       await bb.sdk.projects.get({ projectId: project }); // refuses an unknown project
       const previous = await savedTracker(project);

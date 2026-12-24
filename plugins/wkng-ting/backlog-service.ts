@@ -529,9 +529,13 @@ ${spec.body}`,
         const spec = store.forThread(ctx.threadId ?? "");
         const plan = (await backlog()).find(s => s.id === spec.id);
         const planningProject = spec.planningProject ?? ctx.projectId ?? null;
-        const approved = planningProject && await ops.specialists(planningProject);
-        const specialists = approved && { guidance: selectionGuidance(approved.mode), approved: approved.skills };
-        return { exitCode: 0, stdout: JSON.stringify({ ...plan, planningProject, ...(specialists && { specialists }) }) };
+        const open = (plan?.tickets ?? []).filter(t => t.status === "todo" || t.status === "ready");
+        const specialists: Record<string, { guidance: string; approved: NonNullable<Awaited<ReturnType<typeof ops.specialists>>>["skills"] }> = {};
+        for (const project of new Set([planningProject, ...open.map(t => t.project)])) {
+          const approved = project && await ops.specialists(project);
+          if (approved) specialists[project] = { guidance: selectionGuidance(approved.mode), approved: approved.skills };
+        }
+        return { exitCode: 0, stdout: JSON.stringify({ ...plan, planningProject, ...(Object.keys(specialists).length && { specialists }) }) };
       },
     }),
     "save-plan": cliCommand({

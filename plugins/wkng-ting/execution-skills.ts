@@ -40,11 +40,6 @@ export function providerCommands<T extends InstalledSkill & { scope: string }>(s
     ? [{ ...s, name: BB_PREFIX + s.name, providers: ["claude-code"] }, { ...s, providers: ["codex"] }] : [s]);
 }
 
-/** Provider plugins live outside the worktree. Other skills can come from the branch under review. */
-export function mayLoadFromBranch(name: string) {
-  return !name.includes(":") || name.replace(/^\//, "").startsWith(BB_PREFIX);
-}
-
 const specialistName = skillName.refine(name => !name.startsWith("/"), "Omit the leading slash.");
 export const specialistNames = z.array(specialistName).max(5).refine(names => new Set(names).size === names.length, "Choose each specialist once.");
 /** The skills a project lets tickets add to the worker that runs each stage. */
@@ -70,10 +65,9 @@ export function resolveSpecialists(config: SpecialistConfig | undefined, names: 
 }
 
 /** Workers load specialists through the Skill tool, which refuses skills reserved for a person. */
-export function requireLoadable(name: string, content: string) {
+export function isLoadable(content: string) {
   const frontmatter = /^---\r?\n([\s\S]*?)\r?\n---/.exec(content)?.[1] ?? "";
-  if (/^disable-model-invocation:\s*true\s*$/m.test(frontmatter))
-    throw Error(`/${name} can only be started by a person, so Ting cannot use it as a specialist.`);
+  return !/^disable-model-invocation:\s*true\s*$/m.test(frontmatter);
 }
 
 export function selectionGuidance(mode: SpecialistConfig["mode"]) {

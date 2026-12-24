@@ -28,3 +28,10 @@ test("only a merged PR triggers automatic spec cleanup", () => {
   assert.equal(rules.specAction("merged"), "archive-and-delete-worktree");
   assert.equal(rules.specAction("closed"), "keep-until-drop");
 });
+
+test("agent configuration covers settings, skills, tools and instruction files at any depth", () => {
+  for (const path of [".claude/settings.json", "packages/a/.bb/skills/x/SKILL.md", ".agents/x", ".mcp.json", "AGENTS.md", "docs/CLAUDE.md", "CLAUDE.local.md", "agents.override.md"])
+    assert.equal(rules.isAgentConfig(path), true, path);
+  for (const path of ["src/a.ts", "docs/agents/domain.md", "MY_AGENTS.md", "AGENTS.md.ts", "mcp.json"])
+    assert.equal(rules.isAgentConfig(path), false, path);
+});

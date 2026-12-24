@@ -1,6 +1,6 @@
 // Ting's loop: pure control flow over injected tracker, pull-request, agent-thread and
 // git operations, so every rule here is enforced by code and covered by tests.
-import { mayLoadFromBranch, noSpecialists, type ExecutionSkills, type Specialists } from "./execution-skills.ts";
+import { noSpecialists, type ExecutionSkills, type Specialists } from "./execution-skills.ts";
 import type { ticketStack } from "./stack.ts";
 import { reconcilePrompt, commitNudgePrompt, fixPrompt, implementerPrompt, reviewerPrompt } from "./prompts.ts";
 import { canMerge, isTerraformState } from "./spec-rules.ts";
@@ -176,6 +176,12 @@ const LOOK_HEADING = /^[#*\s]*where to look[*:\s]*$/i;
 /** `path:line — note`, tolerating a list marker, backticks and an em, en or spaced hyphen dash. */
 const LOOK_LINE = /^\s*(?:[-*]|\d+[.)])?\s*`?([^\s`:]+):(\d+)`?\s*(?:[—–]|\s-)\s*(.+?)\s*$/;
 
+/** The requested specialist an implementer reported as unavailable on its last line, or null. */
+export function unavailableSpecialist(output: string, requested: string[]) {
+  const last = output.trimEnd().split("\n").at(-1)!.replace(/[*`]/g, "").trim();
+  return requested.find(name => last === `SPECIALIST UNAVAILABLE: ${name}`) ?? null;
+}
+
 export function parseVerdict(output: string): Verdict {
   const lines = output.trimEnd().split("\n");
   const last = (lines.at(-1) ?? "").trim().replace(/\*/g, "");
@@ -334,7 +340,11 @@ async function runIssueSteps(
     let base = impl.base;
     deps.record(n, { type: "implementer", threadId: implId });
     deps.log(`${label} implementer ${implId} started`);
-    if (!reviewOnly) await agents.waitIdle(implId, cfg.implementerTimeoutMs);
+    if (!reviewOnly) {
+      await agents.waitIdle(implId, cfg.implementerTimeoutMs);
+      const missing = specialists.implement.length ? unavailableSpecialist(await agents.output(implId), specialists.implement) : null;
+      if (missing) throw new IssueFailure(`The implementer could not load /${missing}. Check that the skill exists on the branch this run started from, or remove it from the ticket.`);
+    }
     signal.throwIfAborted();
     const ws = await agents.workspace(implId);
     if (reviewOnly && ws.branch !== reviewOnly.branch) throw new IssueFailure("The implementation branch changed.");
@@ -360,13 +370,11 @@ async function runIssueSteps(
         if (!checked.files) throw new IssueFailure("No ticket changes remain after reconciliation.");
       }
       signal.throwIfAborted();
-      // The reviewer loads these skills from this branch. Only merged versions may judge the change,
-      // including edits that an earlier ticket left on a shared or stacked branch.
-      if (specialists.review.length || (cfg.skills && mayLoadFromBranch(cfg.skills.reviewSkill))) {
-        const edited = await git.unmergedAgentConfig(ws.path, specPr?.base ?? cfg.baseBranch, implHead);
-        if (edited.length)
-          throw new IssueFailure(`Review skills cannot be trusted. This branch has unmerged agent configuration (${edited.slice(0, 3).join(", ")}). Review it by hand, or merge those files first.`);
-      }
+      // The reviewer starts in this branch and follows its settings, instructions and skills. Only merged versions
+      // may judge the change, including edits that an earlier ticket left on a shared or stacked branch.
+      const edited = await git.unmergedAgentConfig(ws.path, specPr?.base ?? cfg.baseBranch, implHead);
+      if (edited.length)
+        throw new IssueFailure(`An automated review cannot be trusted. This branch has unmerged agent configuration (${edited.slice(0, 3).join(", ")}). Review it by hand, or merge those files first.`);
       signal.throwIfAborted();
       revId = await agents.spawnReviewer(
         ticket,
