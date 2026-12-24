@@ -1,3 +1,4 @@
+import { executionSchema } from "./execution-skills.ts";
 // RPC contract between the Ting page (app.tsx) and the server. The app imports only its type.
 import { defineRpcContract } from "@get-bb/plugin-sdk";
 import { specPull, deletion, linkedPlanShape, specInput, ticketInput as sharedTicketInput, storedSpec, storedTicket } from "./backlog.ts";
@@ -36,10 +37,10 @@ export const pullRequestMode = z.enum(["ticket", "spec"]);
  * and is where its tickets are read and runs build: on `baseBranch`, or the repo's default branch when that is null.
  */
 export const trackerConfig = z.discriminatedUnion("kind", [
-  z.object({ evidence: evidenceMode.optional(), kind: z.literal("ting"), code: z.object({ ...github, baseBranch: branchName.nullable() }).nullable(), pullRequests: z.literal("spec") }).strict(),
+  z.object({ skills: executionSchema.partial().optional(), evidence: evidenceMode.optional(), kind: z.literal("ting"), code: z.object({ ...github, baseBranch: branchName.nullable() }).nullable(), pullRequests: z.literal("spec") }).strict(),
   // `nightly`: the 02:00 run takes this project's eligible afk issues.
-  z.object({ evidence: evidenceMode.optional(), kind: z.literal("github"), ...github, nightly: z.boolean().default(false), pullRequests: pullRequestMode.default("ticket") }).strict(),
-  z.object({ evidence: evidenceMode.optional(), kind: z.literal("local"), directory: relativeDir, code: z.object({ ...github, baseBranch: branchName.nullable().default(null) }).strict().nullable(), pullRequests: pullRequestMode.optional().transform(() => "spec" as const) }).strict(),
+  z.object({ skills: executionSchema.partial().optional(), evidence: evidenceMode.optional(), kind: z.literal("github"), ...github, nightly: z.boolean().default(false), pullRequests: pullRequestMode.default("ticket") }).strict(),
+  z.object({ skills: executionSchema.partial().optional(), evidence: evidenceMode.optional(), kind: z.literal("local"), directory: relativeDir, code: z.object({ ...github, baseBranch: branchName.nullable().default(null) }).strict().nullable(), pullRequests: pullRequestMode.optional().transform(() => "spec" as const) }).strict(),
 ]);
 export type TrackerConfig = z.infer<typeof trackerConfig>;
 
@@ -119,6 +120,12 @@ export const rpcContract = defineRpcContract({
       githubUser: z.string(),
     }),
     tags: () => [ghAccountsTag],
+  },
+  skillCatalog: {
+    input: z.object({ project: projectId }).strict(),
+    output: z.object({ defaults: executionSchema, skills: z.array(z.object({
+      name: z.string(), description: z.string().nullable(), providers: z.array(z.string()),
+    })) }),
   },
   setTracker: {
     input: z.object({ project: projectId, tracker: trackerConfig }).strict(),

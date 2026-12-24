@@ -28,7 +28,7 @@ export function reportStatus(t: StoredTicket, busy: boolean, run: Pick<RunRecord
 }
 
 export function backlogService(bb: BbPluginApi, ops: {
-  specSkill(): Promise<string>;
+  specSkill(project: string): Promise<string>;
   capacity(): boolean;
   stopManaged(id: number, session: object): Promise<void>;
   requireTracker(project: string): Promise<TrackerConfig>;
@@ -82,7 +82,7 @@ export function backlogService(bb: BbPluginApi, ops: {
       const thread = await bb.sdk.threads.get({ threadId });
       if (thread.archivedAt != null || thread.providerId !== PROVIDER)
         throw Error("Spec execution needs an available Claude Code planning thread.");
-      const text = specExecutionPrompt(await ops.specSkill(), plan, tickets, limit, run);
+      const text = specExecutionPrompt(await ops.specSkill(thread.projectId), plan, tickets, limit, run);
       await bb.sdk.threads.send({ threadId, mode: "queue-if-active", input: [{ type: "text", text, mentions: [] }] });
     },
     async launch(ticket, allowed, session) {

@@ -24,7 +24,7 @@ import { serial } from "./serial.ts";
 import { backlogService } from "./backlog-service.ts";
 import { createSpecThreads } from "./spec-threads.ts";
 import { PROVIDER, workerParent, command, shellGuidance, DEFAULT_GRILL, skillThread, type GrillSkill, type Skill } from "./skill-thread.ts";
-import { defaultSkills, skillName } from "./execution-skills.ts";
+import { catalog, executionSchema, resolveSkills, type Role, defaultSkills, skillName } from "./execution-skills.ts";
 import { versionLine } from "./version.ts";
 
 const REASONING = ["low", "medium", "high", "xhigh", "max"];
@@ -223,8 +223,18 @@ export default async function plugin(bb: BbPluginApi) {
     runContext, pageRun, ticketRunId, githubProjects, projectTarget,
   } = createTrackers(bb, projectRuns, isBusy, readDraft);
 
+  async function skillCatalog(project: string) {
+    const { skills } = await bb.sdk.skills.list({ projectId: project, environmentId: null });
+    return { defaults: executionSchema.strip().parse(await settings.get()), skills: catalog(skills) };
+  }
+
+  async function skillsFor(project: string, roles: Role[]) {
+    const { defaults, skills } = await skillCatalog(project);
+    return resolveSkills(defaults, (await savedTracker(project))?.skills, skills, roles, PROVIDER);
+  }
+
   const shared = backlogService(bb, { requireTracker, isBusy, readRecord, enqueue, stopJob,
-    specSkill: async () => (await settings.get()).specSkill,
+    specSkill: async project => (await skillsFor(project, ["specSkill"])).specSkill,
     capacity: () => active.size < MAX_ISSUES_CAP && queued().length === 0,
     async stopManaged(id, session) {
       const job = [...queued(), ...[...active.values()].map(a => a.job)].find(j =>
@@ -288,7 +298,7 @@ export default async function plugin(bb: BbPluginApi) {
       }
       const result = await runIssue(
         deps,
-        { skills: await settings.get(), maxIssues: MAX_ISSUES_CAP, baseBranch: job.tracker.kind === "markdown" ? job.tracker.baseBranch : BASE_BRANCH, implementerTimeoutMs: 2 * 60 * 60_000, fixTimeoutMs: 60 * 60_000, reviewerTimeoutMs: 45 * 60_000 },
+        { skills: await skillsFor(job.project, prior ? ["reviewSkill"] : ["ticketSkill", "reviewSkill"]), maxIssues: MAX_ISSUES_CAP, baseBranch: job.tracker.kind === "markdown" ? job.tracker.baseBranch : BASE_BRANCH, implementerTimeoutMs: 2 * 60 * 60_000, fixTimeoutMs: 60 * 60_000, reviewerTimeoutMs: 45 * 60_000 },
         { ticket: job.ticket, spec: job.spec },
         signal,
         { managedRun: !!job.manager, notes: job.notes ?? undefined, specPr: job.specPr, reviewOnly: prior && {
@@ -601,12 +611,19 @@ export default async function plugin(bb: BbPluginApi) {
       bb.rpc.experimental_invalidate([ghAccountsTag]);
       return null;
     },
+    async skillCatalog({ project }) { return skillCatalog(project); },
     async setTracker({ project, tracker }) {
       await bb.sdk.projects.get({ projectId: project }); // refuses an unknown project
       const previous = await savedTracker(project);
+      tracker.skills ??= previous?.skills ?? {};
+      const changed = (Object.keys(tracker.skills ?? {}) as Role[]).filter(key => tracker.skills?.[key] !== previous?.skills?.[key]);
+      if (changed.length) {
+        const { defaults, skills } = await skillCatalog(project);
+        resolveSkills(defaults, tracker.skills, skills, changed, PROVIDER);
+      }
       // Keep old board links and cleanup available when editing a legacy project's code target.
       const saved = previous?.kind === "local" && tracker.kind === "ting"
-        ? { ...previous, code: tracker.code, evidence: tracker.evidence ?? previous.evidence ?? "off" } : tracker;
+        ? { ...previous, skills: tracker.skills, code: tracker.code, evidence: tracker.evidence ?? previous.evidence ?? "off" } : tracker;
       await bb.storage.kv.set(trackerKey(project), saved);
       bb.rpc.experimental_invalidate([trackersTag, ...boardTag({ project })]);
       return null;

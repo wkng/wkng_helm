@@ -30,6 +30,18 @@ bb plugin config wkng-ting set ticketSkill mattpocock-skills:tdd
 bb plugin config wkng-ting unset ticketSkill
 ```
 
+Open the project tracker form and expand **Project skills**. **Try a skill** builds an
+advisory prompt for Claude Code or Codex. Copy it into a separate thread in the same project.
+The preview sends nothing, saves no task text and has no effect on reviews. The prompt asks
+for read-only feedback. Use thread permissions to enforce access limits.
+
+Under **Claude Code automation**, each role inherits its plugin setting until you save an
+override. Choose **Inherit** to clear one. Spec coordination uses the planning thread’s
+project. Implementation and review use the assigned ticket project. Ting checks bb’s
+project skill list for the exact command and provider at execution time. Availability
+does not guarantee workflow compatibility. Try design critiques separately before
+changing a role that must commit work or return a review verdict.
+
 Claude Code receives the selected slash command first, followed by Ting’s workflow in
 `<ting>` and the task context. Each ticket run reads its settings once for all rounds.
 An individual **Implement** goes directly to the ticket skill. **Start spec** sends the
