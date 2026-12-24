@@ -20,9 +20,9 @@ export function specAction(pr: "open" | "merged" | "closed") {
   }
 }
 
-/** Skills a worktree supplies to its own agents. */
-export function isProjectSkill(path: string) {
-  return /(^|\/)\.(claude|agents|bb)\/skills(\/|$)/i.test(path);
+/** Skills, commands, hooks and settings a worktree supplies to its own agents. */
+export function isAgentConfig(path: string) {
+  return /(^|\/)\.(claude|agents|bb)(\/|$)/i.test(path);
 }
 
 export function isTerraformState(path: string) {

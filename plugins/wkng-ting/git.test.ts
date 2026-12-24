@@ -1,6 +1,6 @@
 import { openPlanningDraft } from "./shared-pr.ts";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, mkdirSync, writeFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import assert from "node:assert/strict";
@@ -341,4 +341,38 @@ test("publication fetches a sibling tip and checks both histories before a guard
   assert.deepEqual(await client.changedFiles(dir, parent, merged), ["ticket.txt"]);
   await client.push(dir, merged, "spec", parent);
   assert.equal(sh(remote, "rev-parse", "spec"), merged);
+});
+
+test("agent configuration is compared with the merged branch and followed through links", async () => {
+  const dir = repo();
+  const remote = join(dir, "origin.git");
+  const commit = (message: string) => {
+    sh(dir, "add", "--all", "--", ".", ":!origin.git");
+    sh(dir, "commit", "-qm", message);
+    return sh(dir, "rev-parse", "HEAD");
+  };
+  mkdirSync(join(dir, ".agents/skills/audit"), { recursive: true });
+  mkdirSync(join(dir, ".claude/skills"), { recursive: true });
+  writeFileSync(join(dir, ".agents/skills/audit/SKILL.md"), "one");
+  symlinkSync("../../.agents/skills/audit", join(dir, ".claude/skills/audit"));
+  const trunk = commit("skills");
+  sh(dir, "init", "-q", "--bare", remote);
+  sh(dir, "push", "-q", remote, "HEAD:refs/heads/main");
+  const client = git(remote);
+  assert.deepEqual(await client.unmergedAgentConfig(dir, "main", trunk), []);
+
+  sh(dir, "checkout", "-qb", "spec");
+  writeFileSync(join(dir, ".agents/skills/audit/SKILL.md"), "two");
+  commit("earlier ticket");
+  writeFileSync(join(dir, "b.txt"), "b");
+  assert.deepEqual(await client.unmergedAgentConfig(dir, "main", commit("this ticket")), [".agents/skills/audit/SKILL.md"]);
+
+  sh(dir, "checkout", "-qb", "linked", trunk);
+  mkdirSync(join(dir, "docs"));
+  writeFileSync(join(dir, "docs/SKILL.md"), "elsewhere");
+  symlinkSync("../../docs", join(dir, ".claude/skills/other"));
+  symlinkSync("/tmp/skill", join(dir, ".claude/skills/absolute"));
+  const linked = commit("link");
+  sh(dir, "push", "-q", remote, "HEAD:refs/heads/main");
+  assert.deepEqual(await client.unmergedAgentConfig(dir, "main", linked), [".claude/skills/absolute", ".claude/skills/other"]);
 });

@@ -3,7 +3,7 @@
 import { noSpecialists, type ExecutionSkills, type Specialists } from "./execution-skills.ts";
 import type { ticketStack } from "./stack.ts";
 import { reconcilePrompt, commitNudgePrompt, fixPrompt, implementerPrompt, reviewerPrompt } from "./prompts.ts";
-import { canMerge, isProjectSkill, isTerraformState } from "./spec-rules.ts";
+import { canMerge, isTerraformState } from "./spec-rules.ts";
 import { runLabel, type LookLine, type RunEvent, type RunTicket } from "./run-record.ts";
 
 export const SPEC_STOPPED = "spec-stopped";
@@ -138,6 +138,8 @@ export type TingDeps = {
     head(path: string): Promise<string>;
     commitsAhead(path: string, base: string): Promise<number>;
     changedFiles(path: string, base: string, tip?: string): Promise<string[]>;
+    /** Agent configuration at `tip` that differs from the merged branch `trunk`, or links outside itself. */
+    unmergedAgentConfig(path: string, trunk: string, tip: string): Promise<string[]>;
     // Pushes exactly `commit` (the reviewed HEAD), not whatever the worktree points at now.
     push(path: string, commit: string, branch: string, expected?: string): Promise<void>;
   };
@@ -358,6 +360,14 @@ async function runIssueSteps(
         if (!checked.files) throw new IssueFailure("No ticket changes remain after reconciliation.");
       }
       signal.throwIfAborted();
+      // The reviewer loads these skills from this branch. Only merged versions may judge the change,
+      // including edits that an earlier ticket left on a shared or stacked branch.
+      if (specialists.review.length || (cfg.skills && !cfg.skills.reviewSkill.includes(":"))) {
+        const edited = await git.unmergedAgentConfig(ws.path, specPr?.base ?? cfg.baseBranch, implHead);
+        if (edited.length)
+          throw new IssueFailure(`Review skills cannot be trusted. This branch has unmerged agent configuration (${edited.slice(0, 3).join(", ")}). Review it by hand, or merge those files first.`);
+      }
+      signal.throwIfAborted();
       revId = await agents.spawnReviewer(
         ticket,
         implId,
@@ -522,9 +532,6 @@ async function runIssueSteps(
     if (kind === "ting" && files.some(path => path.startsWith(".scratch/"))) {
       throw new IssueFailure("Shared tickets cannot publish .scratch files.");
     }
-    // The reviewer loads specialists from this branch, so the change must not rewrite its own review.
-    if (specialists.review.length && files.some(isProjectSkill))
-      throw new IssueFailure("Change edits project skills, so its review specialists cannot be trusted. Review it by hand or remove them.");
     if (files.some(isTerraformState)) throw new IssueFailure("Change touches Terraform state.");
     return { tip, files: files.length };
   }

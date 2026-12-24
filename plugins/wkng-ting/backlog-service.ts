@@ -303,7 +303,7 @@ export function backlogService(bb: BbPluginApi, ops: {
     const thread = await bb.sdk.threads.get({ threadId: previous.implementer.threadId });
     if (thread.projectId !== t.project || thread.archivedAt != null || thread.status !== "idle")
       throw new Error("Re-review needs an idle implementation thread with its worktree.");
-    const { code, githubToken } = await destination(t.project);
+    const { code, githubToken, base } = await destination(t.project);
     const plan = store.spec(t.spec);
     if (store.ticket(t.id).revision !== t.revision || (await ops.readRecord(t.project, id))?.queuedAt !== previous.queuedAt)
       throw new Error("The ticket or run changed. Reopen it before re-review.");
@@ -312,7 +312,7 @@ export function backlogService(bb: BbPluginApi, ops: {
       tracker: { kind: "ting", id: t.id, specThread: plan.thread, item: {
         ...id, kind: "ting", title: t.title, text: t.body, specText: plan.body,
       } },
-      pullRequests: "spec", specPr: null, notes: null, reviewOnly: previous });
+      pullRequests: "spec", specPr: null, trunk: base, notes: null, reviewOnly: previous });
     changed();
     return null;
   }

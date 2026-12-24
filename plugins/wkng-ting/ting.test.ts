@@ -32,6 +32,7 @@ type FakeOpts = {
   branch?: string;
   reviewerDirty?: boolean;
   changedFiles?: string[];
+  agentConfig?: string[];
   cleanAfterNudges?: number;
   onWait?: (threadId: string) => void;
   /** Run markdown tickets: this one, read from the project's tracker. */
@@ -112,6 +113,7 @@ function fake(opts: FakeOpts = {}) {
       head: async () => "abc123",
       commitsAhead: async (_path, base) => (bases.push(base), 1),
       changedFiles: async (_path, base) => (bases.push(base), opts.changedFiles ?? ["src/a.ts"]),
+      unmergedAgentConfig: async () => opts.agentConfig ?? [],
       push: async (_path, _commit, branch) => void calls.push(`push ${branch}`),
     },
   };
@@ -813,13 +815,17 @@ test("specialists reach only the worker for their stage and are recorded once", 
   assert.ok(!plain.events.includes("#1 specialists"));
 });
 
-test("a change cannot rewrite the skills its review specialists load", async () => {
-  for (const path of [".claude/skills/audit/SKILL.md", "apps/web/.agents/skills/other/rules.md", ".bb/skills/audit"]) {
-    const { deps, calls } = fake({ changedFiles: [path] });
-    const result = await runIssue(deps, { ...cfg, specialists: { implement: [], review: ["audit"] } }, one, live());
-    assert.equal(result.outcome, "fail");
+test("unmerged agent configuration stops reviews that load skills from the branch", async () => {
+  const specialists = { implement: [], review: ["audit"] };
+  const skills = { ticketSkill: "team:build", specSkill: "team:spec", reviewSkill: "review" };
+  for (const extra of [{ specialists }, { skills }]) {
+    const { deps, calls } = fake({ agentConfig: [".claude/skills/audit/SKILL.md"] });
+    const result = await runIssue(deps, { ...cfg, ...extra }, one, live());
+    assert.match(result.outcome === "fail" ? result.reason : "", /unmerged agent configuration/);
     assert.ok(!calls.some(c => c.startsWith("spawn review") || c.startsWith("push")));
   }
-  const plain = fake({ changedFiles: [".claude/skills/audit/SKILL.md"] });
-  assert.equal((await runIssue(plain.deps, cfg, one, live())).outcome, "pass");
+  const plugin = fake({ agentConfig: [".claude/skills/audit/SKILL.md"] });
+  assert.equal((await runIssue(plugin.deps, { ...cfg, skills: { ...skills, reviewSkill: "team:review" } }, one, live())).outcome, "pass");
+  const clean = fake();
+  assert.equal((await runIssue(clean.deps, { ...cfg, specialists }, one, live())).outcome, "pass");
 });

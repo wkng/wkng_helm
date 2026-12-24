@@ -13,9 +13,9 @@
 import { execFile } from "node:child_process";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, posix } from "node:path";
 import { promisify } from "node:util";
-import { isTerraformState } from "./spec-rules.ts";
+import { isAgentConfig, isTerraformState } from "./spec-rules.ts";
 import type { TingDeps } from "./ting.ts";
 
 const run = promisify(execFile);
@@ -213,6 +213,23 @@ export function createGit(remoteUrl: string, token: () => Promise<string>, signa
         "diff", "--name-only", "-z", "--no-renames", "--no-relative", "--ignore-submodules=all", `${base}...${tip}`,
       ]);
       return out.split("\0").filter(Boolean);
+    },
+    async unmergedAgentConfig(path, trunk, tip) {
+      const base = await fetchBranch(path, remoteUrl, await token(), trunk, signal);
+      const changed = await git(path, [
+        "diff", "--name-only", "-z", "--no-renames", "--no-relative", "--ignore-submodules=all", `${base}...${tip}`,
+      ]);
+      const found = changed.split("\0").filter(isAgentConfig);
+      // A link can load instructions from a path the name check above does not cover.
+      const tree = await git(path, ["ls-tree", "-r", "-z", "--full-tree", tip]);
+      for (const entry of tree.split("\0")) {
+        const link = /^120000 blob ([0-9a-f]+)\t([\s\S]+)$/.exec(entry);
+        if (!link || !isAgentConfig(link[2]!)) continue;
+        const destination = await git(path, ["cat-file", "blob", link[1]!]);
+        const target = posix.join(posix.dirname(link[2]!), destination);
+        if (posix.isAbsolute(destination) || target.startsWith("..") || !isAgentConfig(target)) found.push(link[2]!);
+      }
+      return [...new Set(found)];
     },
     async push(path, commit, branch, expected) {
       if (!FULL_HASH.test(commit)) throw new Error("push: commit is not a full hash");

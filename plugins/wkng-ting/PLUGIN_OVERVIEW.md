@@ -75,9 +75,10 @@ implementation project. In the spec thread, `show-plan` lists the approved skill
 
 The specialist runs inside the existing implementer or reviewer thread through the Skill tool. The
 configured ticket and review skills still lead, and Ting keeps its own verdict. Ting stops a run when a
-chosen skill is missing, no longer approved or reserved for a person to start. It also stops a ticket
-with review specialists that edits project skill folders, since the reviewer reads skills from that
-branch. The Run tab shows which
+chosen skill is missing, no longer approved or reserved for a person to start. Reviewers read
+project skills from the branch under review. With review specialists or an unprefixed review skill, Ting
+stops before review if that branch has `.claude`, `.agents` or `.bb` changes missing from the base branch,
+or links there that point elsewhere. The Run tab shows which
 specialists Ting requested. Check the worker's thread to confirm it loaded them. GitHub and legacy
 markdown tickets have no specialists.
 
