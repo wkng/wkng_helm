@@ -283,6 +283,22 @@ test("merging a ticket into the open spec PR releases the next ticket without ap
   assert.equal(store.ticket(a.id).status, "done");
 });
 
+test("a merge into a middle layer does not release the spec PR below it", () => {
+  const { store } = setup();
+  const plan = store.saveSpec({ title: "Work", strategy: "stacked", body: "" });
+  const root = { spec: plan.id, project: "proj_web", repository: "team/web", number: 104, branch: "worker", base: "main", anchor: "one" };
+  store.linkPull(root, plan.revision);
+  const add = (title: string) => store.saveTicket({ spec: plan.id, project: root.project, title, body: "", status: "ready" });
+  const a = add("A"), b = add("B"), c = add("C"), next = add("Next");
+  store.sync(a, "Approved", "one", root);
+  store.syncLayer(b, "Approved", { ...root, branch: "second", number: 105, base: root.branch, anchor: "two" }, "main", 104);
+  store.syncLayer(c, "Approved", { ...root, branch: "third", number: 106, base: "second", anchor: "three" }, "main", 105);
+  store.sync(store.ticket(c.id), "Merged", "three");
+  store.sync(store.ticket(a.id), "In review", "four");
+  assert.equal(store.ticket(a.id).syncNote, "In review");
+  assert.throws(() => store.stackPlan(next.id, root.repository, "main"), /Wait for approval/);
+});
+
 test("unmerged linked tickets cannot be marked done, and legacy mismatches are repairable", () => {
   const { db, store, spec } = setup();
   const a = store.saveTicket({ spec: spec.id, title: "First", body: "", status: "ready", project: "proj_web" });

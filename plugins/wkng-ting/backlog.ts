@@ -289,8 +289,8 @@ export function createBacklog(db: Database, busy: (ticket: StoredTicket) => bool
     return z.array(z.object({ number: z.number(), branch: z.string() })).parse(
       db.prepare("SELECT number,branch FROM stack_layers WHERE spec=? AND repository=? COLLATE NOCASE ORDER BY position").all(spec, repository));
   }
-  /** The lowest unmerged layer is this ticket's PR, and a layer above it already merged into it. */
-  function hasMergedLayers(t: StoredTicket) {
+  /** The lowest unmerged layer is this ticket's PR, and the layer directly above it, which targets it, has merged. */
+  function hasMergedLayer(t: StoredTicket) {
     const plan = list().find(s => s.id === t.spec)!;
     const repository = t.pr?.match(/github\.com\/([^/]+\/[^/]+)\/pull\//)?.[1];
     if (plan.strategy !== "stacked" || !repository) return false;
@@ -300,7 +300,7 @@ export function createBacklog(db: Database, busy: (ticket: StoredTicket) => bool
     const owners = [...(seed ? [seed] : []), ...stackLayers(plan.id, repository).map(l => l.number)]
       .map(n => plan.tickets.find(other => other.pr?.toLowerCase() === prefix + n));
     const bottom = owners.findIndex(o => o?.syncNote !== "Merged");
-    return owners[bottom]?.id === t.id && owners.slice(bottom + 1).some(o => o?.syncNote === "Merged");
+    return owners[bottom]?.id === t.id && owners[bottom + 1]?.syncNote === "Merged";
   }
   function stackPlan(id: number, repository: string, base: string) {
     const t = ticket(id);
@@ -352,7 +352,7 @@ export function createBacklog(db: Database, busy: (ticket: StoredTicket) => bool
     }
   }
   function sync(t: StoredTicket, reviewed: string, head: string, link?: SpecPull) {
-    const note = reviewed === "In review" && hasMergedLayers(t) ? SPEC_PR_OPEN : reviewed;
+    const note = reviewed === "In review" && hasMergedLayer(t) ? SPEC_PR_OPEN : reviewed;
     if (busy(t) || pending(t.id) || !t.project || !canSync(t) || ticket(t.id).revision !== t.revision)
       throw Error("Ticket changed or busy. Refresh before syncing.");
     if (link) {
