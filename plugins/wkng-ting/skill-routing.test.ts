@@ -3,7 +3,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
-import { backlogService } from "./backlog-service.ts";
+import { backlogService, reportStatus } from "./backlog-service.ts";
 import { implementerPrompt, reviewerPrompt, fixPrompt, reconcilePrompt, commitNudgePrompt } from "./prompts.ts";
 
 function fixture() {
@@ -194,4 +194,13 @@ test("New idea remembers stacked PRs for this plan only", async () => {
   await newIdea("proj_a", "Export", "grill-with-docs", true);
   assert.equal((await handlers.backlog())[0].strategy, "stacked");
   assert.equal((await handlers.saveSpec({ title: "Other", body: "" })).strategy, "single");
+});
+
+test("spec reports show queue and worker outcomes over stale ready status", () => {
+  const t = { id: 1, spec: 1, revision: 1, title: "Test", body: "", status: "ready" as const, after: null, project: "proj_a", pr: null };
+  assert.equal(reportStatus(t, true, { phase: "queued", outcome: null }), "Queued");
+  assert.equal(reportStatus(t, true, { phase: "reviewing", outcome: null }), "Running");
+  assert.equal(reportStatus(t, false, { phase: "done", outcome: { kind: "changes", updated: false } }), "Changes requested");
+  assert.equal(reportStatus(t, false, { phase: "done", outcome: { kind: "fail", reason: "failure" } }), "Failed");
+  assert.equal(reportStatus(t, false, { phase: "done", outcome: { kind: "stopped" } }), "Stopped");
 });

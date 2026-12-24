@@ -778,3 +778,10 @@ test("managed runs verify the second fix once and never push unresolved findings
     assert.equal(calls.some(c => c.startsWith("push")), pass);
   }
 });
+
+test("a shared PR must still have the approved prerequisite head before starting", async () => {
+  const { deps, calls } = fake({ openPrs: { [specPr.branch]: { number: 11, base: "main", body: "", sha: "moved" } } });
+  const result = await runIssue(deps, cfg, one, live(), { specPr: { ...specPr, planningPr: 11, approvedHead: "reviewed" } });
+  assert.equal(result.outcome, "fail");
+  assert.ok(!calls.some(c => c.startsWith("spawn impl")));
+});

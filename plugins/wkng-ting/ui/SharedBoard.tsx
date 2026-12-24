@@ -179,7 +179,7 @@ function SharedActions({ spec, projects, project, ticket, children }: {
           <option key={item.id} value={item.id}>After T-{item.id} · {item.title}</option>)}
       </select>
       <select aria-label="Status" className={field} value={status} onChange={e => setStatus(e.target.value as Ticket["status"])}>
-        <option value="todo">To do</option><option value="ready">Ready</option><option value="review">Review</option><option value="done">Done</option>
+        <option value="todo">To do</option><option value="ready">Ready</option><option value="review">Review</option><option value="done" disabled={!!t?.pr && t.syncNote !== "Merged"}>Done</option>
       </select>
     </div>
   </Editor>;
@@ -300,7 +300,7 @@ function Workflow({ spec }: { spec: Spec }) {
   };
   return <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
     {session && !session.paused ? <>
-      <span className="flex-1">Spec running · {session.remaining} left to start · {session.limit} at a time</span>
+      <span className="flex-1">{session.message || "Spec running"} · {session.remaining} left to start · {session.limit} at a time</span>
       <Button size="sm" variant="secondary" disabled={request.isPending} onClick={() => control("pause")}>Pause</Button>
     </> : <>
       <span className="flex-1">{session?.message || "Ticket by ticket"}</span>

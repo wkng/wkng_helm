@@ -254,3 +254,22 @@ test("a verified follow-up branch is recorded once above the existing stack root
   store.sync(store.ticket(a.id), "Approved", "two");
   assert.deepEqual(store.stackPlan(b.id, root.repository, "main")?.layers.map(l => l.number), [104, 105]);
 });
+
+test("unmerged linked tickets cannot be marked done, and legacy mismatches are repairable", () => {
+  const { db, store, spec } = setup();
+  const a = store.saveTicket({ spec: spec.id, title: "First", body: "", status: "ready", project: "proj_web" });
+  const b = store.saveTicket({ spec: spec.id, title: "Second", body: "", status: "ready", project: "proj_web", after: a.id });
+  const linked = store.passed(a.id, "team/web", 42);
+  assert.throws(() => store.saveTicket({ ...linked, status: "done" }), /merged PR/);
+  db.prepare("UPDATE tickets SET status='done' WHERE id=?").run(a.id);
+  assert.throws(() => store.prepareRun(b.id), /Waiting/);
+  store.sync(store.ticket(a.id), "In review", "one");
+  assert.equal(store.ticket(a.id).status, "review");
+  assert.throws(() => store.prepareRun(b.id), /Waiting/);
+  store.sync(store.ticket(a.id), "Approved", "one");
+  store.prepareRun(b.id);
+  store.sync(store.ticket(a.id), "In review", "two");
+  assert.throws(() => store.prepareRun(b.id), /Waiting/);
+  store.sync(store.ticket(a.id), "Merged", "two");
+  store.prepareRun(b.id);
+});

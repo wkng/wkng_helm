@@ -1,7 +1,7 @@
 import { cliCommand, type BbPluginApi } from "@get-bb/plugin-sdk";
 import { createCodeReader, type TicketCode } from "./code.ts";
 import { specManager, type Plan } from "./spec-manager.ts";
-import { createBacklog, migrations, runId, type StoredTicket } from "./backlog.ts";
+import { canSync, createBacklog, migrations, runId, type StoredTicket } from "./backlog.ts";
 import { readSpecPull, openPlanningDraft } from "./shared-pr.ts";
 import { ticketStack } from "./stack.ts";
 import { inspectPull } from "./ticket-sync.ts";
@@ -15,6 +15,16 @@ import { importScratch } from "./scratch.ts";
 import { scratchSource } from "./scratch-source.ts";
 import { PROVIDER, planningGrill, planningStep, type GrillSkill } from "./skill-thread.ts";
 import { ghToken } from "./trackers.ts";
+
+export function reportStatus(t: StoredTicket, busy: boolean, run: Pick<RunRecord, "outcome" | "phase"> | null) {
+  if (busy) return run?.phase === "queued" ? "Queued" : "Running";
+  if (t.status === "done") return "Done";
+  if (t.status === "review") return t.syncNote ?? "In review";
+  if (requestedChanges(run?.outcome ?? null)) return "Changes requested";
+  if (run?.outcome?.kind === "fail") return "Failed";
+  if (run?.outcome?.kind === "stopped") return "Stopped";
+  return t.syncNote ?? (run && !run.outcome ? "Interrupted" : t.status);
+}
 
 export function backlogService(bb: BbPluginApi, ops: {
   capacity(): boolean;
@@ -37,6 +47,7 @@ export function backlogService(bb: BbPluginApi, ops: {
   }
   function saveTicket(input: Parameters<typeof store.saveTicket>[0]) {
     const saved = store.saveTicket(input);
+    manager.refresh();
     changed();
     return saved;
   }
@@ -76,8 +87,8 @@ export function backlogService(bb: BbPluginApi, ops: {
       if (!spec.thread) return;
       const lines = await Promise.all(ids.map(async n => {
         const t = store.ticket(n);
-        const run = t.project && await ops.readRecord(t.project, runId(t));
-        return [`T-${n}`, t.syncNote ?? t.status, t.pr, run && run.implementer?.threadId].filter(Boolean).join(" ");
+        const run = t.project ? await ops.readRecord(t.project, runId(t)) : null;
+        return [`T-${n}`, reportStatus(t, busy(t), run), t.pr, run?.implementer?.threadId].filter(Boolean).join(" ");
       }));
       const text = [`Ting manager S-${id}. ${reason}`, ...lines,
         "Check bb wkng-ting show-plan. Summarize progress and PR links. For blockers explain the decision needed and recommend a next step. Ask before starting another ticket. Never approve or merge PRs or deploy."].join("\n");
@@ -114,7 +125,7 @@ export function backlogService(bb: BbPluginApi, ops: {
 
   async function syncTicket({ id }: { id: number }, caller?: string) {
     const t = store.ticket(id);
-    if (!t.project || !["ready", "review"].includes(t.status)) throw Error("Sync needs an assigned Ready or Review ticket.");
+    if (!t.project || !canSync(t)) throw Error("Sync needs an assigned Ready or Review ticket.");
     if (busy(t)) return "Run active. Ting will sync after review.";
     const run = await ops.readRecord(t.project, runId(t));
     if (!run?.implementer || !run.branch || !run.baseCommit) throw Error("No implementation to sync.");
@@ -143,7 +154,7 @@ export function backlogService(bb: BbPluginApi, ops: {
     const save = async (note: string, head: string, link?: Parameters<typeof store.sync>[3], previous?: number) => {
       if ((await ops.readRecord(t.project!, runId(t)))?.queuedAt !== run.queuedAt) throw Error("Run changed during sync.");
       const updated = previous && link ? store.syncLayer(t, note, link, base, previous) : store.sync(t, note, head, link);
-      if (updated) changed();
+      if (updated) { changed(); manager.refresh(); }
       return `T-${id} · ${note}${number ? " · #" + number : ""} · ${head.slice(0, 8)}`;
     };
     if (!number) {
@@ -175,7 +186,7 @@ export function backlogService(bb: BbPluginApi, ops: {
 
   async function reconcile(threadId?: string, ticketId?: number) {
     for (const t of store.list().flatMap(s => s.tickets)) {
-      if ((ticketId && t.id !== ticketId) || !t.project || busy(t) || !["ready", "review"].includes(t.status)) continue;
+      if ((ticketId && t.id !== ticketId) || !t.project || busy(t) || !canSync(t)) continue;
       try {
         const run = await ops.readRecord(t.project, runId(t));
         if (!run?.implementer || (threadId && run.implementer.threadId !== threadId)) continue;
@@ -188,7 +199,14 @@ export function backlogService(bb: BbPluginApi, ops: {
     manager.refresh();
   }
 
+  // Check again immediately before queue admission, after every asynchronous lookup.
+  function checkSlot(spec: number) {
+    const plan = store.list().find(s => s.id === spec)!;
+    manager.checkSlot(spec, plan.tickets.filter(busy).map(t => t.id));
+  }
+
   async function runTicket({ id, revision, retry }: { id: number; revision: number; retry?: { project: string; spec: number; notes: string } }, managed?: { allowed(): boolean; session: object }) {
+    checkSlot(store.ticket(id).spec);
     const { project, specThread: planner } = store.prepareRun(id);
     if (store.ticket(id).revision !== revision) throw new Error("Ticket changed. Reload before running.");
     if (retry) {
@@ -200,11 +218,11 @@ export function backlogService(bb: BbPluginApi, ops: {
     }
     const { code, githubToken, base } = await destination(project);
     const parent = store.ticket(id).spec;
-    if (store.spec(parent).strategy === "stacked") {
-      const plan = store.list().find(s => s.id === parent)!;
-      for (const previous of plan.tickets) {
-        if (previous.status === "review" && previous.pr && previous.project === project) await syncTicket(previous);
-      }
+    const plan = store.list().find(s => s.id === parent)!;
+    const after = store.ticket(id).after;
+    for (const previous of plan.tickets) {
+      if ((plan.strategy === "stacked" || previous.id === after) && previous.status === "review" &&
+          previous.pr && previous.project === project) await syncTicket(previous);
     }
     const initial = store.runBranch(parent, project, code.repository, base);
     if (!initial.planningPr && planner) {
@@ -229,16 +247,21 @@ export function backlogService(bb: BbPluginApi, ops: {
       const target = store.runBranch(current.spec, project, code.repository, base);
       const plan = store.stackPlan(id, code.repository, base);
       if (retry && !plan && !target.planningPr) throw new Error("Link the spec PR before retrying.");
+      const prior = current.after && !plan ? store.ticket(current.after) : null;
+      const approvedHead = prior?.status === "review" ? prior.syncedHead : null;
+      if (prior && approvedHead && (!target.planningPr || target.planningPr !== store.codePull(prior, code.repository)))
+        throw Error("The prerequisite belongs to a different PR.");
       return plan ? {
         branch: plan.branch, base, title: `${ticket.spec}/${ticket.ticket} · ${ticket.title}`,
         stack: ticketStack(plan, code.repository, githubToken, p =>
           store.remember(id, code.repository, p.base, p.parentTip, p.tip, p.body)),
-      } : { ...target, title, base };
+      } : { ...target, title, base, approvedHead };
     };
     const specPr = resolveTarget();
     if (managed && (!managed.allowed() || !specThread || await ops.readRecord(project, runId(current))))
       throw Error("Ticket already attempted or automatic run paused.");
     if (managed && (!managed.allowed() || store.ticket(id).revision !== revision)) throw Error("Run changed before launch.");
+    checkSlot(parent);
     await ops.enqueue({
       manager: managed?.session,
       project, githubToken, repository: code.repository, tracker: { kind: "ting", item: ticket, id, specThread },
@@ -263,6 +286,7 @@ export function backlogService(bb: BbPluginApi, ops: {
     const plan = store.spec(t.spec);
     if (store.ticket(t.id).revision !== t.revision || (await ops.readRecord(t.project, id))?.queuedAt !== previous.queuedAt)
       throw new Error("The ticket or run changed. Reopen it before re-review.");
+    checkSlot(t.spec);
     await ops.enqueue({ ...id, project: t.project, githubToken, repository: code.repository,
       tracker: { kind: "ting", id: t.id, specThread: plan.thread, item: {
         ...id, kind: "ting", title: t.title, text: t.body, specText: plan.body,

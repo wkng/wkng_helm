@@ -79,9 +79,15 @@ export type Database = { exec(sql: string): unknown; prepare(sql: string): {
 
 export const runId = (ticket: Pick<StoredTicket, "id" | "spec">) => ({ spec: `S-${ticket.spec}`, ticket: `T-${ticket.id}` });
 
+export function canSync(t: StoredTicket) {
+  return t.status === "ready" || t.status === "review" || (t.status === "done" && !!t.pr && t.syncNote !== "Merged");
+}
+
 export function dependencyReady(plan: StoredSpec, current: StoredTicket, previous: StoredTicket) {
-  return previous.status === "done" || (plan.strategy === "stacked" && previous.status === "review" &&
-    !!previous.pr && (!previous.syncNote || previous.syncNote === "Approved") && !!current.project && current.project === previous.project);
+  if (previous.status === "done") return !previous.pr || previous.syncNote === "Merged";
+  if (previous.status !== "review" || !previous.pr || !current.project || current.project !== previous.project) return false;
+  return plan.strategy === "stacked" ? !previous.syncNote || previous.syncNote === "Approved"
+    : previous.syncNote === "Approved" && !!previous.syncedHead;
 }
 
 export function createBacklog(db: Database, busy: (ticket: StoredTicket) => boolean = () => false) {
@@ -134,6 +140,8 @@ export function createBacklog(db: Database, busy: (ticket: StoredTicket) => bool
     if (id) {
       const current = ticket(id);
       if (busy(current)) throw new Error("Stop this ticket before editing it.");
+      if (current.pr && status === "done" && current.syncNote !== "Merged")
+        throw Error("Sync the merged PR before marking this ticket done.");
       if (plan.strategy === "stacked" && current.pr && status === "ready")
         throw new Error("This ticket already has a stack PR. Use another ticket for follow-up work.");
       if (pending(id)) throw new Error("Retry the pending stack publication before editing.");
@@ -317,7 +325,7 @@ export function createBacklog(db: Database, busy: (ticket: StoredTicket) => bool
     }
   }
   function sync(t: StoredTicket, note: string, head: string, link?: SpecPull) {
-    if (busy(t) || pending(t.id) || !t.project || !["ready", "review"].includes(t.status) || ticket(t.id).revision !== t.revision)
+    if (busy(t) || pending(t.id) || !t.project || !canSync(t) || ticket(t.id).revision !== t.revision)
       throw Error("Ticket changed or busy. Refresh before syncing.");
     if (link) {
       const plan = list().find(s => s.id === t.spec)!;

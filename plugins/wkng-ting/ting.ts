@@ -87,7 +87,7 @@ export type PullRequests = {
 };
 
 /** Shared spec branch or a single ticket branch within a GitHub stack. */
-export type SpecPr = { stack?: ReturnType<typeof ticketStack>; planningPr?: number; docsCommit?: string; branch: string; base: string; title: string; managed?: { number: number; expected: string; threadId: string } };
+export type SpecPr = { approvedHead?: string | null; stack?: ReturnType<typeof ticketStack>; planningPr?: number; docsCommit?: string; branch: string; base: string; title: string; managed?: { number: number; expected: string; threadId: string } };
 
 /** GitHub issues carry a run's state as labels: in-progress while it runs, needs-human and a comment when it fails. */
 export function githubTracker(github: GitHubClient): Tracker {
@@ -569,6 +569,8 @@ function ticketSection(ticket: Ticket, implSummary: string, findings: string, ro
 
 async function matchingSpecPr(pulls: PullRequests, specPr: SpecPr) {
   const open = await pulls.findOpenPullRequest(specPr.branch);
+  if (specPr.approvedHead && open?.sha !== specPr.approvedHead)
+    throw new IssueFailure("Shared PR changed since prerequisite approval. Sync the ticket before continuing.");
   if (specPr.planningPr && open?.number !== specPr.planningPr)
     throw new IssueFailure(`Planning PR #${specPr.planningPr} changed or closed. Check the spec before running tickets.`);
   if (specPr.managed) {

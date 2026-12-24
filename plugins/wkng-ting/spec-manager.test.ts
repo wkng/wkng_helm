@@ -95,3 +95,84 @@ test("changed selection and unresolved findings pause without relaunching", asyn
     assert.match(f.events[1], /selection changed|needs attention/);
   }
 });
+
+test("pause, stop and reload cancel Start even during the first plan read", async () => {
+  for (const action of ["pause", "stop", "dispose"] as const) {
+    const f = fixture();
+    const starting = f.control("start");
+    assert.throws(() => f.manager.checkSlot(7, []), /limit/);
+    if (action === "dispose") f.manager.dispose();
+    else await f.control(action);
+    await starting;
+    f.manager.refresh();
+    await tick();
+    assert.deepEqual(f.events, []);
+    assert.equal(f.manager.state(7), null);
+  }
+});
+
+test("manual queue admission shares the limit until managed workers drain", async () => {
+  const f = fixture();
+  await f.control("start");
+  await tick();
+  assert.throws(() => f.manager.checkSlot(7, [1]), /limit/);
+  f.manager.checkSlot(8, [1]);
+  await f.control("pause");
+  assert.throws(() => f.manager.checkSlot(7, [1]), /limit/);
+  await f.finish();
+  f.manager.checkSlot(7, []);
+});
+
+test("shared PR work waits for a verified head, then resumes once", async () => {
+  const f = fixture();
+  f.b.after = 1;
+  await f.control("start");
+  await tick();
+  await f.finish();
+  assert.match(f.manager.state(7)!.message, /Waiting/);
+  f.a.syncedHead = "verified";
+  f.manager.refresh();
+  f.manager.refresh();
+  await tick();
+  assert.deepEqual(f.events, ["start 1", "start 2"]);
+});
+
+test("cross-project dependencies resume on merge unless explicitly paused", async () => {
+  for (const paused of [true, false]) {
+    const f = fixture();
+    f.b.after = 1;
+    f.b.project = "proj_api";
+    await f.control("start");
+    await tick();
+    await f.finish();
+    assert.deepEqual(f.events, ["start 1"]);
+    if (paused) await f.control("pause");
+    Object.assign(f.a, { status: "done", syncNote: "Merged" });
+    f.manager.refresh();
+    await tick();
+    assert.deepEqual(f.events, paused ? ["start 1"] : ["start 1", "start 2"]);
+  }
+});
+
+test("parallel blocker reports once immediately and once after remaining workers finish", async () => {
+  const f = fixture();
+  await f.control("start", [f.a, f.b], 2);
+  await tick();
+  f.a.running = false;
+  f.a.result = "Changes requested";
+  f.manager.refresh();
+  f.manager.refresh();
+  await tick();
+  assert.equal(f.events.length, 3);
+  assert.match(f.events[2], /needs attention/);
+  f.b.running = false;
+  f.b.status = "review";
+  f.manager.refresh();
+  f.manager.refresh();
+  await tick();
+  f.manager.refresh();
+  await tick();
+  assert.equal(f.events.length, 4);
+  assert.match(f.events[3], /Remaining workers finished/);
+  assert.ok(f.manager.state(7)?.paused);
+});
