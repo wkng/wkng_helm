@@ -4,6 +4,7 @@ export type Item = StoredTicket & { running: boolean; result: string | null };
 export type Plan = StoredSpec & { tickets: Item[] };
 type Scope = { id: number; revision: number };
 type Session = {
+  pending?: { run: string; timer: ReturnType<typeof setTimeout> };
   revision: number; limit: number; remaining: Map<number, number>; started: Set<number>;
   followUp: boolean; ask: boolean; paused: boolean; message: string; draining: boolean; again: boolean;
 };
@@ -20,6 +21,7 @@ export function eligible(t: Item) {
 // Approval lives only for this plugin session. A reload must never launch fresh work.
 export function specManager(ops: {
   read(id: number): Promise<Plan>;
+  coordinate(plan: Plan, tickets: number[], limit: number, run: string): Promise<void>;
   capacity(): boolean;
   launch(ticket: Scope, allowed: () => boolean, session: object): Promise<void>;
   stop(id: number, session: object): Promise<void>;
@@ -34,7 +36,23 @@ export function specManager(ops: {
     return s ? { paused: s.paused, limit: s.limit, message: s.message, remaining: s.remaining.size } : null;
   }
 
+  function cancelDispatch(s: Session) {
+    if (s.pending) clearTimeout(s.pending.timer);
+    delete s.pending;
+  }
+
+  function dispatch(id: number, run: string, blocked = false) {
+    const s = sessions.get(id);
+    if (!s?.pending || s.pending.run !== run || s.paused) throw Error("Spec dispatch expired or already used.");
+    cancelDispatch(s);
+    s.paused = blocked;
+    s.message = blocked ? "Check the spec thread for blockers." : "";
+    ops.changed();
+    if (!blocked) void advance(id, s);
+  }
+
   async function advance(id: number, s: Session) {
+    if (s.pending) return;
     if (s.draining) { s.again = true; return; }
     s.draining = true;
     const live = () => sessions.get(id) === s && !s.paused;
@@ -112,6 +130,7 @@ export function specManager(ops: {
     if (action === "pause" || action === "stop") {
       starting.delete(id);
       if (!current) return null;
+      cancelDispatch(current);
       current.paused = true;
       current.message = "Paused. Active tickets can finish.";
       if (action === "stop") sessions.delete(id);
@@ -135,19 +154,39 @@ export function specManager(ops: {
       throw Error("Check the selected tickets and wait for active work before starting.");
     if (action === "next" && (tickets.length !== 1 || !plan.tickets.some(t => t.id === tickets[0]?.id && runnable(plan, t))))
       throw Error("Choose one unblocked ticket.");
-    const s = { followUp: false, ask: action === "next", revision, limit, remaining: new Map(tickets.map(t => [t.id, t.revision])), started: new Set<number>(),
+    const s: Session = { followUp: false, ask: action === "next", revision, limit, remaining: new Map(tickets.map(t => [t.id, t.revision])), started: new Set<number>(),
       paused: false, message: "", draining: false, again: false };
     sessions.set(id, s);
+    const run = crypto.randomUUID();
+    s.message = "Checking the plan in the spec thread";
+    s.pending = { run, timer: setTimeout(() => {
+      if (sessions.get(id) !== s || s.pending?.run !== run) return;
+      cancelDispatch(s);
+      s.paused = true;
+      s.message = "Spec skill timed out. Check the spec thread before restarting.";
+      ops.changed();
+    }, 10 * 60_000) };
     ops.changed();
-    void advance(id, s);
+    try {
+      await ops.coordinate(plan, [...s.remaining.keys()], limit, run);
+    } catch (error) {
+      if (s.pending?.run === run) {
+        cancelDispatch(s);
+        s.paused = true;
+        s.message = "Could not start the spec skill.";
+        ops.changed();
+        throw error;
+      }
+    }
     return null;
   }
   function checkSlot(id: number, active: number[]) {
     const s = sessions.get(id);
+    if (s?.pending) throw Error("Wait for the spec skill or pause before starting manual work.");
     if (starting.has(id) || (s && active.length >= s.limit && (!s.paused || active.some(n => s.started.has(n)))))
       throw Error("Spec concurrency limit reached. Wait for a ticket to finish.");
   }
-  return { control, state, checkSlot,
+  return { control, dispatch, state, checkSlot,
     refresh() { for (const [id, s] of sessions) if (!s.paused || s.followUp) void advance(id, s); },
-    dispose() { starting.clear(); sessions.clear(); } };
+    dispose() { for (const s of sessions.values()) cancelDispatch(s); starting.clear(); sessions.clear(); } };
 }

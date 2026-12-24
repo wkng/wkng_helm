@@ -3,6 +3,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
+import { invokeSkill } from "./execution-skills.ts";
 import { backlogService, reportStatus } from "./backlog-service.ts";
 import { implementerPrompt, reviewerPrompt, fixPrompt, reconcilePrompt, commitNudgePrompt } from "./prompts.ts";
 
@@ -27,7 +28,7 @@ function fixture() {
   };
   const unexpected = async (): Promise<never> => { throw new Error("Planning must not touch workers or code trackers"); };
   const shared = backlogService(bb as unknown as BbPluginApi, {
-    capacity: () => true, stopManaged: unexpected, isBusy: () => false, requireTracker: unexpected, readRecord: async () => null, enqueue: unexpected, stopJob: unexpected,
+    specSkill: async () => "mattpocock-skills:implement-spec", capacity: () => true, stopManaged: unexpected, isBusy: () => false, requireTracker: unexpected, readRecord: async () => null, enqueue: unexpected, stopJob: unexpected,
   });
   return { ...shared, sent, busy: () => { status = "active"; } };
 }
@@ -78,17 +79,17 @@ test("shared planning buttons invoke one skill in the linked idle thread and res
   assert.equal(sent.length, 2);
 });
 
-test("implementation and fixes invoke TDD and leave review to Matt's dedicated reviewer", () => {
+test("implementation and fixes invoke implement and leave review to Matt's dedicated reviewer", () => {
   const ticket = { kind: "ting" as const, spec: "S-7", ticket: "T-9", title: "Export", text: "Ticket text", specText: "Parent scope" };
   const impl = implementerPrompt(ticket);
-  assert.match(impl, /^\/mattpocock-skills:tdd /);
+  assert.match(impl, /^\/mattpocock-skills:implement <ting>/);
   assert.match(impl, /Parent scope/);
-  assert.doesNotMatch(impl, /:implement|:code-review/);
-  assert.match(fixPrompt("missing check"), /^\/mattpocock-skills:tdd /);
+  assert.doesNotMatch(impl, /:tdd|:code-review/);
+  assert.match(fixPrompt("missing check"), /^\/mattpocock-skills:implement <ting>/);
   const review = reviewerPrompt(ticket, "branch", "abc123", 1, 2);
-  assert.match(review, /^\/mattpocock-skills:code-review .*abc123/);
+  assert.match(review, /^\/mattpocock-skills:code-review <ting>.*abc123/s);
   assert.match(review, /Ticket text/);
-  assert.match(review, /VERDICT: PASS\nVERDICT: FAIL\nVERDICT: INTERRUPTED$/);
+  assert.match(review, /VERDICT: PASS\nVERDICT: FAIL\nVERDICT: INTERRUPTED\s*<\/ting>/);
 });
 
 test("all worker prompts avoid sourcing temporary test setup and repeated approval requests", () => {
@@ -203,4 +204,23 @@ test("spec reports show queue and worker outcomes over stale ready status", () =
   assert.equal(reportStatus(t, false, { phase: "done", outcome: { kind: "changes", updated: false } }), "Changes requested");
   assert.equal(reportStatus(t, false, { phase: "done", outcome: { kind: "fail", reason: "failure" } }), "Failed");
   assert.equal(reportStatus(t, false, { phase: "done", outcome: { kind: "stopped" } }), "Stopped");
+});
+
+test("the wrapper accepts only a skill name, keeps Ting instructions separate and preserves context", () => {
+  assert.equal(invokeSkill("/team:build", "Workflow", "Ticket"), "/team:build <ting>\nWorkflow\n</ting>\n\nTicket");
+  for (const invalid of ["", "/a b", "a\n/b", "one;two", "<ting>", "//bad"]) assert.throws(() => invokeSkill(invalid, "rules"));
+});
+
+test("a spec workflow sends the wrapped skill to the planning thread and blocks without spawning", async () => {
+  const { commands, handlers, sent } = fixture();
+  const ctx = { threadId: "thr_a", projectId: "proj_a" };
+  const args = { positionals: {}, passthrough: [], help: "" };
+  await commands["create-plan"].run({ ...args, options: { title: "Work", body: "Scope" } }, ctx);
+  await commands["add-ticket"].run({ ...args, options: { title: "Task", body: "Task", status: "ready" } }, ctx);
+  await handlers.manageSpec({ id: 1, revision: 1, action: "start", limit: 1, tickets: [{ id: 1, revision: 1 }] });
+  assert.match(sent[0], /^\/mattpocock-skills:implement-spec <ting>/);
+  assert.match(sent[0], /approved selection: T-1/);
+  const run = sent[0].match(/dispatch-spec --run ([a-f0-9-]+)/)![1];
+  await commands["dispatch-spec"].run({ ...args, options: { run, blocked: true } }, ctx);
+  assert.equal((await handlers.backlog())[0].manager?.paused, true);
 });

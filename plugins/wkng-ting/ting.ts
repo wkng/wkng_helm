@@ -1,5 +1,6 @@
 // Ting's loop: pure control flow over injected tracker, pull-request, agent-thread and
 // git operations, so every rule here is enforced by code and covered by tests.
+import type { ExecutionSkills } from "./execution-skills.ts";
 import type { ticketStack } from "./stack.ts";
 import { reconcilePrompt, commitNudgePrompt, fixPrompt, implementerPrompt, reviewerPrompt } from "./prompts.ts";
 import { canMerge, isTerraformState } from "./spec-rules.ts";
@@ -148,6 +149,7 @@ export type TingDeps = {
 };
 
 export type TingConfig = {
+  skills?: ExecutionSkills;
   maxIssues: number;
   /** The branch PRs merge into. */
   baseBranch: string;
@@ -320,7 +322,7 @@ async function runIssueSteps(
       }
     }
     signal.throwIfAborted();
-    const impl = reviewOnly ?? await agents.spawnImplementer(ticket, implementerPrompt(ticket, notes), from, parent?.parentTip ?? existing?.sha, parent?.anchor);
+    const impl = reviewOnly ?? await agents.spawnImplementer(ticket, implementerPrompt(ticket, notes, cfg.skills?.ticketSkill), from, parent?.parentTip ?? existing?.sha, parent?.anchor);
     implId = impl.threadId;
     let base = impl.base;
     deps.record(n, { type: "implementer", threadId: implId });
@@ -356,7 +358,7 @@ async function runIssueSteps(
         implId,
         ws.branch,
         round,
-        reviewerPrompt(ticket, ws.branch, base, round, limit),
+        reviewerPrompt(ticket, ws.branch, base, round, limit, cfg.skills?.reviewSkill),
       );
       deps.record(n, { type: "review-started", round, threadId: revId, commit: implHead, files: checked.files });
       deps.log(`${label} reviewer ${revId} round ${round}`);
@@ -470,7 +472,7 @@ async function runIssueSteps(
 
       deps.record(n, { type: "fixing" });
       signal.throwIfAborted();
-      await agents.send(implId, fixPrompt(findings));
+      await agents.send(implId, fixPrompt(findings, cfg.skills?.ticketSkill));
       await agents.waitIdle(implId, cfg.fixTimeoutMs);
       signal.throwIfAborted();
       checked = await ensureCommitted(implId, ws, base, ticket.kind);

@@ -3,7 +3,7 @@ import { z } from "zod";
 // Claude Code can expose unrelated commands under the same short name.
 export const skill = z.enum(["grill-me", "grill-with-docs", "to-tickets"]);
 export type Skill = z.infer<typeof skill>;
-export function command(name: Skill | "to-spec" | "triage" | "tdd" | "code-review" | "setup-matt-pocock-skills") {
+export function command(name: Skill | "to-spec" | "triage" | "setup-matt-pocock-skills") {
   return `/mattpocock-skills:${name}`;
 }
 

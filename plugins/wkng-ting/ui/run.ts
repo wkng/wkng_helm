@@ -69,7 +69,7 @@ export function runSteps(
   const reviewAside = last && last.round > maxRounds ? `round ${last.round}` : last && r.rounds.some(x => x.pass && x !== last) ? `integration review · round ${last.round}` : last ? `round ${last.round} of ${maxRounds}` : `up to ${maxRounds} rounds`;
   return [
     { label: "Worktree base", state: worktree, aside: r.baseCommit?.slice(0, 7) ?? null },
-    { label: `Implementer · /tdd · ${reasoning.implementer}`, state: implementer, aside: implAside },
+    { label: `Implementer · ${reasoning.implementer}`, state: implementer, aside: implAside },
     { label: `Reviewer · ${reasoning.reviewer} · read only`, state: reviewer, aside: reviewAside },
     { label: "Push branch and open PR", state: push, aside: r.phase === "publishing-wait" ? "waiting to publish" : r.outcome?.kind === "pass" ? `PR #${r.outcome.pr}` : null },
   ];

@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { setImmediate as tick } from "node:timers/promises";
 import { specManager, type Plan, type Item } from "./spec-manager.ts";
 
-function fixture() {
+function fixture(autoDispatch = true) {
   const item = (id: number): Item => ({ id, spec: 7, revision: 1, title: "Work", body: "", status: "ready",
     project: "proj_web", after: null, pr: null, running: false, result: null });
   const a = item(1), b = item(2);
@@ -11,7 +11,12 @@ function fixture() {
     thread: "thr_spec", branch: "spec", planningProject: "proj_web", strategy: "single", tickets: [a, b] };
   const events: string[] = [];
   let gate = Promise.resolve();
+  const dispatches: string[] = [];
   const manager = specManager({
+    async coordinate(plan, _, __, run) {
+      dispatches.push(run);
+      if (autoDispatch) manager.dispatch(plan.id, run);
+    },
     read: async () => plan, capacity: () => true, changed() {},
     async launch(t, allowed) {
       await gate;
@@ -30,7 +35,7 @@ function fixture() {
     manager.refresh();
     await tick();
   };
-  return { manager, events, a, b, control, plan, finish, delay(p: Promise<void>) { gate = p; } };
+  return { manager, dispatches, events, a, b, control, plan, finish, delay(p: Promise<void>) { gate = p; } };
 }
 
 test("ask mode accepts a single unblocked ticket and asks once after completion", async () => {
@@ -175,4 +180,36 @@ test("parallel blocker reports once immediately and once after remaining workers
   assert.equal(f.events.length, 4);
   assert.match(f.events[3], /Remaining workers finished/);
   assert.ok(f.manager.state(7)?.paused);
+});
+
+test("the spec skill releases only the approved selection once, without an early launch", async () => {
+  const f = fixture(false);
+  await f.control("next", [f.a]);
+  f.manager.refresh();
+  await tick();
+  assert.deepEqual(f.events, []);
+  assert.throws(() => f.manager.checkSlot(7, []), /spec skill/);
+  const run = f.dispatches[0];
+  assert.throws(() => f.manager.dispatch(8, run), /expired/);
+  assert.throws(() => f.manager.dispatch(7, "unknown"), /expired/);
+  f.manager.dispatch(7, run);
+  assert.throws(() => f.manager.dispatch(7, run), /already used/);
+  await tick();
+  assert.deepEqual(f.events, ["start 1"]);
+});
+
+test("cancelled, blocked and changed spec handoffs never start workers", async () => {
+  for (const action of ["pause", "stop", "dispose", "blocked", "changed"] as const) {
+    const f = fixture(false);
+    await f.control("start");
+    const run = f.dispatches[0];
+    if (action === "dispose") f.manager.dispose();
+    else if (action === "blocked") f.manager.dispatch(7, run, true);
+    else if (action === "changed") { f.a.revision++; f.manager.dispatch(7, run); }
+    else await f.control(action);
+    assert.throws(() => f.manager.dispatch(7, run), /expired/);
+    f.manager.refresh();
+    await tick();
+    assert.ok(!f.events.some(s => s.startsWith("start")));
+  }
 });

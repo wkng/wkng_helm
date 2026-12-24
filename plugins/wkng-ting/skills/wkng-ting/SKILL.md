@@ -6,7 +6,7 @@ description: Run or inspect Ting (the wkng-ting plugin), which tracks shared spe
 # Ting (wkng-ting)
 
 Ting is plugin code, not an agent. For each eligible issue it starts one
-fresh Claude Code implementer thread (own worktree, `/tdd`), then a fresh
+fresh Claude Code implementer thread (own worktree, default `/implement`), then a fresh
 reviewer child thread under it for each round (up to two per review base). Ting handles
 feedback directly with parent notifications off. It opens a PR or labels the
 issue `needs-human` with a comment. It never merges and never pushes `main`.
@@ -127,6 +127,11 @@ After publishing tickets or when asked to coordinate an existing spec, run
 `bb wkng-ting show-plan` in the spec thread. Show the proposed IDs and projects.
 Ask “Should I ask before each ticket, or run these automatically until blocked or finished?”
 Default to asking. Planning approval alone never starts work.
+
+Starting a workflow queues the configured spec skill (default `/implement-spec`) in this thread.
+End the current turn after requesting it. When a Ting skill invocation provides a one-use
+`dispatch-spec` command, use it for the verified selection, or add `--blocked` and explain why.
+Do not start a second workflow. Ting runs the queue, workers, review and publication.
 
 After explicit human approval, use the actual IDs and revisions from show-plan.
 For example, for spec revision 4 and ticket 38 revision 2 use

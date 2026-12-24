@@ -785,3 +785,13 @@ test("a shared PR must still have the approved prerequisite head before starting
   assert.equal(result.outcome, "fail");
   assert.ok(!calls.some(c => c.startsWith("spawn impl")));
 });
+
+test("custom skill settings drive the implementer, fixes and each review", async () => {
+  const { deps, prompts } = fake({ verdicts: ["issue\nVERDICT: FAIL", "VERDICT: PASS"] });
+  deps.agents.send = async (_, text) => { prompts.push(text); };
+  const skills = { ticketSkill: "local:build", specSkill: "local:graph", reviewSkill: "/local:check" };
+  const result = await runIssue(deps, { ...cfg, skills }, one, live());
+  assert.equal(result.outcome, "pass");
+  assert.deepEqual(prompts.map(p => p.split(" ")[0]), ["/local:build", "/local:check", "/local:build", "/local:check"]);
+  assert.ok(prompts.every(p => p.includes("<ting>") && p.includes("</ting>")));
+});

@@ -1,4 +1,5 @@
-import { command, shellGuidance } from "./skill-thread.ts";
+import { defaultSkills, invokeSkill } from "./execution-skills.ts";
+import { shellGuidance } from "./skill-thread.ts";
 import type { Issue, Ticket } from "./ting.ts";
 
 function ticketBlock(ticket: Ticket): string {
@@ -51,7 +52,9 @@ const checkRules = shellGuidance + " Run checks directly using the repository’
 
 const commitRules = "Check your Git instructions before committing, including any restrictions on Co-Authored-By trailers. Verify the commit message with git log -1 --format=%B.";
 
-export function implementerPrompt(ticket: Ticket, notes?: string): string {
+const workerRole = "Use the supplied ticket as the tracker record. Ting runs the independent review after your commit. Do not start another review, spawn workers, push or open PRs.";
+
+export function implementerPrompt(ticket: Ticket, notes?: string, skill = defaultSkills.ticketSkill): string {
   const retry = notes?.trim()
     ? `
 An earlier attempt stopped or failed. Follow these notes for this attempt:
@@ -61,13 +64,11 @@ ${notes.trim()}
 </notes>
 `
     : "";
-  return `${command("tdd")} Implement ${what(ticket)} in this worktree. This run is unattended. Use the approved scope and test seams in the supplied context.
+  return invokeSkill(skill, `Implement ${what(ticket)} in this worktree. This run is unattended. Use the approved scope and test seams in the supplied context.
 If an unresolved product decision blocks work, report it and stop. Ting handles review and publication. Return results in your final response only. Do not message the parent thread.
 
-<issue>
-${ticketBlock(ticket)}
-</issue>
-${retry}
+${workerRole}
+
 Do this:
 
 1. Read \`AGENTS.md\` and the docs it points to for the area you touch.
@@ -86,12 +87,14 @@ Rules:
 - Keep the change to what the issue asks for.
 
 Finish with a short summary: what changed, tests added, checks run and their result,
-and any decision you made without asking.`;
+and any decision you made without asking.`, `<issue>
+${ticketBlock(ticket)}
+</issue>${retry}`);
 }
 
 /** `base`: the commit the implementer started from; the change is `base..HEAD`. */
-export function reviewerPrompt(ticket: Ticket, branch: string, base: string, round: number, maxRounds: number): string {
-  return `${command("code-review")} Review against \`${base}\` using the supplied ticket as the spec. You must NOT change, create, delete, stage or commit
+export function reviewerPrompt(ticket: Ticket, branch: string, base: string, round: number, maxRounds: number, skill = defaultSkills.reviewSkill): string {
+  return invokeSkill(skill, `Review against \`${base}\` using the supplied ticket as the spec. You must NOT change, create, delete, stage or commit
 any file, and must not push or call \`gh\`. Read and run checks only.
 
 Return your review only in your final response. Do not message the parent thread,
@@ -99,11 +102,7 @@ even if bb suggests it. Ting reads your response and handles feedback.
 
 This worktree starts at the implementer's branch \`${branch}\`. Review round ${round} of ${maxRounds}.
 
-The ${ticket.kind === "github" ? "issue" : "ticket"} it implements:
-
-<issue>
-${ticketBlock(ticket)}
-</issue>${ticket.kind === "markdown" ? `\n\nThe change is expected to set \`${ticket.path}\` to \`Status: resolved\`; that is how this tracker closes a ticket.` : ""}
+${ticket.kind === "markdown" ? `\n\nThe change is expected to set \`${ticket.path}\` to \`Status: resolved\`; that is how this tracker closes a ticket.` : ""}
 
 Ting review constraints:
 - Scope: \`git --no-pager diff ${base}...HEAD\`. Commits below \`${base}\` are not part of this change.
@@ -122,22 +121,23 @@ Then, as the very last line, exactly one of:
 
 VERDICT: PASS
 VERDICT: FAIL
-VERDICT: INTERRUPTED`;
+VERDICT: INTERRUPTED`, `<issue>
+${ticketBlock(ticket)}
+</issue>`);
 }
 
 export function reconcilePrompt(commit: string) {
   return `The spec advanced while you worked. Merge commit ${commit} into your current ticket branch with git merge --no-edit ${commit}. Preserve both tickets. Resolve conflicts only within the approved scope. If blocked, leave the worktree intact and report why. Run the required checks again and leave clean commits. No push, reset, rebase or gh. Ting reviews the combined result. ${checkRules} ${infrastructureRules} ${commitRules}`;
 }
 
-export function fixPrompt(findings: string): string {
-  return `${command("tdd")} Fix the review findings below, commit, run the
+export function fixPrompt(findings: string, skill = defaultSkills.ticketSkill): string {
+  return invokeSkill(skill, `Fix the review findings below, commit, run the
 checks in AGENTS.md, leave the working tree clean, and reply with a short summary. ${commitRules}
 ${infrastructureRules}
 ${checkRules}
-
-<findings>
+${workerRole}`, `<findings>
 ${findings}
-</findings>`;
+</findings>`);
 }
 
 export function commitNudgePrompt(): string {

@@ -24,6 +24,7 @@ import { serial } from "./serial.ts";
 import { backlogService } from "./backlog-service.ts";
 import { createSpecThreads } from "./spec-threads.ts";
 import { PROVIDER, workerParent, command, shellGuidance, DEFAULT_GRILL, skillThread, type GrillSkill, type Skill } from "./skill-thread.ts";
+import { defaultSkills, skillName } from "./execution-skills.ts";
 import { versionLine } from "./version.ts";
 
 const REASONING = ["low", "medium", "high", "xhigh", "max"];
@@ -37,6 +38,9 @@ export default async function plugin(bb: BbPluginApi) {
       default: MAX_ISSUES_CAP,
       experimental_schema: z.number().int().min(1).max(MAX_ISSUES_CAP),
     },
+    ticketSkill: { type: "string", label: "Ticket and fix skill", default: defaultSkills.ticketSkill, experimental_schema: skillName },
+    specSkill: { type: "string", label: "Spec coordination skill", default: defaultSkills.specSkill, experimental_schema: skillName },
+    reviewSkill: { type: "string", label: "Independent review skill", default: defaultSkills.reviewSkill, experimental_schema: skillName },
     implementerModel: { type: "string", label: "Implementer model", default: "claude-opus-5-5" },
     implementerReasoning: {
       type: "select",
@@ -220,6 +224,7 @@ export default async function plugin(bb: BbPluginApi) {
   } = createTrackers(bb, projectRuns, isBusy, readDraft);
 
   const shared = backlogService(bb, { requireTracker, isBusy, readRecord, enqueue, stopJob,
+    specSkill: async () => (await settings.get()).specSkill,
     capacity: () => active.size < MAX_ISSUES_CAP && queued().length === 0,
     async stopManaged(id, session) {
       const job = [...queued(), ...[...active.values()].map(a => a.job)].find(j =>
@@ -283,7 +288,7 @@ export default async function plugin(bb: BbPluginApi) {
       }
       const result = await runIssue(
         deps,
-        { maxIssues: MAX_ISSUES_CAP, baseBranch: job.tracker.kind === "markdown" ? job.tracker.baseBranch : BASE_BRANCH, implementerTimeoutMs: 2 * 60 * 60_000, fixTimeoutMs: 60 * 60_000, reviewerTimeoutMs: 45 * 60_000 },
+        { skills: await settings.get(), maxIssues: MAX_ISSUES_CAP, baseBranch: job.tracker.kind === "markdown" ? job.tracker.baseBranch : BASE_BRANCH, implementerTimeoutMs: 2 * 60 * 60_000, fixTimeoutMs: 60 * 60_000, reviewerTimeoutMs: 45 * 60_000 },
         { ticket: job.ticket, spec: job.spec },
         signal,
         { managedRun: !!job.manager, notes: job.notes ?? undefined, specPr: job.specPr, reviewOnly: prior && {
