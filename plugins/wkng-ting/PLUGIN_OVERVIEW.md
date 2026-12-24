@@ -53,9 +53,9 @@ invalidate it. No worker starts from an expired handoff.
 Ting delegates testing strategy to the ticket skill and asks it to leave independent review
 to Ting. Each fresh reviewer checks standards and the spec together. A replacement reviewer
 must return the requested verdict format. After two rounds of findings, managed runs verify
-a new fix once more. Unresolved findings return to the user. **Re-review** checks commits
-in the existing worktree without pushing. Ting handles publication. PR approval and merge
-remain with the user.
+a new fix once more. Unresolved findings return to the user. **Re-review** checks the
+clean commits in the idle worktree once. A pass publishes them. If the ticket already has a PR, a pass
+only approves that commit and pushes nothing. PR approval on GitHub and merge remain with the user.
 
 For changes to a web UI, the implementer and the reviewer each check the running app in bb's built-in
 browser, headless and in their own thread. A UI they could not open is reported, not failed. For
@@ -132,13 +132,18 @@ its plan and tickets before uninstalling Ting, which removes plugin data.
 
 Three slots are shared across projects. Choose **Implement** on independent Ready tickets, even
 in the same shared spec. When all slots are in use, **Queue** reserves a place. Dependencies
-still gate admission. Implementation and review run in separate worktrees. Only one ticket at
+still gate admission: in a single-PR spec, a prerequisite in the same project unblocks the next
+ticket once its PR has a verified approval. One in another project must be Done. Implementation and review run in separate worktrees. Only one ticket at
 a time publishes for a spec and repository.
 
 If another ticket advances the branch, Ting asks the worker to merge that exact commit,
 resolve conflicts within scope and run checks again. Ting verifies ancestry and sends the
 combined change through a fresh review against the new base before pushing. If integration
 fails, inspect the worker's worktree. Ting never force pushes or merges a PR.
+
+If publishing is interrupted after a passing review, **Retry** finishes it: Ting checks what already
+reached GitHub and does only the rest, without implementing again. Editing the ticket's text or project,
+or marking it Done, drops the reviewed commit and Retry starts over. On a GitHub issue, Retry with notes also starts over.
 
 ### One spec PR with a PR per ticket
 

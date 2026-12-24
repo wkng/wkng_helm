@@ -11,6 +11,7 @@ import { createGit, requireSpecBranch, fetchBranch, githubRepository, originUrl 
 import { defaultBranch } from "./remote-files.ts";
 import type { TrackerConfig } from "./rpc.ts";
 import type { Job } from "./run-queue.ts";
+import type { PublicationStore, SpecPr } from "./ting.ts";
 import { requestedChanges, type RunRecord, type RunTicket } from "./run-record.ts";
 import { importScratch } from "./scratch.ts";
 import { scratchSource } from "./scratch-source.ts";
@@ -229,14 +230,17 @@ export function backlogService(bb: BbPluginApi, ops: {
 
   // A stacked spec starts one ticket per project at a time, so two starts cannot both open the spec PR.
   const launching = new Set<string>();
-  async function runTicket(input: Parameters<typeof launchTicket>[0], managed?: Parameters<typeof launchTicket>[1]) {
-    const t = store.ticket(input.id);
-    if (store.spec(t.spec).strategy !== "stacked") return launchTicket(input, managed);
+  async function startOne<T>(id: number, launch: () => Promise<T>) {
+    const t = store.ticket(id);
+    if (store.spec(t.spec).strategy !== "stacked") return launch();
     const key = `${t.spec}:${t.project}`;
     if (launching.has(key)) throw Error("Another ticket in this spec is starting.");
     launching.add(key);
-    try { return await launchTicket(input, managed); } finally { launching.delete(key); }
+    try { return await launch(); } finally { launching.delete(key); }
   }
+  const runTicket = (input: Parameters<typeof launchTicket>[0], managed?: Parameters<typeof launchTicket>[1]) =>
+    startOne(input.id, () => launchTicket(input, managed));
+  const reReview = (key: Parameters<typeof launchReview>[0]) => startOne(Number(key.ticket.slice(2)), () => launchReview(key));
 
   async function launchTicket({ id, revision, retry }: { id: number; revision: number; retry?: { project: string; spec: number; notes: string } }, managed?: { allowed(): boolean; session: object }) {
     checkSlot(store.ticket(id).spec);
@@ -251,12 +255,7 @@ export function backlogService(bb: BbPluginApi, ops: {
     }
     const { code, githubToken, base } = await destination(project);
     const parent = store.ticket(id).spec;
-    const plan = store.list().find(s => s.id === parent)!;
-    const after = store.ticket(id).after;
-    for (const previous of plan.tickets) {
-      if ((plan.strategy === "stacked" || previous.id === after) && previous.status === "review" &&
-          previous.pr && previous.project === project) await syncTicket(previous);
-    }
+    await syncReviewed(store.ticket(id), project);
     const initial = store.runBranch(parent, project, code.repository, base);
     if (!initial.planningPr && planner) {
       const thread = await bb.sdk.threads.get({ threadId: planner }).catch(() => null);
@@ -269,39 +268,28 @@ export function backlogService(bb: BbPluginApi, ops: {
         }
       }
     }
-    const { title, ticket, specThread } = store.prepareRun(id);
+    const { ticket, specThread } = store.prepareRun(id);
     const current = store.ticket(id);
     if (current.revision !== revision) throw new Error("Ticket changed. Reload before running.");
     if (current.pr && !current.pr.toLowerCase().startsWith(`https://github.com/${code.repository.toLowerCase()}/pull/`)) {
       throw new Error("This ticket already has a PR in a different repository.");
     }
     if (managed && !managed.allowed()) throw Error("Automatic run paused.");
-    if (store.needsSpecPull(parent, code.repository)) {
-      store.recordSpecPull(await openSpecPull(plan, project, code.repository, base, githubToken));
-      changed();
-    }
+    await ensureSpecPull(parent, project, code.repository, base, githubToken);
+    const interrupted = store.pending(id);
     const resolveTarget = () => {
-      store.prepareRun(id); // Dependencies may change while queued or under review.
-      const target = store.runBranch(current.spec, project, code.repository, base);
-      const plan = store.stackPlan(id, code.repository, base);
-      if (retry && !plan && !target.planningPr) throw new Error("Link the spec PR before retrying.");
-      const prior = current.after && !plan ? store.ticket(current.after) : null;
-      const approvedHead = prior?.status === "review" ? prior.syncedHead : null;
-      if (prior && approvedHead && (!target.planningPr || target.planningPr !== store.codePull(prior, code.repository)))
-        throw Error("The prerequisite belongs to a different PR.");
-      return plan ? {
-        branch: plan.branch, base, title: `${ticket.spec}/${ticket.ticket} · ${ticket.title}`,
-        stack: ticketStack(plan, code.repository, githubToken, p =>
-          store.remember(id, code.repository, p.base, p.parentTip, p.tip, p.body)),
-      } : { ...target, title, base, approvedHead };
+      const target = runTarget(id, code.repository, githubToken, base);
+      if (retry && !target.stack && !target.planningPr && !interrupted) throw new Error("Link the spec PR before retrying.");
+      return target;
     };
     const specPr = resolveTarget();
+    const resume = interrupted ? await ops.readRecord(project, runId(current)) ?? undefined : undefined;
     if (managed && (!managed.allowed() || !specThread || await ops.readRecord(project, runId(current))))
       throw Error("Ticket already attempted or automatic run paused.");
     if (managed && (!managed.allowed() || store.ticket(id).revision !== revision)) throw Error("Run changed before launch.");
     checkSlot(parent);
     await ops.enqueue({
-      manager: managed?.session,
+      manager: managed?.session, resume,
       project, githubToken, repository: code.repository, tracker: { kind: "ting", item: ticket, id, specThread },
       pullRequests: "spec", specPr, resolveTarget, notes: retry?.notes ?? null, spec: ticket.spec, ticket: ticket.ticket,
     });
@@ -309,7 +297,56 @@ export function backlogService(bb: BbPluginApi, ops: {
     return null;
   }
 
-  async function reReview(key: { project: string; spec: string; ticket: string }) {
+  /** Where a ticket's reviewed work goes, from the backlog as it is now: dependencies may change while queued or under review. */
+  function runTarget(id: number, repository: string, githubToken: string, base: string): SpecPr {
+    const { title, project, ticket } = store.prepareRun(id);
+    const { spec, after } = store.ticket(id);
+    const target = store.runBranch(spec, project, repository, base);
+    const plan = store.stackPlan(id, repository, base);
+    if (plan) return {
+      branch: plan.branch, base, title: `${ticket.spec}/${ticket.ticket} · ${ticket.title}`,
+      stack: ticketStack(plan, repository, githubToken, p => store.remember(id, repository, p.base, p.parentTip, p.tip, p.body)),
+    };
+    const prior = after ? store.ticket(after) : null;
+    const approvedHead = prior?.status === "review" ? prior.syncedHead : null;
+    if (prior && approvedHead && (!target.planningPr || target.planningPr !== store.codePull(prior, repository)))
+      throw Error("The prerequisite belongs to a different PR.");
+    return { ...target, title, base, approvedHead };
+  }
+
+  /** Check GitHub for the reviewed tickets that decide whether this one can go ahead. */
+  async function syncReviewed(t: ReturnType<typeof store.ticket>, project: string) {
+    const plan = store.list().find(s => s.id === t.spec)!;
+    for (const other of plan.tickets) {
+      if (other.id !== t.id && (plan.strategy === "stacked" || other.id === t.after) && other.status === "review" &&
+          other.pr && other.project === project) await syncTicket(other);
+    }
+  }
+
+  async function ensureSpecPull(id: number, project: string, repository: string, base: string, githubToken: string) {
+    if (!store.needsSpecPull(id, repository)) return;
+    store.recordSpecPull(await openSpecPull(store.spec(id), project, repository, base, githubToken));
+    changed();
+  }
+
+  /** A single-PR ticket's pending publication. `passed` clears it together with the ticket's move to Review. */
+  function publication(id: number, repository: string, branch: string): PublicationStore {
+    return {
+      async load() {
+        const p = store.pending(id);
+        if (!p) return null;
+        if (p.repository.toLowerCase() !== repository.toLowerCase()) throw new Error("Restore the pending ticket’s repository.");
+        return { branch, base: p.base, expected: p.parentTip, tip: p.tip, body: p.body };
+      },
+      async save(p) {
+        store.forget(id);
+        store.remember(id, repository, p.base, p.expected, p.tip, p.body);
+      },
+      async discard() { store.forget(id); },
+    };
+  }
+
+  async function launchReview(key: { project: string; spec: string; ticket: string }) {
     const t = store.ticket(Number(key.ticket.slice(2)));
     const id = runId(t);
     if (t.project !== key.project || id.spec !== key.spec || id.ticket !== key.ticket)
@@ -320,7 +357,16 @@ export function backlogService(bb: BbPluginApi, ops: {
     const thread = await bb.sdk.threads.get({ threadId: previous.implementer.threadId });
     if (thread.projectId !== t.project || thread.archivedAt != null || thread.status !== "idle")
       throw new Error("Re-review needs an idle implementation thread with its worktree.");
+    if (store.pending(t.id)) throw new Error("This ticket passed review, but publishing it was interrupted. Use Retry to finish it.");
     const { code, githubToken, base } = await destination(t.project);
+    // A ticket with a PR only needs a verdict on its commit. Otherwise a pass publishes it.
+    let resolveTarget: (() => SpecPr) | undefined;
+    if (!t.pr) {
+      await syncReviewed(t, t.project);
+      await ensureSpecPull(t.spec, t.project, code.repository, base, githubToken);
+      resolveTarget = () => runTarget(t.id, code.repository, githubToken, base);
+    }
+    const specPr = resolveTarget?.() ?? null;
     const plan = store.spec(t.spec);
     if (store.ticket(t.id).revision !== t.revision || (await ops.readRecord(t.project, id))?.queuedAt !== previous.queuedAt)
       throw new Error("The ticket or run changed. Reopen it before re-review.");
@@ -329,7 +375,7 @@ export function backlogService(bb: BbPluginApi, ops: {
       tracker: { kind: "ting", id: t.id, specThread: plan.thread, item: {
         ...id, kind: "ting", title: t.title, text: t.body, specText: plan.body,
       } },
-      pullRequests: "spec", specPr: null, trunk: base, notes: null, reviewOnly: previous });
+      pullRequests: "spec", specPr, resolveTarget, trunk: base, notes: null, reviewOnly: previous });
     changed();
     return null;
   }
@@ -485,7 +531,7 @@ ${spec.body}`,
       },
     }),
     "retry-ticket": cliCommand({
-      summary: "Restart a stopped or failed ready ticket on its spec PR with recovery notes",
+      summary: "Restart a stopped or failed ready ticket on its spec PR with recovery notes, or finish its interrupted publication",
       options: {
         spec: { type: "integer", required: true, min: 1, max: 1000000000, description: "Spec number" },
         ticket: { type: "integer", required: true, min: 1, max: 1000000000, description: "Ticket number" },
@@ -657,7 +703,7 @@ ${spec.body}`,
         throw Error("The ticket assignment changed.");
       return store.codePull(t, repository);
     },
-    commands, passed: store.passed, linkedPlan: store.linkedPlan,
+    commands, passed: store.passed, publication, linkedPlan: store.linkedPlan,
     async newIdea(project: string, idea: string, skill: GrillSkill, stacked = false) {
       const spec = saveSpec({ strategy: stacked ? "stacked" : "single", title: idea.trim().split("\n")[0].slice(0, 200), body: idea, planningProject: project }, "idea");
       try {

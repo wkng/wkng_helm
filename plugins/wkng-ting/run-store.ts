@@ -8,8 +8,10 @@ export function createRunStore(bb: BbPluginApi) {
   const recordKey = (project: string, t: RunTicket) => `run:${jobKey(project, t)}`;
 
   /** Every run recorded for the project's tickets, the active ones as they are now. */
-  async function projectRuns(project: string): Promise<RunRecord[]> {
-    const keys = await bb.storage.kv.list(`run:${project}:`);
+  const projectRuns = (project: string) => runsUnder(`run:${project}:`);
+  const allRuns = () => runsUnder("run:");
+  async function runsUnder(prefix: string): Promise<RunRecord[]> {
+    const keys = await bb.storage.kv.list(prefix);
     return Promise.all(
       keys.map(async (key) => {
         const saved = runRecord.parse(await bb.storage.kv.get<unknown>(key));
@@ -60,5 +62,5 @@ export function createRunStore(bb: BbPluginApi) {
   });
 
   const implementer = (key: string) => records.get(key)?.implementer?.threadId;
-  return { projectRuns, readRecord, writeRecord, saveRecord, invalidateRunsSoon, implementer };
+  return { projectRuns, allRuns, readRecord, writeRecord, saveRecord, invalidateRunsSoon, implementer };
 }

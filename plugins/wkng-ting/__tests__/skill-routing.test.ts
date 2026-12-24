@@ -1,0 +1,270 @@
+import { createBacklog, migrations } from "../backlog.ts";
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { DatabaseSync } from "node:sqlite";
+import type { BbPluginApi } from "@get-bb/plugin-sdk";
+import { invokeSkill } from "../execution-skills.ts";
+import { backlogService, reportStatus } from "../backlog-service.ts";
+import { implementerPrompt, reviewerPrompt, fixPrompt, reconcilePrompt, commitNudgePrompt } from "../prompts.ts";
+
+type Approved = Awaited<ReturnType<Parameters<typeof backlogService>[1]["specialists"]>>;
+
+function fixture(approved: Approved = null) {
+  const db = new DatabaseSync(":memory:");
+  const sent: string[] = [];
+  let status = "idle";
+  const bb = {
+    storage: { database: () => db, migrate: (_: unknown, sql: string[]) => sql.forEach(s => db.exec(s)) },
+    rpc: { experimental_invalidate() {} },
+    sdk: {
+      projects: { get: async () => ({ sources: [{ isDefault: true, hostId: "host" }] }) },
+      threads: {
+        spawn: async () => ({ id: "thr_a" }),
+        get: async () => ({ status, providerId: "claude-code" }),
+        send: async (o: {threadId: string; input: {text: string}[]}) => {
+          assert.equal(o.threadId, "thr_a");
+          sent.push(o.input[0].text);
+        },
+      },
+    },
+  };
+  const unexpected = async (): Promise<never> => { throw new Error("Planning must not touch workers or code trackers"); };
+  const shared = backlogService(bb as unknown as BbPluginApi, {
+    specSkill: async () => "mattpocock-skills:implement-spec", specialists: async () => approved, capacity: () => true, stopManaged: unexpected, isBusy: () => false, requireTracker: unexpected, readRecord: async () => null, enqueue: unexpected, stopJob: unexpected,
+  });
+  return { ...shared, sent, busy: () => { status = "active"; } };
+}
+
+test("shared planning buttons invoke one skill in the linked idle thread and respect current SQLite state", async () => {
+  const { handlers, linkedPlan, sent, busy, newIdea, commands } = fixture();
+  const { threadId } = await newIdea("proj_a", "Work on this long idea", "grill-with-docs");
+  const [spec] = await handlers.backlog();
+  const ctx = { threadId, projectId: "proj_a" };
+  const args = { positionals: {}, passthrough: [], help: "" };
+  assert.equal(linkedPlan(threadId)?.next, "to-spec");
+  const input = { id: spec.id, revision: spec.revision, threadId, step: "to-spec" as const };
+  assert.equal(linkedPlan("thr_other"), null);
+  await assert.rejects(handlers.planStep({ ...input, threadId: "thr_other" }), /changed/);
+  await assert.rejects(handlers.planStep({ ...input, step: "to-tickets" }), /changed/);
+  const first = handlers.planStep(input);
+  await assert.rejects(handlers.planStep(input), /Already sending/);
+  await first;
+  assert.match(sent[0], /^\/mattpocock-skills:to-spec .*S-1.*save-plan --revision .*--title/);
+  const edited = await handlers.saveSpec({ ...spec, title: "Human edit" });
+  assert.equal(linkedPlan(threadId)?.next, "to-spec");
+  const publish = (revision: number) => commands["save-plan"].run({ ...args, options: { revision, title: "Work", body: "Approved" } }, ctx);
+  await assert.rejects(async () => publish(spec.revision), /Spec changed/);
+  assert.equal((await handlers.backlog())[0].title, "Human edit");
+  await publish(edited.revision);
+  await commands["save-plan"].run({ ...args, options: { revision: edited.revision + 1, body: "Revised" } }, ctx);
+  const [saved] = await handlers.backlog();
+  assert.equal(saved.title, "Work");
+  assert.equal(saved.body, "Revised");
+  assert.equal(linkedPlan(threadId)?.next, "to-tickets");
+  await assert.rejects(handlers.planStep({ ...input, revision: saved.revision }), /changed/);
+  await assert.rejects(handlers.planStep(input), /changed/);
+  const next = { ...input, revision: saved.revision, step: "to-tickets" as const };
+  await handlers.planStep(next);
+  assert.match(sent[1], /^\/mattpocock-skills:to-tickets .*S-1.*approval.*add-ticket/);
+  await commands["add-ticket"].run({ ...args, options: { title: "One", body: "" } }, ctx);
+  const [ticket] = (await handlers.backlog())[0].tickets;
+  assert.equal(ticket.project, "proj_a");
+  assert.equal(ticket.status, "todo");
+  assert.equal(linkedPlan(threadId)?.next, null);
+  await assert.rejects(handlers.planStep(next), /changed/);
+  assert.equal(linkedPlan(threadId)?.total, 1);
+  const moved = await handlers.saveTicket({ ...ticket, project: "proj_b", status: "done" });
+  assert.equal(moved.project, "proj_b");
+  assert.equal(linkedPlan(threadId)?.completed, 1);
+  busy();
+  await assert.rejects(handlers.planStep(next), /Wait/);
+  assert.equal(sent.length, 2);
+});
+
+test("implementation and fixes invoke implement and leave review to Matt's dedicated reviewer", () => {
+  const ticket = { kind: "ting" as const, spec: "S-7", ticket: "T-9", title: "Export", text: "Ticket text", specText: "Parent scope" };
+  const impl = implementerPrompt(ticket);
+  assert.match(impl, /^\/mattpocock-skills:implement <ting>/);
+  assert.match(impl, /Parent scope/);
+  assert.doesNotMatch(impl, /:tdd|:code-review/);
+  assert.match(fixPrompt("missing check"), /^\/mattpocock-skills:implement <ting>/);
+  const review = reviewerPrompt(ticket, "branch", "abc123", 1, 2);
+  assert.match(review, /^\/mattpocock-skills:code-review <ting>.*abc123/s);
+  assert.match(review, /Ticket text/);
+  assert.match(review, /VERDICT: PASS\nVERDICT: FAIL\nVERDICT: INTERRUPTED\s*<\/ting>/);
+});
+
+test("all worker prompts avoid sourcing temporary test setup and repeated approval requests", () => {
+  const ticket = { kind: "ting" as const, spec: "S-7", ticket: "T-9", title: "Export", text: "Test", specText: "Scope" };
+  for (const prompt of [implementerPrompt(ticket), reviewerPrompt(ticket, "branch", "abc123", 1, 2),
+    fixPrompt("missing check"), reconcilePrompt("a".repeat(40)), commitNudgePrompt()]) {
+    assert.match(prompt, /Never run generated shell scripts/);
+    assert.match(prompt, /rg -n/);
+    assert.match(prompt, /Run checks directly/);
+    assert.match(prompt, /Never source temporary shell scripts/);
+    assert.match(prompt, /non-secret local test settings only/);
+    assert.match(prompt, /do not repeat the blocked command or bypass Safety Net/);
+  }
+});
+
+test("authored specs proceed to tickets and keep their planning project", async () => {
+  const { commands, handlers, linkedPlan } = fixture();
+  const spec = await handlers.saveSpec({ title: "Manual", body: "Approved" });
+  const threadId = await handlers.planSpec({ id: spec.id, project: "proj_a" });
+  assert.equal(linkedPlan(threadId)?.next, "to-tickets");
+  assert.equal((await handlers.backlog())[0].planningProject, "proj_a");
+  const args = { positionals: {}, passthrough: [], help: "", options: { title: "CLI", body: "Scope" } };
+  const ctx = { threadId: "thr_b", projectId: "proj_b" };
+  await commands["create-plan"].run(args, ctx);
+  assert.equal(linkedPlan(ctx.threadId)?.next, "to-tickets");
+  await commands["add-ticket"].run(args, ctx);
+  assert.equal((await handlers.backlog())[0].tickets[0].project, "proj_b");
+});
+
+test("migration distinguishes legacy ideas from saved specs without changing their text", () => {
+  const db = new DatabaseSync(":memory:");
+  for (const sql of migrations.slice(0, 4)) db.exec(sql);
+  db.exec("INSERT INTO specs(title,body,thread,revision) VALUES ('Idea','Idea text','a',1),('Done','Done text','b',2)");
+  for (const sql of migrations.slice(4)) db.exec(sql);
+  const store = createBacklog(db);
+  assert.equal(store.linkedPlan("a")?.next, "to-spec");
+  assert.equal(store.linkedPlan("b")?.next, "to-tickets");
+  assert.equal(store.forThread("a").body, "Idea text");
+});
+
+test("the skill chooses readiness, a project override only affects future tickets, and nothing auto-starts", async () => {
+  const { commands, handlers, sent } = fixture();
+  const ctx = { threadId: "thr_a", projectId: "proj_a" };
+  const args = { positionals: {}, passthrough: [], help: "", options: { title: "Work", body: "Scope" } };
+  await commands["create-plan"].run(args, ctx);
+  const add = (status: "ready" | "todo", after?: number) =>
+    commands["add-ticket"].run({ ...args, options: { ...args.options, status, after } }, ctx);
+  await add("ready");
+  const [plan] = await handlers.backlog();
+  await handlers.saveSpec({ ...plan, planningProject: "proj_b" });
+  await add("todo");
+  await add("ready", 1);
+  const [updated] = await handlers.backlog();
+  assert.deepEqual(updated.tickets.map(t => [t.project, t.status, t.after]), [
+    ["proj_a", "ready", null], ["proj_b", "todo", null], ["proj_b", "ready", 1],
+  ]);
+  await assert.rejects(handlers.runTicket({ id: 3, revision: 1 }), /Waiting for T-1/);
+  assert.deepEqual(sent, []);
+});
+
+test("linked triage respects ticket ownership, revision, project choices and completed work", async () => {
+  const { commands, handlers } = fixture();
+  const ctx = { threadId: "thr_a", projectId: "proj_a" };
+  const args = { positionals: {}, passthrough: [], help: "" };
+  await commands["create-plan"].run({ ...args, options: { title: "Work", body: "Scope" } }, ctx);
+  const fields = { title: "Old", body: "", status: "todo" as const, project: null };
+  const old = await handlers.saveTicket({ ...fields, spec: 1 });
+  const triage = async (ticket: number, revision: number, assign = true) => commands["triage-ticket"].run({
+    ...args, options: { ticket, revision, status: "ready", "assign-default": assign },
+  }, ctx);
+  await assert.rejects(triage(old.id, 1, false), /Assign/);
+  await triage(old.id, 1);
+  await assert.rejects(triage(old.id, 1), /Ticket changed/);
+  const [ticket] = (await handlers.backlog())[0].tickets;
+  assert.equal(ticket.project, "proj_a");
+  assert.equal(ticket.status, "ready");
+  const changed = await handlers.saveTicket({ ...ticket, project: "proj_b" });
+  await triage(changed.id, changed.revision);
+  const [kept] = (await handlers.backlog())[0].tickets;
+  assert.equal(kept.project, "proj_b");
+  const done = await handlers.saveTicket({ ...kept, status: "done" });
+  await assert.rejects(triage(done.id, done.revision), /this spec/);
+  const other = await handlers.saveSpec({ title: "Other", body: "" });
+  const foreign = await handlers.saveTicket({ ...fields, spec: other.id });
+  await assert.rejects(triage(foreign.id, 1), /this spec/);
+});
+
+test("deleting a shared spec clears its linked header without calls to GitHub or workers", async () => {
+  const { handlers, newIdea, linkedPlan, sent } = fixture();
+  const { threadId } = await newIdea("proj_a", "Example", "grill-me");
+  const [spec] = await handlers.backlog();
+  const ticket = await handlers.saveTicket({ spec: spec.id, title: "Task", status: "todo", project: null, body: "" });
+  await handlers.deleteBacklogItem({ kind: "ticket", ...ticket });
+  assert.equal(linkedPlan(threadId)?.total, 0);
+  await handlers.deleteBacklogItem({ kind: "spec", ...spec });
+  assert.equal(linkedPlan(threadId), null);
+  assert.deepEqual(sent, []);
+  assert.deepEqual(await handlers.backlog(), []);
+});
+
+test("New idea remembers stacked PRs for this plan only", async () => {
+  const { handlers, newIdea } = fixture();
+  await newIdea("proj_a", "Export", "grill-with-docs", true);
+  assert.equal((await handlers.backlog())[0].strategy, "stacked");
+  assert.equal((await handlers.saveSpec({ title: "Other", body: "" })).strategy, "single");
+});
+
+test("spec reports show queue and worker outcomes over stale ready status", () => {
+  const t = { id: 1, spec: 1, revision: 1, title: "Test", body: "", status: "ready" as const, after: null, project: "proj_a", specialists: [], pr: null };
+  assert.equal(reportStatus(t, true, { phase: "queued", outcome: null }), "Queued");
+  assert.equal(reportStatus(t, true, { phase: "reviewing", outcome: null }), "Running");
+  assert.equal(reportStatus(t, false, { phase: "done", outcome: { kind: "changes", updated: false } }), "Changes requested");
+  assert.equal(reportStatus(t, false, { phase: "done", outcome: { kind: "fail", reason: "failure" } }), "Failed");
+  assert.equal(reportStatus(t, false, { phase: "done", outcome: { kind: "stopped" } }), "Stopped");
+});
+
+test("the wrapper accepts only a skill name, keeps Ting instructions separate and preserves context", () => {
+  assert.equal(invokeSkill("/team:build", "Workflow", "Ticket"), "/team:build <ting>\nWorkflow\n</ting>\n\nTicket");
+  for (const invalid of ["", "/a b", "a\n/b", "one;two", "<ting>", "//bad"]) assert.throws(() => invokeSkill(invalid, "rules"));
+});
+
+test("a spec workflow sends the wrapped skill to the planning thread and blocks without spawning", async () => {
+  const { commands, handlers, sent } = fixture();
+  const ctx = { threadId: "thr_a", projectId: "proj_a" };
+  const args = { positionals: {}, passthrough: [], help: "" };
+  await commands["create-plan"].run({ ...args, options: { title: "Work", body: "Scope" } }, ctx);
+  await commands["add-ticket"].run({ ...args, options: { title: "Task", body: "Task", status: "ready" } }, ctx);
+  await handlers.manageSpec({ id: 1, revision: 1, action: "start", limit: 1, tickets: [{ id: 1, revision: 1 }] });
+  assert.match(sent[0], /^\/mattpocock-skills:implement-spec <ting>/);
+  assert.match(sent[0], /approved selection: T-1/);
+  const run = sent[0].match(/dispatch-spec --run ([a-f0-9-]+)/)![1];
+  await commands["dispatch-spec"].run({ ...args, options: { run, blocked: true } }, ctx);
+  assert.equal((await handlers.backlog())[0].manager?.paused, true);
+});
+
+const approved = (mode: "manual" | "suggest" | "automatic") => ({ mode, skills: [
+  { name: "polish", stage: "implement" as const, description: "Motion and states" },
+  { name: "audit", stage: "review" as const, description: "Accessibility" },
+] });
+
+test("planning threads see approved specialists and can only assign those", async () => {
+  const { commands, handlers } = fixture(approved("suggest"));
+  const ctx = { threadId: "thr_a", projectId: "proj_a" };
+  const args = { positionals: {}, passthrough: [], help: "" };
+  await commands["create-plan"].run({ ...args, options: { title: "Work", body: "Scope" } }, ctx);
+  const add = async (specialists?: string) => commands["add-ticket"].run({ ...args,
+    options: { title: "Form", body: "", status: "ready", specialists } }, ctx);
+  await add();
+  await add("polish, audit");
+  await assert.rejects(add("unknown"), /not an approved specialist/);
+  await assert.rejects(add("polish,polish"), /once/);
+  const tickets = async () => (await handlers.backlog())[0].tickets;
+  assert.deepEqual((await tickets()).map(t => t.specialists), [[], ["polish", "audit"]]);
+  const triage = async (revision: number, specialists?: string) => commands["triage-ticket"].run({ ...args,
+    options: { ticket: 2, revision, status: "ready", specialists } }, ctx);
+  await triage(1);
+  assert.deepEqual((await tickets())[1].specialists, ["polish", "audit"]);
+  await triage(2, "none");
+  assert.deepEqual((await tickets())[1].specialists, []);
+  const shown = JSON.parse(String((await commands["show-plan"].run({ ...args, options: {} }, ctx)).stdout));
+  assert.deepEqual(shown.specialists.proj_a.approved, approved("suggest").skills);
+  assert.match(shown.specialists.proj_a.guidance, /user approved/);
+  const [spec] = await handlers.backlog();
+  await handlers.saveTicket({ spec: spec.id, title: "API", body: "", project: "proj_api", status: "todo", after: null });
+  const both = JSON.parse(String((await commands["show-plan"].run({ ...args, options: {} }, ctx)).stdout));
+  assert.deepEqual(Object.keys(both.specialists), ["proj_a", "proj_api"]);
+});
+
+test("manual projects keep agents from assigning specialists", async () => {
+  const { commands } = fixture(approved("manual"));
+  const ctx = { threadId: "thr_a", projectId: "proj_a" };
+  const args = { positionals: {}, passthrough: [], help: "" };
+  await commands["create-plan"].run({ ...args, options: { title: "Work", body: "Scope" } }, ctx);
+  await assert.rejects(async () => commands["add-ticket"].run({ ...args,
+    options: { title: "Form", body: "", specialists: "polish" } }, ctx), /by hand/);
+});

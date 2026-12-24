@@ -3,7 +3,7 @@ import { applyEvent, queuedRecord, runKey, runLabel, type RunRecord, type RunTic
 import { MAX_ISSUES_CAP, SPEC_STOPPED, type SpecPr, type TingTicket } from "./ting.ts";
 
 export type Target = { pullRequests: "spec" | "ticket"; project: string; repository: string; githubToken: string; tracker: { kind: "ting"; item: TingTicket; id: number; specThread: string | null } | { kind: "github" } | { kind: "markdown"; directory: string; baseBranch: string } };
-export type Job = Target & RunTicket & { manager?: object; notes: string | null; specPr: SpecPr | null; reviewOnly?: RunRecord; resolveTarget?: () => SpecPr; from?: string; /** The merged branch, for a re-review that has no spec PR target. */ trunk?: string };
+export type Job = Target & RunTicket & { manager?: object; notes: string | null; specPr: SpecPr | null; reviewOnly?: RunRecord; /** The run whose saved publication this one finishes. */ resume?: RunRecord; resolveTarget?: () => SpecPr; from?: string; /** The merged branch, for a re-review that has no spec PR target. */ trunk?: string };
 export const jobKey = (project: string, t: RunTicket) => `${project}:${runKey(t)}`;
 
 type Operations = {
@@ -42,8 +42,9 @@ export function createRunQueue(ops: Operations) {
     }
     const queuedAt = Date.now();
     const record = queuedRecord(job.project, job, job.notes, new Date(queuedAt).toISOString());
-    if (job.reviewOnly) {
-      const { rounds, baseCommit, implementer, branch } = job.reviewOnly;
+    const previous = job.reviewOnly ?? job.resume;
+    if (previous) {
+      const { rounds, baseCommit, implementer, branch } = previous;
       Object.assign(record, { rounds, baseCommit, implementer, branch });
     }
     // A GitHub retry must keep needs-human until its notes have been saved.

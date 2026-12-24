@@ -61,7 +61,7 @@
   },
   "scripts": {
     "typecheck": "tsc -p .",
-    "test": "node --test *.test.ts",
+    "test": "node --test \"__tests__/**/*.test.ts\"",
     "build": "bb plugin build ."
   },
   "description": "Track context, tokens, costs and provider limits above the composer. Compact threads and use saved Codex resets. Inspired by Conductor.",

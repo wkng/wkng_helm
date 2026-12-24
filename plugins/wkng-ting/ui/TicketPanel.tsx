@@ -169,6 +169,7 @@ function Details({
               </section>
             )}
             {sections.criteria.length > 0 && <Criteria criteria={sections.criteria} />}
+            {sections.rest && <Markdown content={sections.rest} className={prose} />}
           </>
         )}
         <section className="flex flex-col gap-2.5">

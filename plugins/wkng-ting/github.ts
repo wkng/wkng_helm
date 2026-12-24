@@ -137,6 +137,15 @@ export function createGitHub(
         throw error;
       }
     },
+    async contains(branch, commit) {
+      try {
+        const { status } = await call<{ status: string }>("GET", `/compare/${commit}...${encodeURIComponent(branch)}?per_page=1`);
+        return status === "ahead" || status === "identical";
+      } catch (error) {
+        if (error instanceof Error && error.message.includes(" 404 ")) return false; // GitHub lacks the commit or the branch
+        throw error;
+      }
+    },
     async parentIssue(n) {
       try {
         const raw = await call<RawIssue>("GET", `/issues/${n}/parent`);

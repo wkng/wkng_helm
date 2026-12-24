@@ -23,6 +23,7 @@
     "allowImportingTsExtensions": true
   },
   "include": [
+    "__tests__",
     "server.ts",
     "app.tsx",
     "components",

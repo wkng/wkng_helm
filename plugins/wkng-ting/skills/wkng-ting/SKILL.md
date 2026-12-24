@@ -57,19 +57,20 @@ For a new shared spec, choose Spec PR + ticket PRs or pass `--stacked` to `creat
 Otherwise use Single PR. Independent Ready tickets can share the three global slots. Ting serializes publication per spec and repository, then rechecks and reviews reconciled changes. In stacked mode, Ting opens one
 draft spec PR per repository when the first ticket starts, unless a planning or linked PR exists. Tickets in a project
 run one at a time, and each gets a draft PR into the spec PR. The next ticket starts after a human merges that PR.
-Other projects wait for Done. Leave merging to the human. Never register these PRs as a GitHub stack. Retry resumes an interrupted publication.
+Other projects wait for Done. Leave merging to the human. Never register these PRs as a GitHub stack. Retry finishes an interrupted publication instead of implementing again.
 
 For an existing open PR, use Read spec → Link PR or
 `bb wkng-ting link-pr --spec N --revision R --project proj_ID --url URL` with the spec revision.
 Check `pulls` in show-plan. The link applies to tickets in that repository. Each run fetches its latest head.
 **Changes requested** means a reviewer found work to address. Ting sends findings from both
 rounds to the implementer, then hands back the worktree without pushing. Continue in thread
-to inspect the fixes. On a shared ticket use **Re-review** for one read-only review of the
-committed work. Approval does not publish or mark the ticket Done.
+to inspect the fixes. On a shared ticket use **Re-review** for one fresh review of the
+committed work. A pass publishes it like any other run and moves the ticket to Review.
+If the ticket already has a PR, a pass only approves that commit and pushes nothing.
 
 To recover a stopped or failed Ready ticket with a linked PR and user approval, use
 `bb wkng-ting retry-ticket --spec N --ticket T --revision R --project proj_ID --notes "Recovery instructions"`
-with the ticket revision. This starts a new worker and normal review and publication.
+with the ticket revision. This starts a new worker and normal review and publication, unless a reviewed commit is still waiting to be published. Then it only publishes that commit.
 In Single PR mode, keep the PR open until the spec is complete. A human marks it ready and merges it.
 
 Use the page to assign a project, mark Ready and implement. Mark Done after merge.

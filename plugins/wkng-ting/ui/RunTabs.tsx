@@ -178,7 +178,7 @@ export function ReviewTab({ input, synced, done, pr, canRetry, canResolve, onClo
       footer={
         <>
           {!done && r?.implementer && r.branch && r.baseCommit && r.rounds.length > 0 && !isActive(r) && r.outcome?.kind !== "pass" && /^S-\d+$/.test(input.spec) && (
-            <Button variant="primary" title="Review committed changes in the existing worktree without pushing" disabled={reReview.isPending}
+            <Button variant="primary" title={pr ? "Review the committed changes in the existing worktree without pushing." : "Review the committed changes in the existing worktree. A pass publishes them."} disabled={reReview.isPending}
               onClick={() => reReview.mutate(input).catch(() => undefined)}>Re-review</Button>
           )}
           {retryable && (

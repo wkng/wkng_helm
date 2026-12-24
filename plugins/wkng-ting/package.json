@@ -18,7 +18,7 @@
   "scripts": {
     "typecheck": "tsc -p .",
     "build": "bb plugin build .",
-    "test": "node --test *.test.ts ui/*.test.ts"
+    "test": "node --test \"__tests__/**/*.test.ts\""
   },
   "bb": {
     "name": "Wkng Ting [Experimental]",
