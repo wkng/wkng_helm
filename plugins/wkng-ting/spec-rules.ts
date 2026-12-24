@@ -21,16 +21,16 @@ export function specAction(pr: "open" | "merged" | "closed") {
   }
 }
 
-/** The name macOS would open: it ignores case and folds characters such as the long s. */
+/** The name macOS would open: it ignores case and folds characters such as the long s and ß. */
 export function foldPath(path: string) {
-  return path.normalize("NFKC").replace(/\p{Default_Ignorable_Code_Point}/gu, "").toLowerCase();
+  return path.normalize("NFKC").replace(/\p{Default_Ignorable_Code_Point}/gu, "").toUpperCase().toLowerCase().replaceAll("ς", "σ");
 }
 
 /** Repository paths that an instruction file at `from` loads with Claude Code's `@path` imports, folded. */
 export function importedPaths(from: string, content: string) {
   return [...content.matchAll(/(?:^|[\s(])@((?:\\ |[^\s`])+)/g)].flatMap(match => {
     const name = match[1]!.replaceAll("\\ ", " ");
-    return [name, name.replace(/[.,;:!?)*_]+$/, "")];
+    return [name, name.split("#")[0]!].flatMap(path => [path, path.replace(/[.,;:!?)*_]+$/, "")]);
   }).filter(name => name && !/^[/~]/.test(name))
     .map(name => foldPath(posix.join(posix.dirname(from), name))).filter(path => path !== ".." && !path.startsWith("../"));
 }

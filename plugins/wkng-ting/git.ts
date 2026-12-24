@@ -236,23 +236,30 @@ export function createGit(remoteUrl: string, token: () => Promise<string>, signa
         return file ? [{ link: file[1] === "120000", blob: file[2]!, name: file[3]! }] : [];
       });
       const links = blobs.filter(file => file.link);
+      const isMarkdown = (name: string) => /\.md$/.test(foldPath(name));
+      const pending = blobs.filter(file => !file.link && isAgentConfig(file.name) && isMarkdown(file.name)).map(file => ({ ...file, from: file.name }));
       for (const { blob, name } of links.filter(link => isAgentConfig(link.name))) {
         const destination = await git(path, ["cat-file", "blob", blob]);
         const target = posix.join(posix.dirname(name), destination).replace(/\/$/, "");
-        // The branch cannot edit a target outside the repository, and the name check covers other agent configuration.
-        if (posix.isAbsolute(destination) || target === ".." || target.startsWith("../") || isAgentConfig(target)) continue;
+        if (posix.isAbsolute(destination) || target === ".." || target.startsWith("../")) continue; // The branch cannot edit these.
+        // Imports in a linked file may resolve from the link or from its target, so check both.
+        const goal = foldPath(target);
+        for (const file of blobs.filter(file => !file.link && isMarkdown(file.name) && within(foldPath(file.name), goal)))
+          pending.push({ ...file, from: foldPath(name) + foldPath(file.name).slice(goal.length) }, { ...file, from: file.name });
+        if (isAgentConfig(target)) continue; // The name check covers it.
         // A second link on the way could lead anywhere, so do not try to follow it.
         const chained = links.some(other => other.name !== name && touches(foldPath(other.name), foldPath(target)));
         if (target === "." ? edited.length : chained || edited.some(file => touches(file, foldPath(target)))) found.push(name);
       }
       // Instruction files can also import others by path, and those can import more.
-      const pending = blobs.filter(file => !file.link && isAgentConfig(file.name) && /\.md$/i.test(file.name));
-      const read = new Set(pending.map(file => file.name));
+      const read = new Set<string>();
       for (const file of pending) {
-        for (const target of importedPaths(file.name, await git(path, ["cat-file", "blob", file.blob]))) {
-          if (edited.includes(target) || links.some(link => within(target, foldPath(link.name)))) found.push(target);
-          const next = blobs.find(other => !other.link && !read.has(other.name) && foldPath(other.name) === target);
-          if (next) { read.add(next.name); pending.push(next); }
+        if (read.has(foldPath(file.from))) continue;
+        read.add(foldPath(file.from));
+        for (const target of importedPaths(file.from, await git(path, ["cat-file", "blob", file.blob]))) {
+          if (edited.includes(target) || links.some(link => !isAgentConfig(link.name) && within(target, foldPath(link.name)))) found.push(target);
+          const next = blobs.find(other => !other.link && foldPath(other.name) === target);
+          if (next) pending.push({ ...next, from: next.name });
         }
       }
       return [...new Set(found)];

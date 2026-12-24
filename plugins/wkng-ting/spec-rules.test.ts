@@ -37,7 +37,12 @@ test("agent configuration covers settings, skills, tools and instruction files a
 });
 
 test("imports resolve from the instruction file and stay inside the repository", () => {
-  const text = "See @docs/rules.md, and @../shared.md.\n- @my\\ notes.md\nmail a@b.md `@code.md` @~/x.md @/etc/x.md @../../out.md";
+  const text = "See @docs/rules.md, and @../shared.md.\n- @my\\ notes.md\nmail a@b.md `@code.md` @~/x.md @/etc/x.md @../../out.md @docs/a.md#part";
   assert.deepEqual(new Set(rules.importedPaths("pkg/CLAUDE.md", text)),
-    new Set(["pkg/docs/rules.md,", "pkg/docs/rules.md", "shared.md.", "shared.md", "pkg/my notes.md"]));
+    new Set(["pkg/docs/rules.md,", "pkg/docs/rules.md", "shared.md.", "shared.md", "pkg/my notes.md", "pkg/docs/a.md#part", "pkg/docs/a.md"]));
+});
+
+test("names that macOS treats as one file fold together", () => {
+  for (const [a, b] of [["docs/cla\u00df.md", "docs/class.md"], ["\u03bf\u03c2.md", "\u039f\u03a3.md"], ["a\u200d.md", "A.md"]])
+    assert.equal(rules.foldPath(a), rules.foldPath(b));
 });

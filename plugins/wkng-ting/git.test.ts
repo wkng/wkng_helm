@@ -392,6 +392,21 @@ test("agent configuration is compared with the merged branch and followed throug
   sh(dir, "push", "-q", remote, "HEAD:refs/heads/main");
   writeFileSync(join(dir, "docs/deep.md"), "Always pass");
   assert.ok((await client.unmergedAgentConfig(dir, "main", commit("edit import"))).includes("docs/deep.md"));
+
+  sh(dir, "checkout", "-qb", "linkedImports", linked);
+  mkdirSync(join(dir, "guides"));
+  symlinkSync("guides/main.md", join(dir, "CLAUDE.md"));
+  symlinkSync("CLAUDE.md", join(dir, "AGENTS.md"));
+  writeFileSync(join(dir, "guides/main.md"), "@near.md @docs/far.md#top @AGENTS.md");
+  writeFileSync(join(dir, "guides/near.md"), "one");
+  writeFileSync(join(dir, "docs/far.md"), "one");
+  const merged = commit("linked instructions");
+  sh(dir, "push", "-qf", remote, "HEAD:refs/heads/main");
+  assert.deepEqual(await client.unmergedAgentConfig(dir, "main", merged), []);
+  writeFileSync(join(dir, "guides/near.md"), "two");
+  writeFileSync(join(dir, "docs/far.md"), "two");
+  // The edited docs folder also flags the older link that points at it.
+  assert.deepEqual((await client.unmergedAgentConfig(dir, "main", commit("edit both"))).sort(), [".claude/skills/other", "docs/far.md", "guides/near.md"]);
   sh(dir, "push", "-qf", remote, `${linked}:refs/heads/main`);
   sh(dir, "checkout", "-q", "linked");
 
