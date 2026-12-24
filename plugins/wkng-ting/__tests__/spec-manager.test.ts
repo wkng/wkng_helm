@@ -60,13 +60,15 @@ test("automatic mode respects stack order, scope and concurrent wakeups", async 
   f.plan.tickets.push({ ...f.b, id: 3, after: null });
   assert.deepEqual(f.events, ["start 1"]);
   await f.finish();
-  assert.deepEqual(f.events, ["start 1"]);
-  assert.equal(f.manager.state(7)?.message, "Merge the PR for T-1 into the spec PR to continue");
+  f.manager.refresh();
+  await tick();
+  assert.deepEqual(f.events, ["start 1", "1 Merge the PR for T-1 into the spec PR to continue."]);
   assert.equal(f.manager.state(7)?.paused, false);
   Object.assign(f.a, { status: "done", syncNote: "Merged" });
   f.manager.refresh();
   await tick();
-  assert.deepEqual(f.events, ["start 1", "start 2"]);
+  assert.equal(f.events.at(-1), "start 2");
+  assert.equal(f.events.length, 3);
 });
 
 test("pause during asynchronous preflight and disposal both prevent new work", async () => {
@@ -141,11 +143,13 @@ test("shared PR work waits for a verified head, then resumes once", async () => 
   await tick();
   await f.finish();
   assert.match(f.manager.state(7)!.message, /Waiting/);
+  f.manager.refresh();
+  await tick();
   f.a.syncedHead = "verified";
   f.manager.refresh();
   f.manager.refresh();
   await tick();
-  assert.deepEqual(f.events, ["start 1", "start 2"]);
+  assert.deepEqual(f.events, ["start 1", "1 Waiting for T-1 approval or merge.", "start 2"]);
 });
 
 test("cross-project dependencies resume on merge unless explicitly paused", async () => {
@@ -156,12 +160,13 @@ test("cross-project dependencies resume on merge unless explicitly paused", asyn
     await f.control("start");
     await tick();
     await f.finish();
-    assert.deepEqual(f.events, ["start 1"]);
+    const waited = ["start 1", "1 Waiting for T-1 approval or merge."];
+    assert.deepEqual(f.events, waited);
     if (paused) await f.control("pause");
     Object.assign(f.a, { status: "done", syncNote: "Merged" });
     f.manager.refresh();
     await tick();
-    assert.deepEqual(f.events, paused ? ["start 1"] : ["start 1", "start 2"]);
+    assert.deepEqual(f.events, paused ? waited : [...waited, "start 2"]);
   }
 });
 
