@@ -79,6 +79,8 @@ async function runGit(args: string[], extraEnv: Record<string, string> = {}, sig
         GIT_CONFIG_NOSYSTEM: "1",
         GIT_CONFIG_GLOBAL: "/dev/null",
         GIT_TERMINAL_PROMPT: "0",
+        // A worktree's refs/replace could show these checks different content than the commit holds.
+        GIT_NO_REPLACE_OBJECTS: "1",
         ...extraEnv,
       },
       maxBuffer: 16 * 1024 * 1024,
@@ -215,6 +217,9 @@ export function createGit(remoteUrl: string, token: () => Promise<string>, signa
       return out.split("\0").filter(Boolean);
     },
     async unmergedAgentConfig(path, trunk, tip) {
+      // The reviewer's checkout is made by bb, which would follow replacements that these calls ignore.
+      if ((await git(path, ["for-each-ref", "--count=1", "refs/replace/"])).trim())
+        throw new Error("The repository has git replace refs, so the reviewed files cannot be verified. Remove them and retry.");
       const base = await fetchBranch(path, remoteUrl, await token(), trunk, signal);
       const changed = await git(path, [
         "diff", "--name-only", "-z", "--no-renames", "--no-relative", "--ignore-submodules=all", `${base}...${tip}`,

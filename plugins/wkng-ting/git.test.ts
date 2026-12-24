@@ -375,4 +375,8 @@ test("agent configuration is compared with the merged branch and followed throug
   const linked = commit("link");
   sh(dir, "push", "-q", remote, "HEAD:refs/heads/main");
   assert.deepEqual(await client.unmergedAgentConfig(dir, "main", linked), [".claude/skills/absolute", ".claude/skills/other"]);
+
+  sh(dir, "replace", linked, trunk);
+  assert.deepEqual(await client.changedFiles(dir, trunk, linked).then(files => files.includes("docs/SKILL.md")), true);
+  await assert.rejects(client.unmergedAgentConfig(dir, "main", linked), /replace refs/);
 });
