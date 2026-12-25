@@ -359,7 +359,7 @@ export default async function plugin(bb: BbPluginApi) {
         { skills: await skillsFor(job.project, prior ? ["reviewSkill"] : ["ticketSkill", "reviewSkill"]), specialists: await specialistsFor(job.project, job.tracker.kind === "ting" ? shared.specialists(job.tracker.id) : []), maxIssues: MAX_ISSUES_CAP, baseBranch: job.trunk ?? (job.tracker.kind === "markdown" ? job.tracker.baseBranch : BASE_BRANCH), implementerTimeoutMs: 2 * 60 * 60_000, fixTimeoutMs: 60 * 60_000, reviewerTimeoutMs: 45 * 60_000 },
         { ticket: job.ticket, spec: job.spec },
         signal,
-        { managedRun: !!job.manager, notes: job.notes ?? undefined, resume: !!job.resume, specPr: job.specPr, reviewOnly: prior && {
+        { notes: job.notes ?? undefined, resume: !!job.resume, specPr: job.specPr, reviewOnly: prior && {
           threadId: prior.implementer!.threadId, branch: prior.branch!, base: prior.baseCommit!, previousRounds: prior.rounds.length,
         } },
       );

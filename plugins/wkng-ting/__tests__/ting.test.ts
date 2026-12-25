@@ -131,6 +131,7 @@ test("parseVerdict reads the last line, tolerating markdown bold", () => {
   assert.equal(parseVerdict("1. bug\nVERDICT: PASS").pass, true);
   assert.equal(parseVerdict("1. bug\n**VERDICT: FAIL**\n").pass, false);
   assert.equal(parseVerdict("1. bug\nVERDICT: FAIL").findings, "1. bug");
+  assert.deepEqual(parseVerdict("Which date?\nVERDICT: DECIDE"), { pass: false, decision: true, findings: "Which date?", look: [] });
   const missing = parseVerdict("looks good to me");
   assert.equal(missing.pass, false);
   assert.match(missing.findings, /no verdict/);
@@ -210,13 +211,13 @@ test("fail then pass: findings go to the same implementer, each review is a fres
   assert.ok(calls.includes("send impl-1"));
 });
 
-test("two findings rounds: labels needs-human, comments, and never pushes", async () => {
-  const { deps, calls } = fake({ verdicts: ["VERDICT: FAIL", "VERDICT: FAIL"] });
+test("five findings rounds: labels needs-human, comments, and never pushes", async () => {
+  const { deps, calls } = fake({ verdicts: Array(5).fill("VERDICT: FAIL") });
   const result = await runIssue(deps, cfg, one, live());
   assert.equal(result.outcome, "changes");
-  assert.equal(calls.filter(c => c === "send impl-1").length, 2);
-  assert.equal(result.rounds, 2);
-  assert.equal(calls.filter((c) => c.startsWith("spawn review")).length, 2);
+  assert.equal(calls.filter(c => c === "send impl-1").length, 5);
+  assert.equal(result.rounds, 5);
+  assert.equal(calls.filter((c) => c.startsWith("spawn review")).length, 5);
   assert.ok(calls.includes("label+ #1 needs-human"));
   assert.ok(calls.includes("comment #1"));
   assert.ok(!calls.some((c) => c.startsWith("push") || c.startsWith("pr ")));
@@ -922,29 +923,51 @@ test("a spec PR near GitHub's size limit gets a short entry that still closes th
   assert.doesNotMatch(body, /Implementer summary/);
 });
 
-test("final follow-up commits await approval without another automatic round", async () => {
-  const { deps, calls } = fake({ verdicts: ["bug\nVERDICT: FAIL", "another bug\nVERDICT: FAIL"] });
+test("a bug found in the last round is fixed, then awaits a person", async () => {
+  const { deps, calls } = fake({ verdicts: Array(5).fill("bug\nVERDICT: FAIL") });
   let fixes = 0;
   deps.agents.send = async () => { fixes++; };
   deps.git.head = async () => "tip" + fixes;
   const result = await runIssue(deps, cfg, one, live());
-  assert.deepEqual(result, { id: one, outcome: "changes", updated: true, rounds: 2 });
-  assert.equal(fixes, 2);
-  assert.equal(calls.filter(c => c.startsWith("spawn review")).length, 2);
+  assert.deepEqual(result, { id: one, outcome: "changes", updated: true, rounds: 5 });
+  assert.equal(fixes, 5);
+  assert.equal(calls.filter(c => c.startsWith("spawn review")).length, 5);
   assert.ok(!calls.some(c => c.startsWith("push")));
 });
 
-test("managed runs verify the second fix once and never push unresolved findings", async () => {
-  for (const pass of [true, false]) {
-    const { deps, calls } = fake({ verdicts: ["bug\nVERDICT: FAIL", "bug\nVERDICT: FAIL", pass ? "VERDICT: PASS" : "bug\nVERDICT: FAIL"] });
-    let fixes = 0;
-    deps.agents.send = async () => { fixes++; };
-    deps.git.head = async () => "tip" + fixes;
-    const result = await runIssue(deps, cfg, one, live(), { managedRun: true });
-    assert.equal(result.outcome, pass ? "pass" : "changes");
-    assert.equal(fixes, 2);
-    assert.equal(calls.filter(c => c.startsWith("spawn review")).length, 3);
-    assert.equal(calls.some(c => c.startsWith("push")), pass);
+test("clear bugs keep the run going until a round passes, and each reviewer gets the earlier rounds", async () => {
+  const { deps, calls, prompts } = fake({ verdicts: ["bug A\nVERDICT: FAIL", "bug B\nVERDICT: FAIL", "bug C\nVERDICT: FAIL", "VERDICT: PASS"] });
+  const result = await runIssue(deps, cfg, one, live());
+  assert.equal(result.outcome, "pass");
+  assert.equal(result.rounds, 4);
+  assert.ok(calls.some(c => c.startsWith("push")));
+  const reviews = prompts.slice(1);
+  assert.doesNotMatch(reviews[0]!, /earlier-reviews/);
+  assert.match(reviews[3]!, /Round 1:\nbug A\n\nRound 2:\nbug B\n\nRound 3:\nbug C/);
+});
+
+test("a bug that needs a product decision stops the run at once, without a fix or a push", async () => {
+  const { deps, calls } = fake({ verdicts: ["Which date counts?\nVERDICT: DECIDE"] });
+  const result = await runIssue(deps, cfg, one, live());
+  assert.deepEqual(result, { id: one, outcome: "changes", updated: false, rounds: 1 });
+  assert.ok(calls.includes("label+ #1 needs-human"));
+  assert.ok(!calls.some(c => c.startsWith("send") || c.startsWith("push")));
+});
+
+test("an implementer that changed the UI is asked once for screenshots, and only if its summary has no line about them", async () => {
+  for (const [file, summary, asked] of [
+    ["src/page.tsx", "Done.", 1],
+    ["src/page.tsx", "Done.\nSCREENSHOTS: saved", 0],
+    ["src/page.tsx", "Done.\n**SCREENSHOTS: none, no visible change**", 0],
+    ["src/page.tsx", "Done.\nSCREENSHOTS: none", 1],
+    ["src/page.test.tsx", "Done.", 0],
+    ["src/api.ts", "Done.", 0],
+  ] as const) {
+    const { deps, calls } = fake({ changedFiles: [file] });
+    const output = deps.agents.output;
+    deps.agents.output = async id => id.startsWith("impl") ? summary : output(id);
+    assert.equal((await runIssue(deps, cfg, one, live())).outcome, "pass");
+    assert.equal(calls.filter(c => c === "send impl-1").length, asked, `${file}: ${summary}`);
   }
 });
 

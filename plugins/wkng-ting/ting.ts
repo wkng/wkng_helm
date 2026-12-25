@@ -2,13 +2,13 @@
 // git operations, so every rule here is enforced by code and covered by tests.
 import { noSpecialists, type ExecutionSkills, type Specialists } from "./execution-skills.ts";
 import type { ticketStack } from "./stack.ts";
-import { reconcilePrompt, commitNudgePrompt, fixPrompt, implementerPrompt, reviewerPrompt } from "./prompts.ts";
+import { reconcilePrompt, commitNudgePrompt, fixPrompt, implementerPrompt, reviewerPrompt, screenshotNudgePrompt } from "./prompts.ts";
 import { canMerge, isTerraformState } from "./spec-rules.ts";
 import { runLabel, type LookLine, type RunEvent, type RunTicket } from "./run-record.ts";
 
 export const SPEC_STOPPED = "spec-stopped";
 export const MAX_ISSUES_CAP = 3;
-export const MAX_REVIEW_ROUNDS = 2;
+export const MAX_REVIEW_ROUNDS = 5;
 const SKIP_LABELS = ["in-progress", "needs-human", "blocked"];
 const PROTECTED_BRANCHES = ["main", "master"];
 
@@ -186,7 +186,12 @@ export type RunResult =
   | { id: RunTicket; outcome: "changes"; updated: boolean; rounds: number }
   | { id: RunTicket; outcome: "stopped"; rounds: number };
 
-export type Verdict = { pass: boolean; findings: string; look: LookLine[] };
+/** `decision`: a finding needs a product decision, so no fix can be sent. */
+export type Verdict = { pass: boolean; decision: boolean; findings: string; look: LookLine[] };
+
+/** Files that change what a user sees, for which the implementer owes screenshots. */
+const UI_FILE = /^(?!.*(?:\.test\.|\.spec\.|__tests__\/)).*\.(?:tsx|jsx|vue|svelte|css|scss|html)$/;
+const SCREENSHOT_LINE = /^[*`\s]*SCREENSHOTS:\s*(?:saved|none\b.*\w)/im;
 
 const MAX_LOOK_LINES = 5;
 const LOOK_HEADING = /^[#*\s]*where to look[*:\s]*$/i;
@@ -202,8 +207,8 @@ export function unavailableSpecialist(output: string, requested: string[]) {
 export function parseVerdict(output: string): Verdict {
   const lines = output.trimEnd().split("\n");
   const last = (lines.at(-1) ?? "").trim().replace(/\*/g, "");
-  const match = /^VERDICT:\s*(PASS|FAIL)$/i.exec(last);
-  if (!match) return { pass: false, findings: `Reviewer gave no verdict line.\n\n${output.trim()}`, look: [] };
+  const match = /^VERDICT:\s*(PASS|FAIL|DECIDE)$/i.exec(last);
+  if (!match) return { pass: false, decision: false, findings: `Reviewer gave no verdict line.\n\n${output.trim()}`, look: [] };
   const body = lines.slice(0, -1);
   const heading = body.findIndex((l) => LOOK_HEADING.test(l));
   const look = (heading < 0 ? [] : body.slice(heading + 1))
@@ -212,7 +217,8 @@ export function parseVerdict(output: string): Verdict {
     .slice(0, MAX_LOOK_LINES)
     .map((m) => ({ path: m[1]!, line: Number(m[2]), note: m[3]! }));
   const findings = (heading < 0 ? body : body.slice(0, heading)).join("\n").trim();
-  return { pass: match[1]!.toUpperCase() === "PASS", findings, look };
+  const result = match[1]!.toUpperCase();
+  return { pass: result === "PASS", decision: result === "DECIDE", findings, look };
 }
 
 export function formatResult(r: RunResult): string {
@@ -253,7 +259,6 @@ export async function runIssue(
   opts: {
     /** A human's notes for a retry, passed to the implementer. */
     notes?: string;
-    managedRun?: boolean;
     /** Finish the saved publication of an earlier run instead of implementing again. */
     resume?: boolean;
     reviewOnly?: ReviewOnly;
@@ -261,7 +266,7 @@ export async function runIssue(
     specPr?: SpecPr | null;
   } = {},
 ): Promise<RunResult> {
-  const result = await runIssueSteps(deps, cfg, id, signal, opts.notes, opts.specPr ?? null, opts.reviewOnly, opts.managedRun, opts.resume);
+  const result = await runIssueSteps(deps, cfg, id, signal, opts.notes, opts.specPr ?? null, opts.reviewOnly, opts.resume);
   const managed = opts.specPr?.managed;
   if (managed) {
     const notes: string[] = [];
@@ -305,7 +310,6 @@ async function runIssueSteps(
   notes: string | undefined,
   specPr: SpecPr | null,
   reviewOnly?: ReviewOnly,
-  managedRun = false,
   resume = false,
 ): Promise<RunResult & { pushed?: string }> {
   // A later PR edit or archive failure cannot undo a successful push.
@@ -391,11 +395,16 @@ async function runIssueSteps(
     if (reviewOnly && ws.branch !== reviewOnly.branch) throw new IssueFailure("The implementation branch changed.");
     deps.record(n, { type: "worktree", branch: ws.branch });
     let checked = await ensureCommitted(implId, ws, base, ticket.kind);
+    if (!reviewOnly && checked.paths.some(path => UI_FILE.test(path)) && !SCREENSHOT_LINE.test(await agents.output(implId))) {
+      await agents.send(implId, screenshotNudgePrompt());
+      await settled(implId, cfg.fixTimeoutMs);
+      checked = await ensureCommitted(implId, ws, base, ticket.kind);
+    }
 
-    let findings = "";
+    /** What each earlier review of this same change found, oldest first. */
+    let earlier: string[] = [];
     const first = reviewOnly ? reviewOnly.previousRounds + 1 : 1;
     let limit = reviewOnly ? first : MAX_REVIEW_ROUNDS;
-    let recovery = false;
     let reserved = false;
     let reconciled: string | undefined;
     for (let round = first; round <= limit; round++) {
@@ -422,7 +431,7 @@ async function runIssueSteps(
         implId,
         ws.branch,
         round,
-        reviewerPrompt(ticket, ws.branch, base, round, limit, cfg.skills?.reviewSkill, specialists.review),
+        reviewerPrompt(ticket, ws.branch, base, round, limit, cfg.skills?.reviewSkill, specialists.review, earlier),
       );
       deps.record(n, { type: "review-started", round, threadId: revId, commit: implHead, files: checked.files });
       deps.log(`${label} reviewer ${revId} round ${round}`);
@@ -437,7 +446,7 @@ async function runIssueSteps(
         if (!untouched) throw new IssueFailure("The reviewer modified files. Review discarded.");
         if (out.trim().endsWith("VERDICT: INTERRUPTED"))
           throw new IssueFailure(`Review interrupted · ${out.split("\n")[0].slice(0, 300)}`);
-        if (!/^VERDICT:\s*(PASS|FAIL)$/i.test((out.trim().split("\n").at(-1) ?? "").replace(/\*/g, "").trim()))
+        if (!/^VERDICT:\s*(PASS|FAIL|DECIDE)$/i.test((out.trim().split("\n").at(-1) ?? "").replace(/\*/g, "").trim()))
           throw new IssueFailure("Review interrupted. The reviewer returned no valid verdict.");
         verdict = parseVerdict(out);
       } finally {
@@ -487,6 +496,7 @@ async function runIssueSteps(
             checked = await ensureCommitted(implId, ws, base, ticket.kind);
             reconciled = implHead;
             limit = round + MAX_REVIEW_ROUNDS;
+            earlier = [];
             continue;
           }
         }
@@ -530,8 +540,12 @@ async function runIssueSteps(
         return { ...(pushed && { pushed }), id: n, outcome: "pass", pr, rounds };
       }
 
-      if (recovery && round === limit) return { id: n, outcome: "changes", updated: false, rounds };
-      findings = verdict.findings;
+      const { findings } = verdict;
+      if (verdict.decision) {
+        await tracker.failed(n, failComment(`The review needs a decision from you.\n\n${findings}`, rounds, implId));
+        return { id: n, outcome: "changes", updated: false, rounds };
+      }
+      earlier.push(findings);
 
       deps.record(n, { type: "fixing" });
       signal.throwIfAborted();
@@ -541,11 +555,6 @@ async function runIssueSteps(
       checked = await ensureCommitted(implId, ws, base, ticket.kind);
       if (round === limit) {
         const updated = checked.tip !== implHead;
-        if (managedRun && updated && !recovery) {
-          recovery = true;
-          limit++;
-          continue;
-        }
         const note = updated ? "Follow-up commits await review." : "Check the findings in the implementation thread.";
         await tracker.failed(n, failComment(`Changes requested. ${note}\n\n${findings}`, rounds, implId));
         return { id: n, outcome: "changes", updated, rounds };
@@ -601,7 +610,7 @@ async function runIssueSteps(
       throw new IssueFailure("Shared tickets cannot publish .scratch files.");
     }
     if (files.some(isTerraformState)) throw new IssueFailure("Change touches Terraform state.");
-    return { tip, files: files.length };
+    return { tip, files: files.length, paths: files };
   }
 }
 

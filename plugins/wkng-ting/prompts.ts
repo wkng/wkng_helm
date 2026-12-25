@@ -55,6 +55,11 @@ const commitRules = "Check your Git instructions before committing, including an
 /** For changes a user can see. The reviewer opens the app too, so the check does not rest on the implementer's word. */
 const browserRules = "If the change affects what a user sees or does in a web UI, check it in bb's built-in browser. Load the `browser-automation` skill and open a local headless session. Do not use another browser tool, or a desktop session, which carries the user's sign-ins. Start the app the way the repository documents, with seeded data and its documented test sign-in only. Go through the changed flow, and check it at phone and desktop width. Look for console errors. Close the session and stop only the servers you started. Say what you checked and what you saw. If the app cannot run or needs a sign-in you do not have, say exactly what was not checked. Never claim an unchecked result.";
 
+/** Repositories name this section differently, and a local shortcut can cover less than CI. */
+const requiredChecks = "the checks the repository documents in `AGENTS.md` or `CLAUDE.md`, under `## Checks` or a similar heading, and the lint, typecheck, test and build commands its CI workflows run on pull requests, for every package the change touches. If a documented shortcut covers less than CI does, run CI's own command too";
+
+const screenshotRules = "If the change affects what a user sees, save `before.png` (the commit you started from) and `after.png` directly under `$BB_THREAD_STORAGE`, with the same screen, data and viewport. Use invented test data only, and never commit them. End your summary with `SCREENSHOTS: saved`, or `SCREENSHOTS: none, <reason>` when nothing visible changed, there was no earlier version or the app could not run.";
+
 const workerRole = "Use the supplied ticket as the tracker record. Ting runs the independent review after your commit. Do not start another review, spawn workers, push or open PRs.";
 
 const listSkills = (names: string[]) => names.map(name => `\`${name}\``).join(", ");
@@ -82,7 +87,7 @@ ${specialists.length ? `   Before editing, load these specialist skills with the
    Apply them only within the ticket's scope. The ticket, repository rules and Ting's workflow win over their
    advice. If one cannot be loaded, stop without committing. Explain why, then end with exactly this line, using
    the name above: SPECIALIST UNAVAILABLE: <name>
-` : ""}3. Run the checks in \`AGENTS.md\` (\`## Checks\`) for every package you changed. All must pass.
+` : ""}3. Run ${requiredChecks}. All must pass.
 ${commitStep(ticket)}
    ${commitRules}
 
@@ -93,6 +98,7 @@ Rules:
 - ${infrastructureRules}
 - ${checkRules}
 - ${browserRules}
+- ${screenshotRules}
 - Never use \`--no-verify\`.
 - Keep the change to what the issue asks for.
 
@@ -103,7 +109,7 @@ ${ticketBlock(ticket)}
 }
 
 /** `base`: the commit the implementer started from; the change is `base..HEAD`. */
-export function reviewerPrompt(ticket: Ticket, branch: string, base: string, round: number, maxRounds: number, skill = defaultSkills.reviewSkill, specialists = noSpecialists.review): string {
+export function reviewerPrompt(ticket: Ticket, branch: string, base: string, round: number, maxRounds: number, skill = defaultSkills.reviewSkill, specialists = noSpecialists.review, earlier: string[] = []): string {
   return invokeSkill(skill, `Review against \`${base}\` using the supplied ticket as the spec. You must NOT change, create, delete, stage or commit
 any file, and must not push or call \`gh\`. Read and run checks only.
 
@@ -116,12 +122,21 @@ ${ticket.kind === "markdown" ? `\n\nThe change is expected to set \`${ticket.pat
 
 Ting review constraints:
 - Scope: \`git --no-pager diff ${base}...HEAD\`. Commits below \`${base}\` are not part of this change.
-- Run the checks in \`AGENTS.md\` for every package the diff touches. Install dependencies only
+- Run ${requiredChecks}. Install dependencies only
   into ignored paths. Leave \`git status --porcelain\` empty.
 - ${infrastructureRules}
 - ${checkRules}
 - ${browserRules} Save screenshots outside the worktree. A UI you could not open is not a reason for
   VERDICT: INTERRUPTED. Report it above the findings.
+- Run a Standards review and a Spec review in separate parallel sub-agents, as the review skill describes, in every
+  round. Neither may see the other's report. If the skill defines no such pair, start both yourself. Tell the Spec
+  reviewer to also check what each role or permission level sees and can do, and whether the version that is still
+  running keeps working between a migration and its deploy, and after a rollback.
+- You are the judge. Compare the two reports, then check every finding yourself against the code, the ticket and, where
+  you can, the running app. This decides the verdict, whatever the skill says about not ranking findings. A finding is
+  a BUG only if you confirmed that it breaks behaviour the ticket asks for or that worked before, exposes or loses data,
+  breaks security or the running version, or fails a required check. Style, naming, code smells, wording and
+  improvements are NOTES, also when a reviewer called them blocking. A problem you could not confirm is a NOTE.
 - If required checks or either review axis cannot be completed, explain why and end with VERDICT: INTERRUPTED.
 - Request changes for broken checks, Terraform state or secret values.
 ${specialists.length ? `- Also review the diff with these specialist skills, loaded with the Skill tool: ${listSkills(specialists)}.
@@ -129,17 +144,28 @@ ${specialists.length ? `- Also review the diff with these specialist skills, loa
   theirs. Start each of their findings with the skill name. If one cannot be loaded or completed, end with
   VERDICT: INTERRUPTED.
 ` : ""}
-Output: a numbered list of findings, each with file:line, what is wrong, and why it
-matters. Only list problems that must be fixed before merge. Then a line \`WHERE TO LOOK:\`
+Output: \`## Bugs\`, a numbered list of the confirmed bugs, each with file:line, what is wrong, how you confirmed it and
+which review found it (Standards, Spec, both or you). Then \`## Notes\`, one line for each other finding with why it is
+not a bug. Write "None." under an empty heading. Then a line \`WHERE TO LOOK:\`
 followed by up to 5 lines, one per spot a human reviewer should read first, each exactly
 \`path/from/repo/root:line — one-line note\` (leave the lines out if nothing stands out).
-Then, as the very last line, exactly one of:
+Then, as the very last line, exactly one of the lines below. PASS when there are no bugs, however many notes. FAIL when
+every bug has a clear fix within the ticket. DECIDE only when a bug cannot be fixed without a product decision the
+ticket and spec leave open. State that question first under \`## Bugs\`.
 
 VERDICT: PASS
 VERDICT: FAIL
+VERDICT: DECIDE
 VERDICT: INTERRUPTED`, `<issue>
 ${ticketBlock(ticket)}
-</issue>`);
+</issue>${earlier.length ? `
+
+Earlier rounds reviewed this change and the implementer has worked on it since. Give these to neither sub-agent. When
+you judge, confirm that each earlier bug is fixed, and keep an earlier NOTE a note unless you have new evidence.
+
+<earlier-reviews>
+${earlier.map((findings, i) => `Round ${round - earlier.length + i}:\n${findings}`).join("\n\n")}
+</earlier-reviews>` : ""}`);
 }
 
 export function reconcilePrompt(commit: string) {
@@ -147,14 +173,18 @@ export function reconcilePrompt(commit: string) {
 }
 
 export function fixPrompt(findings: string, skill = defaultSkills.ticketSkill): string {
-  return invokeSkill(skill, `Fix the review findings below, commit, run the
-checks in AGENTS.md, leave the working tree clean, and reply with a short summary. ${commitRules}
+  return invokeSkill(skill, `Fix every bug in the review below. Notes are optional: fix one only if it is quick and within the ticket. Run ${requiredChecks}. Commit, leave the working tree clean, and reply with a short summary. ${commitRules}
 ${infrastructureRules}
 ${checkRules}
 ${browserRules}
+${screenshotRules}
 ${workerRole}`, `<findings>
 ${findings}
 </findings>`);
+}
+
+export function screenshotNudgePrompt(): string {
+  return "Your change touches the UI, but your summary has no SCREENSHOTS line. " + screenshotRules + " " + browserRules + " Leave the working tree clean. Then reply with your full summary again, ending with that line.";
 }
 
 export function commitNudgePrompt(): string {

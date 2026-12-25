@@ -91,7 +91,7 @@ test("implementation and fixes invoke implement and leave review to Matt's dedic
   const review = reviewerPrompt(ticket, "branch", "abc123", 1, 2);
   assert.match(review, /^\/mattpocock-skills:code-review <ting>.*abc123/s);
   assert.match(review, /Ticket text/);
-  assert.match(review, /VERDICT: PASS\nVERDICT: FAIL\nVERDICT: INTERRUPTED\s*<\/ting>/);
+  assert.match(review, /VERDICT: PASS\nVERDICT: FAIL\nVERDICT: DECIDE\nVERDICT: INTERRUPTED\s*<\/ting>/);
 });
 
 test("all worker prompts avoid sourcing temporary test setup and repeated approval requests", () => {

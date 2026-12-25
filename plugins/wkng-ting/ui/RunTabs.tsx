@@ -14,7 +14,7 @@ type Key = { project: string; spec: string; ticket: string };
 type RunData = PluginRpcResult<(typeof rpcContract)["run"]>;
 
 // Mirrors ting.ts MAX_REVIEW_ROUNDS; the page shows it, the server enforces it.
-const MAX_ROUNDS = 2;
+const MAX_ROUNDS = 5;
 
 
 export function useRun(input: Key) {
