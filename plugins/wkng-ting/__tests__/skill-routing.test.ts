@@ -155,6 +155,27 @@ test("the skill chooses readiness, a project override only affects future ticket
   assert.deepEqual(sent, []);
 });
 
+test("any thread can suggest a To do ticket, but not on a spec that is still being planned", async () => {
+  const { commands, handlers, linkedPlan, sent } = fixture();
+  const args = { positionals: {}, passthrough: [], help: "" };
+  const owner = { threadId: "thr_a", projectId: "proj_a" };
+  const other = { threadId: "thr_b", projectId: "proj_b" };
+  await commands["create-plan"].run({ ...args, options: { title: "Plan", body: "Scope" } }, owner);
+  const suggest = async (spec: number) =>
+    commands["suggest-ticket"].run({ ...args, options: { spec, title: "Found bug", body: "Details" } }, other);
+  await assert.rejects(suggest(1), /still being planned/);
+  assert.equal(linkedPlan("thr_a")?.next, "to-tickets");
+  await commands["add-ticket"].run({ ...args, options: { title: "First", body: "", status: "ready" } }, owner);
+  assert.match(JSON.stringify(await suggest(1)), /S-1\/T-2 as To do/);
+  const [plan] = await handlers.backlog();
+  assert.deepEqual(plan.tickets.map(t => [t.title, t.project, t.status]), [
+    ["First", "proj_a", "ready"], ["Found bug", "proj_a", "todo"],
+  ]);
+  await assert.rejects(suggest(99));
+  assert.equal(linkedPlan("thr_b"), null);
+  assert.deepEqual(sent, []);
+});
+
 test("linked triage respects ticket ownership, revision, project choices and completed work", async () => {
   const { commands, handlers } = fixture();
   const ctx = { threadId: "thr_a", projectId: "proj_a" };

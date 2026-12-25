@@ -37,6 +37,10 @@ todo for missing inputs, human work or unclear blockers. For existing work use
 `bb wkng-ting triage-ticket --ticket N --revision R --status ready|todo` with the ticket revision
 from show-plan. Use `--assign-default` to fill an empty assignment from the spec. Reassign or clear the project in Ting. Keep plans in bb. Do not write tracker files for these specs.
 
+From any other thread, `bb wkng-ting suggest-ticket --spec N --title … --body …` adds a ticket to an existing
+spec, always as To do. Use it when the user asks for a ticket there, or agrees to one for something you found outside
+your task. Ask which spec if the user has not named it. Leave triage to the user: never mark a suggested ticket ready without their yes.
+
 When show-plan returns `specialists`, find the ticket's project ID and follow its guidance before assigning any. Pass approved names to
 `add-ticket` or `triage-ticket` with `--specialists name,name`, or `none` to clear. Assign them before
 requesting a spec workflow, because the change updates the ticket revision.

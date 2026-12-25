@@ -118,7 +118,8 @@ its plan and tickets before uninstalling Ting, which removes plugin data.
   Omitting status defaults to To do. Ting checks the tracked prerequisite before work starts.
   For existing tickets use `triage-ticket --ticket N --revision R --status ready|todo` in the
   linked thread with the ticket revision from show-plan. Add `--assign-default` to fill an empty assignment. You can change or clear the assignment before implementation.
-  These commands operate on the thread’s own spec. Plans without domain doc edits need no GitHub account.
+  These commands operate on the thread’s own spec. From any other thread, `suggest-ticket --spec N --title … --body …`
+  adds a To do ticket to an existing spec for you to triage. Plans without domain doc edits need no GitHub account.
 - If the spec already has an open PR, choose **Read spec → Link PR** in its implementation project.
   Paste the GitHub PR URL. In Single PR mode, tickets for that repository use its latest head and append to the same PR.
   A closed, replaced or rewritten branch that loses the linked commit stops the run. Other repositories keep their own branches.

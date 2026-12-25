@@ -721,6 +721,22 @@ ${spec.body}`,
         return { exitCode: 0, stdout: `Created T-${saved.id}` };
       },
     }),
+    "suggest-ticket": cliCommand({
+      summary: "Add a To do ticket to any shared spec, from any thread, for the user to triage",
+      options: {
+        spec: { type: "integer", required: true, min: 1, max: 1000000000, description: "Spec number" },
+        title: { type: "string", required: true, description: "Ticket title" },
+        body: { type: "string", required: true, description: "Ticket text" },
+      },
+      async run({ options }) {
+        const spec = store.spec(options.spec);
+        // The first ticket ends planning, so a suggestion must not hide Write spec or Make tickets.
+        if (spec.thread && store.linkedPlan(spec.thread)?.next)
+          throw new Error(`S-${spec.id} is still being planned. Suggest this in its planning thread.`);
+        const saved = saveTicket({ ...options, spec: spec.id, project: await planningProject(spec), status: "todo" });
+        return { exitCode: 0, stdout: `Created S-${spec.id}/T-${saved.id} as To do` };
+      },
+    }),
   };
   return {
     reconcile, manager, reviewed,
