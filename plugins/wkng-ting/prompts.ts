@@ -103,7 +103,8 @@ Rules:
 - Keep the change to what the issue asks for.
 
 Finish with a short summary: what changed, tests added, checks run and their result,
-what you saw in the browser, and any decision you made without asking.`, `<issue>
+what you saw in the browser, and any decision you made without asking. Put choices that change what people can see
+or do, access, stored data, cost or scope first, under \`Big decisions:\`, or write \`Big decisions: none\`.`, `<issue>
 ${ticketBlock(ticket)}
 </issue>${retry}`);
 }
@@ -177,7 +178,7 @@ export function reconcilePrompt(commit: string) {
 }
 
 export function fixPrompt(findings: string, skill = defaultSkills.ticketSkill): string {
-  return invokeSkill(skill, `Fix every bug in the review below with the smallest change that solves it. Do not refactor or widen the ticket: Ting stops the run if fixes make the change much larger. Notes are optional: fix one only if it is quick and within the ticket. Run ${requiredChecks}. Commit, leave the working tree clean, and reply with a short summary. ${commitRules}
+  return invokeSkill(skill, `Fix every bug in the review below with the smallest change that solves it. Do not refactor or widen the ticket: Ting stops the run if fixes make the change much larger. Notes are optional: fix one only if it is quick and within the ticket. Run ${requiredChecks}. Commit, leave the working tree clean, and reply with a short summary. Repeat the \`Big decisions:\` part of your first summary, with any new ones. ${commitRules}
 ${infrastructureRules}
 ${checkRules}
 ${browserRules}

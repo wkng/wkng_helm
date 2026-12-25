@@ -110,6 +110,10 @@ export function backlogService(bb: BbPluginApi, ops: {
     report, notify,
   });
 
+  const bigDecisions = (id: number) => "Also read the implementer summary and review notes of each ticket that finished since your last update, and look for big decisions: choices made without the user, or left open, that change what people can see or do, access, stored data, cost or the agreed scope, or that are hard to undo. Naming, layout details and code structure are not big. For each new one, ask the user in this thread with your recommendation, and ping them once with " +
+    `bb push-notifications send --title 'Ting · S-${id} big decision' --body 'T-N: the question in one plain sentence' --thread "$BB_THREAD_ID". ` +
+    "Leave customer data and secrets out of the ping. Keep the approved run going meanwhile, unless the next ticket builds on the answer. Do not ping for a question that Ting already stopped on.";
+
   async function report(id: number, ids: number[], reason: string) {
     const spec = store.spec(id);
     if (!spec.thread) return;
@@ -119,7 +123,7 @@ export function backlogService(bb: BbPluginApi, ops: {
       return [`T-${n}`, reportStatus(t, busy(t), run), t.pr, run?.implementer?.threadId].filter(Boolean).join(" ");
     }));
     const text = [`Ting manager S-${id}. ${reason}`, ...lines,
-      "Check bb wkng-ting show-plan. Summarize progress and PR links. For blockers explain the decision needed and recommend a next step. Ask before starting another ticket or a re-review. Merge a ticket PR into the spec PR only if the user has told you to merge ticket PRs, otherwise ask them. Never approve PRs, merge the spec PR or deploy."].join("\n");
+      "Check bb wkng-ting show-plan. Summarize progress and PR links. For blockers explain the decision needed and recommend a next step. Ask before starting another ticket or a re-review. Merge a ticket PR into the spec PR only if the user has told you to merge ticket PRs, otherwise ask them. Never approve PRs, merge the spec PR or deploy.", bigDecisions(id)].join("\n");
     await bb.sdk.threads.send({ threadId: spec.thread, mode: "auto", input: [{ type: "text", text, mentions: [] }] });
   }
 

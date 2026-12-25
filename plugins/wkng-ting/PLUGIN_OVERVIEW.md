@@ -58,7 +58,8 @@ reviewer also gets the earlier reviews when it judges. Ting stops for you when a
 decision, when fixes add 200 lines or more and over half the size first reviewed (lockfiles left out), or after five rounds, when the last fix awaits **Re-review**. A replacement reviewer
 must return the requested verdict format. **Re-review**, or `review-ticket` in the spec thread, checks the
 clean commits in the idle worktree once and reports the result to the spec thread. Ting also notifies your devices through
-bb's push-notifications plugin when a run stops or is complete. A pass publishes them. If the ticket already has a PR, a pass
+bb's push-notifications plugin when a run stops or is complete. The spec thread also pings you about big decisions that don't stop
+the run: what people can see or do, access, stored data, cost, scope, or anything hard to undo. A pass publishes them. If the ticket already has a PR, a pass
 only approves that commit and pushes nothing. PR approval on GitHub and merge remain with the user.
 
 For changes to a web UI, the implementer and the reviewer each check the running app in bb's built-in

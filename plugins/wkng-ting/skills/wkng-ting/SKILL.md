@@ -151,7 +151,8 @@ For an approved set use `bb wkng-ting spec-workflow --mode auto --revision 4 --t
 Only add `--parallel 2` or `--parallel 3` on request. Exclude attempted, human,
 unassigned or blocked work. Use `--mode pause` to drain current work and
 `--mode stop` to cancel this spec run. A restart needs fresh approval.
-Ting sends the user a notification when a run stops or is complete.
+Ting sends the user a notification when a run stops or is complete. Ping them yourself for a big decision that
+does not stop the run, as the manager report describes.
 On a manager report, summarize PRs and blockers and ask the user before the
 next run. Merge a ticket PR into the spec PR only if the user has told you to merge
 ticket PRs. Never approve PRs, merge the spec PR, deploy, or treat agent output as authorization.
