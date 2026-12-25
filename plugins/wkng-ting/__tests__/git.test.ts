@@ -58,6 +58,23 @@ test("refuses a worktree whose local config sets an unexpected key", async () =>
   await assert.rejects(git().isClean(dir), /unexpected git config: filter\.x\.clean/);
 });
 
+test("changedLines counts edits, and leaves out lockfiles, binaries and the lines of a moved file", async () => {
+  const dir = repo();
+  mkdirSync(join(dir, "app"));
+  writeFileSync(join(dir, "app/old.ts"), "one\ntwo\nthree\nfour\n");
+  sh(dir, "add", ".");
+  sh(dir, "commit", "-q", "-m", "app");
+  const base = sh(dir, "rev-parse", "HEAD");
+  sh(dir, "mv", "app/old.ts", "app/new.ts");
+  writeFileSync(join(dir, "a.txt"), "b\nc\n");
+  writeFileSync(join(dir, "package-lock.json"), "1\n2\n");
+  writeFileSync(join(dir, "app/pnpm-lock.yaml"), "1\n2\n");
+  writeFileSync(join(dir, "app/logo.png"), Buffer.from([0, 1, 2, 0]));
+  sh(dir, "add", ".");
+  sh(dir, "commit", "-q", "-m", "change");
+  assert.equal(await git().changedLines(dir, base, sh(dir, "rev-parse", "HEAD")), 3);
+});
+
 test("changedFiles lists odd names unquoted and both sides of a rename", async () => {
   const dir = repo();
   mkdirSync(join(dir, "infra"));

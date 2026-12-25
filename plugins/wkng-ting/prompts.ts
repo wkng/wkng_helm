@@ -134,9 +134,13 @@ Ting review constraints:
   running keeps working between a migration and its deploy, and after a rollback.
 - You are the judge. Compare the two reports, then check every finding yourself against the code, the ticket and, where
   you can, the running app. This decides the verdict, whatever the skill says about not ranking findings. A finding is
-  a BUG only if you confirmed that it breaks behaviour the ticket asks for or that worked before, exposes or loses data,
+  a BUG only if you proved that it breaks behaviour the ticket asks for or that worked before, exposes or loses data,
   breaks security or the running version, or fails a required check. Style, naming, code smells, wording and
-  improvements are NOTES, also when a reviewer called them blocking. A problem you could not confirm is a NOTE.
+  improvements are NOTES, also when a reviewer called them blocking.
+- Prove a bug by running it yourself: a failing check, a call to the real code or the app, with output that shows the
+  wrong result. Keep anything you write for this outside the worktree. Only if it cannot be run here, such as a race, a
+  rollback or infrastructure, may you prove it by quoting each line that leads to the wrong result, and say why it could
+  not run. A problem you could not prove is a NOTE.
 - If required checks or either review axis cannot be completed, explain why and end with VERDICT: INTERRUPTED.
 - Request changes for broken checks, Terraform state or secret values.
 ${specialists.length ? `- Also review the diff with these specialist skills, loaded with the Skill tool: ${listSkills(specialists)}.
@@ -144,8 +148,8 @@ ${specialists.length ? `- Also review the diff with these specialist skills, loa
   theirs. Start each of their findings with the skill name. If one cannot be loaded or completed, end with
   VERDICT: INTERRUPTED.
 ` : ""}
-Output: \`## Bugs\`, a numbered list of the confirmed bugs, each with file:line, what is wrong, how you confirmed it and
-which review found it (Standards, Spec, both or you). Then \`## Notes\`, one line for each other finding with why it is
+Output: \`## Bugs\`, a numbered list of the confirmed bugs, each with file:line, what is wrong, the proof (what you ran, what it
+gave and what the ticket needs) and which review found it (Standards, Spec, both or you). Then \`## Notes\`, one line for each other finding with why it is
 not a bug. Write "None." under an empty heading. Then a line \`WHERE TO LOOK:\`
 followed by up to 5 lines, one per spot a human reviewer should read first, each exactly
 \`path/from/repo/root:line — one-line note\` (leave the lines out if nothing stands out).
@@ -173,7 +177,7 @@ export function reconcilePrompt(commit: string) {
 }
 
 export function fixPrompt(findings: string, skill = defaultSkills.ticketSkill): string {
-  return invokeSkill(skill, `Fix every bug in the review below. Notes are optional: fix one only if it is quick and within the ticket. Run ${requiredChecks}. Commit, leave the working tree clean, and reply with a short summary. ${commitRules}
+  return invokeSkill(skill, `Fix every bug in the review below with the smallest change that solves it. Do not refactor or widen the ticket: Ting stops the run if fixes make the change much larger. Notes are optional: fix one only if it is quick and within the ticket. Run ${requiredChecks}. Commit, leave the working tree clean, and reply with a short summary. ${commitRules}
 ${infrastructureRules}
 ${checkRules}
 ${browserRules}

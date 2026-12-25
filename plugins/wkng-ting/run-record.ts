@@ -23,7 +23,7 @@ export const runRound = z.object({
 export const runOutcome = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("pass"), pr: z.number() }),
   z.object({ kind: z.literal("fail"), reason: z.string() }),
-  z.object({ kind: z.literal("changes"), updated: z.boolean() }),
+  z.object({ kind: z.literal("changes"), updated: z.boolean(), /** Why Ting stopped before the last round. */ reason: z.string().optional() }),
   z.object({ kind: z.literal("approved"), commit: z.string() }),
   z.object({ kind: z.literal("stopped") }),
 ]);

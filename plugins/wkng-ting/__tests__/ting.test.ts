@@ -117,6 +117,7 @@ function fake(opts: FakeOpts = {}) {
       head: async () => "abc123",
       commitsAhead: async (_path, base) => (bases.push(base), 1),
       changedFiles: async (_path, base) => (bases.push(base), opts.changedFiles ?? ["src/a.ts"]),
+      changedLines: async () => 100,
       unmergedAgentConfig: async () => opts.agentConfig ?? [],
       push: async (_path, _commit, branch) => void calls.push(`push ${branch}`),
     },
@@ -946,10 +947,31 @@ test("clear bugs keep the run going until a round passes, and each reviewer gets
   assert.match(reviews[3]!, /Round 1:\nbug A\n\nRound 2:\nbug B\n\nRound 3:\nbug C/);
 });
 
+test("a run stops when review fixes make the change much larger than the one first reviewed", async () => {
+  for (const [sizes, rounds] of [
+    [[1000, 1240, 1500], 3], // grows with the ticket, never past half
+    [[1000, 1300, 1501], 2], // past half over two fixes
+    [[40, 200], 2], // a small ticket may grow a lot
+    [[100, 300], 1],
+  ] as [number[], number][]) {
+    const { deps, calls } = fake({ verdicts: [...sizes.slice(1).map(() => "bug\nVERDICT: FAIL"), "VERDICT: PASS"] });
+    let fixes = 0;
+    deps.agents.send = async () => { fixes++; };
+    deps.git.head = async () => "tip" + fixes;
+    deps.git.changedLines = async (_path, _base, tip) => sizes[Number(tip.slice(3))]!;
+    const result = await runIssue(deps, cfg, one, live());
+    const stopped = rounds < sizes.length;
+    assert.equal(result.rounds, rounds, sizes.join());
+    assert.equal(result.outcome, stopped ? "changes" : "pass", sizes.join());
+    assert.equal(calls.some(c => c.startsWith("push")), !stopped);
+    if (stopped) assert.match("reason" in result ? result.reason ?? "" : "", new RegExp(`from ${sizes[0]} to ${sizes[rounds]} lines`));
+  }
+});
+
 test("a bug that needs a product decision stops the run at once, without a fix or a push", async () => {
   const { deps, calls } = fake({ verdicts: ["Which date counts?\nVERDICT: DECIDE"] });
   const result = await runIssue(deps, cfg, one, live());
-  assert.deepEqual(result, { id: one, outcome: "changes", updated: false, rounds: 1 });
+  assert.deepEqual(result, { id: one, outcome: "changes", updated: false, reason: "A bug needs your decision.", rounds: 1 });
   assert.ok(calls.includes("label+ #1 needs-human"));
   assert.ok(!calls.some(c => c.startsWith("send") || c.startsWith("push")));
 });
