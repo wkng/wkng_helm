@@ -204,6 +204,7 @@ test("spec reports show queue and worker outcomes over stale ready status", () =
   assert.equal(reportStatus(t, true, { phase: "queued", outcome: null }), "Queued");
   assert.equal(reportStatus(t, true, { phase: "reviewing", outcome: null }), "Running");
   assert.equal(reportStatus(t, false, { phase: "done", outcome: { kind: "changes", updated: false } }), "Changes requested");
+  assert.equal(reportStatus(t, false, { phase: "done", outcome: { kind: "changes", updated: false, reason: "Too big." } }), "Changes requested. Too big.");
   assert.equal(reportStatus(t, false, { phase: "done", outcome: { kind: "fail", reason: "failure" } }), "Failed");
   assert.equal(reportStatus(t, false, { phase: "done", outcome: { kind: "stopped" } }), "Stopped");
 });

@@ -22,6 +22,7 @@ export function reportStatus(t: StoredTicket, busy: boolean, run: Pick<RunRecord
   if (busy) return run?.phase === "queued" ? "Queued" : "Running";
   if (t.status === "done") return "Done";
   if (t.status === "review") return t.syncNote ?? "In review";
+  if (run?.outcome?.kind === "changes" && run.outcome.reason) return `Changes requested. ${run.outcome.reason}`;
   if (requestedChanges(run?.outcome ?? null)) return "Changes requested";
   if (run?.outcome?.kind === "fail") return "Failed";
   if (run?.outcome?.kind === "stopped") return "Stopped";

@@ -100,7 +100,7 @@ export function reviewSummary(
   if (done) return { tone: "pass", title: "Ticket marked done", detail: "Earlier review results are shown below." };
   if (!r.resolvedAt && requestedChanges(o)) {
     return { tone: "findings", title: "Changes requested",
-      detail: o.kind === "changes" && o.updated
+      detail: o.kind === "changes" && o.reason ? o.reason : o.kind === "changes" && o.updated
         ? "The implementer made follow-up commits. Review the changes in the thread."
         : "Continue in the implementation thread to address the findings." };
   }

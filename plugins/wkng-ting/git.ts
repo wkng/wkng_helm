@@ -216,6 +216,14 @@ export function createGit(remoteUrl: string, token: () => Promise<string>, signa
       ]);
       return out.split("\0").filter(Boolean);
     },
+    async changedLines(path, base, tip) {
+      const out = await git(path, [
+        "diff", "--numstat", "--find-renames", "--no-ext-diff", "--no-textconv", "--no-relative", "--ignore-submodules=all", `${base}...${tip}`, "--",
+        ":(top)", ...["package-lock.json", "pnpm-lock.yaml", "*.lock"].map(name => `:(top,exclude,glob)**/${name}`),
+      ]);
+      // Binary files report "-" and have no lines.
+      return [...out.matchAll(/^(\d+)\t(\d+)\t/gm)].reduce((sum, m) => sum + Number(m[1]) + Number(m[2]), 0);
+    },
     async unmergedAgentConfig(path, trunk, tip) {
       // The reviewer's checkout is made by bb, which would follow replacements that these calls ignore.
       if ((await git(path, ["for-each-ref", "--count=1", "refs/replace/"])).trim())

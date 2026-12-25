@@ -9,6 +9,8 @@ import { runLabel, type LookLine, type RunEvent, type RunTicket } from "./run-re
 export const SPEC_STOPPED = "spec-stopped";
 export const MAX_ISSUES_CAP = 3;
 export const MAX_REVIEW_ROUNDS = 5;
+/** In the runs of December 2026, review fixes grew a change by 24% at most. */
+const outgrown = (first: number, now: number) => now - first >= 200 && now > first * 1.5;
 const SKIP_LABELS = ["in-progress", "needs-human", "blocked"];
 const PROTECTED_BRANCHES = ["main", "master"];
 
@@ -155,6 +157,8 @@ export type TingDeps = {
     head(path: string): Promise<string>;
     commitsAhead(path: string, base: string): Promise<number>;
     changedFiles(path: string, base: string, tip?: string): Promise<string[]>;
+    /** Lines added plus removed between `base` and `tip`, lockfiles left out. */
+    changedLines(path: string, base: string, tip: string): Promise<number>;
     /** Agent configuration at `tip` that differs from the merged branch `trunk`, or links outside itself. */
     unmergedAgentConfig(path: string, trunk: string, tip: string): Promise<string[]>;
     // Pushes exactly `commit` (the reviewed HEAD), not whatever the worktree points at now.
@@ -183,7 +187,7 @@ export type RunResult =
   | { id: RunTicket; outcome: "pass"; pr: number; rounds: number }
   | { id: RunTicket; outcome: "fail"; reason: string; rounds: number }
   | { id: RunTicket; outcome: "approved"; commit: string; rounds: number }
-  | { id: RunTicket; outcome: "changes"; updated: boolean; rounds: number }
+  | { id: RunTicket; outcome: "changes"; updated: boolean; reason?: string; rounds: number }
   | { id: RunTicket; outcome: "stopped"; rounds: number };
 
 /** `decision`: a finding needs a product decision, so no fix can be sent. */
@@ -292,7 +296,7 @@ export async function runIssue(
     id,
     {
       type: "done",
-      outcome: result.outcome === "changes" ? { kind: "changes", updated: result.updated }
+      outcome: result.outcome === "changes" ? { kind: "changes", updated: result.updated, ...(result.reason && { reason: result.reason }) }
         : result.outcome === "approved" ? { kind: "approved", commit: result.commit }
         : result.outcome === "pass" ? { kind: "pass", pr: result.pr } : result.outcome === "fail" ? { kind: "fail", reason: result.reason } : { kind: "stopped" },
     },
@@ -403,6 +407,8 @@ async function runIssueSteps(
 
     /** What each earlier review of this same change found, oldest first. */
     let earlier: string[] = [];
+    /** The change's size when its first review started. */
+    let firstLines: number | undefined;
     const first = reviewOnly ? reviewOnly.previousRounds + 1 : 1;
     let limit = reviewOnly ? first : MAX_REVIEW_ROUNDS;
     let reserved = false;
@@ -497,6 +503,7 @@ async function runIssueSteps(
             reconciled = implHead;
             limit = round + MAX_REVIEW_ROUNDS;
             earlier = [];
+            firstLines = undefined;
             continue;
           }
         }
@@ -542,10 +549,12 @@ async function runIssueSteps(
 
       const { findings } = verdict;
       if (verdict.decision) {
-        await tracker.failed(n, failComment(`The review needs a decision from you.\n\n${findings}`, rounds, implId));
-        return { id: n, outcome: "changes", updated: false, rounds };
+        const reason = "A bug needs your decision.";
+        await tracker.failed(n, failComment(`${reason}\n\n${findings}`, rounds, implId));
+        return { id: n, outcome: "changes", updated: false, reason, rounds };
       }
       earlier.push(findings);
+      firstLines ??= await git.changedLines(ws.path, base, implHead);
 
       deps.record(n, { type: "fixing" });
       signal.throwIfAborted();
@@ -553,6 +562,12 @@ async function runIssueSteps(
       await settled(implId, cfg.fixTimeoutMs);
       signal.throwIfAborted();
       checked = await ensureCommitted(implId, ws, base, ticket.kind);
+      const lines = await git.changedLines(ws.path, base, checked.tip);
+      if (outgrown(firstLines, lines)) {
+        const reason = `Review fixes grew the change from ${firstLines} to ${lines} lines. Check that they stay within the ticket.`;
+        await tracker.failed(n, failComment(`${reason}\n\n${findings}`, rounds, implId));
+        return { id: n, outcome: "changes", updated: true, reason, rounds };
+      }
       if (round === limit) {
         const updated = checked.tip !== implHead;
         const note = updated ? "Follow-up commits await review." : "Check the findings in the implementation thread.";

@@ -52,10 +52,10 @@ invalidate it. No worker starts from an expired handoff.
 
 Ting delegates testing strategy to the ticket skill and asks it to leave independent review
 to Ting. Each round starts a fresh reviewer thread, which runs a Standards review and a Spec review in
-separate sub-agents. It then compares them, checks every finding itself and decides which are bugs.
+separate sub-agents. It then compares them, checks every finding itself and decides which are bugs. A bug needs proof from a run, or from the code when it cannot run.
 Only confirmed bugs go back to the implementer. The rest stay as notes in the review and the PR. The next
 reviewer also gets the earlier reviews when it judges. Ting stops for you when a bug needs a product
-decision, or after five rounds, when the last fix awaits **Re-review**. A replacement reviewer
+decision, when fixes add 200 lines or more and over half the size first reviewed (lockfiles left out), or after five rounds, when the last fix awaits **Re-review**. A replacement reviewer
 must return the requested verdict format. **Re-review** checks the
 clean commits in the idle worktree once. A pass publishes them. If the ticket already has a PR, a pass
 only approves that commit and pushes nothing. PR approval on GitHub and merge remain with the user.
