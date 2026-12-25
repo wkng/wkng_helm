@@ -51,14 +51,18 @@ skill must support that handoff. Pause, Stop, a reload or ten minutes without a 
 invalidate it. No worker starts from an expired handoff.
 
 Ting delegates testing strategy to the ticket skill and asks it to leave independent review
-to Ting. Each fresh reviewer checks standards and the spec together. A replacement reviewer
-must return the requested verdict format. After two rounds of findings, managed runs verify
-a new fix once more. Unresolved findings return to the user. **Re-review** checks the
+to Ting. Each round starts a fresh reviewer thread, which runs a Standards review and a Spec review in
+separate sub-agents. It then compares them, checks every finding itself and decides which are bugs.
+Only confirmed bugs go back to the implementer. The rest stay as notes in the review and the PR. The next
+reviewer also gets the earlier reviews when it judges. Ting stops for you when a bug needs a product
+decision, or after five rounds, when the last fix awaits **Re-review**. A replacement reviewer
+must return the requested verdict format. **Re-review** checks the
 clean commits in the idle worktree once. A pass publishes them. If the ticket already has a PR, a pass
 only approves that commit and pushes nothing. PR approval on GitHub and merge remain with the user.
 
 For changes to a web UI, the implementer and the reviewer each check the running app in bb's built-in
-browser, headless and in their own thread. A UI they could not open is reported, not failed. For
+browser, headless and in their own thread. A UI they could not open is reported, not failed. The
+implementer saves `before.png` and `after.png` in its thread storage. Ting asks once if its summary doesn't mention them. For
 useful checks, document how to start the app with test data and a test sign-in in `AGENTS.md`.
 
 ### Specialists
@@ -195,8 +199,8 @@ Keep the PR open until the spec is complete. A human marks it ready and merges i
 - `bb wkng-ting plan | run | status | stop | version`.
 - For each eligible issue (at most 3 at once, the rest queued): a fresh Claude Code thread implements
   it test-first in its own worktree (from a remote branch, which Ting fetches with its
-  own token first, so local unpushed commits never reach a PR), a fresh Claude Code thread reviews it (up to 2
-  rounds, findings go back to the implementer), then a PR that closes the issue, or a
+  own token first, so local unpushed commits never reach a PR), a fresh Claude Code thread reviews it (up to 5
+  rounds, bugs go back to the implementer), then a PR that closes the issue, or a
   `needs-human` label with a comment explaining why.
 - For GitHub issues, choose one pull request per ticket (default) or one per spec.
   In spec mode, tickets with a parent share a PR from `ting/spec-<spec>` and run one at a time.

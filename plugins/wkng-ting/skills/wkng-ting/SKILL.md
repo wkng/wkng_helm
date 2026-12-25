@@ -7,7 +7,7 @@ description: Run or inspect Ting (the wkng-ting plugin), which tracks shared spe
 
 Ting is plugin code, not an agent. For each eligible issue it starts one
 fresh Claude Code implementer thread (own worktree, default `/implement`), then a fresh
-reviewer child thread under it for each round (up to two per review base). Ting handles
+reviewer child thread under it for each round (up to five per review base). Ting handles
 feedback directly with parent notifications off. It opens a PR or labels the
 issue `needs-human` with a comment. It never merges and never pushes `main`.
 
@@ -62,8 +62,9 @@ Other projects wait for Done. Leave merging to the human. Never register these P
 For an existing open PR, use Read spec → Link PR or
 `bb wkng-ting link-pr --spec N --revision R --project proj_ID --url URL` with the spec revision.
 Check `pulls` in show-plan. The link applies to tickets in that repository. Each run fetches its latest head.
-**Changes requested** means a reviewer found work to address. Ting sends findings from both
-rounds to the implementer, then hands back the worktree without pushing. Continue in thread
+**Changes requested** means a bug was still open after five rounds, or needs a product decision (the review
+ends with DECIDE). Notes in a review are not bugs and never stop a ticket. Ting hands back the worktree without pushing.
+For UI changes, `before.png` and `after.png` are in the implementer thread's storage. Continue in thread
 to inspect the fixes. On a shared ticket use **Re-review** for one fresh review of the
 committed work. A pass publishes it like any other run and moves the ticket to Review.
 If the ticket already has a PR, a pass only approves that commit and pushes nothing.
