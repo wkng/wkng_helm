@@ -18,6 +18,8 @@ export function eligible(t: Item) {
   return t.status === "ready" && !!t.project && !t.pr && !t.running && !t.result;
 }
 
+const COMPLETE = "Run complete. Review the pull requests.";
+
 // Approval lives only for this plugin session. A reload must never launch fresh work.
 export function specManager(ops: {
   read(id: number): Promise<Plan>;
@@ -26,6 +28,8 @@ export function specManager(ops: {
   launch(ticket: Scope, allowed: () => boolean, session: object): Promise<void>;
   stop(id: number, session: object): Promise<void>;
   report(id: number, ids: number[], reason: string): Promise<void>;
+  /** Reaches the user's devices. Never throws: a lost notification must not stop a run. */
+  notify(id: number, ids: number[], headline: "needs you" | "is done", reason: string): Promise<void>;
   changed(): void;
 }) {
   const sessions = new Map<number, Session>();
@@ -48,7 +52,8 @@ export function specManager(ops: {
     s.paused = blocked;
     s.message = blocked ? "Check the spec thread for blockers." : "";
     ops.changed();
-    if (!blocked) void advance(id, s);
+    if (blocked) void ops.notify(id, [], "needs you", s.message);
+    else void advance(id, s);
   }
 
   async function advance(id: number, s: Session) {
@@ -60,13 +65,14 @@ export function specManager(ops: {
       try { await ops.report(id, [...s.started], reason); }
       catch { s.message += " Could not reach the spec thread."; ops.changed(); }
     }
-    async function pause(reason: string, followUp = false) {
+    async function pause(reason: string, followUp = false, notice = reason) {
       if (!live()) return;
       s.paused = true;
       s.message = reason;
       s.followUp = followUp;
       ops.changed();
       await report(reason);
+      await ops.notify(id, [...s.started], reason === COMPLETE ? "is done" : "needs you", notice);
     }
     // Every sync comes back here while waiting, so tell the spec thread once.
     async function wait(message: string) {
@@ -95,7 +101,7 @@ export function specManager(ops: {
           (t.status !== "review" || t.syncNote === "Changes requested" || t.syncNote === "Closed without merge"));
         if (attention) return await pause(`T-${attention.id} needs attention. Check its run and review.`, running);
         if (!s.remaining.size) {
-          if (!active.length) await pause(s.ask ? "Ticket finished. Ask before starting another ticket." : "Run complete. Review the pull requests.");
+          if (!active.length) await pause(s.ask ? "Ticket finished. Ask before starting another ticket." : COMPLETE);
           return;
         }
         if (active.length >= s.limit || !ops.capacity()) return;
@@ -124,7 +130,7 @@ export function specManager(ops: {
         ops.changed();
       }
     } catch (e) {
-      await pause(e instanceof Error ? e.message : "Could not start the next ticket.", running);
+      await pause(e instanceof Error ? e.message : "Could not start the next ticket.", running, "Could not start the next ticket.");
     } finally {
       s.draining = false;
       if (s.again && (live() || s.followUp)) { s.again = false; void advance(id, s); }
@@ -172,6 +178,7 @@ export function specManager(ops: {
       s.paused = true;
       s.message = "Spec skill timed out. Check the spec thread before restarting.";
       ops.changed();
+      void ops.notify(id, [], "needs you", s.message);
     }, 10 * 60_000) };
     ops.changed();
     try {

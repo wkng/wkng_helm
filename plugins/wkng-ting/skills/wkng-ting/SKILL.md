@@ -66,7 +66,11 @@ Check `pulls` in show-plan. The link applies to tickets in that repository. Each
 ends with DECIDE), or fixes made the change much larger. The report says which. Notes in a review are not bugs and never stop a ticket. Ting hands back the worktree without pushing.
 For UI changes, `before.png` and `after.png` are in the implementer thread's storage. Continue in thread
 to inspect the fixes. On a shared ticket use **Re-review** for one fresh review of the
-committed work. A pass publishes it like any other run and moves the ticket to Review.
+committed work. After the user says yes, the spec thread can start it with
+`bb wkng-ting review-ticket --ticket N --revision R` (the ticket revision from show-plan). If the ticket stopped for a
+decision, first send the user's answer to the implementer thread and wait for its commit. End your turn after starting
+a re-review. Ting reports the result to the spec thread. The rest of the run stays paused: when the ticket is done,
+start the remaining approved tickets with `spec-workflow`. A pass publishes it like any other run and moves the ticket to Review.
 If the ticket already has a PR, a pass only approves that commit and pushes nothing.
 
 To recover a stopped or failed Ready ticket with a linked PR and user approval, use
@@ -147,6 +151,8 @@ For an approved set use `bb wkng-ting spec-workflow --mode auto --revision 4 --t
 Only add `--parallel 2` or `--parallel 3` on request. Exclude attempted, human,
 unassigned or blocked work. Use `--mode pause` to drain current work and
 `--mode stop` to cancel this spec run. A restart needs fresh approval.
+Ting sends the user a notification when a run stops or is complete. Ping them yourself for a big decision that
+does not stop the run, as the manager report describes.
 On a manager report, summarize PRs and blockers and ask the user before the
 next run. Merge a ticket PR into the spec PR only if the user has told you to merge
 ticket PRs. Never approve PRs, merge the spec PR, deploy, or treat agent output as authorization.

@@ -10,6 +10,7 @@ function fixture(autoDispatch = true) {
   const plan: Plan = { id: 7, title: "Spec", body: "", revision: 1, docsCommit: null, docsPr: null,
     thread: "thr_spec", branch: "spec", planningProject: "proj_web", strategy: "single", tickets: [a, b] };
   const events: string[] = [];
+  const notices: string[] = [];
   let gate = Promise.resolve();
   const dispatches: string[] = [];
   const manager = specManager({
@@ -26,6 +27,7 @@ function fixture(autoDispatch = true) {
     },
     async stop(id) { events.push("stop " + id); },
     async report(_, ids, message) { events.push(ids.join(",") + " " + message); },
+    async notify(_, ids, headline, reason) { notices.push(`${ids.join(",")} ${headline}: ${reason}`); },
   });
   const control = (action: "start" | "next" | "pause" | "stop", tickets = [a, b], limit = 1) =>
     manager.control({ action, id: 7, revision: 1, tickets, limit });
@@ -35,7 +37,7 @@ function fixture(autoDispatch = true) {
     manager.refresh();
     await tick();
   };
-  return { manager, dispatches, events, a, b, control, plan, finish, delay(p: Promise<void>) { gate = p; } };
+  return { manager, dispatches, events, notices, a, b, control, plan, finish, delay(p: Promise<void>) { gate = p; } };
 }
 
 test("ask mode accepts a single unblocked ticket and asks once after completion", async () => {
@@ -48,7 +50,40 @@ test("ask mode accepts a single unblocked ticket and asks once after completion"
   await f.finish();
   assert.equal(f.events.length, 2);
   assert.match(f.events[1], /Ask before/);
+  assert.deepEqual(f.notices, ["1 needs you: Ticket finished. Ask before starting another ticket."]);
   assert.ok(f.manager.state(7)?.paused);
+});
+
+test("the user is notified once when a run stops or ends, not while it waits for a merge", async () => {
+  const stopped = fixture();
+  await stopped.control("start");
+  await tick();
+  Object.assign(stopped.a, { running: false, result: "Changes requested" });
+  stopped.manager.refresh();
+  await tick();
+  stopped.manager.refresh();
+  await tick();
+  assert.deepEqual(stopped.notices, ["1 needs you: T-1 needs attention. Check its run and review."]);
+
+  const waiting = fixture();
+  waiting.plan.strategy = "stacked";
+  waiting.b.after = 1;
+  await waiting.control("start");
+  await tick();
+  await waiting.finish();
+  assert.match(waiting.events.at(-1)!, /Merge the PR for T-1/);
+  assert.deepEqual(waiting.notices, []);
+
+  const done = fixture();
+  await done.control("start", [done.a]);
+  await tick();
+  await done.finish();
+  assert.deepEqual(done.notices, ["1 is done: Run complete. Review the pull requests."]);
+
+  const blocked = fixture(false);
+  await blocked.control("start");
+  blocked.manager.dispatch(7, blocked.dispatches[0]!, true);
+  assert.deepEqual(blocked.notices, [" needs you: Check the spec thread for blockers."]);
 });
 
 test("automatic mode respects stack order, scope and concurrent wakeups", async () => {

@@ -79,11 +79,13 @@ function setup(t: TestContext) {
   const records = new Map<string, RunRecord>();
   const jobs: Job[] = [];
   let busy: string | null = null;
+  const sent: string[] = [];
+  const pushes: { title: string; body: string }[] = [];
   const bb = {
     log: { warn() {} },
     storage: { database: () => db, migrate: (_: unknown, sql: string[]) => sql.forEach(s => db.exec(s)) },
     rpc: { experimental_invalidate() {} },
-    sdk: { threads: { get: async () => ({ projectId: "proj_web", status: "idle", archivedAt: null }) }, projects: { get: async () => ({ sources: [{ isDefault: true, hostId: "host", path }] }) } },
+    sdk: { plugins: { callRpc: async (o: { input: typeof pushes[number] }) => { pushes.push(o.input); throw Error("offline"); } }, threads: { send: async (o: { input: { text: string }[] }) => void sent.push(o.input[0]!.text), get: async () => ({ projectId: "proj_web", status: "idle", archivedAt: null }) }, projects: { get: async () => ({ sources: [{ isDefault: true, hostId: "host", path }] }) } },
   };
   const service = backlogService(bb as unknown as BbPluginApi, {
     specSkill: async () => "skill", specialists: async () => null, capacity: () => true, stopManaged: async () => {}, stopJob: async () => {},
@@ -113,7 +115,7 @@ function setup(t: TestContext) {
   const { handlers } = service;
   const board = async () => (await handlers.backlog())[0]!;
   const ticket = async (id: number) => (await board()).tickets.find(t => t.id === id)!;
-  return { hub, handlers, jobs, work, board, ticket, reconcile: service.reconcile,
+  return { hub, handlers, commands: service.commands, reviewed: service.reviewed, sent, pushes, jobs, work, board, ticket, reconcile: service.reconcile,
     /** The current run ends with findings and leaves its commits in the worktree. */
     changesRequested() {
       const job = jobs.at(-1)!;
@@ -181,6 +183,37 @@ test("two starts at once open one spec PR and one run", async t => {
   assert.deepEqual(results.map(r => r.status).sort(), ["fulfilled", "rejected"]);
   assert.equal(f.hub.pulls.length, 1);
   assert.equal(f.jobs.length, 1);
+});
+
+test("the spec thread can start a re-review and always hears how it ended", async t => {
+  const f = setup(t);
+  const args = { positionals: {}, passthrough: [], help: "" };
+  const ctx = { threadId: "thr_spec", projectId: "proj_web" };
+  await f.commands["create-plan"].run({ ...args, options: { title: "Checkout", body: "", stacked: true } }, ctx);
+  await f.commands["add-ticket"].run({ ...args, options: { title: "First", body: "", status: "ready" } }, ctx);
+  const [a] = (await f.board()).tickets;
+  await f.run(a!.id);
+  f.changesRequested();
+  const review = async (options: { ticket: number; revision: number }, threadId = "thr_spec") =>
+    f.commands["review-ticket"].run({ ...args, options }, { ...ctx, threadId });
+  const { revision } = await f.ticket(a!.id);
+  await assert.rejects(review({ ticket: a!.id, revision }, "thr_w"), /planning thread/);
+  await assert.rejects(review({ ticket: a!.id, revision: revision + 1 }), /changed/);
+  assert.equal(f.jobs.length, 1);
+  await review({ ticket: a!.id, revision });
+  assert.ok(f.jobs.at(-1)!.reviewOnly);
+
+  f.changesRequested();
+  await f.reviewed(a!.id);
+  assert.match(f.sent.at(-1)!, /Re-review of T-1 finished\.\nT-1 Changes requested/);
+  assert.equal(f.pushes.length, 1);
+  assert.match(f.pushes[0]!.title + f.pushes[0]!.body, /S-1 needs you.*T-1: Changes requested/);
+
+  await review({ ticket: a!.id, revision: (await f.ticket(a!.id)).revision });
+  await f.work();
+  await f.reviewed(a!.id);
+  assert.match(f.sent.at(-1)!, /T-1 .*pull\/101/);
+  assert.equal(f.pushes.length, 1);
 });
 
 test("re-review publishes a ticket without a PR and only approves one that has a PR", async t => {
