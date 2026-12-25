@@ -226,7 +226,10 @@ export default async function plugin(bb: BbPluginApi) {
     },
     execute: executeJob,
     completed(job) {
-      if (job.tracker.kind === "ting") void shared.reconcile(undefined, job.tracker.id).catch(e => log(String(e)));
+      if (job.tracker.kind === "ting") {
+        const { id } = job.tracker;
+        void shared.reconcile(undefined, id).then(() => job.reviewOnly && shared.reviewed(id)).catch(e => log(String(e)));
+      }
       else shared.manager.refresh();
     },
     async notifyStopped(threadId, ticket) {

@@ -1,3 +1,4 @@
+import { z } from "zod";
 import { cliCommand, type BbPluginApi } from "@get-bb/plugin-sdk";
 import { createCodeReader, type TicketCode } from "./code.ts";
 import { resolveSpecialists, selectionGuidance, specExecutionPrompt, specialistNames, type SpecialistConfig } from "./execution-skills.ts";
@@ -106,19 +107,51 @@ export function backlogService(bb: BbPluginApi, ops: {
         throw Error("The spec thread is unavailable.");
       await runTicket(ticket, { allowed: () => allowed() && store.spec(t.spec).revision === spec.revision, session });
     },
-    async report(id, ids, reason) {
-      const spec = store.spec(id);
-      if (!spec.thread) return;
-      const lines = await Promise.all(ids.map(async n => {
-        const t = store.ticket(n);
-        const run = t.project ? await ops.readRecord(t.project, runId(t)) : null;
-        return [`T-${n}`, reportStatus(t, busy(t), run), t.pr, run?.implementer?.threadId].filter(Boolean).join(" ");
-      }));
-      const text = [`Ting manager S-${id}. ${reason}`, ...lines,
-        "Check bb wkng-ting show-plan. Summarize progress and PR links. For blockers explain the decision needed and recommend a next step. Ask before starting another ticket. Merge a ticket PR into the spec PR only if the user has told you to merge ticket PRs, otherwise ask them. Never approve PRs, merge the spec PR or deploy."].join("\n");
-      await bb.sdk.threads.send({ threadId: spec.thread, mode: "auto", input: [{ type: "text", text, mentions: [] }] });
-    },
+    report, notify,
   });
+
+  async function report(id: number, ids: number[], reason: string) {
+    const spec = store.spec(id);
+    if (!spec.thread) return;
+    const lines = await Promise.all(ids.map(async n => {
+      const t = store.ticket(n);
+      const run = t.project ? await ops.readRecord(t.project, runId(t)) : null;
+      return [`T-${n}`, reportStatus(t, busy(t), run), t.pr, run?.implementer?.threadId].filter(Boolean).join(" ");
+    }));
+    const text = [`Ting manager S-${id}. ${reason}`, ...lines,
+      "Check bb wkng-ting show-plan. Summarize progress and PR links. For blockers explain the decision needed and recommend a next step. Ask before starting another ticket or a re-review. Merge a ticket PR into the spec PR only if the user has told you to merge ticket PRs, otherwise ask them. Never approve PRs, merge the spec PR or deploy."].join("\n");
+    await bb.sdk.threads.send({ threadId: spec.thread, mode: "auto", input: [{ type: "text", text, mentions: [] }] });
+  }
+
+  async function notify(id: number, ids: number[], headline: "needs you" | "is done", reason: string) {
+    const spec = store.spec(id);
+    if (!spec.thread) return;
+    try {
+      const stuck = await Promise.all(ids.map(async n => {
+        const t = store.ticket(n);
+        const run = t.project && t.status === "ready" && !busy(t) ? await ops.readRecord(t.project, runId(t)) : null;
+        return run?.outcome ? [`T-${n}: ${reportStatus(t, false, run)}`] : [];
+      }));
+      const { channels } = await bb.sdk.plugins.callRpc({
+        pluginId: "push-notifications", method: "notifications.send",
+        input: { title: `Ting · S-${id} ${headline}`, body: stuck.flat().join(" ") || reason, threadId: spec.thread },
+        outputSchema: z.object({ ok: z.literal(true), channels: z.array(z.string()) }),
+        signal: AbortSignal.timeout(10_000),
+      });
+      if (!channels.length) bb.log.warn(`S-${id} notification reached no device.`);
+    } catch {
+      bb.log.warn(`S-${id} notification could not be sent.`);
+    }
+  }
+
+  /** A re-review runs outside the manager's queue, so its result has to be announced here. */
+  async function reviewed(ticket: number) {
+    const t = store.ticket(ticket);
+    const run = t.project ? await ops.readRecord(t.project, runId(t)) : null;
+    if (!run?.outcome || run.outcome.kind === "stopped") return;
+    await report(t.spec, [t.id], `Re-review of T-${t.id} finished.`);
+    if (run.outcome.kind === "changes" || run.outcome.kind === "fail") await notify(t.spec, [t.id], "needs you", `Re-review of T-${t.id} did not pass.`);
+  }
 
   async function backlog() {
     return Promise.all(store.list().map(async s => ({
@@ -531,6 +564,21 @@ ${spec.body}`,
         return { exitCode: 0, stdout: await syncTicket({ id: options.ticket }, ctx.threadId) };
       },
     }),
+    "review-ticket": cliCommand({
+      summary: "Re-review the committed work of a stopped ticket from its spec thread, after the user has approved it",
+      options: {
+        ticket: { type: "integer", required: true, min: 1, max: 1000000000, description: "Ticket number" },
+        revision: { type: "integer", required: true, min: 1, max: 1000000000, description: "Current ticket revision" },
+      },
+      async run({ options }, ctx) {
+        const spec = store.forThread(ctx.threadId ?? "");
+        const t = store.ticket(options.ticket);
+        if (t.spec !== spec.id || !t.project) throw Error("Choose a ticket with a project in this thread's spec.");
+        if (t.revision !== options.revision) throw Error("The ticket changed. Check show-plan before re-review.");
+        await reReview({ project: t.project, ...runId(t) });
+        return { exitCode: 0, stdout: `Queued a re-review of S-${spec.id}/T-${t.id}. Ting reports the result here.` };
+      },
+    }),
     "retry-ticket": cliCommand({
       summary: "Restart a stopped or failed ready ticket on its spec PR with recovery notes, or finish its interrupted publication",
       options: {
@@ -671,7 +719,7 @@ ${spec.body}`,
     }),
   };
   return {
-    reconcile, manager,
+    reconcile, manager, reviewed,
     handlers: {
       manageSpec: manager.control,
       syncTicket: (input: { id: number }) => syncTicket(input), backlog, runTicket: (input: Parameters<typeof runTicket>[0]) => runTicket(input), reReview, stopTicket, planSpec, planStep, linkSpecPr,

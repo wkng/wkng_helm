@@ -12,11 +12,14 @@ type Approved = Awaited<ReturnType<Parameters<typeof backlogService>[1]["special
 function fixture(approved: Approved = null) {
   const db = new DatabaseSync(":memory:");
   const sent: string[] = [];
+  const pushes: { title: string; body: string; threadId: string }[] = [];
   let status = "idle";
   const bb = {
     storage: { database: () => db, migrate: (_: unknown, sql: string[]) => sql.forEach(s => db.exec(s)) },
     rpc: { experimental_invalidate() {} },
+    log: { warn() {} },
     sdk: {
+      plugins: { callRpc: async (o: { input: typeof pushes[number] }) => { pushes.push(o.input); return { ok: true, channels: ["mobile"] }; } },
       projects: { get: async () => ({ sources: [{ isDefault: true, hostId: "host" }] }) },
       threads: {
         spawn: async () => ({ id: "thr_a" }),
@@ -32,7 +35,7 @@ function fixture(approved: Approved = null) {
   const shared = backlogService(bb as unknown as BbPluginApi, {
     specSkill: async () => "mattpocock-skills:implement-spec", specialists: async () => approved, capacity: () => true, stopManaged: unexpected, isBusy: () => false, requireTracker: unexpected, readRecord: async () => null, enqueue: unexpected, stopJob: unexpected,
   });
-  return { ...shared, sent, busy: () => { status = "active"; } };
+  return { ...shared, sent, pushes, busy: () => { status = "active"; } };
 }
 
 test("shared planning buttons invoke one skill in the linked idle thread and respect current SQLite state", async () => {
@@ -215,7 +218,7 @@ test("the wrapper accepts only a skill name, keeps Ting instructions separate an
 });
 
 test("a spec workflow sends the wrapped skill to the planning thread and blocks without spawning", async () => {
-  const { commands, handlers, sent } = fixture();
+  const { commands, handlers, sent, pushes } = fixture();
   const ctx = { threadId: "thr_a", projectId: "proj_a" };
   const args = { positionals: {}, passthrough: [], help: "" };
   await commands["create-plan"].run({ ...args, options: { title: "Work", body: "Scope" } }, ctx);
@@ -226,6 +229,8 @@ test("a spec workflow sends the wrapped skill to the planning thread and blocks 
   const run = sent[0].match(/dispatch-spec --run ([a-f0-9-]+)/)![1];
   await commands["dispatch-spec"].run({ ...args, options: { run, blocked: true } }, ctx);
   assert.equal((await handlers.backlog())[0].manager?.paused, true);
+  await new Promise(setImmediate);
+  assert.deepEqual(pushes, [{ title: "Ting · S-1 needs you", body: "Check the spec thread for blockers.", threadId: "thr_a" }]);
 });
 
 const approved = (mode: "manual" | "suggest" | "automatic") => ({ mode, skills: [
