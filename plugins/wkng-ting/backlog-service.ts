@@ -114,7 +114,7 @@ export function backlogService(bb: BbPluginApi, ops: {
         return [`T-${n}`, reportStatus(t, busy(t), run), t.pr, run?.implementer?.threadId].filter(Boolean).join(" ");
       }));
       const text = [`Ting manager S-${id}. ${reason}`, ...lines,
-        "Check bb wkng-ting show-plan. Summarize progress and PR links. For blockers explain the decision needed and recommend a next step. Ask before starting another ticket. Never approve or merge PRs or deploy."].join("\n");
+        "Check bb wkng-ting show-plan. Summarize progress and PR links. For blockers explain the decision needed and recommend a next step. Ask before starting another ticket. Merge a ticket PR into the spec PR only if the user has told you to merge ticket PRs, otherwise ask them. Never approve PRs, merge the spec PR or deploy."].join("\n");
       await bb.sdk.threads.send({ threadId: spec.thread, mode: "auto", input: [{ type: "text", text, mentions: [] }] });
     },
   });

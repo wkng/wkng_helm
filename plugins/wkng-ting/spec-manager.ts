@@ -68,6 +68,13 @@ export function specManager(ops: {
       ops.changed();
       await report(reason);
     }
+    // Every sync comes back here while waiting, so tell the spec thread once.
+    async function wait(message: string) {
+      if (s.message === message) return;
+      s.message = message;
+      ops.changed();
+      await report(message);
+    }
     let running = false;
     try {
       if (s.followUp) {
@@ -102,17 +109,11 @@ export function specManager(ops: {
         if (!next) {
           if (active.length) return;
           const merge = plan.strategy === "stacked" && candidates.map(t => unmergedPull(plan.tickets, t)).find(o => o && (!o.syncNote || o.syncNote === "Approved"));
-          if (merge) {
-            const message = `Merge the PR for T-${merge.id} into the spec PR to continue`;
-            if (s.message !== message) { s.message = message; ops.changed(); }
-            return;
-          }
+          if (merge) return await wait(`Merge the PR for T-${merge.id} into the spec PR to continue.`);
           const waiting = candidates.find(t => plan.tickets.some(p => p.id === t.after && p.status === "review" &&
             p.pr && p.syncNote !== "Changes requested" && p.syncNote !== "Closed without merge"));
-          if (waiting) {
-            const message = `Waiting for T-${waiting.after} approval or merge`;
-            if (s.message !== message) { s.message = message; ops.changed(); }
-          } else await pause("Waiting on prerequisites. Review blockers before continuing.");
+          if (waiting) await wait(`Waiting for T-${waiting.after} approval or merge.`);
+          else await pause("Waiting on prerequisites. Review blockers before continuing.");
           return;
         }
         s.message = "";
