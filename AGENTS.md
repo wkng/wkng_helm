@@ -24,7 +24,15 @@ Single-context: `GLOSSARY.md` + `docs/adr/` at root. See `docs/agents/domain.md`
 Run these for every package you change. All must pass before you commit.
 
 In `plugins/combined-diff/`, `plugins/wkng-ting/`, `plugins/wkng-pulse/` and `plugins/wkng-thread-status/`:
-`npm ci` (worktrees start without `node_modules`), then `npm run typecheck` and `npm test`.
+install (worktrees start without `node_modules`), then `npm run typecheck` and `npm test`.
 `.github/workflows/check.yml` runs the same on every PR.
 
-In the bb sandbox `~/.npm` is not writable; prefix npm commands with `npm_config_cache="$TMPDIR/npm-cache"`.
+Install in the bb sandbox, where `~/.npm` is not writable, with:
+
+```sh
+export npm_config_cache="$TMPDIR/npm-cache"
+npm ci --offline || { curl -fsS -m 60 -o /dev/null https://registry.npmjs.org/-/ping && npm ci; }
+```
+
+If `curl` reports 403, the sandbox is blocking the registry: rerun with `registry.npmjs.org` in the command's allowed domains.
+Never run a bare `npm ci` there. When the registry is blocked and the cache is cold, npm hangs instead of failing.
