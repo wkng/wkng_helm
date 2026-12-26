@@ -10,6 +10,11 @@ Use Ting’s shared bb backlog for new specs and tickets. Use GitHub for code, P
 
 Keep the five default roles and manager gates `afk` (human-approved for unattended runs), `needs-human`, `blocked`, `in-progress`. See `docs/agents/triage-labels.md`.
 
+### Worktree cleanup
+
+bb removes a thread's worktree a few minutes after the thread is archived or deleted. Do not poll for it:
+report that cleanup is pending and carry on. If a later step needs the worktree gone, check once at that point.
+
 ### Domain docs
 
 Single-context: `GLOSSARY.md` + `docs/adr/` at root. See `docs/agents/domain.md`.
