@@ -1,4 +1,4 @@
-import { setTimeout as sleep } from "node:timers/promises";
+import timers from "node:timers/promises";
 
 type Read = { threadId: string; signal: AbortSignal };
 type Threads = {
@@ -15,7 +15,7 @@ export async function readWorker<T>(read: () => Promise<T>, signal: AbortSignal)
     } catch (error) {
       signal.throwIfAborted();
       if (attempt >= 2 || !(error instanceof Error) || !/BB request timed out/i.test(error.message)) throw error;
-      await sleep(1000, undefined, { signal });
+      await timers.setTimeout(1000, undefined, { signal });
     }
   }
 }
@@ -37,7 +37,7 @@ export async function waitIdle(threads: Threads, threadId: string, timeoutMs: nu
       if (status === "idle" && !queued.length) return;
       if (!["idle", "pending", "starting", "active", "stopping"].includes(status))
         throw new Error(`thread ${threadId} ended in status ${status}`);
-      await sleep(5000, undefined, { signal: until });
+      await timers.setTimeout(5000, undefined, { signal: until });
     }
   } catch (error) {
     signal.throwIfAborted();

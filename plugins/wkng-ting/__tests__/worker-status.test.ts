@@ -1,16 +1,33 @@
-import { test } from "node:test";
+import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { waitIdle } from "../worker-status.ts";
 
 const queuedMessages = { list: async () => [] };
 
-test("a queued message keeps an idle thread waiting until it has been delivered", async () => {
+/** Runs `wait` on a fake clock and returns how many milliseconds it slept. */
+async function slept(t: TestContext, wait: () => Promise<void>): Promise<number> {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  let done = false;
+  let ms = 0;
+  const finished = wait().finally(() => { done = true; });
+  for (;;) {
+    await new Promise((resolve) => setImmediate(resolve));
+    if (done) break;
+    t.mock.timers.tick(1000);
+    ms += 1000;
+  }
+  await finished;
+  return ms;
+}
+
+test("a queued message keeps an idle thread waiting until it has been delivered", async (t) => {
   const queues = [[{ state: "waiting", waitingOn: { kind: "plugin" } }], []];
   let reads = 0;
-  await waitIdle({
+  const ms = await slept(t, () => waitIdle({
     queuedMessages: { list: async () => queues[reads++]! },
     get: async () => ({ status: "idle" }),
-  }, "impl", 30000, new AbortController().signal);
+  }, "impl", 30000, new AbortController().signal));
+  assert.equal(ms, 5000);
   assert.equal(reads, 2);
 });
 
@@ -22,7 +39,7 @@ test("an undeliverable message fails the wait; a superseded one is ignored", asy
   await waitIdle(idle("waiting", "superseded"), "impl", 30000, signal);
 });
 
-test("a 75-second bb transport timeout while the reviewer is active does not end the review", async () => {
+test("a 75-second bb transport timeout while the reviewer is active does not end the review", async (t) => {
   let reads = 0;
   const timeout = () => { throw Error("BB request timed out after 75 seconds."); };
   const threads = {
@@ -32,7 +49,7 @@ test("a 75-second bb transport timeout while the reviewer is active does not end
       return { status: reads === 2 ? "active" : "idle" };
     },
   };
-  await waitIdle(threads, "review", 30000, new AbortController().signal);
+  assert.equal(await slept(t, () => waitIdle(threads, "review", 30000, new AbortController().signal)), 6000);
   assert.equal(reads, 3);
 });
 
