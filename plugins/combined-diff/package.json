@@ -40,7 +40,7 @@
     "hono": "^4.13.24",
     "sonner": "^1.7.4",
     "tailwind-merge": "^3.7.0",
-    "typescript": "^5.7.0"
+    "typescript": "^7.1.2"
   },
   "scripts": {
     "typecheck": "tsc -p .",
