@@ -19,6 +19,15 @@ report that cleanup is pending and carry on. If a later step needs the worktree 
 
 Single-context: `GLOSSARY.md` + `docs/adr/` at root. See `docs/agents/domain.md`.
 
+### bb docs and types
+
+Never search the whole disk (`find /`) for bb files. They are in:
+
+- bb's own docs: `bb guide` and `bb guide <chapter>`.
+- bb skills and their references: `ls -d ~/.bb/runtime/global-skills/*/skills/<skill>`. The copies are bb versions; use the newest.
+- Plugin SDK types: `plugins/<id>/node_modules/@get-bb/plugin-sdk/bundled-types/`, after installing.
+- The bb app: `/Applications/bb.app/Contents/Resources/app.asar.unpacked/node_modules/bb-app/`.
+
 ## Checks
 
 Run these for every package you change. All must pass before you commit.
