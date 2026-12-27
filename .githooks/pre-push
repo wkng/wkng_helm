@@ -1,5 +1,5 @@
 #!/bin/sh
-# Refuse pushes to main/master (wkng-oarmaster rule: never push to main).
+# Refuse pushes to main/master.
 while read -r local_ref local_sha remote_ref remote_sha; do
   case "$remote_ref" in
     refs/heads/main | refs/heads/master)
