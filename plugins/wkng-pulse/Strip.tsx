@@ -1,7 +1,7 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { Meter, Row } from "./Readout";
 import { LimitCard, type RefreshLimits } from "./LimitCard";
-import { compact, contextPercent, pressure, price, reset, resetWindow, shortLabel, type Context, type Limits, type Provider, type Tokens } from "./readings";
+import { compact, contextDots, contextParts, contextPercent, dots, pressure, price, reset, resetWindow, shortLabel, type Context, type Limits, type Provider, type Tokens } from "./readings";
 import { getMode, setMode, subscribe, visible, onToggle } from "./visibility";
 import { Sources, SnapshotDetails } from "./Sources";
 import type { Activity } from "./breakdown";
@@ -81,6 +81,28 @@ function Group({ label, children, details, onOpen, onClose }: {
       onMouseEnter={() => clearTimeout(timer.current)}>
       <div className="wp-card" data-wide={label === "Context" || label === "Usage"}>{details}</div>
     </div>
+  </div>;
+}
+
+function Part({ tone, label, value }: { tone: string; label: string; value: string }) {
+  return <div className="wp-row"><span className="wp-part" data-tone={tone}>{label}</span><span>{value}</span></div>;
+}
+
+function ContextDetails({ context }: { context?: Context | null }) {
+  const percent = contextPercent(context);
+  if (!context || percent === null) return <Row label="Context window" />;
+  const parts = contextParts(context);
+  const about = (n: number) => (parts.estimated ? "~" : "") + compact(n);
+  return <div className="wp-context" data-pressure={pressure(percent)}>
+    <div className="wp-row">
+      <strong>{about(parts.free)} left{parts.compacts && " before auto-compact"}</strong>
+      <span>{Math.round(percent)}% of {compact(context.modelContextWindow)}</span>
+    </div>
+    <Meter {...contextDots(parts, context.modelContextWindow, 80)} columns={80} />
+    <Part tone="used" label={parts.split ? "Messages" : "Used"} value={about(parts.messages)} />
+    {parts.setup > 0 && <Part tone="setup" label="Setup: skills, tools, system" value={about(parts.setup)} />}
+    <Part tone="free" label="Free" value={about(parts.free)} />
+    {parts.reserved > 0 && <Part tone="reserved" label={parts.compacts ? "Kept for auto-compact" : "Reserved"} value={about(parts.reserved)} />}
   </div>;
 }
 
@@ -182,6 +204,7 @@ export function Strip({ visibility, hostId, onCompact, onRefreshLimits, loadActi
     return () => clearInterval(timer);
   }, [expanded]);
   const percent = contextPercent(context);
+  const parts = context && contextParts(context);
   const windows = (limits?.windows ?? []).map(w => ({
     ...w, reset: reset(w.resetsAt, now), short: shortLabel(w.label, provider.id, w.kind),
     action: provider.resets ? resetWindow(w.label, w.kind) : undefined,
@@ -203,17 +226,14 @@ export function Strip({ visibility, hostId, onCompact, onRefreshLimits, loadActi
     </button>
     <div className="wp-strip" inert={!expanded}>
       <Group label="Context" details={<>
-        <strong>Context window{context?.estimated && " · estimated"}</strong>
-        <Row label="Used" value={context?.usedTokens} />
-        <Row label="Capacity" value={context?.modelContextWindow} />
-        {context && <Row label="Remaining" value={Math.max(0, context.modelContextWindow - context.usedTokens)} />}
+        <ContextDetails context={context} />
         <CompactAction onCompact={onCompact} />
         <SnapshotDetails snapshot={context?.snapshot} />
       </>}>
-        {context && percent !== null ? <span className="wp-reading" data-pressure={pressure(percent)}>
-          <Meter percent={percent} columns={27} running={running} />
-          <span className="wp-count">{context.estimated && "~"}{compact(context.usedTokens)} / {compact(context.modelContextWindow)}</span>
+        {context && parts && percent !== null ? <span className="wp-reading" data-pressure={pressure(percent)}>
+          <Meter {...contextDots(parts, context.modelContextWindow, 27)} columns={27} running={running} />
           {Math.round(percent)}%
+          <span className="wp-count">{parts.estimated && "~"}{compact(parts.free)} left</span>
         </span> : "—"}
       </Group>
       <Group label="Usage" onOpen={refreshActivity} details={<>
@@ -236,7 +256,7 @@ export function Strip({ visibility, hostId, onCompact, onRefreshLimits, loadActi
         {!windows.length && "—"}
         {windows.slice(0, 2).map((w, i) => <span className="wp-reading" key={i} data-pressure={pressure(w.usedPercent)}>
           <span className="wp-window">{w.short}</span>
-          <Meter percent={w.usedPercent} columns={13} />
+          <Meter filled={dots(w.usedPercent, 13)} columns={13} />
           {Math.round(w.usedPercent)}%
           <span className="wp-muted">{w.reset?.short}</span>
         </span>)}

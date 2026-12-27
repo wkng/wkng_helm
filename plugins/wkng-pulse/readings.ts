@@ -72,6 +72,34 @@ export function dots(percent: number, columns: number) {
   return Math.min(columns * 3, Math.max(percent > 0 ? 1 : 0, Math.round(percent * columns * 3 / 100)));
 }
 
+// Split the window with the latest snapshot. Its setup and reserve barely change
+// between snapshots, so messages take whatever else is used now.
+export function contextParts({ usedTokens: used, modelContextWindow: size, estimated, snapshot }: Context) {
+  const categories = snapshot?.categories ?? [];
+  const sum = (list: Snapshot["categories"]) => list.reduce((total, c) => total + c.tokens, 0);
+  const isMessages = (c: Snapshot["categories"][number]) => /^messages$/i.test(c.label);
+  const reserves = categories.filter(c => c.kind === "reserved");
+  const reserved = Math.min(sum(reserves), Math.max(0, size - used));
+  const split = categories.some(isMessages);
+  const setup = split ? Math.min(used, sum(categories.filter(c => c.kind === "used" && !isMessages(c)))) : 0;
+  return {
+    split, setup, messages: used - setup, reserved,
+    free: Math.max(0, size - used - reserved),
+    compacts: reserves.some(c => /compact/i.test(c.label)),
+    estimated: estimated || (reserved > 0 && !!snapshot?.estimated),
+  };
+}
+
+// Keep every part visible, however small, and never draw past the meter.
+export function contextDots(parts: ReturnType<typeof contextParts>, size: number, columns: number) {
+  const all = columns * 3;
+  const count = (n: number) => Math.round(n * all / size);
+  const filled = dots(100 * (parts.setup + parts.messages) / size, columns);
+  const setup = parts.setup > 0 ? Math.min(filled, Math.max(1, count(parts.setup))) : 0;
+  const reserved = parts.reserved > 0 ? Math.min(all - filled, Math.max(1, count(parts.reserved))) : 0;
+  return { filled, setup, reserved };
+}
+
 export function compact(n: number) {
   if (n < 1000) return String(n);
   return n < 999950 ? (n / 1000).toFixed(1) + "k" : (n / 1e6).toFixed(1) + "M";

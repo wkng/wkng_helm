@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   budget, compact, contextReading, contextSources, dots, pollReading, pressure, price, providerDetails,
-  reset, resetDeadline, resetWindow, shortLabel, usageReading, watchReading, highest, type Snapshot,
+  reset, resetDeadline, resetWindow, shortLabel, usageReading, watchReading, highest, contextDots, contextParts, type Snapshot,
 } from "../readings.ts";
 
 test("providers use BB's directory and only native Codex can use saved resets", () => {
@@ -324,4 +324,36 @@ test("the bar follows its fullest reading", () => {
   assert.equal(highest(context, undefined), 50);
   const usage = usageReading({ status: "ok", accountEmail: null, planLabel: null, windows: [{ label: "Weekly", resetsAt: null, usedPercent: 80 }] }, false);
   assert.equal(highest(context, usage), 80);
+});
+
+const part = (kind: Snapshot["categories"][number]["kind"], label: string, tokens: number) => ({ id: label, label, kind, tokens, entries: [] });
+
+test("context left excludes the auto-compact reserve and follows usage between snapshots", () => {
+  const snapshot: Snapshot = { usedTokens: 60000, capturedAt: "2026-12-27T00:00:00Z", estimated: true, categories: [
+    part("used", "System prompt", 4000), part("used", "Skills", 6000), part("used", "Messages", 50000),
+    part("deferred", "MCP tools (deferred)", 9000), part("reserved", "Autocompact buffer", 33000), part("free", "Free space", 107000),
+  ] };
+  const context = { usedTokens: 80000, modelContextWindow: 200000, estimated: false, snapshot };
+  assert.deepEqual(contextParts(context), {
+    split: true, setup: 10000, messages: 70000, reserved: 33000, free: 87000, compacts: true, estimated: true,
+  });
+  const full = contextParts({ ...context, usedTokens: 190000 });
+  assert.equal(full.free, 0);
+  assert.equal(full.reserved, 10000);
+});
+
+test("without a breakdown, context stays one part", () => {
+  const parts = contextParts({ usedTokens: 50000, modelContextWindow: 200000, estimated: false });
+  assert.deepEqual(parts, { split: false, setup: 0, messages: 50000, reserved: 0, free: 150000, compacts: false, estimated: false });
+  assert.deepEqual(contextDots(parts, 200000, 27), { filled: 20, setup: 0, reserved: 0 });
+});
+
+test("small parts keep a dot, and parts never exceed the meter", () => {
+  const parts = (setup: number, messages: number, reserved: number) => ({
+    split: true, setup, messages, reserved, free: Math.max(0, 1000000 - setup - messages - reserved), compacts: true, estimated: false,
+  });
+  assert.deepEqual(contextDots(parts(1000, 0, 1000), 1000000, 27), { filled: 1, setup: 1, reserved: 1 });
+  assert.deepEqual(contextDots(parts(24000, 976000, 0), 1000000, 27), { filled: 81, setup: 2, reserved: 0 });
+  const tight = contextDots(parts(24000, 966000, 10000), 1000000, 27);
+  assert.ok(tight.filled + tight.reserved <= 81);
 });
