@@ -1,7 +1,7 @@
 import { useEffect, useId, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { Meter, Row } from "./Readout";
 import { LimitCard, type RefreshLimits } from "./LimitCard";
-import { compact, pressure, price, reset, resetWindow, shortLabel, type Context, type Limits, type Provider, type Tokens } from "./readings";
+import { compact, contextPercent, pressure, price, reset, resetWindow, shortLabel, type Context, type Limits, type Provider, type Tokens } from "./readings";
 import { getMode, setMode, subscribe, visible, onToggle } from "./visibility";
 import { Sources, SnapshotDetails } from "./Sources";
 import type { Activity } from "./breakdown";
@@ -83,11 +83,23 @@ function CompactAction({ onCompact }: Pick<Props, "onCompact">) {
   </div>;
 }
 
+export function useVisibility(threadId: string, running: boolean, highest: number) {
+  const mode = useSyncExternalStore(subscribe, getMode);
+  const pinned = visible(mode, running, highest);
+  const [preview, setPreview] = useState(false);
+  function toggle() {
+    setPreview(false);
+    setMode(pinned ? "hidden" : "always");
+  }
+  useEffect(() => onToggle(threadId, toggle), [threadId, pinned]);
+  return { mode, pinned, expanded: pinned || preview, highest, setPreview, toggle };
+}
+
 type Props = {
+  visibility: ReturnType<typeof useVisibility>;
   hostId?: string;
   onRefreshLimits?: RefreshLimits;
   onCompact?: () => Promise<"complete" | "in-progress">;
-  threadId: string;
   loadActivity: (signal: AbortSignal) => Promise<Activity>;
   context?: Context | null;
   tokens?: Tokens;
@@ -97,7 +109,8 @@ type Props = {
   running: boolean;
 };
 
-export function Strip({ hostId, threadId, onCompact, onRefreshLimits, loadActivity, context, tokens, usage, provider, model, running }: Props) {
+export function Strip({ visibility, hostId, onCompact, onRefreshLimits, loadActivity, context, tokens, usage, provider, model, running }: Props) {
+  const { mode, pinned, expanded, highest, setPreview, toggle } = visibility;
   const limits = typeof usage === "object" ? usage : undefined;
   const [activity, setActivity] = useState<Activity | "error">();
   const request = useRef<AbortController | null>(null);
@@ -118,33 +131,24 @@ export function Strip({ hostId, threadId, onCompact, onRefreshLimits, loadActivi
   }
   const [now, setNow] = useState(Date.now);
   useEffect(() => {
+    if (!expanded) return;
+    setNow(Date.now());
     const timer = setInterval(() => setNow(Date.now()), 15000);
     return () => clearInterval(timer);
-  }, []);
-  const percent = context && context.modelContextWindow > 0
-    ? 100 * context.usedTokens / context.modelContextWindow : null;
+  }, [expanded]);
+  const percent = contextPercent(context);
   const windows = (limits?.windows ?? []).map(w => ({
     ...w, reset: reset(w.resetsAt, now), short: shortLabel(w.label, provider.id, w.kind),
     action: provider.resets ? resetWindow(w.label, w.kind) : undefined,
   }));
-  const worst = Math.max(percent ?? 0, ...windows.map(w => w.usedPercent));
   const [limitsOpen, setLimitsOpen] = useState(false);
   const cost = price(context?.cost);
-  const mode = useSyncExternalStore(subscribe, getMode);
-  const pinned = visible(mode, running, worst);
-  const [preview, setPreview] = useState(false);
-  const expanded = pinned || preview;
-  function toggle() {
-    setPreview(false);
-    setMode(pinned ? "hidden" : "always");
-  }
-  useEffect(() => onToggle(threadId, toggle), [threadId, pinned]);
   const action = pinned ? "Hide Token Bar" : "Pin Token Bar";
   return <div className="wkng-pulse" data-expanded={expanded}
     onPointerEnter={e => { if (!pinned && e.pointerType === "mouse") setPreview(true); }}
     onPointerLeave={() => setPreview(false)}>
     <style>{styles}</style>
-    <span className="wp-edge" data-pressure={pressure(worst)} />
+    <span className="wp-edge" data-pressure={pressure(highest)} />
     <button className="wp-toggle" type="button" onClick={toggle} aria-label={action}
       aria-expanded={expanded} title={action + (mode === "auto" ? " · Auto" : "")}>
       <svg width="12" height="12" viewBox="0 0 12 12" fill="none" aria-hidden="true">
