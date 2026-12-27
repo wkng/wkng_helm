@@ -12,8 +12,8 @@ export const styles = `
   color: #b6b5ba;
   font: 11px/14px Menlo, monospace;
 }
-.wkng-pulse[data-expanded=false] { height: 8px }
-.wkng-pulse[data-expanded=false] .wp-strip { opacity: 0 }
+.wkng-pulse[data-expanded=false] { height: 8px; transition-duration: 120ms }
+.wkng-pulse[data-expanded=false] .wp-strip { opacity: 0; transition-duration: 120ms }
 .wp-toggle {
   all: unset;
   position: absolute;
@@ -51,7 +51,7 @@ export const styles = `
 }
 .wkng-pulse [data-pressure] {
   color: #ab9ff2;
-  transition: color 240ms ease-in-out;
+  transition: color 200ms ease-out;
 }
 .wkng-pulse [data-pressure=warning] { color: #f6a257 }
 .wkng-pulse [data-pressure=danger] { color: #f47e76 }
@@ -66,7 +66,7 @@ export const styles = `
 }
 /* Keep the hover target above the composer, with only its bottom pixel lit. */
 .wkng-pulse .wp-edge {
-  transition: color 240ms ease-in-out, transform 180ms ease-out;
+  transition: color 200ms ease-out, transform 180ms ease-out;
 }
 .wkng-pulse[data-expanded=false] .wp-edge {
   transform: translateY(7px) scaleX(.35);
@@ -113,9 +113,11 @@ export const styles = `
 .wp-meter .used { fill: currentColor }
 .wp-meter .lead { fill: color-mix(in srgb, currentColor 40%, white); r: 1.1px }
 .wp-meter .pulse { animation: wp-breathe 1.6s ease-in-out infinite }
+/* An endless animation repaints even while it is invisible. */
+.wkng-pulse[data-expanded=false] .wp-meter .pulse { animation: none }
 @keyframes wp-breathe { 0%, 100% { opacity: 1 } 50% { opacity: .45 } }
 @media (prefers-reduced-motion: reduce) {
-  .wkng-pulse, .wp-toggle, .wp-strip, .wp-meter circle, .wkng-pulse [data-pressure] { transition: none }
+  .wkng-pulse, .wkng-pulse .wp-edge { transition: none }
   .wp-meter .pulse { animation: none }
 }
 /* Keep the visible gap inside the popover's pointer hit area. */
@@ -127,7 +129,33 @@ export const styles = `
   background: transparent;
   border: none;
   overflow: visible;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 100ms ease-out, overlay 100ms allow-discrete, display 100ms allow-discrete;
 }
+.wp-popover:popover-open {
+  pointer-events: auto;
+  opacity: 1;
+  transition-duration: 150ms;
+}
+@starting-style { .wp-popover:popover-open { opacity: 0 } }
+@media (prefers-reduced-motion: no-preference) {
+  .wp-popover {
+    scale: .97;
+    transition-property: opacity, scale, overlay, display;
+    transition-duration: 100ms;
+    transition-timing-function: ease-out;
+    transition-behavior: normal, normal, allow-discrete, allow-discrete;
+  }
+  .wp-popover:popover-open { scale: 1; transition-duration: 150ms }
+  @starting-style { .wp-popover:popover-open { scale: .97 } }
+  .wp-compact button { transition: scale 150ms ease-out }
+  .wp-compact button:not(:disabled,[aria-disabled=true]):active { scale: .96 }
+  .wp-sources summary::before { transition: rotate 150ms ease-out }
+  .wp-check button[data-busy=true] svg { animation: wp-spin .8s linear infinite }
+}
+.wp-popover[data-instant] { transition: none }
+@keyframes wp-spin { to { rotate: 360deg } }
 .wp-card {
   display: grid;
   gap: 12px;
@@ -195,7 +223,7 @@ export const styles = `
 .wp-source > span:last-child { white-space: nowrap; color: #c9bfff }
 .wp-sources summary { cursor: pointer; display: flex; align-items: center; gap: 5px; color: #eee }
 .wp-sources summary::before { content: "›"; color: #ab9ff2; font-size: 15px }
-.wp-sources details[open] > summary::before { transform: rotate(90deg) }
+.wp-sources details[open] > summary::before { rotate: 90deg }
 .wp-sources summary .wp-source { flex: 1; min-width: 0 }
 .wp-sources details > .wp-source { margin-left: 12px; padding-left: 8px; border-left: 1px solid #414048 }
 .wp-sources summary:hover { background: #282828 }

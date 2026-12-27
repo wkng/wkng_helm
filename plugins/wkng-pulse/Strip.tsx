@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { Meter, Row } from "./Readout";
 import { LimitCard, type RefreshLimits } from "./LimitCard";
 import { compact, contextPercent, pressure, price, reset, resetWindow, shortLabel, type Context, type Limits, type Provider, type Tokens } from "./readings";
@@ -7,6 +7,13 @@ import { Sources, SnapshotDetails } from "./Sources";
 import type { Activity } from "./breakdown";
 import { styles } from "./styles";
 
+// Crossing the bar on the way to the composer should not open a card, and a bar
+// that opens on hover has settled by the time its card is placed. Once one
+// is open, or just closed, its neighbors swap in without a delay or animation.
+let openCard: HTMLElement | null = null;
+let closedAt = 0;
+const isWarm = () => openCard !== null || Date.now() - closedAt < 300;
+
 function Group({ label, children, details, onOpen, onClose }: {
   label: string; children: ReactNode; details: ReactNode; onOpen?: () => void; onClose?: () => void;
 }) {
@@ -14,39 +21,63 @@ function Group({ label, children, details, onOpen, onClose }: {
   const card = useRef<HTMLDivElement>(null);
   const trigger = useRef<HTMLButtonElement>(null);
   const timer = useRef<ReturnType<typeof setTimeout>>(undefined);
-  function close() {
+  function close(instant: boolean) {
     clearTimeout(timer.current);
+    card.current?.toggleAttribute("data-instant", instant);
     card.current?.hidePopover();
   }
-  function show() {
+  function show(instant: boolean) {
     clearTimeout(timer.current);
     const el = card.current;
-    if (!el || !trigger.current) return;
-    if (!el.matches(":popover-open")) onOpen?.();
+    if (!el || !trigger.current || el.matches(":popover-open")) return;
+    openCard?.toggleAttribute("data-instant", true);
+    el.toggleAttribute("data-instant", instant);
+    openCard = el;
+    onOpen?.();
     el.showPopover();
     const box = trigger.current.getBoundingClientRect();
     const x = box.left + (box.width - el.offsetWidth) / 2;
-    el.style.left = Math.max(8, Math.min(x, innerWidth - el.offsetWidth - 8)) + "px";
+    const left = Math.max(8, Math.min(x, innerWidth - el.offsetWidth - 8));
+    el.style.left = left + "px";
+    el.style.transformOrigin = box.left + box.width / 2 - left + "px 100%";
     el.style.bottom = innerHeight - box.top + "px";
     el.style.maxHeight = Math.min(innerHeight * 0.8, box.top - 14) + "px";
   }
   useEffect(() => {
-    window.addEventListener("resize", close);
+    const dismiss = () => close(true);
+    window.addEventListener("resize", dismiss);
     return () => {
       clearTimeout(timer.current);
-      window.removeEventListener("resize", close);
+      window.removeEventListener("resize", dismiss);
+      if (openCard === card.current) openCard = null;
     };
   }, []);
-  return <div className="wp-group" onMouseEnter={show}
-    onMouseLeave={() => { if (!card.current?.querySelector(".wp-confirm")) timer.current = setTimeout(close, 120); }}
-    onBlur={e => { if (!e.currentTarget.contains(e.relatedTarget)) close(); }}
-    onKeyDown={e => { if (e.key === "Escape") { trigger.current?.focus(); close(); } }}>
-    <button type="button" ref={trigger} aria-describedby={id} onClick={show} onFocus={show}>
+  return <div className="wp-group" onMouseEnter={() => {
+      clearTimeout(timer.current);
+      if (isWarm()) show(true);
+      else timer.current = setTimeout(show, 200, false);
+    }}
+    onMouseLeave={() => {
+      clearTimeout(timer.current);
+      if (!card.current?.querySelector(".wp-confirm")) timer.current = setTimeout(close, 120, false);
+    }}
+    onBlur={e => { if (!e.currentTarget.contains(e.relatedTarget)) close(true); }}
+    onKeyDown={e => { if (e.key === "Escape") {
+      trigger.current?.focus();
+      close(true);
+    } }}>
+    <button type="button" ref={trigger} aria-describedby={id} onClick={() => show(isWarm())}
+      onFocus={e => { if (e.currentTarget.matches(":focus-visible")) show(true); }}>
       <span className="wp-label">{label}</span>
       <span className="wp-value">{children}</span>
     </button>
     <div id={id} role="group" aria-label={label + " details"} popover="auto" ref={card} className="wp-popover"
-      onToggle={e => { if (e.newState === "closed") onClose?.(); }}
+      onToggle={e => {
+        if (e.newState !== "closed") return;
+        closedAt = Date.now();
+        if (openCard === e.currentTarget) openCard = null;
+        onClose?.();
+      }}
       onMouseEnter={() => clearTimeout(timer.current)}>
       <div className="wp-card" data-wide={label === "Context" || label === "Usage"}>{details}</div>
     </div>
@@ -91,8 +122,22 @@ export function useVisibility(threadId: string, running: boolean, highest: numbe
     setPreview(false);
     setMode(pinned ? "hidden" : "always");
   }
-  useEffect(() => onToggle(threadId, toggle), [threadId, pinned]);
-  return { mode, pinned, expanded: pinned || preview, highest, setPreview, toggle };
+  const expanded = pinned || preview;
+  // The shortcut is used often, so its change skips the transitions a click gets.
+  const root = useRef<HTMLDivElement>(null);
+  const instant = useRef(false);
+  useEffect(() => onToggle(threadId, () => {
+    instant.current = true;
+    toggle();
+  }), [threadId, pinned]);
+  useLayoutEffect(() => {
+    if (!instant.current) return;
+    instant.current = false;
+    for (const animation of root.current?.getAnimations({ subtree: true }) ?? []) {
+      if (animation instanceof CSSTransition) animation.finish();
+    }
+  }, [expanded]);
+  return { root, mode, pinned, expanded, highest, setPreview, toggle };
 }
 
 type Props = {
@@ -110,7 +155,7 @@ type Props = {
 };
 
 export function Strip({ visibility, hostId, onCompact, onRefreshLimits, loadActivity, context, tokens, usage, provider, model, running }: Props) {
-  const { mode, pinned, expanded, highest, setPreview, toggle } = visibility;
+  const { root, mode, pinned, expanded, highest, setPreview, toggle } = visibility;
   const limits = typeof usage === "object" ? usage : undefined;
   const [activity, setActivity] = useState<Activity | "error">();
   const request = useRef<AbortController | null>(null);
@@ -144,7 +189,7 @@ export function Strip({ visibility, hostId, onCompact, onRefreshLimits, loadActi
   const [limitsOpen, setLimitsOpen] = useState(false);
   const cost = price(context?.cost);
   const action = pinned ? "Hide Token Bar" : "Pin Token Bar";
-  return <div className="wkng-pulse" data-expanded={expanded}
+  return <div ref={root} className="wkng-pulse" data-expanded={expanded}
     onPointerEnter={e => { if (!pinned && e.pointerType === "mouse") setPreview(true); }}
     onPointerLeave={() => setPreview(false)}>
     <style>{styles}</style>

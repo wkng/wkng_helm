@@ -203,11 +203,11 @@ function TrackerFields({ project, onDone, suggested, accounts }: FormProps & {
                 className={cn(
                   "flex h-5 w-8.5 shrink-0 items-center rounded-full border px-0.5 transition-colors peer-focus-visible:ring-2 peer-focus-visible:ring-ring motion-reduce:transition-none",
                   nightly
-                    ? "justify-end border-[var(--ting-accent,var(--foreground))]/40 bg-[var(--ting-accent-strong,var(--foreground))]"
-                    : "justify-start border-input bg-[var(--ting-control,var(--muted))]",
+                    ? "border-[var(--ting-accent,var(--foreground))]/40 bg-[var(--ting-accent-strong,var(--foreground))]"
+                    : "border-input bg-[var(--ting-control,var(--muted))]",
                 )}
               >
-                <span className={cn("size-3.5 rounded-full shadow-sm", nightly ? "bg-[var(--ting-on-accent,var(--background))]" : "bg-muted-foreground")} />
+                <span className={cn("size-3.5 rounded-full shadow-sm transition-[translate,background-color] duration-150 ease-[cubic-bezier(0.2,0,0,1)] motion-reduce:transition-none", nightly ? "translate-x-3.5 bg-[var(--ting-on-accent,var(--background))]" : "bg-muted-foreground")} />
               </span>
             </label>
           </Card>
