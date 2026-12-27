@@ -4,8 +4,8 @@ import {
 } from "@get-bb/plugin-sdk/app";
 import { setMode, toggleThread } from "./visibility";
 import { readActivity } from "./breakdown";
-import { Strip } from "./Strip";
-import { contextReading, pollReading, providerDetails, usageReading, type Context, type Tokens } from "./readings";
+import { Strip, useVisibility } from "./Strip";
+import { contextReading, highest, pollReading, providerDetails, usageReading, watchReading, type Context, type Tokens } from "./readings";
 
 // Serialize reads and cancel outstanding requests when a pane switches threads.
 function useReading<T>(read: (signal: AbortSignal, force: boolean) => Promise<T>, delay: number | null, dependencies: unknown[]) {
@@ -21,6 +21,27 @@ function useReading<T>(read: (signal: AbortSignal, force: boolean) => Promise<T>
     };
   }, [delay, ...dependencies]);
   return [value, async () => poll.current?.refresh()] as const;
+}
+
+type Sdk = ReturnType<typeof useSdk>;
+const contextEvents = ["thread/contextWindowUsage/updated", "thread/compacted", "thread/context/cleared"];
+
+// Report new events of these types, and reconnects, which may have missed some.
+function threadEvents(sdk: Sdk, threadId: string, types: string[]) {
+  return (changed: () => void) => {
+    const events = sdk.subscribe({
+      event: "thread:changed", threadId,
+      callback: ({ metadata }) => { if (metadata?.eventTypes?.some(type => types.includes(type))) changed(); },
+    });
+    const connection = sdk.subscribe({
+      event: "realtime:connection",
+      callback: ({ reconnected }) => { if (reconnected) changed(); },
+    });
+    return () => {
+      events();
+      connection();
+    };
+  };
 }
 
 // These components are keyed by the resource ID. Keep the mounted strip during
@@ -40,36 +61,32 @@ function LiveStrip({ threadId, providerId, hostId, canCompact, active }: ThreadP
   const provider = providerDetails(providerId, providers.find(p => p.id === providerId));
   const { isRunning, selection } = useComposer();
   const running = isRunning || active;
-  const [refresh, setRefresh] = useState(0);
-  useEffect(() => {
-    if (!refresh) return;
-    const timeout = setTimeout(() => setRefresh(0), 30000);
-    return () => clearTimeout(timeout);
-  }, [refresh]);
-  const interval = running ? 4000 : 60000;
   const [context, setContext] = useState<Context>();
-  useEffect(() => {
-    const poll = pollReading(document, refresh ? 3000 : interval,
-      async signal => (await sdk.threads.context({ threadId, signal })).usage,
-      next => setContext(previous => contextReading(previous, next ?? null, running)));
-    return poll.stop;
-  }, [sdk, threadId, refresh, interval, running]);
-  const [tokens] = useReading<Tokens | undefined>(async signal => {
-    const [event] = await sdk.threads.events.list({
-      threadId, signal, types: ["thread/tokenUsage/updated"], order: "desc", limit: 1,
-    });
-    return event?.type === "thread/tokenUsage/updated" ? event.data.tokenUsage.total : undefined;
-  }, interval, [sdk]);
+  useEffect(() => watchReading(document, threadEvents(sdk, threadId, contextEvents), 4000,
+    async signal => (await sdk.threads.context({ threadId, signal })).usage,
+    next => setContext(previous => contextReading(previous, next ?? null, running)),
+  ), [sdk, threadId, running]);
   const [usage, refreshLimits] = useReading(async (signal, force) => {
     const result = await sdk.system.usageLimits({ hostId, providerId, signal, refresh: force });
     return usageReading(result[providerId], force);
   }, provider.usage ? 60000 : null, [sdk]);
+  const visibility = useVisibility(threadId, running, highest(context, usage));
+  const { expanded } = visibility;
+  const [tokens, setTokens] = useState<Tokens>();
+  // Only the open bar shows tokens. Keep the last total while it is closed.
+  useEffect(() => {
+    if (!expanded) return;
+    return watchReading(document, threadEvents(sdk, threadId, ["thread/tokenUsage/updated"]), 4000, async signal => {
+      const [event] = await sdk.threads.events.list({
+        threadId, signal, types: ["thread/tokenUsage/updated"], order: "desc", limit: 1,
+      });
+      return event?.type === "thread/tokenUsage/updated" ? event.data.tokenUsage.total : undefined;
+    }, setTokens);
+  }, [sdk, threadId, expanded]);
 
-  return <Strip hostId={hostId} threadId={threadId} context={context} tokens={tokens} usage={usage} running={running}
+  return <Strip visibility={visibility} hostId={hostId} context={context} tokens={tokens} usage={usage} running={running}
     onCompact={canCompact && !running ? async () => {
-      const result = await sdk.threads.compact({ threadId });
-      setRefresh(n => n + 1);
-      return result.progress;
+      return (await sdk.threads.compact({ threadId })).progress;
     } : undefined}
     onRefreshLimits={provider.usage ? refreshLimits : undefined}
     loadActivity={signal => readActivity(sdk, threadId, signal)}

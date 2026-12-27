@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   budget, compact, contextReading, contextSources, dots, pollReading, pressure, price, providerDetails,
-  reset, resetDeadline, resetWindow, shortLabel, usageReading, type Snapshot,
+  reset, resetDeadline, resetWindow, shortLabel, usageReading, watchReading, highest, type Snapshot,
 } from "../readings.ts";
 
 test("providers use BB's directory and only native Codex can use saved resets", () => {
@@ -229,4 +229,99 @@ test("reset deadlines distinguish using a saved reset from renewing a usage wind
   assert.match(before(60).date!, /26 Dec 2026 at 05:48 .+/);
   assert.equal(before(0).label, "This reset is no longer available");
   assert.equal(resetDeadline(null, 0).label, "No deadline for this reset");
+});
+
+const settle = () => new Promise(resolve => setImmediate(resolve));
+
+test("a watched reading only reads on changes, at most once per gap", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: 1000000 });
+  const page = Object.assign(new EventTarget(), { hidden: false });
+  let changed = () => {};
+  let watching = true;
+  let reads = 0;
+  const values: number[] = [];
+  const stop = watchReading(page, callback => {
+    changed = callback;
+    return () => { watching = false; };
+  }, 4000, async () => ++reads, value => values.push(value));
+  await settle();
+  t.mock.timers.tick(600000);
+  await settle();
+  assert.deepEqual(values, [1], "an idle thread is not read again");
+
+  changed();
+  t.mock.timers.tick(0);
+  await settle();
+  assert.equal(reads, 2, "a change after a quiet period is read at once");
+  for (let i = 0; i < 5; i++) changed();
+  t.mock.timers.tick(3999);
+  await settle();
+  assert.equal(reads, 2);
+  t.mock.timers.tick(1);
+  await settle();
+  assert.equal(reads, 3, "a burst is read once");
+  stop();
+  assert.equal(watching, false);
+  changed();
+  t.mock.timers.tick(60000);
+  assert.equal(reads, 3);
+});
+
+test("a change during a read is not lost, and a hidden page waits until it is shown", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: 1000000 });
+  const page = Object.assign(new EventTarget(), { hidden: false });
+  let changed = () => {};
+  const pending: ((n: number) => void)[] = [];
+  const values: number[] = [];
+  const stop = watchReading(page, callback => { changed = callback; return () => {}; }, 4000,
+    () => new Promise<number>(resolve => pending.push(resolve)), value => values.push(value));
+  changed();
+  pending[0](1);
+  await settle();
+  t.mock.timers.tick(4000);
+  assert.equal(pending.length, 2);
+  page.hidden = true;
+  page.dispatchEvent(new Event("visibilitychange"));
+  pending[1](2);
+  changed();
+  t.mock.timers.tick(60000);
+  await settle();
+  assert.equal(pending.length, 2);
+  page.hidden = false;
+  page.dispatchEvent(new Event("visibilitychange"));
+  pending[2](3);
+  await settle();
+  assert.deepEqual(values, [1, 3]);
+  stop();
+});
+
+test("a failing watched reading keeps its value, retries twice, then waits for a change", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: 1000000 });
+  const page = Object.assign(new EventTarget(), { hidden: false });
+  let changed = () => {};
+  let reads = 0;
+  const values: number[] = [];
+  const stop = watchReading(page, callback => { changed = callback; return () => {}; }, 4000, async () => {
+    if (++reads < 4) throw new Error("offline");
+    return reads;
+  }, value => values.push(value));
+  for (let i = 0; i < 6; i++) {
+    await settle();
+    t.mock.timers.tick(60000);
+  }
+  assert.equal(reads, 3);
+  assert.deepEqual(values, []);
+  changed();
+  t.mock.timers.tick(0);
+  await settle();
+  assert.deepEqual(values, [4]);
+  stop();
+});
+
+test("the bar follows its fullest reading", () => {
+  const context = { usedTokens: 50, modelContextWindow: 100, estimated: false };
+  assert.equal(highest(undefined, "Sign in"), 0);
+  assert.equal(highest(context, undefined), 50);
+  const usage = usageReading({ status: "ok", accountEmail: null, planLabel: null, windows: [{ label: "Weekly", resetsAt: null, usedPercent: 80 }] }, false);
+  assert.equal(highest(context, usage), 80);
 });
