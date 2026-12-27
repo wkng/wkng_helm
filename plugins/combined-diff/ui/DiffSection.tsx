@@ -96,7 +96,7 @@ export const DiffSection = memo(function DiffSection({
           data-section-toggle=""
           className="inline-flex size-5 shrink-0 items-center justify-center rounded-sm text-muted-foreground hover:bg-accent hover:text-foreground"
         >
-          <Icon name="ChevronDown" aria-hidden className={cn("size-3.5 transition-transform", collapsed && "-rotate-90")} />
+          <Icon name="ChevronDown" aria-hidden className={cn("size-3.5 transition-transform motion-reduce:transition-none", collapsed && "-rotate-90")} />
         </button>
         <span className="w-3 shrink-0 text-center text-[11px] font-bold" style={{ color: statusColor(file) }}>
           {statusLabel(file)}

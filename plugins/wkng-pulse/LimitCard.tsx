@@ -179,7 +179,7 @@ export function LimitCard({ hostId, open, provider, windows, limits, notice, now
           </span>
         </span>)}
       </span>
-      {refresh && <button type="button" disabled={pending || loading} onClick={update} aria-label="Refresh limits" title="Refresh limits">
+      {refresh && <button type="button" disabled={pending || loading} data-busy={pending || loading} onClick={update} aria-label="Refresh limits" title="Refresh limits">
         <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round">
           <path d="M13.5 7A5.6 5.6 0 1 0 12.6 11M13.5 2.8V7H9.4"/>
         </svg>
