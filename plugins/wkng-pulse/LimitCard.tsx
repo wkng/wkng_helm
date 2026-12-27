@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { UrlLink, useRpc } from "@get-bb/plugin-sdk/app";
 import type { contract } from "./rpc";
 import type { Balance, Credit, WindowName } from "./credits";
-import { budget, choices, pressure, reset, resetDeadline, type Limits, type Provider } from "./readings";
+import { budget, choices, dots, pressure, reset, resetDeadline, type Limits, type Provider } from "./readings";
 import { Meter, Row } from "./Readout";
 
 export type RefreshLimits = () => Promise<boolean | undefined>;
@@ -157,7 +157,7 @@ export function LimitCard({ hostId, open, provider, windows, limits, notice, now
       const info = rows[index];
       return <div key={index} className="wp-limit" data-pressure={pressure(w.usedPercent)}>
         <Row label={w.action ?? w.label} value={used + "%" + (w.action ? ` used · ${Math.max(0, 100 - used)}% left` : "")} />
-        <Meter percent={w.usedPercent} columns={80} />
+        <Meter filled={dots(w.usedPercent, 80)} columns={80} />
         {w.cost && <Row label="Spend" value={budget(w.cost)} />}
         {info ? <BalanceRow window={w} index={index} info={info} balance={balance} hover={setHovered} focus={setFocused} busy={pending || loading}
           choose={credit => { clearPreview(); setSelected(credit); }} /> :

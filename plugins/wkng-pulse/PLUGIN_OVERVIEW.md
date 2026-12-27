@@ -2,7 +2,7 @@
 
 Inspired by Conductor, Token Bar puts four readings above the message box in each BB thread. Hover, click or use the keyboard to explore them. Press Escape to close the details.
 
-- **Context** shows how full the current window is, its capacity and how many tokens you have left. Expand Skills or MCP to see individual entries and their token counts when your provider supplies a breakdown. Deferred tools and reserved space appear separately.
+- **Context** shows how full the current window is and how many tokens are left before auto-compact. The meter separates messages, setup and the space kept for auto-compact when your provider supplies a breakdown. Expand Skills or MCP to see individual entries and their token counts when your provider supplies a breakdown. Deferred tools and reserved space appear separately.
 - **Usage** shows the thread’s total tokens, input, cached input, output, reasoning tokens and any reported cost. Expand Skills, MCP or Other tools to compare call counts and estimated result sizes by source.
 - **Limits** shows the first two usage windows with reset countdowns. Open it for all reported windows, percentages used and local reset times.
 - **Provider** shows the active provider, selected model and plan when available.
