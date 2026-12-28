@@ -175,6 +175,8 @@ export type TingConfig = {
   skills?: ExecutionSkills;
   /** Extra skills chosen for this ticket, by the stage that loads them. */
   specialists?: Specialists;
+  /** What the implementer saves about its change. Default: screenshots only. */
+  captureRules?: string;
   maxIssues: number;
   /** The branch PRs merge into. */
   baseBranch: string;
@@ -384,7 +386,7 @@ async function runIssueSteps(
       }
     }
     signal.throwIfAborted();
-    const impl = reviewOnly ?? await agents.spawnImplementer(ticket, implementerPrompt(ticket, notes, cfg.skills?.ticketSkill, specialists.implement), from, parent?.parentTip ?? existing?.sha, parent?.anchor);
+    const impl = reviewOnly ?? await agents.spawnImplementer(ticket, implementerPrompt(ticket, notes, cfg.skills?.ticketSkill, specialists.implement, cfg.captureRules), from, parent?.parentTip ?? existing?.sha, parent?.anchor);
     implId = impl.threadId;
     let base = impl.base;
     deps.record(n, { type: "implementer", threadId: implId });
@@ -400,7 +402,7 @@ async function runIssueSteps(
     deps.record(n, { type: "worktree", branch: ws.branch });
     let checked = await ensureCommitted(implId, ws, base, ticket.kind);
     if (!reviewOnly && checked.paths.some(path => UI_FILE.test(path)) && !SCREENSHOT_LINE.test(await agents.output(implId))) {
-      await agents.send(implId, screenshotNudgePrompt());
+      await agents.send(implId, screenshotNudgePrompt(cfg.captureRules));
       await settled(implId, cfg.fixTimeoutMs);
       checked = await ensureCommitted(implId, ws, base, ticket.kind);
     }

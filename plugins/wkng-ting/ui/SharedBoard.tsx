@@ -7,7 +7,7 @@ import { setupPrompt } from "./setup-prompt";
 import { PANEL_PATH } from "./route";
 import { DocsToggle } from "./DocsToggle";
 import { useGrillMode } from "./useGrillMode";
-import { sharedPath, specView, ticketView } from "./shared";
+import { reviewText, sharedPath, specView, ticketView } from "./shared";
 import { Button } from "./ui";
 
 type Projects = PluginRpcResult<typeof rpcContract.projects>;
@@ -226,7 +226,7 @@ function SharedActions({ spec, projects, project, ticket, children }: {
     add: <Button variant="primary" disabled={!!editing} onClick={() => begin()}>Add ticket</Button>,
     extra: <>{alert}{editing === "new" && editor()}</>,
     panel: selected && detail ? {
-      project: selected.project ?? project, detail, specialists: selected.specialists, result: selected.result,
+      project: selected.project ?? project, detail, specialists: selected.specialists, result: reviewText(selected, selected.result),
       editor: editing && editing !== "new" && editing.id === selected.id ? <div className="overflow-y-auto p-5">{alert}{editor(editing)}</div> : undefined,
       actions: <>
         <span className="min-w-0 flex-1 truncate text-xs text-muted-foreground">

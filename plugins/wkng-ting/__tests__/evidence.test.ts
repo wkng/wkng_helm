@@ -1,4 +1,4 @@
-import { test } from "node:test";
+import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { mkdtemp, writeFile, rm, symlink } from "node:fs/promises";
 import { join } from "node:path";
@@ -6,10 +6,10 @@ import { tmpdir } from "node:os";
 import { promisify } from "node:util";
 import { execFile } from "node:child_process";
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
-import { current, evidenceService } from "../evidence.ts";
+import { current, evidenceService, passedChange } from "../evidence.ts";
 import { capturePrompt, evidenceBody, readPreview } from "../evidence-files.ts";
 import { publicationQueue } from "../publication.ts";
-import { trackerConfig } from "../rpc.ts";
+import { applyEvent, queuedRecord, type RunRecord } from "../run-record.ts";
 
 const snapshot = { repo: "team/app", pr: 12, base: "a".repeat(40), head: "b".repeat(40), label: "S-1-T-1" };
 const report = { summary: "Count open only", before: "12 total", after: "3 open", verified: "mock", unverified: "production", mockOnly: true as const };
@@ -18,13 +18,7 @@ const pull = { state: "open", base: ref(snapshot.base), head: ref(snapshot.head)
 const project = "proj_one";
 const key = { project, spec: "S-1", ticket: "T-1" };
 
-test("automatic capture is opt-in and does not resolve a token or spawn when disabled", async () => {
-  for (const evidence of [undefined, "off", "manual"]) {
-    const tracker = trackerConfig.parse({ kind: "ting", code: null, pullRequests: "spec", evidence });
-    const service = evidenceService({} as BbPluginApi, { tracker: async () => tracker, acquire: publicationQueue(),
-      pull: async () => assert.fail(), title: async () => assert.fail(), token: async () => assert.fail() });
-    assert.equal(await service.capture(key, true), null);
-  }
+test("the capture prompt pins both commits and forbids publishing", () => {
   const prompt = capturePrompt(snapshot, "Inbox");
   for (const word of ["pr-evidence", snapshot.head, snapshot.base, "Inbox", "mock", "unverified", "Do not push"]) assert.ok(prompt.includes(word));
 });
@@ -80,6 +74,7 @@ test("live worktree preview and simulated publication require the same approved 
   const service = evidenceService(bb as unknown as BbPluginApi, {
     tracker: async () => ({ kind: "ting", code: { repository: snapshot.repo, githubUser: "test", baseBranch: null }, evidence: "manual", pullRequests: "spec" }),
     token: async () => "fixture", acquire: publicationQueue(), title: async () => "Test", pull: async () => 12,
+    run: async () => null,
     upload: async () => { uploads++; return { url: "https://github.com/team/app/pull/12/artifacts/1", demo: null }; },
   });
   t.mock.method(globalThis, "fetch", async (_: string, init: RequestInit) => {
@@ -96,4 +91,70 @@ test("live worktree preview and simulated publication require the same approved 
   assert.equal((await service.inspect(key)).status, "published");
   await assert.rejects(service.publish(key, fresh.preview!.digest));
   assert.deepEqual([uploads, edits], [1, 1]);
+});
+
+/** T-1 passed at commit `head` on PR #12. Its implementer thread is archived and its worktree is gone. */
+function passedRun(head: string): RunRecord {
+  const now = "2026-01-01T00:00:00.000Z";
+  const events: Parameters<typeof applyEvent>[1][] = [
+    { type: "started" }, { type: "implementer", threadId: "thr_impl" }, { type: "base", commit: snapshot.base },
+    { type: "review-started", round: 1, threadId: "thr_rev", commit: head, files: 1 },
+    { type: "review", round: 1, pass: true, findings: "", look: [] }, { type: "done", outcome: { kind: "pass", pr: 12 } },
+  ];
+  return events.reduce((r, e) => applyEvent(r, e, now), queuedRecord(project, { spec: key.spec, ticket: key.ticket }, null, now));
+}
+
+async function implementerEvidence(t: TestContext, evidence: "manual" | "automatic") {
+  const root = await mkdtemp(join(tmpdir(), "ting-own-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  await writeFile(join(root, "evidence.json"), JSON.stringify(report));
+  // A later ticket moved the PR to another tip. `onBranch` says whether T-1's commit is still in it.
+  const state = { run: passedRun(snapshot.head), onBranch: true, open: true, uploaded: "" };
+  let saved: unknown;
+  const bb = { storage: { kv: { get: async () => saved, set: async (_: string, c: unknown) => { saved = c; } } },
+    rpc: { experimental_invalidate() {} }, sdk: { threads: {
+      get: async () => ({ status: "idle", projectId: project, environmentId: null, archivedAt: 1 }),
+      spawn: async () => assert.fail("no capture thread"),
+      storageLocation: async ({ threadId }: { threadId: string }) => { assert.equal(threadId, "thr_impl"); return { storageRootPath: root }; } } } };
+  t.mock.method(globalThis, "fetch", async (url: string) => Response.json(url.includes("/compare/")
+    ? { status: state.onBranch ? "ahead" : "diverged" }
+    : { ...pull, state: state.open ? "open" : "closed", head: ref("c".repeat(40)), base: ref("d".repeat(40)) }));
+  const service = evidenceService(bb as unknown as BbPluginApi, {
+    tracker: async () => ({ kind: "ting", code: { repository: snapshot.repo, githubUser: "test", baseBranch: null }, evidence, pullRequests: "spec" }),
+    token: async () => "fixture", acquire: publicationQueue(), title: async () => "Test", pull: async () => 12, run: async () => state.run,
+    upload: async s => { state.uploaded = s.head; return { url: "https://github.com/team/app/pull/12/artifacts/1", demo: null }; },
+  });
+  return { root, state, service };
+}
+
+test("an implementer's own report is published for its commit without a capture thread, and outlives later tickets", async t => {
+  const { service, state } = await implementerEvidence(t, "automatic");
+  const view = await service.inspect(key);
+  assert.equal(view.status, "ready", view.message);
+  assert.deepEqual([view.base, view.head], [snapshot.base, snapshot.head]);
+  await service.publish(key, view.preview!.digest);
+  assert.equal(state.uploaded, snapshot.head);
+  assert.equal((await service.inspect(key)).status, "published");
+  // New commits for this ticket ask for approval again.
+  state.run = passedRun("e".repeat(40));
+  assert.equal((await service.inspect(key)).status, "ready");
+});
+
+test("an implementer's report cannot be published once its commit left the branch or the PR closed", async t => {
+  const { service, state } = await implementerEvidence(t, "automatic");
+  const { digest } = (await service.inspect(key)).preview!;
+  for (const change of [{ onBranch: false, open: true }, { onBranch: true, open: false }]) {
+    Object.assign(state, change);
+    assert.equal((await service.inspect(key)).status, "stale");
+    await assert.rejects(service.publish(key, digest));
+  }
+  assert.equal(state.uploaded, "");
+});
+
+test("a missing report, manual mode and an unfinished run offer nothing to publish", async t => {
+  const own = await implementerEvidence(t, "automatic");
+  await rm(join(own.root, "evidence.json"));
+  assert.equal((await own.service.inspect(key)).status, "empty");
+  assert.equal(passedChange({ ...own.state.run, outcome: { kind: "stopped" } }), null);
+  assert.equal((await (await implementerEvidence(t, "manual")).service.inspect(key)).status, "empty");
 });

@@ -53,7 +53,7 @@ export function EvidenceTab({ input }: { input: Key }) {
       </>}
       {data?.demo && <UrlLink className="underline" href={data.demo}>Open interactive demo ↗</UrlLink>}
       {data?.url && <UrlLink className="underline" href={data.url}>View evidence on GitHub ↗</UrlLink>}
-      {data?.thread && <button className="self-start text-xs text-muted-foreground hover:underline" onClick={() => navigate.toThread(data.thread!)}>Open capture thread ↗</button>}
+      {data?.thread && <button className="self-start text-xs text-muted-foreground hover:underline" onClick={() => navigate.toThread(data.thread!)}>Open the thread that made this ↗</button>}
       {confirming && <p role="alert" className="rounded-lg border border-warning/30 p-3 text-warning">
         Confirm this report and {preview?.files.length} files contain only mock data. Ting will upload them to {data?.repo} PR #{data?.pr} and update its Evidence section.
       </p>}
@@ -67,7 +67,7 @@ export function EvidenceTab({ input }: { input: Key }) {
       {confirming ? <Button variant="secondary" onClick={() => setApproval(undefined)}>Cancel</Button>
         : data?.pr && data.status !== "capturing" && <Button variant="secondary" disabled={pending} onClick={() => {
           void capture.mutate(input).then(reload).catch(() => undefined);
-        }}>{capture.isPending ? "Starting…" : data.thread ? "Refresh evidence" : "Capture evidence"}</Button>}
+        }}>{capture.isPending ? "Starting…" : "Capture in a new thread"}</Button>}
       {!confirming && <Button variant="ghost" disabled={pending || isFetching} onClick={reload}>Check status</Button>}
     </div>
   </>;

@@ -1,4 +1,5 @@
 import { test } from "node:test";
+import { evidenceRules } from "../prompts.ts";
 import assert from "node:assert/strict";
 import {
   githubTracker,
@@ -990,6 +991,16 @@ test("an implementer that changed the UI is asked once for screenshots, and only
     deps.agents.output = async id => id.startsWith("impl") ? summary : output(id);
     assert.equal((await runIssue(deps, cfg, one, live())).outcome, "pass");
     assert.equal(calls.filter(c => c === "send impl-1").length, asked, `${file}: ${summary}`);
+  }
+});
+
+test("evidence rules reach the implementer only when set, and a fix keeps the ticket's own captures", async () => {
+  for (const captureRules of [undefined, evidenceRules]) {
+    const { deps, prompts } = fake({ verdicts: ["issue\nVERDICT: FAIL", "VERDICT: PASS"] });
+    deps.agents.send = async (_, text) => { prompts.push(text); };
+    assert.equal((await runIssue(deps, { ...cfg, captureRules }, one, live())).outcome, "pass");
+    assert.equal(prompts[0]!.includes("mockOnly"), !!captureRules);
+    assert.match(prompts[2]!, /must still show the whole ticket/);
   }
 });
 

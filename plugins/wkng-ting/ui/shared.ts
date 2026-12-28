@@ -14,6 +14,11 @@ export function sharedPath(project: string, spec?: string | null, ticket?: strin
   return [project, "~backlog", spec?.replace(/^S-/, ""), ticket].filter(Boolean).join("/");
 }
 
+/** Ting's approval is not the end: the ticket is done once its PR merges, so say what it waits for. */
+export function reviewText(t: Pick<Ticket, "pr">, note: string | null) {
+  return note === "Approved" && t.pr ? `Approved · waiting for PR #${t.pr.split("/").pop()} to merge` : note;
+}
+
 function row(plan: Plan, t: Ticket, projects: Projects): TicketRow {
   const id = "T-" + t.id;
   const assigned = projects.some(p => p.id === t.project);
@@ -26,7 +31,7 @@ function row(plan: Plan, t: Ticket, projects: Projects): TicketRow {
   const number = Number(t.pr?.split("/").pop());
   return {
     id, label: id, title: t.title, status, waitsOn, blockedBy: waitsOn.length,
-    note: status === "review" || status === "done" ? t.syncNote ?? null : status === "triage" ? t.result : status === "running" ? (t.result === "publishing-wait" ? "waiting to publish" :
+    note: status === "review" || status === "done" ? reviewText(t, t.syncNote ?? null) : status === "triage" ? t.result : status === "running" ? (t.result === "publishing-wait" ? "waiting to publish" :
       t.result === "pushing" ? "publishing" : t.result) : status === "todo" ? assigned ? "to do" : t.project ? "missing project" : "unassigned" : null,
     pr: t.pr && number ? { url: t.pr, number, state: t.syncNote === "Merged" ? "merged" : t.syncNote === "Closed without merge" ? "closed" : "open" } : null,
     createdAt: null, closedAt: null, stories: storiesOf(t.body), prSize: null,
