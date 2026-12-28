@@ -12,7 +12,7 @@ The skills own the interview, spec format, ticket breakdown, test strategy and r
 | Write spec | `to-spec` | SQLite spec and optional draft PR for approved docs |
 | Make tickets or Split | `to-tickets` | Tracker destination and dependency links |
 | Triage a markdown ticket | `triage` | File and thread selection |
-| Start spec | `implement-spec` | Approved selection, queue, dependencies and PR strategy |
+| Start spec | None | Approved selection, queue, dependencies and PR strategy |
 | Implement or fix findings | `implement` | Approved ticket, branch, checks and commit |
 | Capture evidence | Repository `pr-evidence` when available | Pinned PR comparison, local preview and approved publication |
 | Review | `code-review` | Independent worktree, base commit, verdict and retry |
@@ -20,7 +20,7 @@ The skills own the interview, spec format, ticket breakdown, test strategy and r
 
 ### Execution settings
 
-Use bb’s Ting plugin settings to set **Spec coordination skill**, **Ticket and fix skill** or
+Use bb’s Ting plugin settings to set **Ticket and fix skill** or
 **Independent review skill**. Enter an installed Claude Code command name, optionally with its
 plugin prefix. Use `bb plugin config wkng-ting` to see current values. For example, to switch
 ticket implementation temporarily and restore the default, run these separately.
@@ -36,19 +36,15 @@ The preview sends nothing, saves no task text and has no effect on reviews. The 
 for read-only feedback. Use thread permissions to enforce access limits.
 
 Under **Claude Code automation**, each role inherits its plugin setting until you save an
-override. Choose **Inherit** to clear one. Spec coordination uses the planning thread’s
-project. Implementation and review use the assigned ticket project. Ting checks bb’s
+override. Choose **Inherit** to clear one. Implementation and review use the assigned ticket project. Ting checks bb’s
 project skill list for the exact command and provider at execution time. Availability
 does not guarantee workflow compatibility. Try design critiques separately before
 changing a role that must commit work or return a review verdict.
 
 Claude Code receives the selected slash command first, followed by Ting’s workflow in
 `<ting>` and the task context. Each ticket run reads its settings once for all rounds.
-An individual **Implement** goes directly to the ticket skill. **Start spec** sends the
-spec skill to the linked Claude Code thread for both one-ticket and automatic selections.
-The skill checks the graph and calls the supplied one-use dispatch command. A replacement
-skill must support that handoff. Pause, Stop, a reload or ten minutes without a response
-invalidate it. No worker starts from an expired handoff.
+An individual **Implement** goes directly to the ticket skill. **Start spec** checks the
+approved revisions and dependencies itself and queues the first ticket, without a turn in the spec thread.
 
 Ting delegates testing strategy to the ticket skill and asks it to leave independent review
 to Ting. Each round starts a fresh reviewer thread, which runs a Standards review and a Spec review in

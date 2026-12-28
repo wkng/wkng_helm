@@ -258,7 +258,7 @@ function Field({
 }
 
 const roles = [
-  ["specSkill", "Coordinate spec"], ["ticketSkill", "Implement and fix"], ["reviewSkill", "Review code"],
+  ["ticketSkill", "Implement and fix"], ["reviewSkill", "Review code"],
 ] as const;
 const control = "w-full min-w-0 rounded-md border border-border bg-popover px-2 py-1.5 text-foreground";
 function ProjectSkills({ project, skills, change, specialists, changeSpecialists }: {

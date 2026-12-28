@@ -41,7 +41,6 @@ export default async function plugin(bb: BbPluginApi) {
       experimental_schema: z.number().int().min(1).max(MAX_ISSUES_CAP),
     },
     ticketSkill: { type: "string", label: "Ticket and fix skill", default: defaultSkills.ticketSkill, experimental_schema: skillName },
-    specSkill: { type: "string", label: "Spec coordination skill", default: defaultSkills.specSkill, experimental_schema: skillName },
     reviewSkill: { type: "string", label: "Independent review skill", default: defaultSkills.reviewSkill, experimental_schema: skillName },
     implementerModel: { type: "string", label: "Implementer model", default: "claude-opus-5-5" },
     implementerReasoning: {
@@ -251,7 +250,7 @@ export default async function plugin(bb: BbPluginApi) {
 
   async function skillCatalog(project: string) {
     const { skills } = await bb.sdk.skills.list({ projectId: project, environmentId: null });
-    return { defaults: executionSchema.strip().parse(await settings.get()), skills: catalog(providerCommands(skills)) };
+    return { defaults: executionSchema.parse(await settings.get()), skills: catalog(providerCommands(skills)) };
   }
 
   async function skillsFor(project: string, roles: Role[]) {
@@ -289,7 +288,6 @@ export default async function plugin(bb: BbPluginApi) {
   }
 
   const shared = backlogService(bb, { requireTracker, isBusy, readRecord, enqueue, stopJob,
-    specSkill: async project => (await skillsFor(project, ["specSkill"])).specSkill,
     async specialists(project) {
       const config = (await savedTracker(project))?.specialists;
       if (!config?.skills.length) return null;

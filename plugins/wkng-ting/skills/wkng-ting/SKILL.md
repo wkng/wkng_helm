@@ -143,9 +143,8 @@ After publishing tickets or when asked to coordinate an existing spec, run
 Ask “Should I ask before each ticket, or run these automatically until blocked or finished?”
 Default to asking. Planning approval alone never starts work.
 
-Starting a workflow queues the configured spec skill (default `/implement-spec`) in this thread.
-End the current turn after requesting it. When a Ting skill invocation provides a one-use
-`dispatch-spec` command, use it for the verified selection, or add `--blocked` and explain why.
+Starting a workflow checks the approved revisions and dependencies and queues the first ticket at once.
+Check the dependency graph before requesting it, then end the turn.
 Do not start a second workflow. Ting runs the queue, workers, review and publication.
 
 After explicit human approval, use the actual IDs and revisions from show-plan.

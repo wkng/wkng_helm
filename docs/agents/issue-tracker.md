@@ -47,9 +47,8 @@ For `/triage`, record reasons and comments in the ticket body. Use the mapped st
 For `/implement`, check the parent spec, assignment and prerequisites. A Ting worker uses the supplied context.
 Ting handles review, publication and status updates for workers.
 For `/implement-spec` on an S- ID, read the approved graph with `bb wkng-ting show-plan`.
-When Ting supplies a one-use dispatch command, use it for the approved selection or report a blocker
-with `--blocked`. Ting provides isolated agents, integration and cleanup for shared or stacked PRs.
-Without a pending dispatch, ask the human to approve the scope and workflow before starting a run.
+Ask the human to approve the scope and workflow, then start the run with `bb wkng-ting spec-workflow`.
+Ting provides isolated agents, integration and cleanup for shared or stacked PRs.
 Leave unassigned or blocked tickets for a human. Keep PR approval and merge with the user.
 
 Choose Implement for an explicitly requested Ready ticket with a target and no open prerequisite.
