@@ -247,7 +247,7 @@ export function ReviewTab({ input, synced, done, pr, canRetry, canResolve, onClo
             {[...r.rounds].reverse().map((round, i) => (
               <details key={round.round} open={i === 0} className={cn("px-4 py-3.5", i > 0 && "border-t border-border-hairline")}>
                 <summary className="flex cursor-pointer items-center gap-2">
-                    <span aria-hidden className="text-muted-foreground in-open:rotate-90">›</span>
+                    <span aria-hidden className="text-muted-foreground transition-[rotate] duration-150 ease-out motion-reduce:transition-none in-open:rotate-90">›</span>
                     {(round.pass !== null || (i === 0 && r.phase === "reviewing" && isActive(r))) && <VerdictIcon pass={round.pass} />}
                     <span className="text-[13px] leading-4 font-semibold text-foreground">Round {round.round}</span>
                     {round.pass === null && (i !== 0 || !isActive(r) || r.phase !== "reviewing") ? <span className="text-xs text-muted-foreground">Interrupted</span> : <Verdict pass={round.pass} />}
@@ -324,7 +324,7 @@ function StepIcon({ state }: { state: StepState }) {
   if (state === "done") return <span className="size-3.5 shrink-0 rounded-full bg-success" aria-label="done" />;
   if (state === "findings") return <RingGlyph mark="alert" className="text-warning" />;
   if (state === "failed") return <span className="size-3.5 shrink-0 rounded-full bg-destructive" aria-label="failed" />;
-  if (state === "active") return <span className={cn("size-3.5 shrink-0 animate-spin rounded-full border-2 border-current border-r-transparent", accentText)} aria-label="working" />;
+  if (state === "active") return <span className={cn("size-3.5 shrink-0 motion-safe:animate-spin rounded-full border-2 border-current border-r-transparent", accentText)} aria-label="working" />;
   return <span className="size-3.5 shrink-0 rounded-full border-[1.5px] border-border" aria-label="to do" />;
 }
 

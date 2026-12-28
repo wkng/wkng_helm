@@ -749,8 +749,8 @@ function ViewedProgress({ viewed, total }: { viewed: number; total: number }) {
         aria-valuenow={viewed}
       >
         <span
-          className="block h-full rounded-full bg-[color:var(--diff-added)] transition-[width]"
-          style={{ width: `${total === 0 ? 0 : (viewed / total) * 100}%` }}
+          className="block h-full rounded-full bg-[color:var(--diff-added)] transition-[translate] duration-150 ease-out motion-reduce:transition-none"
+          style={{ translate: `${total === 0 ? -100 : (viewed / total) * 100 - 100}%` }}
         />
       </span>
       {viewed}/{total} viewed

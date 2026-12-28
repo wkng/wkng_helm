@@ -20,7 +20,7 @@ Hover, click or tab to a reading. Press **Esc** to close it. Meters turn amber a
 
 | Reading | What you can do |
 | --- | --- |
-| **Context** | Check used, remaining and total capacity. Expand Skills or MCP to see what takes up space. Choose **Compact** to summarize earlier messages while the thread is idle or after an error. |
+| **Context** | See how much room is left before auto-compact, and how much messages and setup take up. Expand Skills or MCP to see what takes up space. Choose **Compact** to summarize earlier messages while the thread is idle or after an error. |
 | **Usage** | Compare input, cached input, output and reasoning tokens. See reported costs and explore calls by skill, MCP server or tool. |
 | **Limits** | See up to two countdowns at a glance. Open the card for all reported windows and local renewal times. |
 | **Provider** | Check the active provider, selected model and plan when available. |

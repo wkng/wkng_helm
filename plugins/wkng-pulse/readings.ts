@@ -72,6 +72,34 @@ export function dots(percent: number, columns: number) {
   return Math.min(columns * 3, Math.max(percent > 0 ? 1 : 0, Math.round(percent * columns * 3 / 100)));
 }
 
+// Split the window with the latest snapshot. Its setup and reserve barely change
+// between snapshots, so messages take whatever else is used now.
+export function contextParts({ usedTokens: used, modelContextWindow: size, estimated, snapshot }: Context) {
+  const categories = snapshot?.categories ?? [];
+  const sum = (list: Snapshot["categories"]) => list.reduce((total, c) => total + c.tokens, 0);
+  const isMessages = (c: Snapshot["categories"][number]) => /^messages$/i.test(c.label);
+  const reserves = categories.filter(c => c.kind === "reserved");
+  const reserved = Math.min(sum(reserves), Math.max(0, size - used));
+  const split = categories.some(isMessages);
+  const setup = split ? Math.min(used, sum(categories.filter(c => c.kind === "used" && !isMessages(c)))) : 0;
+  return {
+    split, setup, messages: used - setup, reserved,
+    free: Math.max(0, size - used - reserved),
+    compacts: reserves.some(c => /compact/i.test(c.label)),
+    estimated: estimated || (reserved > 0 && !!snapshot?.estimated),
+  };
+}
+
+// Keep every part visible, however small, and never draw past the meter.
+export function contextDots(parts: ReturnType<typeof contextParts>, size: number, columns: number) {
+  const all = columns * 3;
+  const count = (n: number) => Math.round(n * all / size);
+  const filled = dots(100 * (parts.setup + parts.messages) / size, columns);
+  const setup = parts.setup > 0 ? Math.min(filled, Math.max(1, count(parts.setup))) : 0;
+  const reserved = parts.reserved > 0 ? Math.min(all - filled, Math.max(1, count(parts.reserved))) : 0;
+  return { filled, setup, reserved };
+}
+
 export function compact(n: number) {
   if (n < 1000) return String(n);
   return n < 999950 ? (n / 1000).toFixed(1) + "k" : (n / 1e6).toFixed(1) + "M";
@@ -211,6 +239,82 @@ export function pollReading<T>(
       cancel();
     },
   };
+}
+
+// Read once, then again only when `watch` reports a change, at most once per gap.
+// Hiding the page cancels the read, and showing it reads again.
+export function watchReading<T>(
+  page: EventTarget & { readonly hidden: boolean },
+  watch: (changed: () => void) => () => void,
+  gap: number,
+  read: (signal: AbortSignal) => Promise<T>,
+  update: (value: T) => void,
+) {
+  let controller: AbortController | undefined;
+  let timer: ReturnType<typeof setTimeout>;
+  let reading = false;
+  let stale = false;
+  let failures = 0;
+  let last = 0;
+  function schedule(delay: number) {
+    clearTimeout(timer);
+    const { signal } = controller!;
+    timer = setTimeout(() => void run(signal), delay);
+  }
+  const next = () => schedule(Math.max(0, last + gap - Date.now()));
+  async function run(signal: AbortSignal) {
+    reading = true;
+    stale = false;
+    last = Date.now();
+    try {
+      const value = await read(signal);
+      if (signal.aborted) return;
+      failures = 0;
+      update(value);
+    } catch {
+      if (signal.aborted) return;
+      failures++;
+    }
+    reading = false;
+    if (stale) next();
+    // Keep the last value. After three failures, wait for a change or a reconnect.
+    else if (failures > 0 && failures < 3) schedule(60000);
+  }
+  function stop() {
+    controller?.abort();
+    controller = undefined;
+    clearTimeout(timer);
+  }
+  function sync() {
+    stop();
+    if (page.hidden) return;
+    failures = 0;
+    controller = new AbortController();
+    void run(controller.signal);
+  }
+  const unwatch = watch(() => {
+    if (!controller) return;
+    failures = 0;
+    if (reading) stale = true;
+    else next();
+  });
+  page.addEventListener("visibilitychange", sync);
+  sync();
+  return () => {
+    page.removeEventListener("visibilitychange", sync);
+    unwatch();
+    stop();
+  };
+}
+
+export function contextPercent(context: Context | null | undefined) {
+  return context && context.modelContextWindow > 0 ? 100 * context.usedTokens / context.modelContextWindow : null;
+}
+
+// The fullest reading colors the bar and opens it in Auto.
+export function highest(context: Context | undefined, usage: Limits | string | undefined) {
+  const windows = typeof usage === "object" ? usage.windows : [];
+  return Math.max(contextPercent(context) ?? 0, ...windows.map(w => w.usedPercent));
 }
 
 export function choices(b: Balance, window: WindowName) {

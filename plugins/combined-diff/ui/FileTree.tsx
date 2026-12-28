@@ -371,7 +371,7 @@ function TreeRow({
         onClick={onToggle}
       >
         <span className="inline-flex size-4 shrink-0 items-center justify-center" aria-hidden>
-          <Icon name="ChevronDown" aria-hidden className={cn("size-3 transition-transform", !expanded && "-rotate-90")} />
+          <Icon name="ChevronDown" aria-hidden className={cn("size-3 transition-transform motion-reduce:transition-none", !expanded && "-rotate-90")} />
         </span>
         {!isGroup && (
           <Icon name={expanded ? "FolderOpen" : "Folder"} aria-hidden className="size-3.5 shrink-0" />
