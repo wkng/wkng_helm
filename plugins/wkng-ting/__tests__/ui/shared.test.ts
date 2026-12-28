@@ -89,3 +89,9 @@ test("synced status replaces previous findings without prematurely releasing the
   assert.deepEqual(view.tickets.map(statusText), ["In review", "waits on T-8"]);
   assert.equal(statusText(specView({ ...plan, tickets: [{ ...first, result: "Awaiting re-review" }] }, projects).tickets[0]), "Awaiting re-review");
 });
+
+test("an approved ticket names the PR it waits for, and still releases the next ticket", () => {
+  const t = { ...first, status: "review" as const, syncNote: "Approved", syncedHead: "a".repeat(40), pr: "https://github.com/o/r/pull/53" };
+  const view = specView({ ...plan, tickets: [t, { ...second, project: t.project }] }, projects);
+  assert.deepEqual(view.tickets.map(statusText), ["Approved · waiting for PR #53 to merge", "ready"]);
+});
