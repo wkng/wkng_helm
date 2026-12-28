@@ -121,10 +121,10 @@ For multiple blockers record all IDs in the body and leave the ticket in To do u
 
 ## Evidence
 
-Project settings → PR evidence offers Off, Manual and Automatic. Automatic starts a separate
-capture thread after a successful Ting ticket push. Use the repository's pr-evidence skill for
-capture only. Use mock data and list unverified claims. Inspect the Evidence tab and confirm
-publication yourself. Do not publish on the user's behalf. Refresh after PR base or head changes.
+Project settings → PR evidence offers Off, Manual and Automatic. With Automatic, each
+implementer leaves screenshots and a report for its own ticket. Capturing from the Evidence tab starts
+a separate thread, which uses the repository's pr-evidence skill for capture only. Use mock data and list unverified claims. Inspect the Evidence tab and confirm
+publication yourself. Do not publish on the user's behalf. Capture again after new commits for that ticket. Later tickets on a shared PR do not affect it.
 
 ### Sync follow-up work
 

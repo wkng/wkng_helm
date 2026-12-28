@@ -1,3 +1,4 @@
+import { reportRules } from "./evidence-files.ts";
 import { defaultSkills, invokeSkill, noSpecialists } from "./execution-skills.ts";
 import { shellGuidance } from "./skill-thread.ts";
 import type { Issue, Ticket } from "./ting.ts";
@@ -58,13 +59,18 @@ const browserRules = "If the change affects what a user sees or does in a web UI
 /** Repositories name this section differently, and a local shortcut can cover less than CI. */
 const requiredChecks = "the checks the repository documents in `AGENTS.md` or `CLAUDE.md`, under `## Checks` or a similar heading, and the lint, typecheck, test and build commands its CI workflows run on pull requests, for every package the change touches. If a documented shortcut covers less than CI does, run CI's own command too";
 
-const screenshotRules = "If the change affects what a user sees, save `before.png` (the commit you started from) and `after.png` directly under `$BB_THREAD_STORAGE`, with the same screen, data and viewport. Use invented test data only, and never commit them. End your summary with `SCREENSHOTS: saved`, or `SCREENSHOTS: none, <reason>` when nothing visible changed, there was no earlier version or the app could not run.";
+export const screenshotRules = "If the change affects what a user sees, save `before.png` (the commit you started from) and `after.png` directly under `$BB_THREAD_STORAGE`, with the same screen, data and viewport. Use invented test data only, and never commit them. End your summary with `SCREENSHOTS: saved`, or `SCREENSHOTS: none, <reason>` when nothing visible changed, there was no earlier version or the app could not run.";
+
+/** Replaces `screenshotRules` in projects where every ticket brings its own PR evidence. */
+export const evidenceRules = screenshotRules + " Also leave a short evidence report for the pull request, for every change, visible or not. Write it from the checks you ran anyway: do not start servers or repeat checks only for the report. " + reportRules;
+
+const fixCaptureRules = "The files you saved under `$BB_THREAD_STORAGE` must still show the whole ticket, not only this fix. Keep `before.png`. Retake `after.png` and correct evidence.json, if there is one, only where the fix changes what they show or say. Repeat the `SCREENSHOTS:` line in your summary.";
 
 const workerRole = "Use the supplied ticket as the tracker record. Ting runs the independent review after your commit. Do not start another review, spawn workers, push or open PRs.";
 
 const listSkills = (names: string[]) => names.map(name => `\`${name}\``).join(", ");
 
-export function implementerPrompt(ticket: Ticket, notes?: string, skill = defaultSkills.ticketSkill, specialists = noSpecialists.implement): string {
+export function implementerPrompt(ticket: Ticket, notes?: string, skill = defaultSkills.ticketSkill, specialists = noSpecialists.implement, captureRules = screenshotRules): string {
   const retry = notes?.trim()
     ? `
 An earlier attempt stopped or failed. Follow these notes for this attempt:
@@ -98,7 +104,7 @@ Rules:
 - ${infrastructureRules}
 - ${checkRules}
 - ${browserRules}
-- ${screenshotRules}
+- ${captureRules}
 - Never use \`--no-verify\`.
 - Keep the change to what the issue asks for.
 
@@ -182,14 +188,14 @@ export function fixPrompt(findings: string, skill = defaultSkills.ticketSkill): 
 ${infrastructureRules}
 ${checkRules}
 ${browserRules}
-${screenshotRules}
+${fixCaptureRules}
 ${workerRole}`, `<findings>
 ${findings}
 </findings>`);
 }
 
-export function screenshotNudgePrompt(): string {
-  return "Your change touches the UI, but your summary has no SCREENSHOTS line. " + screenshotRules + " " + browserRules + " Leave the working tree clean. Then reply with your full summary again, ending with that line.";
+export function screenshotNudgePrompt(captureRules = screenshotRules): string {
+  return "Your change touches the UI, but your summary has no SCREENSHOTS line. " + captureRules + " " + browserRules + " Leave the working tree clean. Then reply with your full summary again, ending with that line.";
 }
 
 export function commitNudgePrompt(): string {

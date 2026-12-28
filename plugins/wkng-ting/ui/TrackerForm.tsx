@@ -104,11 +104,11 @@ function TrackerFields({ project, onDone, suggested, accounts }: FormProps & {
           <Field label="PR evidence" htmlFor={ids.repo + "-evidence"} first>
             <select id={ids.repo + "-evidence"} className={input} value={evidence} onChange={e => setEvidence(e.target.value as typeof evidence)}>
               <option value="off">Off</option>
-              <option value="manual">Manual capture</option>
-              <option value="automatic">Automatic after a Ting push</option>
+              <option value="manual">Only when I ask</option>
+              <option value="automatic">With every ticket</option>
             </select>
           </Field>
-          <p className="px-4 pb-3 text-xs text-muted-foreground">Capture starts a separate Claude Code thread with mock data. Publishing always requires approval.</p>
+          <p className="px-4 pb-3 text-xs text-muted-foreground">With every ticket: the implementer saves screenshots and a short report while it works. Capturing from the Evidence tab starts a separate Claude Code thread. Publishing always needs your approval.</p>
           <Field label="Repository" htmlFor={ids.repo} first>
             <input
               id={ids.repo}

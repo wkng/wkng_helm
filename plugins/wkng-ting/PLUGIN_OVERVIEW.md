@@ -304,18 +304,20 @@ Ting never deletes source files. Other checkout branches and notes outside this 
 ## PR evidence
 
 Project settings → PR evidence starts **Off**. **Manual** enables capture on an open ticket PR.
-**Automatic** also starts capture following a successful Ting ticket push. External pushes
-require a refresh. Each capture starts a separate Claude Code thread in a managed worktree.
+**Automatic** has each implementer save its screenshots and evidence report while it works, so no
+extra thread runs. Capturing from the Evidence tab, in either mode, starts a separate Claude Code
+thread in a managed worktree. Use it for video, a demo, or when the implementer left no report.
 Use the target project's setup prompt to document its mock commands and supported states.
 
-The Evidence tab reads a local preview from the capture thread's storage. Keep that thread
-and checkout until publication. The worker compares the actual PR base and head, including
-the parent branch of a stack. On shared PRs the ticket title narrows what to demonstrate.
-A new base or head makes that comparison stale, even for an unrelated change.
+The Evidence tab reads a local preview from the storage of the thread that made it. Keep a capture
+thread and its checkout until publication. An implementer's report covers its ticket's own commits;
+a separate capture compares the PR base and head, and the ticket title narrows what to demonstrate.
+Evidence stays valid when later tickets add commits to a shared PR. It goes stale when Ting passes a
+new commit for the same ticket, its commit leaves the branch, or the PR closes.
 
 Review the text, media and any HTML source for private data. The worker's mock-data declaration
 is not a privacy scan. Only confirm publication after checking the preview. Ting checks the
-content digest, worktree and PR again, publishes ticket-specific artifacts with the selected
+content digest, a separate capture's worktree and the PR again, publishes ticket-specific artifacts with the selected
 GitHub account and updates its own block in the PR body. The GitHub CLI extension
 `github/gh-pr-artifact` is required for publication. Check both the artifact and PR body
 after any upload error. Uploads and body edits are separate GitHub operations.

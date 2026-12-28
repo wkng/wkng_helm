@@ -10,6 +10,7 @@ import {
 } from "@get-bb/plugin-sdk";
 import { z } from "zod";
 import { MAX_ISSUES_CAP, formatResult, type PendingPublication, type PublicationStore, type SpecPr, githubTracker, boardTracker, runIssue, selectIssues, ticketRun, type TingDeps, type Tracker } from "./ting.ts";
+import { evidenceRules } from "./prompts.ts";
 import { createGit, fetchBranch, requirePlanningDocs } from "./git.ts";
 import { createGitHub } from "./github.ts";
 import { afterDispatch, afterIdle, draft, draftForSpec, grillingLog, makeTickets, openDrafts, specLinks, startDraft, withPublishedSpec, withTickets, writeSpec, type Draft } from "./drafts.ts";
@@ -311,7 +312,7 @@ export default async function plugin(bb: BbPluginApi) {
 
   const acquire = publicationQueue();
   const evidence = evidenceService(bb, {
-    tracker: requireTracker, acquire,
+    tracker: requireTracker, acquire, run: key => readRecord(key.project, key),
     async title(key) {
       if (key.spec && /^S-\d+$/.test(key.spec) && /^T-\d+$/.test(key.ticket))
         return shared.evidenceTitle(Number(key.ticket.slice(2)));
@@ -359,7 +360,7 @@ export default async function plugin(bb: BbPluginApi) {
       }
       const result = await runIssue(
         deps,
-        { skills: await skillsFor(job.project, prior ? ["reviewSkill"] : ["ticketSkill", "reviewSkill"]), specialists: await specialistsFor(job.project, job.tracker.kind === "ting" ? shared.specialists(job.tracker.id) : []), maxIssues: MAX_ISSUES_CAP, baseBranch: job.trunk ?? (job.tracker.kind === "markdown" ? job.tracker.baseBranch : BASE_BRANCH), implementerTimeoutMs: 2 * 60 * 60_000, fixTimeoutMs: 60 * 60_000, reviewerTimeoutMs: 45 * 60_000 },
+        { skills: await skillsFor(job.project, prior ? ["reviewSkill"] : ["ticketSkill", "reviewSkill"]), captureRules: (await requireTracker(job.project)).evidence === "automatic" ? evidenceRules : undefined, specialists: await specialistsFor(job.project, job.tracker.kind === "ting" ? shared.specialists(job.tracker.id) : []), maxIssues: MAX_ISSUES_CAP, baseBranch: job.trunk ?? (job.tracker.kind === "markdown" ? job.tracker.baseBranch : BASE_BRANCH), implementerTimeoutMs: 2 * 60 * 60_000, fixTimeoutMs: 60 * 60_000, reviewerTimeoutMs: 45 * 60_000 },
         { ticket: job.ticket, spec: job.spec },
         signal,
         { notes: job.notes ?? undefined, resume: !!job.resume, specPr: job.specPr, reviewOnly: prior && {
@@ -369,12 +370,6 @@ export default async function plugin(bb: BbPluginApi) {
       if (job.tracker.kind === "ting" && result.outcome === "pass") shared.passed(job.tracker.id, job.repository, result.pr);
       if (job.tracker.kind === "github" && result.outcome === "pass") await deps.publication!.discard();
       log(formatResult(result));
-      if (result.outcome === "pass") {
-        release?.();
-        release = undefined;
-        await changes.drained();
-        await evidence.capture(job, true).catch(e => log("Evidence capture skipped: " + String(e)));
-      }
     } catch (error) {
       const reason = error instanceof Error ? error.message : String(error);
       log(`${runLabel(job)} run failed: ${reason}`);
