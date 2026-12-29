@@ -2,41 +2,33 @@ import { githubRest, isTrusted } from "./github.ts";
 import type { RunRecord } from "./run-record.ts";
 
 export type Review = { user: { id: number } | null; state: string; commit_id: string; submitted_at: string; author_association?: string };
-/** On a public repository anyone can approve, so only the approval of someone who belongs to it counts. */
-const decides = (r: Pick<Review, "state" | "author_association">) =>
-  r.state === "CHANGES_REQUESTED" || (r.state === "APPROVED" && isTrusted(r.author_association));
 type Pull = {
   number: number; state: string; merged: boolean; user: { id: number };
   base: { ref: string; sha?: string }; head: { ref: string; sha: string; repo: { full_name: string } | null };
 };
 
+/** What each person last decided. Any approval withdraws their own request, but only one from someone who belongs to the repository counts. */
+function lastVotes<T extends Omit<Review, "submitted_at">>(pr: Pull, reviews: T[]) {
+  const last = new Map<number, T>();
+  for (const r of reviews) {
+    if (!r.user || r.user.id === pr.user.id) continue;
+    if (r.state === "DISMISSED" || r.state === "APPROVED") last.delete(r.user.id);
+    if (r.state === "CHANGES_REQUESTED" || (r.state === "APPROVED" && isTrusted(r.author_association))) last.set(r.user.id, r);
+  }
+  return [...last.values()];
+}
+
 export function reviewStatus(pr: Pull, reviews: Omit<Review, "submitted_at">[], run: Pick<RunRecord, "outcome" | "rounds">) {
   if (pr.merged) return "Merged";
   if (pr.state !== "open") return "Closed without merge";
-  const votes = new Map<number, string>();
-  for (const r of reviews) {
-    if (!r.user || r.user.id === pr.user.id || r.commit_id !== pr.head.sha) continue;
-    if (r.state === "DISMISSED") votes.delete(r.user.id);
-    if (decides(r)) votes.set(r.user.id, r.state);
-  }
+  const votes = lastVotes(pr, reviews.filter(r => r.commit_id === pr.head.sha)).map(r => r.state);
   const last = run.rounds.at(-1);
-  if ([...votes.values()].includes("CHANGES_REQUESTED")) return "Changes requested";
-  if ([...votes.values()].includes("APPROVED")) return "Approved";
+  if (votes.includes("CHANGES_REQUESTED")) return "Changes requested";
+  if (votes.includes("APPROVED")) return "Approved";
   if (last?.commit === pr.head.sha && last.pass === false) return "Changes requested";
   if (run.outcome?.kind === "approved" && run.outcome.commit === pr.head.sha ||
       run.outcome?.kind === "pass" && last?.pass && last.commit === pr.head.sha) return "Approved";
   return "In review";
-}
-
-/** What each person last decided on the PR, on any commit. */
-function lastVotes(pr: Pull, reviews: Review[]) {
-  const last = new Map<number, Review>();
-  for (const r of reviews) {
-    if (!r.user || r.user.id === pr.user.id) continue;
-    if (r.state === "DISMISSED") last.delete(r.user.id);
-    if (decides(r)) last.set(r.user.id, r);
-  }
-  return [...last.values()];
 }
 
 export async function inspectPull(repository: string, token: string, number: number, run: RunRecord) {

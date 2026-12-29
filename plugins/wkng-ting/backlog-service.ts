@@ -270,16 +270,17 @@ export function backlogService(bb: BbPluginApi, ops: {
    * Requested changes or a failed review do, and so does a head without the reviewed commit.
    */
   async function sharedVerdict(note: string, head: string, run: RunRecord, votes: Review[], holds: (tip: string, commit: string) => Promise<boolean>) {
-    if (note !== "In review") return note;
+    if (note !== "In review" && note !== "Approved") return note;
     const { outcome } = run;
     const own = outcome?.kind === "approved" ? outcome.commit : run.rounds.at(-1)?.commit;
     // A commit without the reviewed one is older than this ticket's code or its fix, so the request is not about it.
-    for (const r of votes) if (r.state === "CHANGES_REQUESTED" && (!own || await holds(r.commit_id, own))) return "Awaiting re-review";
-    if (outcome?.kind === "approved" || outcome?.kind === "pass") return own && await holds(head, own) ? "Approved" : note;
+    if (note === "In review") for (const r of votes) if (r.state === "CHANGES_REQUESTED" && (!own || await holds(r.commit_id, own))) return "Awaiting re-review";
+    if (!own) return note;
+    if (outcome?.kind === "approved" || outcome?.kind === "pass") return await holds(head, own) ? "Approved" : "In review";
     // A person can overrule a failed review, after it ended and on a commit that has this ticket's code.
     const approval = votes.find(r => r.state === "APPROVED" && Date.parse(r.submitted_at) >= Date.parse(run.finishedAt ?? ""));
-    if (own && approval && await holds(approval.commit_id, own) && await holds(head, approval.commit_id)) return "Approved";
-    return requestedChanges(outcome) ? "Awaiting re-review" : note;
+    if (approval && await holds(approval.commit_id, own) && await holds(head, approval.commit_id)) return "Approved";
+    return requestedChanges(outcome) ? "Awaiting re-review" : "In review";
   }
 
   /** Ask GitHub about the PRs that ship a spec. A ticket does not always know its spec's PR. */

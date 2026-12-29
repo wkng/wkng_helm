@@ -66,9 +66,9 @@ function fakeGitHub(repository = "team/web", first = 100) {
       reviews.push({ number, user: { id: 2 }, state: "APPROVED", commit_id: p.head.sha, submitted_at: new Date().toISOString(), author_association });
     },
     /** A person asks for changes on the PR's current commit. */
-    requestChanges(number: number) {
+    requestChanges(number: number, author_association = "MEMBER") {
       const p = view(pulls.find(p => p.number === number)!);
-      reviews.push({ number, user: { id: 2 }, state: "CHANGES_REQUESTED", commit_id: p.head.sha, submitted_at: new Date().toISOString() });
+      reviews.push({ number, user: { id: 2 }, state: "CHANGES_REQUESTED", commit_id: p.head.sha, submitted_at: new Date().toISOString(), author_association });
     },
     /** A reviewed commit reaches the spec branch, and its PR if there is none yet. */
     land(branch: string, title: string) {
@@ -377,6 +377,33 @@ test("a change request stays open when the PR moves on, until a review passes a 
   assert.equal((await f.ticket(a.id)).state.column, "Done");
 });
 
+test("an outsider can withdraw their change request by approving", async t => {
+  const f = setup(t);
+  const add = await f.shared();
+  const a = await add("First", "proj_web");
+  await f.run(a.id);
+  f.pass();
+  f.hub.requestChanges(100, "NONE");
+  await f.reconcile();
+  assert.equal((await f.ticket(a.id)).state.column, "Review");
+  f.hub.approve(100, "NONE");
+  await f.reconcile();
+  assert.equal((await f.ticket(a.id)).state.column, "Done");
+});
+
+test("an approval from before a failed re-review does not overrule it", async t => {
+  const f = setup(t);
+  const add = await f.shared();
+  const a = await add("First", "proj_web");
+  await f.run(a.id);
+  f.pass();
+  f.hub.approve(100);
+  await f.reconcile();
+  f.records.set(`T-${a.id}`, { ...f.records.get(`T-${a.id}`)!, outcome: { kind: "changes", updated: false }, finishedAt: "2100-01-01T00:00:00Z" });
+  await f.reconcile();
+  assert.equal((await f.ticket(a.id)).state.column, "Review");
+});
+
 test("votes on a commit without a ticket's code say nothing about that ticket", async t => {
   for (const vote of ["requestChanges", "approve"] as const) {
     const f = setup(t);
@@ -446,8 +473,11 @@ test("a ticket is not Done once its code is gone from the PR", async t => {
   await f.reconcile();
   assert.equal((await f.ticket(a.id)).state.column, "Review");
   await assert.rejects(f.run(b.id), /Waiting for T-1/);
-  // Approving the PR without that code says nothing about this ticket once the PR moves on.
+  // Approving the PR without that code says nothing about this ticket.
   f.hub.approve(100);
+  await f.reconcile();
+  assert.equal((await f.ticket(a.id)).state.column, "Review");
+  await assert.rejects(f.run(b.id), /Waiting for T-1/);
   f.hub.land((await f.board()).branch, "Later ticket");
   await f.reconcile();
   assert.equal((await f.ticket(a.id)).state.column, "Review");

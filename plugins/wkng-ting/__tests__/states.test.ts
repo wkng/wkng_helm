@@ -42,6 +42,8 @@ const table: [name: string, facts: Partial<SpecFacts>, state: string, line: stri
   ["one failure and nothing running", { tickets: [stuck(1), ticket(2)] }, "Stopped", "“Ticket 1” still had bugs after 5 reviews"],
   ["one failure while the rest continues", { tickets: [stuck(1), writing(2)] }, "Running", /Ticket 2/],
   ["one failure in a run that continues", { tickets: [stuck(1), ticket(2)], session: live }, "Running", "Starting the next ticket"],
+  ["old failures while a new run starts its last ticket", { tickets: [stuck(1), stuck(2), writing(3)], session: { ...live, remaining: 0 } }, "Running", "Building “Ticket 3”"],
+  ["two failures in a run that paused", { tickets: [stuck(1), stuck(2), writing(3)], session: { ...live, paused: true } }, "Stopped", /Ticket 1/],
   ["two failures", { tickets: [stuck(1), ended(2, { kind: "fail", reason: "The token expired" }), writing(3)] }, "Stopped", /Ticket 1/],
   ["a run that crashed", { tickets: [ticket(1, { result: "Interrupted", run: { phase: "implementing", rounds: 0, outcome: null } })] }, "Stopped", "“Ticket 1” was interrupted"],
   ["stopped by the user", { tickets: [ended(1, { kind: "stopped" })] }, "Stopped", "“Ticket 1” was stopped, code is saved"],

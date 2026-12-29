@@ -15,6 +15,8 @@ test("only current independent reviews count, with latest decision per reviewer"
   const changes = { ...approve, state: "CHANGES_REQUESTED" };
   assert.equal(reviewStatus(pr, [changes, approve], run), "Approved");
   assert.equal(reviewStatus(pr, [approve, { ...changes, user: { id: 3 } }], run), "Changes requested");
+  const outsider = { author_association: "NONE", user: { id: 4 } };
+  assert.equal(reviewStatus(pr, [{ ...changes, ...outsider }, { ...approve, ...outsider }], run), "In review");
 });
 
 test("read-only re-review is pinned to HEAD and only merge finishes a ticket", () => {

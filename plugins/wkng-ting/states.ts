@@ -140,7 +140,8 @@ export function specState(facts: SpecFacts): { state: SpecState; line: string } 
   const running = tickets.filter(t => t.running);
   const open = facts.pulls.filter(p => p.state !== "merged");
   const finished = tickets.length > 0 && tickets.every(t => t.status === "done");
-  const live = !!session && !session.paused && session.remaining > 0;
+  const active = !!session && !session.paused;
+  const live = active && session.remaining > 0;
   const problems = tickets.flatMap(t => { const p = problem(facts, t); return p ? [{ ...p, t }] : []; });
 
   if (facts.dropped) {
@@ -162,7 +163,8 @@ export function specState(facts: SpecFacts): { state: SpecState; line: string } 
   if (session?.halted === "blocked" && !running.length && !finished) return { state: "Needs you", line: session.message };
 
   const failed = problems.filter(p => p.kind === "failed");
-  if (failed.length > 1 || (problems.length && !running.length && !live)) {
+  // A new run goes on past older failures, and pauses itself when two of its own tickets fail.
+  if ((failed.length > 1 && !active) || (problems.length && !running.length && !live)) {
     const { t, kind, line } = failed[0] ?? problems[0]!;
     return { state: "Stopped", line: kind === "stopped" ? `${named(t)} was stopped, code is saved`
       : line === "Interrupted" ? `${named(t)} was interrupted`
