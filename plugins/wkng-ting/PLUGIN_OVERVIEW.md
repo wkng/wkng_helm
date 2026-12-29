@@ -150,7 +150,7 @@ its plan and tickets before uninstalling Ting, which removes plugin data.
   Paste the GitHub PR URL. In Single PR mode, tickets for that repository use its latest head and append to the same PR.
   A closed, replaced or rewritten branch that loses the linked commit stops the run. Other repositories keep their own branches.
 - Add tickets, choose an implementation project or leave them unassigned, and optionally select a
-  prerequisite in the same spec. A dependency can span repositories. A Done prerequisite unblocks work in the same project. In another project its PR must also be merged.
+  prerequisite in the same spec. A dependency can span repositories. A Done prerequisite unblocks work in the same repository. In another repository the spec PR must also be merged.
 - In project settings, choose Ting and configure the GitHub repository and account to run code.
   An existing GitHub Issues project can also implement shared tickets using its configured repository.
   A Ready ticket with a project and no open dependency has an **Implement** button.
@@ -165,8 +165,8 @@ its plan and tickets before uninstalling Ting, which removes plugin data.
 
 Three slots are shared across projects. Choose **Implement** on independent Ready tickets, even
 in the same shared spec. When all slots are in use, **Queue** reserves a place. Dependencies
-still gate admission: in a single-PR spec, a prerequisite in the same project unblocks the next
-ticket as soon as it is Done. One in another project must also be merged, and when nothing else can run
+still gate admission: in a single-PR spec, a prerequisite in the same repository unblocks the next
+ticket as soon as it is Done. One in another repository must also be merged, and when nothing else can run
 the spec asks you to merge that PR. Implementation and review run in separate worktrees. Only one ticket at
 a time publishes for a spec and repository.
 
@@ -194,7 +194,7 @@ automatically** then starts the next one after the next sync. Setting a ticket t
 When every ticket is in, merge the spec PR into the base. Ting never merges.
 
 If a ticket owns the spec PR, for example after linking a PR, it is Done with the note **Spec PR open**
-once it is approved. A dependency in another project always waits for the merge.
+once it is approved. A dependency in another repository always waits for the spec PR to merge.
 
 If opening the spec PR or a ticket PR fails, start or **Retry** the ticket again and Ting continues from the
 saved commit. If a PR closed without merging or a branch diverged, check it on GitHub.

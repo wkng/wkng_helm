@@ -7,7 +7,7 @@ import { projectPlans, searchPlans, sharedPath, specView, summary, ticketView, t
 
 const projects = [{ id: "proj_a", name: "One" }, { id: "proj_b", name: "Two" }];
 const first = { id: 8, revision: 1, title: "Build API", body: "", status: "ready" as const, after: null,
-  project: "proj_a", spec: 7, specialists: [], pr: null, running: false, result: null, run: null };
+  project: "proj_a", spec: 7, specialists: [], pr: null, repository: null, unmerged: null, running: false, result: null, run: null };
 const second = { ...first, id: 9, title: "Ship UI", project: "proj_b", after: 8 };
 const plan: Plan = { strategy: "single", docsCommit: null, docsPr: null, id: 7, branch: "test", title: "Release", body: "", thread: null, planningProject: null, revision: 1, tickets: [first, second], state: { state: "Ready to run", line: "" } };
 const merged = { state: "Merged" as const, line: "Merged" };
@@ -97,7 +97,7 @@ test("a Done ticket names the PR that has to merge, and still releases the next 
   const view = specView({ ...plan, tickets: [t, { ...second, project: t.project }] }, projects);
   assert.deepEqual(view.tickets.map(statusText), ["Approved · waiting for PR #53 to merge", "ready"]);
   assert.equal(statusText(specView({ ...plan, tickets: [{ ...t, syncNote: null }] }, projects).tickets[0]), "Approved · waiting for PR #53 to merge");
-  const elsewhere = { ...plan, tickets: [t, second] };
+  const elsewhere = { ...plan, tickets: [{ ...t, unmerged: t.pr }, second] };
   assert.deepEqual(specView(elsewhere, projects).tickets.map(statusText), ["Approved · waiting for PR #53 to merge", "waits on T-8"]);
   assert.equal(ticketView(elsewhere, second, projects).blockedBy[0].state, "open");
 });

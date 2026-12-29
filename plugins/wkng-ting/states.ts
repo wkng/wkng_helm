@@ -1,5 +1,5 @@
 // The one place that decides the state of a spec and the column of a ticket. It only reads the facts it is given.
-import { dependencyReady, unmergedPull, type StoredSpec, type StoredTicket } from "./backlog.ts";
+import { dependencyReady, unmergedPull, type Placement, type StoredSpec, type StoredTicket } from "./backlog.ts";
 import { MAX_REVIEW_ROUNDS, requestedChanges, type RunRecord } from "./run-record.ts";
 
 export const columns = ["To do", "Ready", "Running", "Review", "Done"] as const;
@@ -10,7 +10,7 @@ export const specStates = ["Dropped", "Merged", "Needs you", "Stopped", "Paused"
   "Fixing checks", "Final review", "Ready to merge", "Waiting for approval", "Ready to run", "Draft"] as const;
 export type SpecState = (typeof specStates)[number];
 
-export type TicketFacts = StoredTicket & {
+export type TicketFacts = StoredTicket & Placement & {
   running: boolean;
   /** What the last run left to look at; null when nothing keeps the ticket from starting. */
   result: string | null;
@@ -61,13 +61,12 @@ function waitsFor(plan: Tickets, t: TicketFacts): { ticket: TicketFacts; pr: str
   const ahead = plan.strategy !== "stacked" || t.status !== "ready" || t.running ? undefined
     : unmergedPull(plan.tickets, t) ?? plan.tickets.find(other => other.id !== t.id && other.project === t.project && other.running);
   const ticket = prior && !dependencyReady(t, prior) ? prior : ahead;
-  return ticket ? { ticket, pr: !ticket.running && (ticket.status === "done" || awaitsMerge(plan, ticket)) ? ticket.pr : null } : null;
+  return ticket ? { ticket, pr: ticket.running ? null : ticket.status === "done" ? ticket.unmerged : awaitsMerge(plan, ticket) ? ticket.pr : null } : null;
 }
 
-/** The ticket whose pull request must merge before `t` can start. */
+/** The pull request that must merge before `t` can start. */
 export function mergeBefore(plan: Tickets, t: TicketFacts) {
-  const waits = waitsFor(plan, t);
-  return waits?.pr ? waits.ticket : undefined;
+  return waitsFor(plan, t)?.pr;
 }
 
 /** Why a ticket that isn't running does not go on: a person has to act, its run failed, or a person stopped it. */

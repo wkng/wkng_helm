@@ -328,7 +328,7 @@ function Workflow({ spec }: { spec: Spec }) {
   const ahead = spec.strategy === "stacked" ? tickets.map(t => unmergedPull(spec.tickets, t)).find(Boolean) : undefined;
   const elsewhere = next ? undefined : tickets.map(t => mergeBefore(spec, t)).find(Boolean);
   const merge = ahead ? `T-${ahead.id} has an open PR. It must merge before the next ticket.`
-    : elsewhere && `Merge PR #${elsewhere.pr?.split("/").pop()} to continue.`;
+    : elsewhere && `Merge PR #${elsewhere.split("/").pop()} to continue.`;
   if ((!spec.thread && !elsewhere) || (!session && !next && !merge)) return null;
   const control = (action: "start" | "next" | "pause" | "stop") => {
     const selection = action === "next" && next ? [next] : action === "start" ? tickets : [];

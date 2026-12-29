@@ -1,7 +1,7 @@
 import { githubRest } from "./github.ts";
 import type { RunRecord } from "./run-record.ts";
 
-type Review = { user: { id: number } | null; state: string; commit_id: string; submitted_at: string };
+export type Review = { user: { id: number } | null; state: string; commit_id: string; submitted_at: string };
 type Pull = {
   number: number; state: string; merged: boolean; user: { id: number };
   base: { ref: string; sha?: string }; head: { ref: string; sha: string; repo: { full_name: string } | null };
@@ -25,8 +25,8 @@ export function reviewStatus(pr: Pull, reviews: Omit<Review, "submitted_at">[], 
   return "In review";
 }
 
-/** Someone asked for changes after the ticket's last review began, on any commit, and has not approved since. */
-function unansweredRequest(pr: Pull, reviews: Review[], run: Pick<RunRecord, "queuedAt" | "rounds">) {
+/** What each person last decided on the PR after the ticket's last review began, on any commit. */
+function laterVotes(pr: Pull, reviews: Review[], run: Pick<RunRecord, "queuedAt" | "rounds">) {
   const since = Date.parse(run.rounds.at(-1)?.startedAt ?? run.queuedAt);
   const last = new Map<number, Review>();
   for (const r of reviews) {
@@ -34,7 +34,7 @@ function unansweredRequest(pr: Pull, reviews: Review[], run: Pick<RunRecord, "qu
     if (r.state === "DISMISSED") last.delete(r.user.id);
     if (r.state === "APPROVED" || r.state === "CHANGES_REQUESTED") last.set(r.user.id, r);
   }
-  return [...last.values()].some(r => r.state === "CHANGES_REQUESTED" && Date.parse(r.submitted_at) >= since);
+  return [...last.values()].filter(r => Date.parse(r.submitted_at) >= since);
 }
 
 export async function inspectPull(repository: string, token: string, number: number, run: RunRecord) {
@@ -50,7 +50,7 @@ export async function inspectPull(repository: string, token: string, number: num
       if (batch.length < 100) break;
     }
   }
-  return { pr, note: reviewStatus(pr, reviews, run), unanswered: unansweredRequest(pr, reviews, run) };
+  return { pr, note: reviewStatus(pr, reviews, run), later: laterVotes(pr, reviews, run) };
 }
 
 export async function pullState(repository: string, token: string, number: number) {

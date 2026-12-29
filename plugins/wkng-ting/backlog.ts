@@ -115,9 +115,20 @@ export function unmergedPull<T extends StoredTicket>(tickets: T[], t: StoredTick
   return tickets.find(o => o.id !== t.id && o.project === t.project && o.status === "review" && !!o.pr);
 }
 
+export function inRepository(pr: string | null, repository: string | null) {
+  return !!pr && !!repository && pr.toLowerCase().startsWith(`https://github.com/${repository}/pull/`.toLowerCase());
+}
+
+/** What decides whether a ticket can build on another one's work. Two projects can share a repository. */
+export type Placement = {
+  repository: string | null;
+  /** The PR that has to merge before another repository can use this Done ticket's work. */
+  unmerged: string | null;
+};
+
 /** The next ticket builds on the spec's PR, which another repository cannot see until it merges. */
-export function dependencyReady(current: StoredTicket, previous: StoredTicket) {
-  return previous.status === "done" && (current.project === previous.project || isMerged(previous));
+export function dependencyReady(current: Pick<StoredTicket, "project"> & Pick<Placement, "repository">, previous: StoredTicket & Pick<Placement, "unmerged">) {
+  return previous.status === "done" && (current.project === previous.project || inRepository(previous.pr, current.repository) || !previous.unmerged);
 }
 
 /** The PRs that ship a spec, one or more per repository. A ticket's own PR into the spec PR is not one of them. */
@@ -195,7 +206,7 @@ export function createBacklog(db: Database, busy: (ticket: StoredTicket) => bool
     if (id) {
       const current = ticket(id);
       if (busy(current)) throw new Error("Stop this ticket before editing it.");
-      if (current.pr && status === "done" && current.status !== "done")
+      if (current.pr && status === "done" && current.status !== "done" && current.syncNote !== "Merged")
         throw Error("Sync this ticket's PR before marking it done.");
       if (plan.strategy === "stacked" && current.pr && status === "ready")
         throw new Error("This ticket already has a stack PR. Use another ticket for follow-up work.");
@@ -335,13 +346,14 @@ export function createBacklog(db: Database, busy: (ticket: StoredTicket) => bool
     if (!row) throw new Error("Spec changed. Check show-plan before publishing docs.");
     return storedSpec.parse(row);
   }
-  function prepareRun(id: number) {
+  function prepareRun(id: number, repository: string | null = null) {
     const t = ticket(id);
     if (t.status !== "ready") throw new Error("Mark this ticket ready before running it.");
     if (!t.project) throw new Error("Choose a project to implement this ticket.");
     const parent = spec(t.spec);
-    const prior = t.after ? ticket(t.after) : null;
-    if (prior && !dependencyReady(t, prior)) throw new Error(prior.status === "done" ? `Waiting for T-${prior.id}. Merge PR #${prior.pr!.split("/").pop()} to continue.`
+    const after = t.after ? ticket(t.after) : null;
+    const prior = after && { ...after, unmerged: unmerged(list().find(s => s.id === t.spec)!, after) };
+    if (prior && !dependencyReady({ ...t, repository }, prior)) throw new Error(prior.unmerged ? `Waiting for T-${prior.id}. Merge PR #${prior.unmerged.split("/").pop()} to continue.`
       : `Waiting for T-${prior.id} to finish${parent.strategy === "stacked" ? " and merge" : ""}.`);
     if (parent.docsCommit && !parent.docsPr) throw new Error("Finish publishing the planning docs before starting tickets.");
     return {
@@ -490,10 +502,17 @@ export function createBacklog(db: Database, busy: (ticket: StoredTicket) => bool
       return { ...p, state: p.state === "merged" ? p.state : saved };
     });
   }
+  /** The PR that ships a Done ticket's work, while it is not merged. A ticket's own PR may only lead into the spec PR. */
+  function unmerged(plan: ReturnType<typeof list>[number], t: StoredTicket) {
+    if (t.status !== "done" || !t.pr) return null;
+    const pulls = pullsOf(plan);
+    const own = pulls.find(p => p.url.toLowerCase() === t.pr!.toLowerCase());
+    return (own ? [own] : pulls.filter(p => inRepository(t.pr, p.repository))).find(p => p.state !== "merged")?.url ?? null;
+  }
   function savePullState(repository: string, number: number, state: "open" | "merged" | "closed") {
     db.prepare("INSERT INTO pull_states(repository,number,state) VALUES(?,?,?) ON CONFLICT DO UPDATE SET state=excluded.state").run(repository, number, state);
   }
-  return { pullsOf, savePullState, needsSpecPull, recordSpecPull, syncLayer, sync, codePull, stackPlan, pending, remember, forget, linkPull, runBranch, remove, recordDocs, linkedPlan, list, spec, ticket, createPlan, saveSpec, saveTicket, prepareRun, passed, attach, forThread };
+  return { pullsOf, unmerged, savePullState, needsSpecPull, recordSpecPull, syncLayer, sync, codePull, stackPlan, pending, remember, forget, linkPull, runBranch, remove, recordDocs, linkedPlan, list, spec, ticket, createPlan, saveSpec, saveTicket, prepareRun, passed, attach, forThread };
 }
 
 export function exportPlan(spec: StoredSpec & { tickets: StoredTicket[] }) {

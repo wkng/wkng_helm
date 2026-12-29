@@ -5,7 +5,7 @@ import { specManager, type Plan, type Item } from "../spec-manager.ts";
 
 function fixture() {
   const item = (id: number): Item => ({ id, spec: 7, revision: 1, title: "Work", body: "", status: "ready",
-    project: "proj_web", after: null, specialists: [], pr: null, running: false, result: null, run: null });
+    project: "proj_web", after: null, specialists: [], pr: null, repository: null, unmerged: null, running: false, result: null, run: null });
   const a = item(1), b = item(2);
   const plan: Plan = { id: 7, title: "Spec", body: "", revision: 1, docsCommit: null, docsPr: null,
     thread: "thr_spec", branch: "spec", planningProject: "proj_web", strategy: "single", tickets: [a, b] };
@@ -220,11 +220,12 @@ test("cross-project dependencies resume on merge unless explicitly paused", asyn
     f.b.project = "proj_api";
     await f.control("start");
     await tick();
+    f.a.unmerged = "https://github.com/o/r/pull/42";
     await f.finish();
     const waited = ["start 1", "1 Merge PR #42 to continue."];
     assert.deepEqual(f.events, waited);
     if (paused) await f.control("pause");
-    Object.assign(f.a, { status: "done", syncNote: "Merged" });
+    Object.assign(f.a, { status: "done", syncNote: "Merged", unmerged: null });
     f.manager.refresh();
     await tick();
     assert.deepEqual(f.events, paused ? waited : [...waited, "start 2"]);

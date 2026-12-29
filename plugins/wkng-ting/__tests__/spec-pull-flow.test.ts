@@ -42,7 +42,7 @@ function fakeGitHub(repository = "team/web", first = 100) {
     if (route.startsWith("GET /git/commits/")) return Response.json({ tree: { sha: "tree" } });
     if (route === "POST /git/commits") return Response.json({ sha: commit(...body.parents) });
     if (route === "POST /git/refs") { refs.set(body.ref.replace("refs/heads/", ""), body.sha); return Response.json({}); }
-    if ((m = /^GET \/compare\/(.+)\.\.\.(.+)$/.exec(route))) {
+    if ((m = /^GET \/compare\/(.+)\.\.\.([^?]+)/.exec(route))) {
       const [a, b] = [m[1]!, m[2]!].map(r => refs.get(r) ?? r);
       return Response.json({ status: history.get(b!)!.has(a!) ? "ahead" : "diverged", files: [], ahead_by: 1 });
     }
@@ -60,6 +60,11 @@ function fakeGitHub(repository = "team/web", first = 100) {
   }
   return {
     fetch, pulls, refs, commit, fail(route: string) { failNext = route; },
+    /** A person approves the PR's current commit. */
+    approve(number: number) {
+      const p = view(pulls.find(p => p.number === number)!);
+      reviews.push({ number, user: { id: 2 }, state: "APPROVED", commit_id: p.head.sha, submitted_at: new Date().toISOString() });
+    },
     /** A person asks for changes on the PR's current commit. */
     requestChanges(number: number, submitted_at = new Date().toISOString()) {
       const p = view(pulls.find(p => p.number === number)!);
@@ -94,7 +99,8 @@ function setup(t: TestContext) {
   };
   const hub = fakeGitHub();
   const api = fakeGitHub("team/api", 200);
-  const paths = { proj_web: checkout("team/web"), proj_api: checkout("team/api") };
+  const paths = { proj_web: checkout("team/web"), proj_api: checkout("team/api"), proj_web2: "" };
+  paths.proj_web2 = paths.proj_web;
   t.mock.method(globalThis, "fetch", (url: string, init?: RequestInit) => (url.includes("/repos/team/api") ? api : hub).fetch(url, init));
   const db = new DatabaseSync(":memory:");
   const records = new Map<string, RunRecord>();
@@ -147,7 +153,7 @@ function setup(t: TestContext) {
   const { handlers } = service;
   const board = async () => (await handlers.backlog())[0]!;
   const ticket = async (id: number) => (await board()).tickets.find(t => t.id === id)!;
-  return { hub, api, db, pass, handlers, commands: service.commands, reviewed: service.reviewed, sent, pushes, jobs, work, board, ticket, reconcile: service.reconcile,
+  return { hub, api, db, records, pass, handlers, commands: service.commands, reviewed: service.reviewed, sent, pushes, jobs, work, board, ticket, reconcile: service.reconcile,
     /** The current run ends with findings and leaves its commits in the worktree. */
     changesRequested() {
       const job = jobs.at(-1)!;
@@ -163,11 +169,12 @@ function setup(t: TestContext) {
     },
     async shared() {
       const spec = await handlers.saveSpec({ title: "Checkout", body: "" });
-      return (title: string, project: "proj_web" | "proj_api", after: number | null = null) =>
+      return (title: string, project: "proj_web" | "proj_web2" | "proj_api", after: number | null = null) =>
         handlers.saveTicket({ spec: spec.id, title, body: "", project, status: "ready", after });
     },
     async run(id: number) { await handlers.runTicket({ id, revision: (await ticket(id)).revision }); },
-    async done(id: number) { const { running: _, result: __, ...t } = await ticket(id); return handlers.saveTicket({ ...t, status: "done" }); },
+    async set(id: number, status: "todo" | "done") { const { running: _, result: __, ...t } = await ticket(id); return handlers.saveTicket({ ...t, status }); },
+    async done(id: number) { return this.set(id, "done"); },
   };
 }
 
@@ -373,4 +380,95 @@ test("after the upgrade, a passed ticket whose PR moved on becomes Done at the n
   f.db.exec("UPDATE tickets SET status='review', syncNote='In review', syncedHead='old'");
   await f.reconcile();
   assert.equal((await f.ticket(a.id)).state.column, "Done");
+});
+
+test("a failed re-review takes Done back after the PR moved on, until a person approves", async t => {
+  for (const outcome of [{ kind: "changes", updated: false }, { kind: "fail", reason: "The token expired" }] as const) {
+    const f = setup(t);
+    const add = await f.shared();
+    const a = await add("First", "proj_web"), b = await add("Second", "proj_web"), c = await add("Third", "proj_web", a.id);
+    await f.run(a.id);
+    f.pass();
+    await f.run(b.id);
+    f.pass();
+    await f.reconcile();
+    f.records.set(`T-${a.id}`, { ...f.records.get(`T-${a.id}`)!, outcome });
+    await f.reconcile();
+    await f.reconcile();
+    assert.deepEqual((await f.board()).tickets.map(t => t.state.column), ["Review", "Done", "Ready"]);
+    await assert.rejects(f.run(c.id), /Waiting for T-1/);
+    f.hub.approve(100);
+    f.hub.land((await f.board()).branch, "Later ticket");
+    await f.reconcile();
+    assert.equal((await f.ticket(a.id)).state.column, "Done");
+  }
+});
+
+test("a ticket is not Done once its code is gone from the PR", async t => {
+  const f = setup(t);
+  const add = await f.shared();
+  const a = await add("First", "proj_web"), b = await add("Second", "proj_web", a.id);
+  await f.run(a.id);
+  f.pass();
+  await f.reconcile();
+  f.hub.refs.set((await f.board()).branch, f.hub.commit(f.hub.refs.get("main")!));
+  await f.reconcile();
+  assert.equal((await f.ticket(a.id)).state.column, "Review");
+  await assert.rejects(f.run(b.id), /Waiting for T-1/);
+});
+
+test("after the upgrade, a ticket approved by a re-review becomes Done although its PR moved on", async t => {
+  const f = setup(t);
+  const add = await f.shared();
+  const a = await add("First", "proj_web");
+  await f.run(a.id);
+  f.pass();
+  const run = f.records.get(`T-${a.id}`)!;
+  f.records.set(`T-${a.id}`, { ...run, outcome: { kind: "approved", commit: run.rounds[0]!.commit! } });
+  f.hub.land((await f.board()).branch, "Later ticket");
+  f.db.exec("UPDATE tickets SET status='review', syncNote='In review', syncedHead='old'");
+  await f.reconcile();
+  assert.equal((await f.ticket(a.id)).state.column, "Done");
+});
+
+test("a merged ticket moved to To do can be set back to Done", async t => {
+  const f = setup(t);
+  const add = await f.shared();
+  const a = await add("First", "proj_web");
+  await f.run(a.id);
+  f.pass();
+  f.hub.squash(100);
+  await f.reconcile();
+  await f.set(a.id, "todo");
+  const saved = await f.done(a.id);
+  assert.deepEqual([saved.status, saved.syncNote], ["done", "Merged"]);
+});
+
+test("a ticket in another project on the same repository starts before the merge", async t => {
+  const f = setup(t);
+  const add = await f.shared();
+  const a = await add("API", "proj_web"), b = await add("Form", "proj_web2", a.id);
+  await f.run(a.id);
+  f.pass();
+  await f.reconcile();
+  assert.equal((await f.board()).state.state, "Ready to run");
+  await f.run(b.id);
+  assert.equal(f.pass(), 100);
+});
+
+test("with a PR per ticket, another repository waits for the spec PR to merge", async t => {
+  const f = setup(t);
+  const [a] = await f.plan();
+  const c = await f.handlers.saveTicket({ spec: a.spec, title: "Other repository", body: "", project: "proj_api", status: "ready", after: a.id });
+  await f.run(a.id);
+  await f.work();
+  f.hub.squash(101);
+  await f.reconcile();
+  assert.equal((await f.ticket(a.id)).state.column, "Done");
+  assert.equal((await f.ticket(c.id)).state.line, "Waits for PR #100 to merge");
+  await assert.rejects(f.run(c.id), /Merge PR #100 to continue/);
+  f.hub.squash(100);
+  await f.reconcile();
+  assert.equal((await f.ticket(c.id)).state.waitsFor, null);
+  await f.run(c.id);
 });

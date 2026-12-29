@@ -61,7 +61,7 @@ For a new shared spec, choose Spec PR + ticket PRs or pass `--stacked` to `creat
 Otherwise use Single PR. Independent Ready tickets can share the three global slots. Ting serializes publication per spec and repository, then rechecks and reviews reconciled changes. In stacked mode, Ting opens one
 draft spec PR per repository when the first ticket starts, unless a planning or linked PR exists. Tickets in a project
 run one at a time, and each gets a draft PR into the spec PR. The next ticket starts after a human merges that PR.
-Other projects wait for the merge. Leave merging to the human. Never register these PRs as a GitHub stack. Retry finishes an interrupted publication instead of implementing again.
+Other repositories wait for the merge. Leave merging to the human. Never register these PRs as a GitHub stack. Retry finishes an interrupted publication instead of implementing again.
 
 For an existing open PR, use Read spec → Link PR or
 `bb wkng-ting link-pr --spec N --revision R --project proj_ID --url URL` with the spec revision.

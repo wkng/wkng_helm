@@ -5,11 +5,11 @@ import { specState, ticketState, type PullFact, type SpecFacts, type TicketFacts
 
 const ticket = (id: number, over: Partial<TicketFacts> = {}): TicketFacts => ({
   id, spec: 7, revision: 1, title: `Ticket ${id}`, body: "", status: "ready", project: "proj_web", after: null,
-  specialists: [], pr: null, running: false, result: null, run: null, ...over,
+  specialists: [], pr: null, running: false, result: null, run: null, repository: null, unmerged: null, ...over,
 });
 const PR = "https://github.com/team/web/pull/55";
 const API_PR = "https://github.com/team/api/pull/9";
-const done = (id: number, over: Partial<TicketFacts> = {}) => ticket(id, { status: "done", pr: PR, syncNote: "Approved", ...over });
+const done = (id: number, over: Partial<TicketFacts> = {}) => ticket(id, { status: "done", pr: PR, syncNote: "Approved", unmerged: PR, ...over });
 const writing = (id: number) => ticket(id, { running: true, run: { phase: "implementing", rounds: 0, outcome: null } });
 const ended = (id: number, outcome: NonNullable<TicketFacts["run"]>["outcome"], rounds = 1) =>
   ticket(id, { result: "ended", run: { phase: "done", rounds, outcome } });
@@ -141,7 +141,7 @@ test("a dependency holds a ticket until it is Done, and one in another repositor
   const blocked = view(done(1), elsewhere);
   assert.equal(blocked.ticket.line, "Waits for PR #55 to merge");
   assert.deepEqual(blocked.spec, { state: "Needs you", line: "Merge PR #55 to continue" });
-  assert.equal(view(done(1, { syncNote: "Merged" }), elsewhere).ticket.waitsFor, null);
+  assert.equal(view(done(1, { syncNote: "Merged", unmerged: null }), elsewhere).ticket.waitsFor, null);
 
   const busy = facts({ tickets: [done(1), elsewhere, writing(3)], pulls: [pull()] });
   assert.equal(specState(busy).state, "Running");

@@ -95,8 +95,8 @@ export function specManager(ops: {
           if (stuck.length) return await pause(attention);
           const merge = plan.strategy === "stacked" && candidates.map(t => unmergedPull(plan.tickets, t)).find(o => o && (!o.syncNote || o.syncNote === "Approved"));
           if (merge) return await wait(`Merge the PR for T-${merge.id} into the spec PR to continue.`);
-          const elsewhere = candidates.map(t => mergeBefore(plan, t)).find(o => o?.pr);
-          if (elsewhere) return await wait(`Merge PR #${elsewhere.pr!.split("/").pop()} to continue.`);
+          const elsewhere = candidates.map(t => mergeBefore(plan, t)).find(Boolean);
+          if (elsewhere) return await wait(`Merge PR #${elsewhere.split("/").pop()} to continue.`);
           const waiting = candidates.find(t => plan.tickets.some(p => p.id === t.after && p.status === "review" &&
             p.pr && p.syncNote !== "Changes requested" && p.syncNote !== "Closed without merge"));
           if (waiting) await wait(`Waiting for T-${waiting.after} approval or merge.`);

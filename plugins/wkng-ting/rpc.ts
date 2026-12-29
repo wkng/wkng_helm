@@ -75,7 +75,7 @@ export const rpcContract = defineRpcContract({
       state: z.object({ state: z.enum(specStates), line: z.string() }),
       /** The PRs that ship the spec. `pulls` holds only the ones linked to it. */
       pullRequests: z.array(z.object({ url: z.string(), repository: z.string(), number: z.number(), state: z.enum(["open", "merged", "closed"]) })),
-      tickets: z.array(storedTicket.extend({ running: z.boolean(), result: z.string().nullable(),
+      tickets: z.array(storedTicket.extend({ running: z.boolean(), result: z.string().nullable(), repository: z.string().nullable(), unmerged: z.string().nullable(),
         run: runRecordShape.pick({ phase: true, outcome: true }).extend({ rounds: z.number() }).nullable(),
         state: z.object({ column: z.enum(columns), line: z.string().nullable(), waitsFor: z.number().nullable() }) })) })),
     tags: () => ["backlog"],
