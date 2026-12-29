@@ -58,7 +58,9 @@ Ting delegates testing strategy to the ticket skill and asks it to leave indepen
 to Ting. Each round starts a fresh reviewer thread, which runs the required checks and tests the riskiest part first.
 If either fails, the ticket goes straight back. Otherwise it runs a Standards review and a Spec review in
 separate sub-agents. It then compares them, checks every finding itself and decides which are bugs. A bug needs proof from a run, or from the code when it cannot run.
-Only confirmed bugs go back to the implementer. The rest stay as notes in the review and the PR. The next
+Only confirmed bugs go back to the implementer. The rest stay as notes in the review and the PR. The review also
+sums itself up in one line and names the items under the ticket's Acceptance criteria that it confirmed. Ting saves both with the round,
+or as unknown when they are missing or malformed. They never change the verdict or the ticket's text. The next
 reviewer also gets the earlier reviews when it judges. Ting stops for you when a bug needs a product
 decision, when fixes add 200 lines or more and over half the size first reviewed (lockfiles left out), or after five rounds, when the last fix awaits **Re-review**. A reviewer that is cut off is
 replaced once. **Re-review**, or `review-ticket` in the spec thread, checks the clean commits in the idle worktree, sends clear bugs

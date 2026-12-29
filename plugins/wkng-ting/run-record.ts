@@ -18,6 +18,10 @@ export const runRound = z.object({
   findings: z.string().nullable(),
   /** Where to look, from the reviewer; empty when it named no lines. */
   look: z.array(lookLine).default([]),
+  /** What the review found, in one line; null when unknown. */
+  summary: z.string().nullable().default(null),
+  /** The ticket's checklist items this review confirmed, counted from 1; null when unknown. */
+  confirmed: z.array(z.number()).nullable().default(null),
   /** This review had the ticket's one interface check. */
   interfaceChecked: z.boolean().optional(),
 });
@@ -107,7 +111,7 @@ export type RunEvent =
   | { type: "base"; commit: string }
   | { type: "worktree"; branch: string }
   | { type: "review-started"; round: number; threadId: string; files: number; commit?: string }
-  | { type: "review"; round: number; pass: boolean; findings: string; look: LookLine[]; interfaceChecked?: boolean }
+  | { type: "review"; round: number; pass: boolean; findings: string; look: LookLine[]; summary?: string | null; confirmed?: number[] | null; interfaceChecked?: boolean }
   | { type: "fixing" }
   | { type: "publishing-wait" | "reconciling" }
   | { type: "pushing" }
@@ -158,12 +162,12 @@ export function applyEvent(r: RunRecord, e: RunEvent, now: string): RunRecord {
         ...r,
         phase: "reviewing",
         fixingSince: null,
-        rounds: [...r.rounds.filter((x) => x.round !== e.round), { round: e.round, threadId: e.threadId, startedAt: now, files: e.files, ...(e.commit && { commit: e.commit }), finishedAt: null, pass: null, findings: null, look: [] }],
+        rounds: [...r.rounds.filter((x) => x.round !== e.round), { round: e.round, threadId: e.threadId, startedAt: now, files: e.files, ...(e.commit && { commit: e.commit }), finishedAt: null, pass: null, findings: null, look: [], summary: null, confirmed: null }],
       };
     case "review":
       return {
         ...r,
-        rounds: r.rounds.map((x) => (x.round === e.round ? { ...x, finishedAt: now, pass: e.pass, findings: e.findings, look: e.look, ...(e.interfaceChecked && { interfaceChecked: true }) } : x)),
+        rounds: r.rounds.map((x) => (x.round === e.round ? { ...x, finishedAt: now, pass: e.pass, findings: e.findings, look: e.look, summary: e.summary ?? null, confirmed: e.confirmed ?? null, ...(e.interfaceChecked && { interfaceChecked: true }) } : x)),
       };
     case "fixing":
       return { ...r, phase: "fixing", fixingSince: now };

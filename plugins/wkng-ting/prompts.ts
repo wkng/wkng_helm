@@ -130,10 +130,12 @@ type ReviewContext = {
   principles?: string | null;
   /** This review also runs the ticket's one interface check. */
   checkInterface?: boolean;
+  /** The ticket's checklist items, in order. */
+  checklist?: string[];
 };
 
 /** `base`: the commit the implementer started from; the change is `base..HEAD`. */
-export function reviewerPrompt(ticket: Ticket, branch: string, base: string, round: number, maxRounds: number, skill = defaultSkills.reviewSkill, specialists = noSpecialists.review, { earlier = [], since, principles, checkInterface = false }: ReviewContext = {}): string {
+export function reviewerPrompt(ticket: Ticket, branch: string, base: string, round: number, maxRounds: number, skill = defaultSkills.reviewSkill, specialists = noSpecialists.review, { earlier = [], since, principles, checkInterface = false, checklist = [] }: ReviewContext = {}): string {
   const from = since ?? base;
   return invokeSkill(skill, `Review against \`${from}\` using the supplied ticket as the spec. You must NOT change, create, delete, stage or commit
 any file, and must not push or call \`gh\`. Read and run checks only.
@@ -196,7 +198,10 @@ gave and what the ticket needs) and which review found it (Standards, Spec, both
 not a bug. Write "None." under an empty heading. Then a line \`WHERE TO LOOK:\`
 followed by up to 5 lines, one per spot a human reviewer should read first, each exactly
 \`path/from/repo/root:line — one-line note\` (leave the lines out if nothing stands out).
-Then, as the very last line, exactly one of the lines below. PASS when there are no bugs, however many notes. FAIL when
+Then \`SUMMARY: \` and what this review found, in one plain sentence of at most 120 characters on that same line.
+${checklist.length ? `Then \`CONFIRMED: \` and the numbers of the items in <checklist> that you confirmed the change meets in this review, such as
+\`CONFIRMED: 1, 3\`, or \`CONFIRMED: none\`. Leave out any item you did not check. Never tick anything in the ticket itself.
+` : ""}Then, as the very last line, exactly one of the lines below. PASS when there are no bugs, however many notes. FAIL when
 every bug has a clear fix within the ticket. FAIL EARLY for the same, when you stopped before the Standards and Spec
 reviews. DECIDE only when a bug cannot be fixed without a product decision the ticket and spec leave open${principles ? ", or when principles conflict as described above" : ""}. State that question first under \`## Bugs\`.
 
@@ -206,7 +211,11 @@ VERDICT: FAIL EARLY
 VERDICT: DECIDE
 VERDICT: INTERRUPTED`, `<issue>
 ${ticketBlock(ticket)}
-</issue>${earlier.length ? `
+</issue>${checklist.length ? `
+
+<checklist>
+${checklist.map((item, i) => `${i + 1}. ${item}`).join("\n")}
+</checklist>` : ""}${earlier.length ? `
 
 Earlier rounds reviewed this change and the implementer has worked on it since. Give these to neither sub-agent. When
 you judge, confirm that each earlier bug is fixed, and keep an earlier NOTE a note unless you have new evidence.

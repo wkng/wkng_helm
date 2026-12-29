@@ -1,5 +1,6 @@
 // Ting's loop: pure control flow over injected tracker, pull-request, agent-thread and
 // git operations, so every rule here is enforced by code and covered by tests.
+import { ticketSections } from "./board.ts";
 import { INTERFACE_SKILL, noSpecialists, type ExecutionSkills, type SpecialistConfig, type Specialists } from "./execution-skills.ts";
 import type { ticketStack } from "./stack.ts";
 import { reconcilePrompt, commitNudgePrompt, fixPrompt, implementerPrompt, reviewerPrompt, screenshotNudgePrompt, type EarlierReview } from "./prompts.ts";
@@ -44,6 +45,9 @@ export type MarkdownTicket = {
 
 export const ticketRun = (t: Ticket): RunTicket =>
   t.kind === "github" ? { ticket: String(t.number), spec: null } : { ticket: t.ticket, spec: t.spec };
+
+/** The ticket's checklist items, read from its text. */
+const checklistOf = (t: Ticket) => ticketSections(t.kind === "github" ? t.body : t.text)?.criteria.map(c => c.text) ?? [];
 
 export type Candidate = { number: number; title: string; labels: string[] };
 
@@ -203,8 +207,9 @@ export type RunResult =
 /**
  * `decision`: a finding needs a product decision, so no fix can be sent.
  * `early`: a required check or the riskiest part failed, so the change itself was not reviewed.
+ * `summary` and `confirmed`: see `runRound`. They never affect the rest.
  */
-export type Verdict = { pass: boolean; decision: boolean; early: boolean; findings: string; look: LookLine[] };
+export type Verdict = { pass: boolean; decision: boolean; early: boolean; findings: string; look: LookLine[]; summary: string | null; confirmed: number[] | null };
 
 /** Files that change what a user sees, for which the implementer owes screenshots and one review checks the interface. */
 const UI_FILE = /^(?!.*(?:\.test\.|\.spec\.|__tests__\/)).*\.(?:tsx|jsx|vue|svelte|css|scss|html)$/;
@@ -229,11 +234,32 @@ function verdictLine(output: string) {
   return /^VERDICT:\s*(PASS|FAIL|FAIL EARLY|DECIDE)$/i.exec(last)?.[1]!.toUpperCase() ?? null;
 }
 
-export function parseVerdict(output: string): Verdict {
+/** A line of the report just above the verdict, tolerating markdown bold and a list marker. */
+const REPORT_LINE = /^[-*\s]*(SUMMARY|CONFIRMED):[*\s]*(.*?)(?:\*\*)?\s*$/i;
+const ITEM_NUMBERS = /^#?\d+(?:[\s,]+#?\d+)*\.?$/;
+
+/** Takes the summary and the confirmed items off the end of a review. `items`: how many the ticket's checklist has. */
+function takeReport(body: string[], items: number) {
+  const report = new Map<string, string>();
+  let end = body.length;
+  for (; end > 0; end--) {
+    const line = body[end - 1]!;
+    const found = REPORT_LINE.exec(line);
+    if (found) report.set(found[1]!.toUpperCase(), found[2]!);
+    else if (line.trim()) break;
+  }
+  const list = report.get("CONFIRMED") ?? "";
+  const numbers = ITEM_NUMBERS.test(list) ? list.match(/\d+/g)!.map(Number) : /^none\.?$/i.test(list) ? [] : null;
+  const confirmed = numbers && [...new Set(numbers)].filter(n => n >= 1 && n <= items).sort((a, b) => a - b);
+  return { rest: body.slice(0, end), summary: report.get("SUMMARY") || null, confirmed };
+}
+
+/** `items`: how many items the ticket's checklist has. */
+export function parseVerdict(output: string, items = 0): Verdict {
   const lines = output.trimEnd().split("\n");
   const result = verdictLine(output);
-  if (!result) return { pass: false, decision: false, early: false, findings: `Reviewer gave no verdict line.\n\n${output.trim()}`, look: [] };
-  const body = lines.slice(0, -1);
+  if (!result) return { pass: false, decision: false, early: false, findings: `Reviewer gave no verdict line.\n\n${output.trim()}`, look: [], summary: null, confirmed: null };
+  const { rest: body, summary, confirmed } = takeReport(lines.slice(0, -1), items);
   const heading = body.findIndex((l) => LOOK_HEADING.test(l));
   const look = (heading < 0 ? [] : body.slice(heading + 1))
     .map((l) => LOOK_LINE.exec(l))
@@ -241,7 +267,7 @@ export function parseVerdict(output: string): Verdict {
     .slice(0, MAX_LOOK_LINES)
     .map((m) => ({ path: m[1]!, line: Number(m[2]), note: m[3]! }));
   const findings = (heading < 0 ? body : body.slice(0, heading)).join("\n").trim();
-  return { pass: result === "PASS", decision: result === "DECIDE", early: result === "FAIL EARLY", findings, look };
+  return { pass: result === "PASS", decision: result === "DECIDE", early: result === "FAIL EARLY", findings, look, summary, confirmed };
 }
 
 export function formatResult(r: RunResult): string {
@@ -361,7 +387,7 @@ async function runIssueSteps(
   };
 
   /** One fresh reviewer's verdict on `commit`, or null when it was cut off before giving one. */
-  async function review(ticket: Ticket, commit: string, files: number, branch: string, round: number, prompt: string): Promise<Verdict | null> {
+  async function review(ticket: Ticket, commit: string, files: number, branch: string, round: number, prompt: string, items: number): Promise<Verdict | null> {
     const id = revId = await agents.spawnReviewer(ticket, implId!, branch, round, prompt);
     deps.record(n, { type: "review-started", round, threadId: id, commit, files });
     deps.log(`${label} reviewer ${id} round ${round}`);
@@ -378,7 +404,7 @@ async function runIssueSteps(
       const { path } = await agents.workspace(id);
       if (!(await git.isClean(path)) || (await git.head(path)) !== commit) throw new IssueFailure("The reviewer modified files. Review discarded.");
       if (out.endsWith("VERDICT: INTERRUPTED")) throw new IssueFailure(`Review interrupted · ${out.split("\n")[0]!.slice(0, 300)}`);
-      if (verdictLine(out)) return parseVerdict(out);
+      if (verdictLine(out)) return parseVerdict(out, items);
       deps.log(`${label} reviewer ${id} returned no verdict`);
       return null;
     } finally {
@@ -395,6 +421,7 @@ async function runIssueSteps(
   await tracker.started(n);
   try {
     const ticket = await tracker.getTicket(n);
+    const checklist = checklistOf(ticket);
     if (!resume) await deps.publication?.discard(); // new work replaces it
     const pending = resume ? await deps.publication?.load() : null;
     if (pending) {
@@ -497,7 +524,7 @@ async function runIssueSteps(
       }
       signal.throwIfAborted();
       const reviewOnce = () => review(ticket, implHead, checked.files, ws.branch, round,
-        reviewerPrompt(ticket, ws.branch, base, round, limit, cfg.skills?.reviewSkill, specialists.review, { earlier, since, principles, checkInterface }));
+        reviewerPrompt(ticket, ws.branch, base, round, limit, cfg.skills?.reviewSkill, specialists.review, { earlier, since, principles, checkInterface, checklist }), checklist.length);
       // A reviewer changes nothing, so one that was cut off can safely be replaced. Once.
       const verdict = await reviewOnce() ?? await reviewOnce();
       if (!verdict) throw new IssueFailure("Review interrupted twice. The reviewers returned no valid verdict.");
@@ -510,7 +537,7 @@ async function runIssueSteps(
         interfaceDone = reported || !verdict.decision;
         if (!reported && interfaceDone) verdict.findings = `INTERFACE: unknown, the reviewer did not say whether it checked the changed screens.\n\n${verdict.findings}`;
       }
-      deps.record(n, { type: "review", round, pass: verdict.pass, findings: verdict.findings, look: verdict.look, ...(checkInterface && interfaceDone && { interfaceChecked: true }) });
+      deps.record(n, { type: "review", round, pass: verdict.pass, findings: verdict.findings, look: verdict.look, summary: verdict.summary, confirmed: verdict.confirmed, ...(checkInterface && interfaceDone && { interfaceChecked: true }) });
 
       if (reviewOnly) {
         if (await git.head(ws.path) !== implHead || !(await git.isClean(ws.path)))

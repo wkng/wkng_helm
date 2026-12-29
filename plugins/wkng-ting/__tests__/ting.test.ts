@@ -5,7 +5,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { principlesFile } from "../principles.ts";
-import { trackerConfig } from "../rpc.ts";
+import { runView, trackerConfig } from "../rpc.ts";
 import { resolveSpecialists, type SpecialistConfig } from "../execution-skills.ts";
 import {
   githubTracker,
@@ -142,8 +142,8 @@ test("parseVerdict reads the last line, tolerating markdown bold", () => {
   assert.equal(parseVerdict("1. bug\nVERDICT: PASS").pass, true);
   assert.equal(parseVerdict("1. bug\n**VERDICT: FAIL**\n").pass, false);
   assert.equal(parseVerdict("1. bug\nVERDICT: FAIL").findings, "1. bug");
-  assert.deepEqual(parseVerdict("Which date?\nVERDICT: DECIDE"), { pass: false, decision: true, early: false, findings: "Which date?", look: [] });
-  assert.deepEqual(parseVerdict("tsc fails\n**VERDICT: FAIL EARLY**"), { pass: false, decision: false, early: true, findings: "tsc fails", look: [] });
+  assert.deepEqual(parseVerdict("Which date?\nVERDICT: DECIDE"), { pass: false, decision: true, early: false, findings: "Which date?", look: [], summary: null, confirmed: null });
+  assert.deepEqual(parseVerdict("tsc fails\n**VERDICT: FAIL EARLY**"), { pass: false, decision: false, early: true, findings: "tsc fails", look: [], summary: null, confirmed: null });
   const missing = parseVerdict("looks good to me");
   assert.equal(missing.pass, false);
   assert.match(missing.findings, /no verdict/);
@@ -1268,4 +1268,51 @@ test("a re-review does not repeat the interface check, but gets what it found", 
 
   const never = await interfaceChecks({ changedFiles: page }, {}, { reviewOnly: { ...reviewOnly, interfaceReview: interfaceReview([]) } });
   assert.deepEqual(never.checks, [1]);
+});
+
+const checklistBody = "## What to build\nAn export.\n\n## Acceptance criteria\n\n- [ ] Has a button\n- [ ] Saves a file\n- [ ] Says when it is done";
+/** Runs a ticket with this body, and gives the saved rounds as Ting's run RPC returns them. */
+async function savedRounds(verdicts: string[], body = checklistBody) {
+  const run = fake({ verdicts });
+  run.github.getIssue = async (number) => ({ number, title: "Export", body, comments: [] });
+  let record = queuedRecord("proj_a", one, null, "now");
+  run.deps.record = (_, e) => { record = applyEvent(record, e, "now"); };
+  const result = await runIssue(run.deps, cfg, one, live());
+  const { rounds } = runView.parse({ ...JSON.parse(JSON.stringify(record)), interrupted: false });
+  return { ...run, result, rounds, reported: rounds.map(r => [r.summary, r.confirmed]) };
+}
+
+test("each review's summary line and confirmed checklist items are saved with its round, apart from the findings", async () => {
+  const { result, rounds, reported, prs, prompts } = await savedRounds([
+    "## Bugs\n1. No file\nWHERE TO LOOK:\nsrc/a.ts:3 — the write\n\nSUMMARY: The button works, but no file is saved.\nCONFIRMED: 1\n\nVERDICT: FAIL",
+    "## Bugs\nNone.\n**SUMMARY:** All of `export` works.\n**CONFIRMED: 3, 1, 2**\n**VERDICT: PASS**",
+  ]);
+  assert.equal(result.outcome, "pass");
+  assert.deepEqual(reported, [["The button works, but no file is saved.", [1]], ["All of `export` works.", [1, 2, 3]]]);
+  assert.deepEqual(rounds.map(r => r.findings), ["## Bugs\n1. No file", "## Bugs\nNone."]);
+  assert.deepEqual(rounds[0]!.look, [{ path: "src/a.ts", line: 3, note: "the write" }]);
+  assert.doesNotMatch(prs[0]!.body, /CONFIRMED/);
+  assert.match(prompts[1]!, /1\. Has a button\n2\. Saves a file\n3\. Says when it is done/);
+});
+
+test("a missing or malformed summary or checklist is saved as unknown and never changes the verdict", async () => {
+  for (const [report, expected] of [
+    ["", [null, null]],
+    ["SUMMARY:\nCONFIRMED:\n", [null, null]],
+    ["SUMMARY: Works.\n", ["Works.", null]],
+    ["CONFIRMED: none\n", [null, []]],
+    ["SUMMARY: Works.\nCONFIRMED: 1, the button\n", ["Works.", null]],
+    ["SUMMARY: Works.\nCONFIRMED: all\n", ["Works.", null]],
+    ["SUMMARY: Works,\nbut slowly.\nCONFIRMED: 2\n", [null, [2]]],
+  ] as const) {
+    assert.deepEqual((await savedRounds([report + "VERDICT: PASS"])).reported, [expected], report);
+    const failed = await savedRounds([report + "VERDICT: FAIL", "VERDICT: PASS"]);
+    assert.deepEqual(failed.rounds.map(r => r.pass), [false, true], report);
+  }
+});
+
+test("a confirmed number that is not in the ticket's checklist is ignored", async () => {
+  const report = "SUMMARY: Works.\nCONFIRMED: 0, 2, 4, 2\nVERDICT: PASS";
+  assert.deepEqual((await savedRounds([report])).rounds[0]!.confirmed, [2]);
+  assert.deepEqual((await savedRounds([report], "No checklist here.")).rounds[0]!.confirmed, []);
 });
