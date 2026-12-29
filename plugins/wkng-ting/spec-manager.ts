@@ -78,11 +78,13 @@ export function specManager(ops: {
         const active = plan.tickets.filter(t => t.running);
         running = active.some(t => s.started.has(t.id));
         if (plan.revision !== s.revision) return await pause("Spec changed. Review the plan before restarting.", running);
-        const attention = plan.tickets.find(t => s.started.has(t.id) && !t.running && t.status !== "done" &&
+        const stuck = plan.tickets.filter(t => s.started.has(t.id) && !t.running && t.status !== "done" &&
           (t.status !== "review" || t.syncNote === "Changes requested" || t.syncNote === "Closed without merge"));
-        if (attention) return await pause(`T-${attention.id} needs attention. Check its run and review.`, running);
+        const attention = `${stuck.map(t => `T-${t.id}`).join(" and ")} need${stuck.length === 1 ? "s" : ""} attention. Check the run and review.`;
+        // One stuck ticket holds back only what depends on it. Two suggest a shared cause, so stop spending.
+        if (stuck.length > 1) return await pause(attention, running);
         if (!s.remaining.size) {
-          if (!active.length) await pause(s.ask ? "Ticket finished. Ask before starting another ticket." : COMPLETE);
+          if (!active.length) await pause(stuck.length ? attention : s.ask ? "Ticket finished. Ask before starting another ticket." : COMPLETE);
           return;
         }
         if (active.length >= s.limit || !ops.capacity()) return;
@@ -95,6 +97,7 @@ export function specManager(ops: {
         });
         if (!next) {
           if (active.length) return;
+          if (stuck.length) return await pause(attention);
           const merge = plan.strategy === "stacked" && candidates.map(t => unmergedPull(plan.tickets, t)).find(o => o && (!o.syncNote || o.syncNote === "Approved"));
           if (merge) return await wait(`Merge the PR for T-${merge.id} into the spec PR to continue.`);
           const waiting = candidates.find(t => plan.tickets.some(p => p.id === t.after && p.status === "review" &&

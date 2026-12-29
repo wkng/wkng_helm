@@ -51,12 +51,13 @@ to Ting. Each round starts a fresh reviewer thread, which runs a Standards revie
 separate sub-agents. It then compares them, checks every finding itself and decides which are bugs. A bug needs proof from a run, or from the code when it cannot run.
 Only confirmed bugs go back to the implementer. The rest stay as notes in the review and the PR. The next
 reviewer also gets the earlier reviews when it judges. Ting stops for you when a bug needs a product
-decision, when fixes add 200 lines or more and over half the size first reviewed (lockfiles left out), or after five rounds, when the last fix awaits **Re-review**. A replacement reviewer
-must return the requested verdict format. **Re-review**, or `review-ticket` in the spec thread, checks the
-clean commits in the idle worktree once and reports the result to the spec thread. Ting also notifies your devices through
+decision, when fixes add 200 lines or more and over half the size first reviewed (lockfiles left out), or after five rounds, when the last fix awaits **Re-review**. A reviewer that is cut off is
+replaced once. **Re-review**, or `review-ticket` in the spec thread, checks the clean commits in the idle worktree, sends clear bugs
+back for up to five more rounds and reports the result to the spec thread. In a spec run, a stuck ticket holds back only the tickets
+that depend on it. Ting reports it when the rest is done, or at once when a second one gets stuck. Ting also notifies your devices through
 bb's push-notifications plugin when a run stops or is complete. The spec thread also pings you about big decisions that don't stop
 the run: what people can see or do, access, stored data, cost, scope, or anything hard to undo. A pass publishes them. If the ticket already has a PR, a pass
-only approves that commit and pushes nothing. PR approval on GitHub and merge remain with the user.
+only approves that commit, and Ting fixes and pushes nothing. PR approval on GitHub and merge remain with the user.
 
 For changes to a web UI, the implementer and the reviewer each check the running app in bb's built-in
 browser, headless and in their own thread. A UI they could not open is reported, not failed. The
