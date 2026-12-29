@@ -1,21 +1,13 @@
-import { dependencyReady, unmergedPull, type StoredSpec, type StoredTicket } from "./backlog.ts";
+import { unmergedPull, type StoredSpec } from "./backlog.ts";
+import { eligible, mergeBefore, runnable, type TicketFacts as Item } from "./states.ts";
 
-export type Item = StoredTicket & { running: boolean; result: string | null };
+export type { Item };
 export type Plan = StoredSpec & { tickets: Item[] };
 type Scope = { id: number; revision: number };
 type Session = {
   revision: number; limit: number; remaining: Map<number, number>; started: Set<number>;
-  followUp: boolean; ask: boolean; paused: boolean; message: string; draining: boolean; again: boolean;
+  followUp: boolean; ask: boolean; paused: boolean; halted: "user" | "blocked" | null; message: string; draining: boolean; again: boolean;
 };
-
-export function runnable(plan: Plan, t: Item) {
-  const prior = plan.tickets.find(other => other.id === t.after);
-  return eligible(t) && !(plan.strategy === "stacked" && unmergedPull(plan.tickets, t)) && (!t.after || !!prior && dependencyReady(plan, t, prior));
-}
-
-export function eligible(t: Item) {
-  return t.status === "ready" && !!t.project && !t.pr && !t.running && !t.result;
-}
 
 const COMPLETE = "Run complete. Review the pull requests.";
 
@@ -35,7 +27,7 @@ export function specManager(ops: {
   const starting = new Map<number, symbol>();
   function state(id: number) {
     const s = sessions.get(id);
-    return s ? { paused: s.paused, limit: s.limit, message: s.message, remaining: s.remaining.size } : null;
+    return s ? { paused: s.paused, halted: s.halted, limit: s.limit, message: s.message, remaining: s.remaining.size } : null;
   }
 
   async function advance(id: number, s: Session) {
@@ -46,15 +38,18 @@ export function specManager(ops: {
       try { await ops.report(id, [...s.started], reason); }
       catch { s.message += " Could not reach the spec thread."; ops.changed(); }
     }
-    async function pause(reason: string, followUp = false, notice = reason) {
+    async function pause(reason: string, followUp = false, notice = reason, halted: Session["halted"] = null) {
       if (!live()) return;
       s.paused = true;
+      s.halted = halted;
       s.message = reason;
       s.followUp = followUp;
       ops.changed();
       await report(reason);
       await ops.notify(id, [...s.started], reason === COMPLETE ? "is done" : "needs you", notice);
     }
+    /** Like pause, for a reason that no ticket shows by itself. */
+    const block = (reason: string, followUp = false, notice = reason) => pause(reason, followUp, notice, "blocked");
     // Every sync comes back here while waiting, so tell the spec thread once.
     async function wait(message: string) {
       if (s.message === message) return;
@@ -77,7 +72,7 @@ export function specManager(ops: {
         if (!live()) return;
         const active = plan.tickets.filter(t => t.running);
         running = active.some(t => s.started.has(t.id));
-        if (plan.revision !== s.revision) return await pause("Spec changed. Review the plan before restarting.", running);
+        if (plan.revision !== s.revision) return await block("Spec changed. Review the plan before restarting.", running);
         const stuck = plan.tickets.filter(t => s.started.has(t.id) && !t.running && t.status !== "done" &&
           (t.status !== "review" || t.syncNote === "Changes requested" || t.syncNote === "Closed without merge"));
         const attention = `${stuck.map(t => `T-${t.id}`).join(" and ")} need${stuck.length === 1 ? "s" : ""} attention. Check the run and review.`;
@@ -90,7 +85,7 @@ export function specManager(ops: {
         if (active.length >= s.limit || !ops.capacity()) return;
         const candidates = plan.tickets.filter(t => s.remaining.has(t.id));
         if (candidates.length !== s.remaining.size || candidates.some(t => !eligible(t) || s.remaining.get(t.id) !== t.revision))
-          return await pause("Ticket selection changed. Review before restarting.", running);
+          return await block("Ticket selection changed. Review before restarting.", running);
         const next = candidates.find(t => {
           if (plan.strategy === "stacked" && active.some(other => other.project === t.project)) return false;
           return runnable(plan, t);
@@ -100,10 +95,12 @@ export function specManager(ops: {
           if (stuck.length) return await pause(attention);
           const merge = plan.strategy === "stacked" && candidates.map(t => unmergedPull(plan.tickets, t)).find(o => o && (!o.syncNote || o.syncNote === "Approved"));
           if (merge) return await wait(`Merge the PR for T-${merge.id} into the spec PR to continue.`);
+          const elsewhere = candidates.map(t => mergeBefore(plan, t)).find(o => o?.pr);
+          if (elsewhere) return await wait(`Merge PR #${elsewhere.pr!.split("/").pop()} to continue.`);
           const waiting = candidates.find(t => plan.tickets.some(p => p.id === t.after && p.status === "review" &&
             p.pr && p.syncNote !== "Changes requested" && p.syncNote !== "Closed without merge"));
           if (waiting) await wait(`Waiting for T-${waiting.after} approval or merge.`);
-          else await pause("Waiting on prerequisites. Review blockers before continuing.");
+          else await block("Waiting on prerequisites. Review blockers before continuing.");
           return;
         }
         s.message = "";
@@ -114,7 +111,7 @@ export function specManager(ops: {
         ops.changed();
       }
     } catch (e) {
-      await pause(e instanceof Error ? e.message : "Could not start the next ticket.", running, "Could not start the next ticket.");
+      await block(e instanceof Error ? e.message : "Could not start the next ticket.", running, "Could not start the next ticket.");
     } finally {
       s.draining = false;
       if (s.again && (live() || s.followUp)) { s.again = false; void advance(id, s); }
@@ -128,6 +125,7 @@ export function specManager(ops: {
       starting.delete(id);
       if (!current) return null;
       current.paused = true;
+      current.halted = "user";
       current.message = "Paused. Active tickets can finish.";
       if (action === "stop") sessions.delete(id);
       ops.changed();
@@ -151,7 +149,7 @@ export function specManager(ops: {
     if (action === "next" && (tickets.length !== 1 || !plan.tickets.some(t => t.id === tickets[0]?.id && runnable(plan, t))))
       throw Error("Choose one unblocked ticket.");
     const s: Session = { followUp: false, ask: action === "next", revision, limit, remaining: new Map(tickets.map(t => [t.id, t.revision])), started: new Set<number>(),
-      paused: false, message: "", draining: false, again: false };
+      paused: false, halted: null, message: "", draining: false, again: false };
     sessions.set(id, s);
     ops.changed();
     void advance(id, s);

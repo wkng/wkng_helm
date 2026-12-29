@@ -16,7 +16,7 @@ type Pull = { number: number; state: string; merged: boolean; draft: boolean; ti
   base: { ref: string }; head: { ref: string; sha: string; repo: { full_name: string } } };
 
 /** The few GitHub endpoints the flow uses. Commits are numbered, and each one contains its parents. */
-function fakeGitHub() {
+function fakeGitHub(repository = "team/web", first = 100) {
   let commits = 0;
   const sha = () => String(++commits).padStart(40, "0");
   const history = new Map<string, Set<string>>();
@@ -27,11 +27,12 @@ function fakeGitHub() {
   };
   const refs = new Map([["main", commit()]]);
   const pulls: Pull[] = [];
+  const reviews: { number: number; user: { id: number }; state: string; commit_id: string }[] = [];
   let failNext = "";
   const view = (p: Pull) => ({ ...p, head: { ...p.head, sha: p.state === "open" ? refs.get(p.head.ref)! : p.head.sha } });
   async function fetch(url: string, init: RequestInit = {}) {
     const method = init.method ?? "GET";
-    const path = decodeURIComponent(url.split("/repos/team/web")[1]!);
+    const path = decodeURIComponent(url.split("/repos/" + repository)[1]!);
     const body = init.body ? JSON.parse(String(init.body)) : null;
     const route = `${method} ${path}`;
     if (failNext && route.startsWith(failNext)) { failNext = ""; return new Response("busy", { status: 502 }); }
@@ -48,17 +49,31 @@ function fakeGitHub() {
     if ((m = /^GET \/pulls\?state=open&head=team:(.+)&per_page=1$/.exec(route)))
       return Response.json(pulls.filter(p => p.state === "open" && p.head.ref === m![1]).map(view));
     if (route === "POST /pulls") {
-      const pull = { number: 100 + pulls.length, state: "open", merged: false, draft: body.draft, title: body.title, body: body.body, user: { id: 1 },
-        base: { ref: body.base }, head: { ref: body.head, sha: refs.get(body.head)!, repo: { full_name: "team/web" } } };
+      const pull = { number: first + pulls.length, state: "open", merged: false, draft: body.draft, title: body.title, body: body.body, user: { id: 1 },
+        base: { ref: body.base }, head: { ref: body.head, sha: refs.get(body.head)!, repo: { full_name: repository } } };
       pulls.push(pull);
       return Response.json(pull);
     }
     if ((m = /^GET \/pulls\/(\d+)$/.exec(route))) return Response.json(view(pulls.find(p => p.number === Number(m![1]))!));
-    if (/^GET \/pulls\/\d+\/reviews/.test(route)) return Response.json([]);
+    if ((m = /^GET \/pulls\/(\d+)\/reviews/.exec(route))) return Response.json(reviews.filter(r => r.number === Number(m![1])));
     throw Error("Unexpected " + route);
   }
   return {
     fetch, pulls, refs, commit, fail(route: string) { failNext = route; },
+    /** A person asks for changes on the PR's current commit. */
+    requestChanges(number: number) {
+      const p = view(pulls.find(p => p.number === number)!);
+      reviews.push({ number, user: { id: 2 }, state: "CHANGES_REQUESTED", commit_id: p.head.sha });
+    },
+    /** A reviewed commit reaches the spec branch, and its PR if there is none yet. */
+    land(branch: string, title: string) {
+      const tip = commit(refs.get(branch) ?? refs.get("main")!);
+      refs.set(branch, tip);
+      const pr = pulls.find(p => p.head.ref === branch) ?? { number: first + pulls.length, state: "open", merged: false, draft: false, title, body: "",
+        user: { id: 1 }, base: { ref: "main" }, head: { ref: branch, sha: tip, repo: { full_name: repository } } };
+      if (!pulls.includes(pr)) pulls.push(pr);
+      return { tip, number: pr.number };
+    },
     squash(number: number) {
       const p = pulls.find(p => p.number === number)!;
       Object.assign(p, { state: "closed", merged: true, head: { ...p.head, sha: refs.get(p.head.ref)! } });
@@ -69,12 +84,18 @@ function fakeGitHub() {
 }
 
 function setup(t: TestContext) {
-  const path = mkdtempSync(join(tmpdir(), "ting-flow-"));
-  t.after(() => rmSync(path, { recursive: true }));
-  execFileSync("git", ["init", "-q", path]);
-  execFileSync("git", ["-C", path, "remote", "add", "origin", "https://github.com/team/web.git"]);
+  const root = mkdtempSync(join(tmpdir(), "ting-flow-"));
+  t.after(() => rmSync(root, { recursive: true }));
+  const checkout = (repository: string) => {
+    const path = join(root, repository.replace("/", "-"));
+    execFileSync("git", ["init", "-q", path]);
+    execFileSync("git", ["-C", path, "remote", "add", "origin", `https://github.com/${repository}.git`]);
+    return path;
+  };
   const hub = fakeGitHub();
-  t.mock.method(globalThis, "fetch", hub.fetch);
+  const api = fakeGitHub("team/api", 200);
+  const paths = { proj_web: checkout("team/web"), proj_api: checkout("team/api") };
+  t.mock.method(globalThis, "fetch", (url: string, init?: RequestInit) => (url.includes("/repos/team/api") ? api : hub).fetch(url, init));
   const db = new DatabaseSync(":memory:");
   const records = new Map<string, RunRecord>();
   const jobs: Job[] = [];
@@ -85,13 +106,13 @@ function setup(t: TestContext) {
     log: { warn() {} },
     storage: { database: () => db, migrate: (_: unknown, sql: string[]) => sql.forEach(s => db.exec(s)) },
     rpc: { experimental_invalidate() {} },
-    sdk: { plugins: { callRpc: async (o: { input: typeof pushes[number] }) => { pushes.push(o.input); throw Error("offline"); } }, threads: { send: async (o: { input: { text: string }[] }) => void sent.push(o.input[0]!.text), get: async () => ({ projectId: "proj_web", status: "idle", archivedAt: null }) }, projects: { get: async () => ({ sources: [{ isDefault: true, hostId: "host", path }] }) } },
+    sdk: { plugins: { callRpc: async (o: { input: typeof pushes[number] }) => { pushes.push(o.input); throw Error("offline"); } }, threads: { send: async (o: { input: { text: string }[] }) => void sent.push(o.input[0]!.text), get: async () => ({ projectId: "proj_web", status: "idle", archivedAt: null }) }, projects: { get: async (o: { projectId: keyof typeof paths }) => ({ sources: [{ isDefault: true, hostId: "host", path: paths[o.projectId] }] }) } },
   };
   const service = backlogService(bb as unknown as BbPluginApi, {
     specialists: async () => ({ mode: "suggest", skills: [] }), capacity: () => true, stopManaged: async () => {}, stopJob: async () => {},
     isBusy: (_, t) => t.ticket === busy,
     token: async () => "token",
-    requireTracker: async () => ({ kind: "local", code: { repository: "team/web", githubUser: "me", baseBranch: "main" } }) as unknown as TrackerConfig,
+    requireTracker: async project => ({ kind: "local", code: { repository: project === "proj_api" ? "team/api" : "team/web", githubUser: "me", baseBranch: "main" } }) as unknown as TrackerConfig,
     readRecord: async (_, t) => records.get(t.ticket) ?? null,
     enqueue: async job => { jobs.push(job); busy = job.ticket; },
   });
@@ -112,10 +133,21 @@ function setup(t: TestContext) {
     busy = null;
     return pr;
   }
+  /** The same for a spec whose tickets share one PR per repository. */
+  function pass() {
+    const job = jobs.at(-1)!;
+    const target = job.resolveTarget!();
+    const { tip, number } = (job.repository === "team/api" ? api : hub).land(target.branch, target.title);
+    service.passed(Number(job.ticket.slice(2)), job.repository, number);
+    records.set(job.ticket, { implementer: { threadId: "thr_w" }, branch: target.branch, baseCommit: "1", queuedAt: 1, phase: "done",
+      outcome: { kind: "pass", pr: number }, rounds: [{ pass: true, commit: tip }] } as unknown as RunRecord);
+    busy = null;
+    return number;
+  }
   const { handlers } = service;
   const board = async () => (await handlers.backlog())[0]!;
   const ticket = async (id: number) => (await board()).tickets.find(t => t.id === id)!;
-  return { hub, handlers, commands: service.commands, reviewed: service.reviewed, sent, pushes, jobs, work, board, ticket, reconcile: service.reconcile,
+  return { hub, api, db, pass, handlers, commands: service.commands, reviewed: service.reviewed, sent, pushes, jobs, work, board, ticket, reconcile: service.reconcile,
     /** The current run ends with findings and leaves its commits in the worktree. */
     changesRequested() {
       const job = jobs.at(-1)!;
@@ -128,6 +160,11 @@ function setup(t: TestContext) {
       const spec = await handlers.saveSpec({ title: "Checkout", body: "", strategy: "stacked" });
       const add = (title: string) => handlers.saveTicket({ spec: spec.id, title, body: "", project: "proj_web", status: "ready" });
       return [await add("First"), await add("Second")] as const;
+    },
+    async shared() {
+      const spec = await handlers.saveSpec({ title: "Checkout", body: "" });
+      return (title: string, project: "proj_web" | "proj_api", after: number | null = null) =>
+        handlers.saveTicket({ spec: spec.id, title, body: "", project, status: "ready", after });
     },
     async run(id: number) { await handlers.runTicket({ id, revision: (await ticket(id)).revision }); },
     async done(id: number) { const { running: _, result: __, ...t } = await ticket(id); return handlers.saveTicket({ ...t, status: "done" }); },
@@ -158,8 +195,10 @@ test("a stacked spec keeps one PR into main, and every ticket PR merges into it"
   assert.equal((await f.ticket(b.id)).status, "done");
 
   assert.deepEqual(f.hub.pulls.filter(p => p.base.ref === "main").map(p => [p.number, p.state]), [[100, "open"]]);
+  assert.notEqual((await f.board()).state.state, "Merged");
   f.hub.squash(100);
-  assert.equal(f.hub.pulls.every(p => p.merged), true);
+  await f.reconcile();
+  assert.equal((await f.board()).state.state, "Merged");
 });
 
 test("a failed spec PR is finished on the next start without a second branch or PR", async t => {
@@ -244,4 +283,78 @@ test("starting a spec queues its first ticket without a turn in the spec thread"
   for (let i = 0; i < 100 && !f.jobs.length; i++) await new Promise(r => setTimeout(r, 10));
   assert.deepEqual(f.jobs.map(j => j.ticket), [`T-${first!.id}`]);
   assert.deepEqual(f.sent, []);
+});
+
+test("a passed ticket is Done before the merge and releases the next one on the same PR", async t => {
+  const f = setup(t);
+  const add = await f.shared();
+  const a = await add("First", "proj_web"), b = await add("Second", "proj_web", a.id), c = await add("Third", "proj_web", a.id);
+  assert.equal((await f.ticket(b.id)).state.line, "Waits for “First”");
+  await assert.rejects(f.run(b.id), /Waiting for T-1/);
+  await f.run(a.id);
+  assert.equal(f.pass(), 100);
+  assert.equal((await f.ticket(a.id)).state.column, "Done");
+  await f.run(b.id);
+  f.pass();
+  await f.reconcile();
+  // The second ticket moved the PR's head. That does not undo the first one's review.
+  assert.deepEqual((await f.board()).tickets.map(t => t.state.column), ["Done", "Done", "Ready"]);
+  await f.run(c.id);
+  f.pass();
+  await f.reconcile();
+  assert.equal((await f.board()).state.state, "Final review");
+  f.hub.squash(100);
+  await f.reconcile();
+  assert.deepEqual((await f.board()).state, { state: "Merged", line: "Merged" });
+});
+
+test("a ticket that depends on another repository starts only after that merge, and the spec is merged when both are", async t => {
+  const f = setup(t);
+  const add = await f.shared();
+  const a = await add("API", "proj_api"), b = await add("Form", "proj_web", a.id);
+  await f.run(a.id);
+  assert.equal(f.pass(), 200);
+  await f.reconcile();
+  assert.deepEqual((await f.board()).state, { state: "Needs you", line: "Merge PR #200 to continue" });
+  await assert.rejects(f.run(b.id), /Merge PR #200 to continue/);
+  f.api.squash(200);
+  await f.reconcile();
+  assert.deepEqual((await f.board()).state, { state: "Ready to run", line: "Ready to run" });
+  await f.run(b.id);
+  assert.equal(f.pass(), 100);
+  await f.reconcile();
+  assert.notEqual((await f.board()).state.state, "Merged");
+  f.hub.squash(100);
+  await f.reconcile();
+  assert.equal((await f.board()).state.state, "Merged");
+});
+
+test("changes requested on GitHub take Done back until the fix is approved", async t => {
+  const f = setup(t);
+  const add = await f.shared();
+  const a = await add("First", "proj_web");
+  await f.run(a.id);
+  f.pass();
+  f.hub.requestChanges(100);
+  await f.reconcile();
+  assert.equal((await f.ticket(a.id)).state.column, "Review");
+  assert.deepEqual((await f.board()).state, { state: "Needs you", line: "“First”: Changes requested" });
+  await assert.rejects(f.done(a.id), /not passed review/);
+  f.hub.land((await f.board()).branch, "Fix");
+  await f.reconcile();
+  await f.reconcile();
+  assert.equal((await f.ticket(a.id)).syncNote, "Awaiting re-review");
+  assert.equal((await f.ticket(a.id)).state.column, "Review");
+});
+
+test("after the upgrade, a passed ticket whose PR moved on becomes Done at the next sync", async t => {
+  const f = setup(t);
+  const add = await f.shared();
+  const a = await add("First", "proj_web");
+  await f.run(a.id);
+  f.pass();
+  f.hub.land((await f.board()).branch, "Later ticket");
+  f.db.exec("UPDATE tickets SET status='review', syncNote='In review', syncedHead='old'");
+  await f.reconcile();
+  assert.equal((await f.ticket(a.id)).state.column, "Done");
 });

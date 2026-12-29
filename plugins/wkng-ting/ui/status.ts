@@ -15,7 +15,7 @@ export function statusText(t: Pick<Ticket, "status" | "pr" | "waitsOn" | "note">
     case "merged":
       return "merged";
     case "done":
-      return "resolved";
+      return t.pr?.state === "open" && t.note ? t.note : "resolved";
     case "closed":
       return "closed";
     case "review":

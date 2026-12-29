@@ -6,11 +6,10 @@ import type { ticketStack } from "./stack.ts";
 import { reconcilePrompt, commitNudgePrompt, fixPrompt, implementerPrompt, reviewerPrompt, screenshotNudgePrompt, type EarlierReview } from "./prompts.ts";
 import { canMerge, isTerraformState } from "./spec-rules.ts";
 import { WorkerEnded } from "./worker-status.ts";
-import { runLabel, type LookLine, type RunEvent, type RunTicket } from "./run-record.ts";
+import { MAX_REVIEW_ROUNDS, runLabel, type LookLine, type RunEvent, type RunTicket } from "./run-record.ts";
 
 export const SPEC_STOPPED = "spec-stopped";
 export const MAX_ISSUES_CAP = 3;
-export const MAX_REVIEW_ROUNDS = 5;
 /** In the runs of December 2026, review fixes grew a change by 24% at most. */
 const outgrown = (first: number, now: number) => now - first >= 200 && now > first * 1.5;
 /** A fix this large gets a full review instead of one of only what it changed. */
@@ -110,7 +109,7 @@ export type PublicationStore = {
 };
 
 /** Shared spec branch or a single ticket branch within a GitHub stack. */
-export type SpecPr = { approvedHead?: string | null; stack?: ReturnType<typeof ticketStack>; planningPr?: number; docsCommit?: string; branch: string; base: string; title: string; managed?: { number: number; expected: string; threadId: string } };
+export type SpecPr = { stack?: ReturnType<typeof ticketStack>; planningPr?: number; docsCommit?: string; branch: string; base: string; title: string; managed?: { number: number; expected: string; threadId: string } };
 
 /** GitHub issues carry a run's state as labels: in-progress while it runs, needs-human and a comment when it fails. */
 export function githubTracker(github: GitHubClient): Tracker {
@@ -759,8 +758,6 @@ function ticketSection(ticket: Ticket, implSummary: string, findings: string, ro
 
 async function matchingSpecPr(pulls: PullRequests, specPr: SpecPr) {
   const open = await pulls.findOpenPullRequest(specPr.branch);
-  if (specPr.approvedHead && open?.sha !== specPr.approvedHead)
-    throw new IssueFailure("Shared PR changed since prerequisite approval. Sync the ticket before continuing.");
   if (specPr.planningPr && open?.number !== specPr.planningPr)
     throw new IssueFailure(`Planning PR #${specPr.planningPr} changed or closed. Check the spec before running tickets.`);
   if (specPr.managed) {

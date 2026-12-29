@@ -1,8 +1,8 @@
 import { countTickets, matchesSearch, storiesOf, type SpecDetail, type SpecSummary, type TicketDetail, type TicketRow, type SearchHit } from "../board.ts";
-import { dependencyReady, unmergedPull, type StoredSpec, type StoredTicket } from "../backlog.ts";
+import { dependencyReady, isMerged, type StoredSpec } from "../backlog.ts";
+import { ticketState, type SpecState, type TicketFacts as Ticket } from "../states.ts";
 
-type Ticket = StoredTicket & { running: boolean; result: string | null };
-export type Plan = StoredSpec & { tickets: Ticket[] };
+export type Plan = StoredSpec & { tickets: Ticket[]; state: { state: SpecState; line: string } };
 type Projects = readonly { id: string; name: string }[];
 
 export function projectPlans(plans: Plan[], project: string, allProjects: boolean) {
@@ -14,7 +14,7 @@ export function sharedPath(project: string, spec?: string | null, ticket?: strin
   return [project, "~backlog", spec?.replace(/^S-/, ""), ticket].filter(Boolean).join("/");
 }
 
-/** Ting's approval is not the end: the ticket is done once its PR merges, so say what it waits for. */
+/** Ting's approval is not the end: the PR still has to merge, so say what the ticket waits for. */
 export function reviewText(t: Pick<Ticket, "pr">, note: string | null) {
   return note === "Approved" && t.pr ? `Approved · waiting for PR #${t.pr.split("/").pop()} to merge` : note;
 }
@@ -22,16 +22,14 @@ export function reviewText(t: Pick<Ticket, "pr">, note: string | null) {
 function row(plan: Plan, t: Ticket, projects: Projects): TicketRow {
   const id = "T-" + t.id;
   const assigned = projects.some(p => p.id === t.project);
-  const ahead = plan.strategy !== "stacked" || t.status !== "ready" || t.running ? undefined
-    : unmergedPull(plan.tickets, t) ?? plan.tickets.find(o => o.id !== t.id && o.project === t.project && o.running);
-  const waitsOn = t.after && !plan.tickets.some(b => b.id === t.after && dependencyReady(plan, t, b)) ? ["T-" + t.after]
-    : ahead ? ["T-" + ahead.id] : [];
+  const { waitsFor } = ticketState(plan, t);
+  const waitsOn = waitsFor ? ["T-" + waitsFor] : [];
   const status = t.running ? "running" : t.status !== "ready" ? t.status
     : waitsOn.length ? "waiting" : !assigned ? "todo" : t.result === "Changes requested" || t.result === "Approved" || t.result === "Awaiting re-review" ? "triage" : t.result ? "failed" : "ready";
   const number = Number(t.pr?.split("/").pop());
   return {
     id, label: id, title: t.title, status, waitsOn, blockedBy: waitsOn.length,
-    note: status === "review" || status === "done" ? reviewText(t, t.syncNote ?? null) : status === "triage" ? t.result : status === "running" ? (t.result === "publishing-wait" ? "waiting to publish" :
+    note: status === "review" || status === "done" ? reviewText(t, t.syncNote ?? (status === "done" && !isMerged(t) ? "Approved" : null)) : status === "triage" ? t.result : status === "running" ? (t.result === "publishing-wait" ? "waiting to publish" :
       t.result === "pushing" ? "publishing" : t.result) : status === "todo" ? assigned ? "to do" : t.project ? "missing project" : "unassigned" : null,
     pr: t.pr && number ? { url: t.pr, number, state: t.syncNote === "Merged" ? "merged" : t.syncNote === "Closed without merge" ? "closed" : "open" } : null,
     createdAt: null, closedAt: null, stories: storiesOf(t.body), prSize: null,
@@ -42,7 +40,7 @@ export function summary(plan: Plan, projects: Projects): SpecSummary {
   const tickets = plan.tickets.map(t => row(plan, t, projects));
   const completed = tickets.filter(t => t.status === "done").length;
   return { id: "S-" + plan.id, title: plan.title, completed, total: tickets.length,
-    state: completed && completed === tickets.length ? "closed" : "open", ...countTickets(tickets) };
+    state: plan.state.state === "Merged" ? "closed" : "open", unmerged: plan.state.state !== "Merged", ...countTickets(tickets) };
 }
 
 export function specView(plan: Plan, projects: Projects): SpecDetail {
@@ -53,12 +51,12 @@ export function specView(plan: Plan, projects: Projects): SpecDetail {
 
 export function ticketView(plan: Plan, t: Ticket, projects: Projects): TicketDetail {
   const spec = "S-" + plan.id;
-  const ref = (other: Ticket) => ({ id: "T-" + other.id, label: "T-" + other.id, title: other.title,
-    spec, state: other.status === "done" ? "closed" as const : "open" as const });
-  return { ...row(plan, t, projects), state: ref(t).state, body: t.body, location: { kind: "ting" },
+  const ref = (other: Ticket, closed = other.status === "done") => ({ id: "T-" + other.id, label: "T-" + other.id, title: other.title,
+    spec, state: closed ? "closed" as const : "open" as const });
+  return { ...row(plan, t, projects), state: ref(t, isMerged(t)).state, body: t.body, location: { kind: "ting" },
     labels: [], history: [], parent: { id: spec, title: plan.title },
-    blockedBy: plan.tickets.filter(b => b.id === t.after).map(ref),
-    blocking: plan.tickets.filter(b => b.after === t.id).map(ref) };
+    blockedBy: plan.tickets.filter(b => b.id === t.after).map(b => ref(b, dependencyReady(t, b))),
+    blocking: plan.tickets.filter(b => b.after === t.id).map(b => ref(b)) };
 }
 
 export function searchPlans(plans: Plan[], query: string) {

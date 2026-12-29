@@ -5,7 +5,7 @@ import { specManager, type Plan, type Item } from "../spec-manager.ts";
 
 function fixture() {
   const item = (id: number): Item => ({ id, spec: 7, revision: 1, title: "Work", body: "", status: "ready",
-    project: "proj_web", after: null, specialists: [], pr: null, running: false, result: null });
+    project: "proj_web", after: null, specialists: [], pr: null, running: false, result: null, run: null });
   const a = item(1), b = item(2);
   const plan: Plan = { id: 7, title: "Spec", body: "", revision: 1, docsCommit: null, docsPr: null,
     thread: "thr_spec", branch: "spec", planningProject: "proj_web", strategy: "single", tickets: [a, b] };
@@ -27,7 +27,7 @@ function fixture() {
   const control = (action: "start" | "next" | "pause" | "stop", tickets = [a, b], limit = 1) =>
     manager.control({ action, id: 7, revision: 1, tickets, limit });
   const finish = async () => {
-    Object.assign(a, { running: false, status: "review", pr: "https://github.com/o/r/pull/42", syncNote: "Approved" });
+    Object.assign(a, { running: false, status: plan.strategy === "stacked" ? "review" : "done", pr: "https://github.com/o/r/pull/42", syncNote: "Approved" });
     manager.refresh();
     manager.refresh();
     await tick();
@@ -146,7 +146,7 @@ test("a stuck ticket holds back only what depends on it, and is reported when th
   await tick();
   assert.deepEqual(f.events, ["start 1", "start 2"]);
   assert.deepEqual(f.notices, []);
-  Object.assign(f.b, { running: false, status: "review", pr: "https://github.com/o/r/pull/42", syncNote: "Approved" });
+  Object.assign(f.b, { running: false, status: "done", pr: "https://github.com/o/r/pull/42", syncNote: "Approved" });
   f.manager.refresh();
   await tick();
   assert.deepEqual(f.notices, ["1,2 needs you: T-1 needs attention. Check the run and review."]);
@@ -195,16 +195,18 @@ test("manual queue admission shares the limit until managed workers drain", asyn
   f.manager.checkSlot(7, []);
 });
 
-test("shared PR work waits for a verified head, then resumes once", async () => {
+test("shared PR work waits for a passed review, not for the merge, then resumes once", async () => {
   const f = fixture();
   f.b.after = 1;
   await f.control("start");
   await tick();
-  await f.finish();
+  Object.assign(f.a, { running: false, status: "review", pr: "https://github.com/o/r/pull/42", syncNote: "In review" });
+  f.manager.refresh();
+  await tick();
   assert.match(f.manager.state(7)!.message, /Waiting/);
   f.manager.refresh();
   await tick();
-  f.a.syncedHead = "verified";
+  Object.assign(f.a, { status: "done", syncNote: "Approved" });
   f.manager.refresh();
   f.manager.refresh();
   await tick();
@@ -219,7 +221,7 @@ test("cross-project dependencies resume on merge unless explicitly paused", asyn
     await f.control("start");
     await tick();
     await f.finish();
-    const waited = ["start 1", "1 Waiting for T-1 approval or merge."];
+    const waited = ["start 1", "1 Merge PR #42 to continue."];
     assert.deepEqual(f.events, waited);
     if (paused) await f.control("pause");
     Object.assign(f.a, { status: "done", syncNote: "Merged" });

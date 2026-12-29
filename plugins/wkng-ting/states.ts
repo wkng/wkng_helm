@@ -1,0 +1,197 @@
+// The one place that decides the state of a spec and the column of a ticket. It only reads the facts it is given.
+import { dependencyReady, unmergedPull, type StoredSpec, type StoredTicket } from "./backlog.ts";
+import { MAX_REVIEW_ROUNDS, requestedChanges, type RunRecord } from "./run-record.ts";
+
+export const columns = ["To do", "Ready", "Running", "Review", "Done"] as const;
+export type Column = (typeof columns)[number];
+
+/** When several could apply, the first one wins. */
+export const specStates = ["Dropped", "Merged", "Needs you", "Stopped", "Paused", "Waiting for tokens", "Running",
+  "Fixing checks", "Final review", "Ready to merge", "Waiting for approval", "Ready to run", "Draft"] as const;
+export type SpecState = (typeof specStates)[number];
+
+export type TicketFacts = StoredTicket & {
+  running: boolean;
+  /** What the last run left to look at; null when nothing keeps the ticket from starting. */
+  result: string | null;
+  run: Pick<RunRecord, "phase" | "outcome"> & { rounds: number } | null;
+};
+type Tickets = { strategy: StoredSpec["strategy"]; tickets: TicketFacts[] };
+
+export type PullFact = {
+  url: string; repository: string; number: number; project: string | null;
+  state: "open" | "merged" | "closed";
+  checks: "passing" | "failing" | "pending" | "unknown";
+  conflict: boolean;
+  /** The agent has used its one try to fix the checks or the conflict. */
+  fixFailed: boolean;
+};
+
+export type SpecFacts = Tickets & {
+  /** The pull requests that ship the spec, one or more per repository. */
+  pulls: PullFact[];
+  approved: boolean;
+  dropped: boolean;
+  /** `halted`: who stopped new starts. `blocked` means that `message` says what a person has to decide. */
+  session: { paused: boolean; halted: "user" | "blocked" | null; remaining: number; message: string } | null;
+  /** Set while too few tokens are left to start a ticket. */
+  lowTokens: { left: number; resetsAt: string | null } | null;
+  finalReview: "running" | "passed" | null;
+};
+
+const named = (t: StoredTicket) => `“${t.title}”`;
+const prNumber = (url: string) => Number(url.split("/").pop());
+
+export function eligible(t: TicketFacts) {
+  return t.status === "ready" && !!t.project && !t.pr && !t.running && !t.result;
+}
+
+export function runnable(plan: Tickets, t: TicketFacts) {
+  return eligible(t) && !waitsFor(plan, t);
+}
+
+/** Reviewed work in its own pull request, which a person has to merge into the spec's. */
+const awaitsMerge = (plan: Tickets, t: StoredTicket) =>
+  plan.strategy === "stacked" && t.status === "review" && !!t.pr && (!t.syncNote || t.syncNote === "Approved");
+
+/** The ticket that holds this one back, with the pull request to merge when only that is missing. */
+function waitsFor(plan: Tickets, t: TicketFacts): { ticket: TicketFacts; pr: string | null } | null {
+  if (t.status === "done") return null;
+  const prior = t.after ? plan.tickets.find(other => other.id === t.after) : undefined;
+  const ahead = plan.strategy !== "stacked" || t.status !== "ready" || t.running ? undefined
+    : unmergedPull(plan.tickets, t) ?? plan.tickets.find(other => other.id !== t.id && other.project === t.project && other.running);
+  const ticket = prior && !dependencyReady(t, prior) ? prior : ahead;
+  return ticket ? { ticket, pr: !ticket.running && (ticket.status === "done" || awaitsMerge(plan, ticket)) ? ticket.pr : null } : null;
+}
+
+/** The ticket whose pull request must merge before `t` can start. */
+export function mergeBefore(plan: Tickets, t: TicketFacts) {
+  const waits = waitsFor(plan, t);
+  return waits?.pr ? waits.ticket : undefined;
+}
+
+/** Why a ticket that isn't running does not go on: a person has to act, its run failed, or a person stopped it. */
+function problem(plan: Tickets, t: TicketFacts): { kind: "person" | "failed" | "stopped"; line: string } | null {
+  if (t.running || t.status === "todo" || t.status === "done" || awaitsMerge(plan, t)) return null;
+  const outcome = t.run?.outcome ?? null;
+  if (t.status === "ready") {
+    if (outcome?.kind === "stopped") return { kind: "stopped", line: "Stopped, code is saved" };
+    if (outcome?.kind === "fail" && !requestedChanges(outcome)) return { kind: "failed", line: outcome.reason };
+  }
+  if (t.syncNote && t.syncNote !== "Changes requested")
+    return { kind: "person", line: t.syncNote === "Approved" ? "Approved, not published yet" : t.syncNote };
+  if (outcome?.kind === "changes" && outcome.reason) return { kind: "person", line: outcome.reason };
+  if (requestedChanges(outcome)) {
+    const rounds = t.run!.rounds;
+    return { kind: "failed", line: `Still had bugs after ${rounds} ${rounds === 1 ? "review" : "reviews"}` };
+  }
+  if (t.syncNote) return { kind: "person", line: t.syncNote };
+  if (t.status === "review") return { kind: "person", line: "In review" };
+  if (outcome?.kind === "approved") return { kind: "person", line: "Approved, not published yet" };
+  return t.run && !outcome ? { kind: "failed", line: "Interrupted" } : null;
+}
+
+function activity(t: TicketFacts) {
+  const round = t.run?.rounds ?? 0;
+  const review = round > MAX_REVIEW_ROUNDS ? `review ${round}` : `review ${round} of ${MAX_REVIEW_ROUNDS}`;
+  switch (t.run?.phase) {
+    case "implementing": return { line: "Writing code", spec: `Building ${named(t)}` };
+    case "reviewing": return { line: round ? `R${review.slice(1)}` : "Reviewing", spec: `Reviewing ${named(t)}` };
+    case "fixing": return { line: `Fixing bugs · ${review}`, spec: `Fixing ${named(t)}` };
+    case "publishing-wait": return { line: "Waiting to publish", spec: `Publishing ${named(t)}` };
+    case "reconciling": return { line: "Adding the latest changes", spec: `Publishing ${named(t)}` };
+    case "pushing": return { line: "Publishing", spec: `Publishing ${named(t)}` };
+    default: return { line: "Waiting in line", spec: `${named(t)} is waiting in line` };
+  }
+}
+
+export function ticketState(plan: Tickets, t: TicketFacts): { column: Column; line: string | null; waitsFor: number | null } {
+  // Stuck work stays in the step where it got stuck.
+  const step = t.run?.rounds || t.status === "review" ? "Review" : "Running";
+  const waits = waitsFor(plan, t);
+  const at = (column: Column, line: string | null) => ({ column, line, waitsFor: waits?.ticket.id ?? null });
+  if (t.running) return at(["publishing-wait", "reconciling", "pushing"].includes(t.run?.phase ?? "") ? "Review" : step, activity(t).line);
+  if (t.status === "done") return at("Done", null);
+  const stop = problem(plan, t);
+  if (stop) return at(stop.kind === "stopped" ? "Ready" : step, stop.line);
+  if (awaitsMerge(plan, t)) return at("Review", `Waiting for PR #${prNumber(t.pr!)} to merge`);
+  const waiting = waits && (waits.pr ? `Waits for PR #${prNumber(waits.pr)} to merge` : `Waits for ${named(waits.ticket)}`);
+  if (t.status === "todo") return at("To do", waiting);
+  return at("Ready", waiting ?? (t.project ? null : "Choose a project"));
+}
+
+/** What is wrong with a pull request, as far as GitHub has told. */
+function pullProblem(p: PullFact) {
+  return p.conflict ? `PR #${p.number} has conflicts` : p.checks === "failing" ? `Checks failed on PR #${p.number}` : null;
+}
+
+/** The pull request that holds up everything that is left, once nothing else in the spec can run. */
+function mergeToContinue(facts: SpecFacts) {
+  if (facts.tickets.some(t => t.running || runnable(facts, t))) return null;
+  const held = facts.tickets.flatMap(t => {
+    if (awaitsMerge(facts, t)) return [t.pr!];
+    const pr = eligible(t) && waitsFor(facts, t)?.pr;
+    return pr ? [pr] : [];
+  })[0];
+  return held ? { number: prNumber(held), pull: facts.pulls.find(p => p.url.toLowerCase() === held.toLowerCase()) } : null;
+}
+
+export function specState(facts: SpecFacts): { state: SpecState; line: string } {
+  const { tickets, session } = facts;
+  const running = tickets.filter(t => t.running);
+  const open = facts.pulls.filter(p => p.state !== "merged");
+  const finished = tickets.length > 0 && tickets.every(t => t.status === "done");
+  const live = !!session && !session.paused && session.remaining > 0;
+  const problems = tickets.flatMap(t => { const p = problem(facts, t); return p ? [{ ...p, t }] : []; });
+
+  if (facts.dropped) {
+    const left = open.find(p => p.state === "open");
+    return { state: "Dropped", line: left ? `PR #${left.number} is still open` : "Dropped" };
+  }
+  // Tickets finished by hand can leave a spec without any pull request, and then nothing is left to merge.
+  if (finished && !open.length) return { state: "Merged", line: "Merged" };
+
+  const asks = problems.find(p => p.kind === "person");
+  if (asks) return { state: "Needs you", line: `${named(asks.t)}: ${asks.line}` };
+  const closed = open.find(p => p.state === "closed");
+  if (closed) return { state: "Needs you", line: `PR #${closed.number} was closed without a merge` };
+  const unfixed = open.find(p => p.fixFailed && pullProblem(p));
+  if (unfixed) return { state: "Needs you", line: unfixed.conflict ? `PR #${unfixed.number} still has conflicts` : `Checks still fail on PR #${unfixed.number}` };
+  const merge = mergeToContinue(facts);
+  const holdsMerge = merge?.pull && (pullProblem(merge.pull) ?? (merge.pull.checks === "pending" ? `Waiting for checks on PR #${merge.number}` : null));
+  if (merge && !holdsMerge) return { state: "Needs you", line: `Merge PR #${merge.number} to continue` };
+  if (session?.halted === "blocked" && !running.length && !finished) return { state: "Needs you", line: session.message };
+
+  const failed = problems.filter(p => p.kind === "failed");
+  if (failed.length > 1 || (problems.length && !running.length && !live)) {
+    const { t, kind, line } = failed[0] ?? problems[0]!;
+    return { state: "Stopped", line: kind === "stopped" ? `${named(t)} was stopped, code is saved`
+      : line === "Interrupted" ? `${named(t)} was interrupted`
+      : line.startsWith("Still had bugs") ? `${named(t)} s${line.slice(1)}` : `${named(t)}: ${line}` };
+  }
+  if (session?.halted === "user" && !finished)
+    return { state: "Paused", line: running.length ? `${running.length} ${running.length === 1 ? "ticket" : "tickets"} still finishing` : "You paused it" };
+  if (facts.lowTokens && live) {
+    const { left, resetsAt } = facts.lowTokens;
+    const time = resetsAt && new Date(resetsAt).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" });
+    return { state: "Waiting for tokens", line: `${left}% left${time ? `. Starts again at ${time}` : ""}` };
+  }
+  if (running[0]) return { state: "Running", line: activity(running[0]).spec };
+  if (holdsMerge) return { state: "Fixing checks", line: holdsMerge };
+  if (live) return { state: "Running", line: "Starting the next ticket" };
+
+  if (finished) {
+    const broken = open.map(pullProblem).find(Boolean);
+    if (broken) return { state: "Fixing checks", line: broken };
+    if (tickets.length > 1 && facts.finalReview !== "passed")
+      return { state: "Final review", line: facts.finalReview ? `Checking that the ${tickets.length} tickets work together`
+        : `All ${tickets.length} tickets are Done. The final review has not run yet` };
+    const unknown = open.find(p => p.checks !== "passing");
+    if (unknown) return { state: "Fixing checks", line: `Waiting for checks on PR #${unknown.number}` };
+    return { state: "Ready to merge", line: open.length === 1 ? `PR #${open[0]!.number} is ready to merge`
+      : `PRs ${open.map(p => `#${p.number}`).join(" and ")} are ready to merge` };
+  }
+  if (tickets.length && !facts.approved) return { state: "Waiting for approval", line: "Approve the plan to start" };
+  if (tickets.some(t => t.status !== "todo")) return { state: "Ready to run", line: "Ready to run" };
+  return { state: "Draft", line: tickets.length ? "No ticket is ready yet" : "Draft, no tickets yet" };
+}

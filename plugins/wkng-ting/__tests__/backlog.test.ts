@@ -37,7 +37,7 @@ test("only ready, assigned work runs and passed tickets keep the PR against the 
   assert.throws(() => createBacklog(db, () => true).saveTicket(assigned), /Stop/);
   store.passed(assigned.id, "org/web", 7);
   const saved = store.ticket(assigned.id);
-  assert.equal(saved.status, "review");
+  assert.equal(saved.status, "done");
   assert.equal(saved.pr, "https://github.com/org/web/pull/7");
   assert.throws(() => store.saveTicket({ ...saved, project: "proj_api" }), /cannot change/);
   assert.throws(() => store.prepareRun(saved.id), /ready/);
@@ -49,7 +49,10 @@ test("dependencies gate work across repositories and cannot form cycles", () => 
   const web = store.saveTicket({ spec: spec.id, title: "Form", body: "", project: "proj_web", status: "ready", after: api.id });
   assert.throws(() => store.prepareRun(web.id), /T-1/);
   assert.throws(() => store.saveTicket({ ...api, after: web.id }), /cycle/);
-  store.saveTicket({ ...api, status: "done" });
+  const passed = store.passed(api.id, "team/api", 9);
+  assert.equal(passed.status, "done");
+  assert.throws(() => store.prepareRun(web.id), /Merge PR #9 to continue/);
+  store.sync(passed, "Merged", "one");
   assert.equal(store.prepareRun(web.id).project, "proj_web");
 });
 
@@ -104,6 +107,27 @@ test("upgrading a project-scoped backlog preserves active plans and ticket assig
   assert.equal(store.spec(1).planningProject, "proj_web");
   assert.equal(store.prepareRun(1).project, "proj_api");
   assert.equal(store.prepareRun(1).docsPr, null);
+});
+
+test("upgrading makes only the tickets that wait for a merge Done, and keeps everything else", () => {
+  const db = new DatabaseSync(":memory:");
+  const old = migrations.slice(0, migrations.findIndex(sql => sql.startsWith("UPDATE tickets SET status='done'")));
+  for (const sql of old) db.exec(sql);
+  db.exec("INSERT INTO specs(title,body,strategy) VALUES ('Shared PR','Approved','single'), ('PR per ticket','Approved','stacked')");
+  const add = db.prepare("INSERT INTO tickets(spec,title,body,status,pr,syncNote,syncedHead,project,specialists) VALUES (?,?,'Tests',?,?,?,'head','proj_web','[\"polish\"]')");
+  const pr = "https://github.com/team/web/pull/7";
+  const waiting = [[1, "Passed, never synced", "review", pr, null], [1, "Approved", "review", pr, "Approved"], [2, "Owns the spec PR", "review", pr, "Spec PR open"]] as const;
+  const others = [[1, "To do", "todo", null, null], [1, "Ready", "ready", null, null], [1, "Not published", "ready", null, "Approved"],
+    [1, "Changes", "review", pr, "Changes requested"], [1, "Moved on", "review", pr, "In review"], [1, "By hand", "review", null, null], [1, "Merged", "done", pr, "Merged"],
+    [2, "Not merged into the spec PR", "review", pr, "Approved"], [2, "Never synced", "review", pr, null]] as const;
+  for (const row of [...waiting, ...others]) add.run(...row);
+  const tickets = db.prepare("SELECT * FROM tickets ORDER BY id");
+  const specs = db.prepare("SELECT * FROM specs ORDER BY id");
+  const before = { tickets: tickets.all(), specs: specs.all() };
+  for (const sql of migrations.slice(old.length)) db.exec(sql);
+  assert.deepEqual(specs.all(), before.specs);
+  assert.deepEqual(tickets.all().map(row => ({ ...row })), before.tickets.map((row, i) => ({ ...row, ...(i < waiting.length && { status: "done" }) })));
+  assert.equal(createBacklog(db).list().flatMap(s => s.tickets).length, waiting.length + others.length);
 });
 
 test("ticket deletion checks ownership, dependencies and revision, and never recycles IDs", () => {
@@ -280,7 +304,7 @@ test("merging a ticket into the open spec PR releases the next ticket without ap
   sync(b.id, "Merged", "two");
   assert.throws(() => store.stackPlan(c.id, root.repository, "main"), /T-1 owns the spec PR/);
   sync(a.id, "In review", "three");
-  assert.equal(store.ticket(a.id).status, "review");
+  assert.equal(store.ticket(a.id).status, "done");
   assert.equal(store.ticket(a.id).syncNote, "Spec PR open");
   store.prepareRun(c.id);
   store.prepareRun(d.id);
@@ -291,21 +315,19 @@ test("merging a ticket into the open spec PR releases the next ticket without ap
   assert.equal(store.ticket(a.id).status, "done");
 });
 
-test("unmerged linked tickets cannot be marked done, and legacy mismatches are repairable", () => {
-  const { db, store, spec } = setup();
+test("a ticket on the shared PR is Done once it passes review, and requested changes take that back", () => {
+  const { store, spec } = setup();
   const a = store.saveTicket({ spec: spec.id, title: "First", body: "", status: "ready", project: "proj_web" });
   const b = store.saveTicket({ spec: spec.id, title: "Second", body: "", status: "ready", project: "proj_web", after: a.id });
-  const linked = store.passed(a.id, "team/web", 42);
-  assert.throws(() => store.saveTicket({ ...linked, status: "done" }), /merged PR/);
-  db.prepare("UPDATE tickets SET status='done' WHERE id=?").run(a.id);
-  assert.throws(() => store.prepareRun(b.id), /Waiting/);
-  store.sync(store.ticket(a.id), "In review", "one");
-  assert.equal(store.ticket(a.id).status, "review");
-  assert.throws(() => store.prepareRun(b.id), /Waiting/);
-  store.sync(store.ticket(a.id), "Approved", "one");
+  assert.equal(store.passed(a.id, "team/web", 42).status, "done");
   store.prepareRun(b.id);
-  store.sync(store.ticket(a.id), "In review", "two");
+  store.sync(store.ticket(a.id), "Changes requested", "one");
+  assert.equal(store.ticket(a.id).status, "review");
+  assert.throws(() => store.saveTicket({ ...store.ticket(a.id), status: "done" }), /Sync/);
   assert.throws(() => store.prepareRun(b.id), /Waiting/);
+  store.sync(store.ticket(a.id), "Approved", "two");
+  assert.equal(store.ticket(a.id).status, "done");
+  store.prepareRun(b.id);
   store.sync(store.ticket(a.id), "Merged", "two");
   store.prepareRun(b.id);
 });
@@ -357,13 +379,13 @@ test("a Markdown export states ticket completion right after the heading, counti
   store.saveTicket({ spec: spec.id, title: "Docs", body: "Write docs", project: "proj_web", status: "done" });
   assert.equal(exportPlan(store.list()[0]), [
     "# S-1 · Checkout",
-    "1/3 tickets done",
+    "2/3 tickets done",
     "Shared design",
     "## T-1 · API",
     "todo · proj_api",
     "Build API",
     "## T-2 · Page",
-    "review · proj_web · https://github.com/org/web/pull/12",
+    "done · proj_web · https://github.com/org/web/pull/12",
     "Build page",
     "## T-3 · Docs",
     "done · proj_web",

@@ -3,10 +3,11 @@ import { cliCommand, type BbPluginApi } from "@get-bb/plugin-sdk";
 import { createCodeReader, type TicketCode } from "./code.ts";
 import { approvedSpecialists, resolveSpecialists, selectionGuidance, specialistNames, type SpecialistConfig } from "./execution-skills.ts";
 import { specManager, type Plan } from "./spec-manager.ts";
-import { canSync, createBacklog, migrations, runId, type StoredTicket } from "./backlog.ts";
+import { canSync, createBacklog, isMerged, migrations, runId, type StoredTicket } from "./backlog.ts";
+import { specState, ticketState, type PullFact, type SpecFacts } from "./states.ts";
 import { openSpecPull, readSpecPull, openPlanningDraft } from "./shared-pr.ts";
 import { ticketStack } from "./stack.ts";
-import { inspectPull } from "./ticket-sync.ts";
+import { inspectPull, pullState } from "./ticket-sync.ts";
 import { createGitHub } from "./github.ts";
 import { createGit, requireSpecBranch, fetchBranch, githubRepository, originUrl } from "./git.ts";
 import { defaultBranch } from "./remote-files.ts";
@@ -153,13 +154,27 @@ export function backlogService(bb: BbPluginApi, ops: {
       ...s, manager: manager.state(s.id), planningProject: await planningProject(s), tickets: await Promise.all(s.tickets.map(async t => {
         const run = t.project && await ops.readRecord(t.project, runId(t));
         const running = busy(t);
-        const result = running && run ? run.phase : t.status === "done" ? null : t.syncNote ? t.syncNote : !run ? null
+        const result = running && run ? run.phase : isMerged(t) ? null : t.syncNote ? t.syncNote : !run ? null
           : requestedChanges(run.outcome) ? "Changes requested" : run.outcome?.kind === "approved" ? "Approved"
           : run.outcome?.kind === "fail" ? run.outcome.reason
           : run.outcome?.kind === "pass" ? null : run.outcome?.kind ?? "Interrupted";
-        return { ...t, running, result };
+        return { ...t, running, result, run: run ? { phase: run.phase, rounds: run.rounds.length, outcome: run.outcome } : null };
       })),
-    })));
+    })).map(async read => {
+      const s = await read;
+      const facts = { ...s, ...factsOf(s) };
+      return { ...s, pullRequests: facts.pulls, state: specState(facts),
+        tickets: s.tickets.map(t => ({ ...t, state: ticketState(s, t) })) };
+    }));
+  }
+
+  /** What Ting does not know yet is said as unknown: checks, conflicts, tokens and the final review have no source so far. */
+  function factsOf(s: ReturnType<typeof store.list>[number]): Omit<SpecFacts, "strategy" | "tickets"> {
+    return {
+      pulls: store.pullsOf(s).map((p): PullFact => ({ ...p, checks: "unknown", conflict: false, fixFailed: false })),
+      // Approval is not stored yet. Until it is, starting a Ready ticket is what approves it.
+      approved: true, dropped: false, session: manager.state(s.id), lowTokens: null, finalReview: null,
+    };
   }
 
   async function destination(project: string) {
@@ -177,7 +192,7 @@ export function backlogService(bb: BbPluginApi, ops: {
 
   async function syncTicket({ id }: { id: number }, caller?: string) {
     const t = store.ticket(id);
-    if (!t.project || !canSync(t)) throw Error("Sync needs an assigned Ready or Review ticket.");
+    if (!t.project || !canSync(t)) throw Error("Sync needs an assigned ticket that is Ready, in Review or not merged yet.");
     if (busy(t)) return "Run active. Ting will sync after review.";
     const run = await ops.readRecord(t.project, runId(t));
     if (!run?.implementer || !run.branch || !run.baseCommit) throw Error("No implementation to sync.");
@@ -220,7 +235,10 @@ export function backlogService(bb: BbPluginApi, ops: {
       return "No matching PR or new reviewed commit.";
     }
     const { pr, note } = await inspectPull(repository, githubToken, number, run);
-    if (t.pr) return save(note, pr.head.sha);
+    if (t.pr) {
+      const verdict = store.spec(t.spec).strategy === "single" ? sharedVerdict(t, note, pr.head.sha, run) : { note, head: pr.head.sha };
+      return save(verdict.note, verdict.head);
+    }
     if (pr.head.sha !== local || pr.head.ref !== run.branch || pr.state !== "open" || !worktree)
       throw Error("Expected an open PR from the exact implementation commit.");
     if (pr.base.ref !== base) {
@@ -236,6 +254,38 @@ export function backlogService(bb: BbPluginApi, ops: {
     return save(note, local, { spec: t.spec, project: t.project, repository, number, base, branch: run.branch, anchor: local });
   }
 
+  /**
+   * Tickets on one PR move its head for each other, so a new head does not undo a passed review.
+   * Requested changes do, and the fix then needs a new approval.
+   */
+  function sharedVerdict(t: StoredTicket, note: string, head: string, run: RunRecord) {
+    if (note !== "In review") return { note, head };
+    if ((t.syncNote === "Changes requested" && t.syncedHead !== head) || t.syncNote === "Awaiting re-review") return { note: "Awaiting re-review", head };
+    if (t.syncNote === "Approved") return { note: "Approved", head: t.syncedHead ?? head };
+    return run.outcome?.kind === "pass" ? { note: "Approved", head: run.rounds.at(-1)?.commit ?? head } : { note, head };
+  }
+
+  /** Ask GitHub about the PRs that ship a spec. A ticket does not always know its spec's PR. */
+  async function syncPulls(ticketId?: number) {
+    for (const plan of store.list()) {
+      if (ticketId && !plan.tickets.some(t => t.id === ticketId)) continue;
+      for (const p of store.pullsOf(plan)) {
+        const project = p.project ?? await planningProject(plan);
+        if (p.state === "merged" || !project) continue;
+        try {
+          const { code, githubToken } = await destination(project);
+          if (code.repository.toLowerCase() !== p.repository.toLowerCase()) throw Error("The project uses another repository.");
+          const state = await pullState(p.repository, githubToken, p.number);
+          if (state === p.state) continue;
+          store.savePullState(p.repository, p.number, state);
+          changed();
+        } catch (e) {
+          bb.log.warn(`S-${plan.id} PR #${p.number} check skipped: ${String(e).split("\n")[0]}`);
+        }
+      }
+    }
+  }
+
   async function reconcile(threadId?: string, ticketId?: number) {
     for (const t of store.list().flatMap(s => s.tickets)) {
       if ((ticketId && t.id !== ticketId) || !t.project || busy(t) || !canSync(t)) continue;
@@ -249,6 +299,7 @@ export function backlogService(bb: BbPluginApi, ops: {
       }
     }
     manager.refresh();
+    if (!threadId) await syncPulls(ticketId);
   }
 
   // Check again immediately before queue admission, after every asynchronous lookup.
@@ -337,17 +388,16 @@ export function backlogService(bb: BbPluginApi, ops: {
       stack: ticketStack(plan, repository, githubToken, p => store.remember(id, repository, p.base, p.parentTip, p.tip, p.body)),
     };
     const prior = after ? store.ticket(after) : null;
-    const approvedHead = prior?.status === "review" ? prior.syncedHead : null;
-    if (prior && approvedHead && (!target.planningPr || target.planningPr !== store.codePull(prior, repository)))
+    if (prior?.pr && !isMerged(prior) && (!target.planningPr || target.planningPr !== store.codePull(prior, repository)))
       throw Error("The prerequisite belongs to a different PR.");
-    return { ...target, title, base, approvedHead };
+    return { ...target, title, base };
   }
 
-  /** Check GitHub for the reviewed tickets that decide whether this one can go ahead. */
+  /** Check GitHub for the unmerged tickets that decide whether this one can go ahead. */
   async function syncReviewed(t: ReturnType<typeof store.ticket>, project: string) {
     const plan = store.list().find(s => s.id === t.spec)!;
     for (const other of plan.tickets) {
-      if (other.id !== t.id && (plan.strategy === "stacked" || other.id === t.after) && other.status === "review" &&
+      if (other.id !== t.id && (plan.strategy === "stacked" || other.id === t.after) && canSync(other) &&
           other.pr && other.project === project) await syncTicket(other);
     }
   }
@@ -737,11 +787,12 @@ ${spec.body}`,
       async saveSpec(input: Parameters<typeof saveSpec>[0]) { return saveSpec(input); },
       async saveTicket(input: Parameters<typeof saveTicket>[0]) {
         const current = input.id && input.status === "done" ? store.ticket(input.id) : null;
-        if (!current?.pr || current.syncNote === "Merged" || current.revision !== input.revision) return saveTicket(input);
+        if (!current?.pr || current.status === "done" || current.revision !== input.revision) return saveTicket(input);
         // Ask GitHub now instead of waiting for the scheduled sync.
         await syncTicket(current);
-        const { syncNote, revision } = store.ticket(current.id);
-        if (syncNote !== "Merged") throw Error("GitHub shows this PR is not merged yet. Merge it, then mark the ticket done.");
+        const { status, revision } = store.ticket(current.id);
+        if (status !== "done") throw Error(store.spec(current.spec).strategy === "stacked" ? "GitHub shows this PR is not merged yet. Merge it, then mark the ticket done."
+          : "This ticket has not passed review yet. Re-review it, or approve its PR on GitHub.");
         return saveTicket({ ...input, revision });
       },
     },

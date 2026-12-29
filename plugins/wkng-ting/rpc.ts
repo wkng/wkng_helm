@@ -9,6 +9,7 @@ import { evidenceMode, evidenceView } from "./evidence-model.ts";
 import { ticketCode } from "./code.ts";
 import { ghAccount } from "./gh-accounts.ts";
 import { runRecordShape } from "./run-record.ts";
+import { columns, specStates } from "./states.ts";
 
 const relativeDir = z
   .string()
@@ -70,7 +71,13 @@ export const rpcContract = defineRpcContract({
   /** The gh accounts logged in on this Mac; the active one is what gh and git over HTTPS use. */
   backlog: {
     input: z.null(),
-    output: z.array(storedSpec.extend({ manager: z.object({ paused: z.boolean(), limit: z.number(), message: z.string(), remaining: z.number() }).nullable(), pulls: z.array(specPull), tickets: z.array(storedTicket.extend({ running: z.boolean(), result: z.string().nullable() })) })),
+    output: z.array(storedSpec.extend({ manager: z.object({ paused: z.boolean(), halted: z.enum(["user", "blocked"]).nullable(), limit: z.number(), message: z.string(), remaining: z.number() }).nullable(), pulls: z.array(specPull),
+      state: z.object({ state: z.enum(specStates), line: z.string() }),
+      /** The PRs that ship the spec. `pulls` holds only the ones linked to it. */
+      pullRequests: z.array(z.object({ url: z.string(), repository: z.string(), number: z.number(), state: z.enum(["open", "merged", "closed"]) })),
+      tickets: z.array(storedTicket.extend({ running: z.boolean(), result: z.string().nullable(),
+        run: runRecordShape.pick({ phase: true, outcome: true }).extend({ rounds: z.number() }).nullable(),
+        state: z.object({ column: z.enum(columns), line: z.string().nullable(), waitsFor: z.number().nullable() }) })) })),
     tags: () => ["backlog"],
   },
   manageSpec: { input: z.object({

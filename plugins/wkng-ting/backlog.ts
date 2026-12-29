@@ -73,6 +73,14 @@ export const migrations = [
   `ALTER TABLE tickets ADD COLUMN syncNote TEXT`,
   `ALTER TABLE tickets ADD COLUMN syncedHead TEXT`,
   `ALTER TABLE tickets ADD COLUMN specialists TEXT NOT NULL DEFAULT '[]'`,
+  // Done used to mean merged. Now it means reviewed and in the spec's PR. A NULL note is a pass that was never synced.
+  // Tickets whose PR moved on after their review say In review, and the next sync settles those from their run records.
+  `UPDATE tickets SET status='done' WHERE status='review' AND pr IS NOT NULL AND CASE (SELECT strategy FROM specs WHERE id=spec)
+    WHEN 'stacked' THEN syncNote='Spec PR open' ELSE syncNote IS NULL OR syncNote='Approved' END`,
+  // What GitHub last said about a PR that ships a spec. Not every such PR belongs to a ticket.
+  `CREATE TABLE pull_states (
+    repository TEXT NOT NULL COLLATE NOCASE, number INTEGER NOT NULL, state TEXT NOT NULL, PRIMARY KEY(repository, number)
+  )`,
 ];
 
 // SQLite holds the list as JSON text.
@@ -87,26 +95,52 @@ export type Database = { exec(sql: string): unknown; prepare(sql: string): {
 
 export const runId = (ticket: Pick<StoredTicket, "id" | "spec">) => ({ spec: `S-${ticket.spec}`, ticket: `T-${ticket.id}` });
 
+/** Nothing of this Done ticket is waiting for a merge. One without a PR was finished by hand. */
+export function isMerged(t: StoredTicket) {
+  return t.status === "done" && (!t.pr || t.syncNote === "Merged");
+}
+
 export function canSync(t: StoredTicket) {
-  return t.status === "ready" || t.status === "review" || (t.status === "done" && !!t.pr && t.syncNote !== "Merged");
+  return t.status === "ready" || t.status === "review" || (t.status === "done" && !isMerged(t));
 }
 
 /**
  * The note on a ticket whose own PR is the spec PR, once it is approved or a ticket PR merged into it.
- * It stays open until the whole spec merges, so it never blocks the next ticket.
+ * Its work is in the spec PR, so the ticket is Done and never blocks the next one.
  */
 export const SPEC_PR_OPEN = "Spec PR open";
 
 /** Another ticket's PR that must merge into the spec PR before `t` can start on a stacked spec. */
 export function unmergedPull<T extends StoredTicket>(tickets: T[], t: StoredTicket) {
-  return tickets.find(o => o.id !== t.id && o.project === t.project && o.status === "review" && !!o.pr && o.syncNote !== SPEC_PR_OPEN);
+  return tickets.find(o => o.id !== t.id && o.project === t.project && o.status === "review" && !!o.pr);
 }
 
-export function dependencyReady(plan: StoredSpec, current: StoredTicket, previous: StoredTicket) {
-  if (previous.status === "done") return !previous.pr || previous.syncNote === "Merged";
-  if (previous.status !== "review" || !previous.pr || !current.project || current.project !== previous.project) return false;
-  return plan.strategy === "stacked" ? previous.syncNote === SPEC_PR_OPEN
-    : previous.syncNote === "Approved" && !!previous.syncedHead;
+/** The next ticket builds on the spec's PR, which another repository cannot see until it merges. */
+export function dependencyReady(current: StoredTicket, previous: StoredTicket) {
+  return previous.status === "done" && (current.project === previous.project || isMerged(previous));
+}
+
+/** The PRs that ship a spec, one or more per repository. A ticket's own PR into the spec PR is not one of them. */
+export function specPulls(plan: StoredSpec & { pulls: SpecPull[]; tickets: StoredTicket[] }) {
+  const found = new Map<string, { url: string; repository: string; number: number; project: string | null; state: "open" | "merged" | "closed" }>();
+  function add(url: string, project: string | null, note?: string | null) {
+    const [, repository, number] = /github\.com\/([^/]+\/[^/]+)\/pull\/(\d+)/.exec(url) ?? [];
+    if (!repository) return;
+    const key = url.toLowerCase();
+    const pull = found.get(key) ?? { url, repository, number: Number(number), project, state: "open" };
+    if (note === "Merged") pull.state = "merged";
+    else if (note === "Closed without merge" && pull.state === "open") pull.state = "closed";
+    found.set(key, pull);
+  }
+  for (const p of plan.pulls) add(`https://github.com/${p.repository}/pull/${p.number}`, p.project);
+  if (plan.docsPr) add(plan.docsPr, plan.planningProject);
+  const roots = new Set([...found.values()].map(p => p.repository.toLowerCase()));
+  for (const t of plan.tickets) {
+    if (!t.pr) continue;
+    const repository = /github\.com\/([^/]+\/[^/]+)\/pull\//.exec(t.pr)?.[1]?.toLowerCase();
+    if (plan.strategy === "single" || found.has(t.pr.toLowerCase()) || (repository && !roots.has(repository))) add(t.pr, t.project, t.syncNote);
+  }
+  return [...found.values()];
 }
 
 export function createBacklog(db: Database, busy: (ticket: StoredTicket) => boolean = () => false) {
@@ -161,8 +195,8 @@ export function createBacklog(db: Database, busy: (ticket: StoredTicket) => bool
     if (id) {
       const current = ticket(id);
       if (busy(current)) throw new Error("Stop this ticket before editing it.");
-      if (current.pr && status === "done" && current.syncNote !== "Merged")
-        throw Error("Sync the merged PR before marking this ticket done.");
+      if (current.pr && status === "done" && current.status !== "done")
+        throw Error("Sync this ticket's PR before marking it done.");
       if (plan.strategy === "stacked" && current.pr && status === "ready")
         throw new Error("This ticket already has a stack PR. Use another ticket for follow-up work.");
       if (pending(id)) {
@@ -306,7 +340,9 @@ export function createBacklog(db: Database, busy: (ticket: StoredTicket) => bool
     if (t.status !== "ready") throw new Error("Mark this ticket ready before running it.");
     if (!t.project) throw new Error("Choose a project to implement this ticket.");
     const parent = spec(t.spec);
-    if (t.after && !dependencyReady(parent, t, ticket(t.after))) throw new Error(`Waiting for T-${t.after} to finish${parent.strategy === "stacked" ? " and merge" : ""}.`);
+    const prior = t.after ? ticket(t.after) : null;
+    if (prior && !dependencyReady(t, prior)) throw new Error(prior.status === "done" ? `Waiting for T-${prior.id}. Merge PR #${prior.pr!.split("/").pop()} to continue.`
+      : `Waiting for T-${prior.id} to finish${parent.strategy === "stacked" ? " and merge" : ""}.`);
     if (parent.docsCommit && !parent.docsPr) throw new Error("Finish publishing the planning docs before starting tickets.");
     return {
       docsPr: parent.docsPr, docsCommit: parent.docsCommit,
@@ -404,7 +440,9 @@ export function createBacklog(db: Database, busy: (ticket: StoredTicket) => bool
       if (!root) linkPull(link, plan.revision);
     }
     const pr = link ? `https://github.com/${link.repository}/pull/${link.number}` : t.pr;
-    const status = note === "Merged" ? "done" : pr ? "review" : t.status;
+    // With a PR per ticket, an approved one still has to merge into the spec PR.
+    const done = note === "Merged" || note === SPEC_PR_OPEN || (note === "Approved" && spec(t.spec).strategy === "single");
+    const status = !pr ? t.status : done ? "done" : "review";
     if (t.syncNote === note && t.syncedHead === head && t.status === status && t.pr === pr) return false;
     db.prepare("UPDATE tickets SET status=?, pr=?, syncNote=?, syncedHead=?, revision=revision+1 WHERE id=? AND revision=?")
       .run(status, pr, note, head, t.id, t.revision);
@@ -413,9 +451,9 @@ export function createBacklog(db: Database, busy: (ticket: StoredTicket) => bool
   function passed(id: number, repo: string, pr: number) {
     db.exec("BEGIN IMMEDIATE");
     try {
-      const result = storedRow.parse(db.prepare("UPDATE tickets SET status='review', syncNote=NULL, syncedHead=NULL, pr=?, revision=revision+1 WHERE id=? RETURNING *")
-        .get(`https://github.com/${repo}/pull/${pr}`, id));
-      const parent = spec(result.spec);
+      const parent = spec(ticket(id).spec);
+      const result = storedRow.parse(db.prepare("UPDATE tickets SET status=?, syncNote=NULL, syncedHead=NULL, pr=?, revision=revision+1 WHERE id=? RETURNING *")
+        .get(parent.strategy === "stacked" ? "review" : "done", `https://github.com/${repo}/pull/${pr}`, id));
       if (parent.strategy === "stacked") {
         db.prepare("INSERT INTO stack_layers(spec,repository,project,number,branch) VALUES(?,?,?,?,?)")
           .run(parent.id, repo, result.project, pr, `${parent.branch}-t${id}`);
@@ -444,7 +482,18 @@ export function createBacklog(db: Database, busy: (ticket: StoredTicket) => bool
     if (!row) throw new Error("Use this command in a Ting planning thread.");
     return storedSpec.parse(row);
   }
-  return { needsSpecPull, recordSpecPull, syncLayer, sync, codePull, stackPlan, pending, remember, forget, linkPull, runBranch, remove, recordDocs, linkedPlan, list, spec, ticket, createPlan, saveSpec, saveTicket, prepareRun, passed, attach, forThread };
+  /** The PRs that ship a spec, with what GitHub last said about them. */
+  function pullsOf(plan: ReturnType<typeof list>[number]) {
+    return specPulls(plan).map(p => {
+      const row = db.prepare("SELECT state FROM pull_states WHERE repository=? AND number=?").get(p.repository, p.number);
+      const saved = row == null ? p.state : z.object({ state: z.enum(["open", "merged", "closed"]) }).parse(row).state;
+      return { ...p, state: p.state === "merged" ? p.state : saved };
+    });
+  }
+  function savePullState(repository: string, number: number, state: "open" | "merged" | "closed") {
+    db.prepare("INSERT INTO pull_states(repository,number,state) VALUES(?,?,?) ON CONFLICT DO UPDATE SET state=excluded.state").run(repository, number, state);
+  }
+  return { pullsOf, savePullState, needsSpecPull, recordSpecPull, syncLayer, sync, codePull, stackPlan, pending, remember, forget, linkPull, runBranch, remove, recordDocs, linkedPlan, list, spec, ticket, createPlan, saveSpec, saveTicket, prepareRun, passed, attach, forThread };
 }
 
 export function exportPlan(spec: StoredSpec & { tickets: StoredTicket[] }) {

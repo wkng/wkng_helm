@@ -3,7 +3,7 @@ import { useState, type ReactNode } from "react";
 import { cn } from "@/lib/utils";
 import type { PullRequest } from "../board";
 import { rpcContract } from "../rpc";
-import { latestLines } from "../run-record";
+import { MAX_REVIEW_ROUNDS, latestLines } from "../run-record";
 import { elapsed, isActive, liveCommand, reviewSummary, runSteps, type Run, type StepState } from "./run";
 import { Button, Card, RegrillGlyph, RingGlyph, SectionLabel, accentText } from "./ui";
 
@@ -12,9 +12,6 @@ import { Button, Card, RegrillGlyph, RingGlyph, SectionLabel, accentText } from 
 
 type Key = { project: string; spec: string; ticket: string };
 type RunData = PluginRpcResult<(typeof rpcContract)["run"]>;
-
-// Mirrors ting.ts MAX_REVIEW_ROUNDS; the page shows it, the server enforces it.
-const MAX_ROUNDS = 5;
 
 
 export function useRun(input: Key) {
@@ -36,7 +33,7 @@ export function RunTab({ input, canImplement, tracker }: { input: Key; canImplem
       </Shell>
     );
   }
-  const steps = runSteps(r, { implementer: data.implementerReasoning, reviewer: data.reviewerReasoning }, MAX_ROUNDS);
+  const steps = runSteps(r, { implementer: data.implementerReasoning, reviewer: data.reviewerReasoning }, MAX_REVIEW_ROUNDS);
   return (
     <Shell
       footer={
@@ -87,7 +84,7 @@ export function RunTab({ input, canImplement, tracker }: { input: Key; canImplem
         ))}
       </Card>
       {r.specialists.length > 0 && <p className="text-[13px] text-muted-foreground">Specialists requested: {r.specialists.join(", ")}</p>}
-      {r.interrupted && <p className="text-[13px] text-muted-foreground">{reviewSummary(r, MAX_ROUNDS, null)?.title}</p>}
+      {r.interrupted && <p className="text-[13px] text-muted-foreground">{reviewSummary(r, MAX_REVIEW_ROUNDS, null)?.title}</p>}
       {data.live && <Live run={r} live={data.live} />}
     </Shell>
   );
@@ -169,7 +166,7 @@ export function ReviewTab({ input, synced, done, pr, canRetry, canResolve, onClo
   const summary = synced && !isActive(r) ? {
     title: synced, tone: synced === "Approved" || synced === "Merged" ? "pass" : "quiet",
     detail: "Earlier review results are shown below.",
-  } : r ? reviewSummary(r, MAX_ROUNDS, pr, done) : null;
+  } : r ? reviewSummary(r, MAX_REVIEW_ROUNDS, pr, done) : null;
   const retryable = canRetry && !isActive(r);
   return (
     <Shell

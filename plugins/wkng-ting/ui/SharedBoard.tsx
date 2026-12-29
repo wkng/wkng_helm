@@ -3,7 +3,7 @@ import { useState, useEffect, useRef } from "react";
 import { exportPlan, unmergedPull, type deletion } from "../backlog";
 import { rpcContract } from "../rpc";
 import { approvedSpecialists, defaultSpecialists, INTERFACE_SKILL } from "../execution-skills";
-import { eligible, runnable } from "../spec-manager";
+import { eligible, mergeBefore, runnable } from "../states";
 import { setupPrompt } from "./setup-prompt";
 import { PANEL_PATH } from "./route";
 import { DocsToggle } from "./DocsToggle";
@@ -93,6 +93,8 @@ export function SharedBoard({ project, projects, path, children }: {
         {spec.docsPr ? <a className="text-sm underline" href={spec.docsPr} target="_blank" rel="noreferrer">
           {spec.strategy === "stacked" ? "Planning PR" : "Spec PR"} #{spec.docsPr.split("/").pop()}
         </a> : spec.docsCommit && <span className="text-sm text-muted-foreground">Planning docs pending · retry publish-docs in the spec thread</span>}
+        {spec.pullRequests.filter(p => p.url !== spec.docsPr && !spec.pulls.some(o => o.repository === p.repository && o.number === p.number)).map(p =>
+          <a className="text-sm underline" key={p.url} href={p.url} target="_blank" rel="noreferrer">{p.repository}#{p.number}</a>)}
         {!spec.thread && <DocsToggle withDocs={withDocs} onChange={setWithDocs} />}
         <Button variant="secondary" disabled={plan.isPending} onClick={() => spec.thread ? navigate.toThread(spec.thread)
           : plan.mutate({ id: spec.id, project: planning?.id ?? project, skill }).then(id => navigate.toThread(id)).catch(() => undefined)}>
@@ -323,8 +325,11 @@ function Workflow({ spec }: { spec: Spec }) {
   const tickets = spec.tickets.filter(eligible);
   const next = tickets.find(t => runnable(spec, t));
   const active = spec.tickets.some(t => t.running);
-  const merge = spec.strategy === "stacked" ? tickets.map(t => unmergedPull(spec.tickets, t)).find(Boolean) : undefined;
-  if (!spec.thread || (!session && !next && !merge)) return null;
+  const ahead = spec.strategy === "stacked" ? tickets.map(t => unmergedPull(spec.tickets, t)).find(Boolean) : undefined;
+  const elsewhere = next ? undefined : tickets.map(t => mergeBefore(spec, t)).find(Boolean);
+  const merge = ahead ? `T-${ahead.id} has an open PR. It must merge before the next ticket.`
+    : elsewhere && `Merge PR #${elsewhere.pr?.split("/").pop()} to continue.`;
+  if ((!spec.thread && !elsewhere) || (!session && !next && !merge)) return null;
   const control = (action: "start" | "next" | "pause" | "stop") => {
     const selection = action === "next" && next ? [next] : action === "start" ? tickets : [];
     void request.mutate({ id: spec.id, revision: spec.revision, action, limit,
@@ -336,7 +341,7 @@ function Workflow({ spec }: { spec: Spec }) {
       <span className="flex-1">{session.message || "Spec running"} · {session.remaining} left to start · {session.limit} at a time</span>
       <Button size="sm" variant="secondary" disabled={request.isPending} onClick={() => control("pause")}>Pause</Button>
     </> : <>
-      <span className="flex-1">{session?.message || (merge ? `T-${merge.id} has an open PR. It must merge before the next ticket.` : "Ticket by ticket")}</span>
+      <span className="flex-1">{session?.message || (merge || "Ticket by ticket")}</span>
       {!active && next && !choosing && <Button size="sm" variant="secondary" onClick={() => choose(true)}>Start spec</Button>}
       {choosing && next && !active && <div className="flex w-full flex-wrap items-center gap-2 rounded-lg border border-border p-3">
         <p className="w-full font-medium text-foreground">How should this spec run?</p>

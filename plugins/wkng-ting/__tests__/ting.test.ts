@@ -1128,13 +1128,6 @@ test("evidence rules reach the implementer only when set, and a fix keeps the ti
   }
 });
 
-test("a shared PR must still have the approved prerequisite head before starting", async () => {
-  const { deps, calls } = fake({ openPrs: { [specPr.branch]: { number: 11, base: "main", body: "", sha: "moved" } } });
-  const result = await runIssue(deps, cfg, one, live(), { specPr: { ...specPr, planningPr: 11, approvedHead: "reviewed" } });
-  assert.equal(result.outcome, "fail");
-  assert.ok(!calls.some(c => c.startsWith("spawn impl")));
-});
-
 test("custom skill settings drive the implementer, fixes and each review", async () => {
   const { deps, prompts } = fake({ verdicts: ["issue\nVERDICT: FAIL", "VERDICT: PASS"] });
   deps.agents.send = async (_, text) => { prompts.push(text); };

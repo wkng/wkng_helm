@@ -26,7 +26,7 @@ Record the canonical role and reason in the ticket body. Use Edit in Ting to set
 | `ready-for-agent` | Ready once assigned and dependencies are accounted for |
 | `wontfix` | Done with the reason recorded |
 
-Keep uncertain blockers in To do. A passing run enters Review. Mark Done after merge.
+Keep uncertain blockers in To do. Ting marks a ticket Done when it passed review and its code is in the spec's PR.
 Manager gates remain workflow conventions. Only a human authorizes unattended work.
 GitHub labels apply to existing GitHub issues.
 

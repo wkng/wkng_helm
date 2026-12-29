@@ -2,6 +2,9 @@
 // from the events ting.ts reports, saved per ticket so it outlives the run.
 import { z } from "zod";
 
+/** Ting stops a ticket that still has bugs after this many reviews. */
+export const MAX_REVIEW_ROUNDS = 5;
+
 /** A line the reviewer points a human at (design B4 "Where to look"), as `path:line — note`. */
 export const lookLine = z.object({ path: z.string(), line: z.number(), note: z.string() });
 export type LookLine = z.infer<typeof lookLine>;

@@ -7,9 +7,10 @@ import { projectPlans, searchPlans, sharedPath, specView, summary, ticketView, t
 
 const projects = [{ id: "proj_a", name: "One" }, { id: "proj_b", name: "Two" }];
 const first = { id: 8, revision: 1, title: "Build API", body: "", status: "ready" as const, after: null,
-  project: "proj_a", spec: 7, specialists: [], pr: null, running: false, result: null };
+  project: "proj_a", spec: 7, specialists: [], pr: null, running: false, result: null, run: null };
 const second = { ...first, id: 9, title: "Ship UI", project: "proj_b", after: 8 };
-const plan: Plan = { strategy: "single", docsCommit: null, docsPr: null, id: 7, branch: "test", title: "Release", body: "", thread: null, planningProject: null, revision: 1, tickets: [first, second] };
+const plan: Plan = { strategy: "single", docsCommit: null, docsPr: null, id: 7, branch: "test", title: "Release", body: "", thread: null, planningProject: null, revision: 1, tickets: [first, second], state: { state: "Ready to run", line: "" } };
+const merged = { state: "Merged" as const, line: "Merged" };
 
 test("original spec and ticket views preserve cross-project links and readiness", () => {
   const view = specDetail.parse(specView(plan, projects));
@@ -19,7 +20,8 @@ test("original spec and ticket views preserve cross-project links and readiness"
   assert.equal(ticketView(plan, first, projects).blocking[0].id, "T-9");
   const done = { ...first, status: "done" as const };
   assert.equal(summary({ ...plan, tickets: [done, second] }, projects).ready, 1);
-  assert.ok(isDone(summary({ ...plan, tickets: [done] }, projects)));
+  assert.ok(isDone(summary({ ...plan, tickets: [done], state: merged }, projects)));
+  assert.ok(!isDone(summary({ ...plan, tickets: [done] }, projects)), "a spec with an open pull request stays among the active ones");
   assert.ok(!isDone(summary({ ...plan, tickets: [] }, projects)));
 });
 
@@ -62,7 +64,7 @@ test("an open ticket PR holds the next stacked ticket, but the spec PR itself do
   assert.equal(specView({ ...view, strategy: "stacked" }, projects).tickets[1].status, "waiting");
   const independent = { ...local, after: null };
   assert.deepEqual(specView({ ...view, strategy: "stacked", tickets: [reviewed, independent] }, projects).tickets[1].waitsOn, ["T-" + reviewed.id]);
-  const specPr = { ...reviewed, syncNote: SPEC_PR_OPEN };
+  const specPr = { ...reviewed, status: "done" as const, syncNote: SPEC_PR_OPEN };
   assert.equal(specView({ ...view, strategy: "stacked", tickets: [specPr, local] }, projects).tickets[1].status, "ready");
   assert.equal(specView({ ...view, strategy: "stacked", tickets: [reviewed, second] }, projects).tickets[1].status, "waiting");
 });
@@ -90,8 +92,12 @@ test("synced status replaces previous findings without prematurely releasing the
   assert.equal(statusText(specView({ ...plan, tickets: [{ ...first, result: "Awaiting re-review" }] }, projects).tickets[0]), "Awaiting re-review");
 });
 
-test("an approved ticket names the PR it waits for, and still releases the next ticket", () => {
-  const t = { ...first, status: "review" as const, syncNote: "Approved", syncedHead: "a".repeat(40), pr: "https://github.com/o/r/pull/53" };
+test("a Done ticket names the PR that has to merge, and still releases the next ticket", () => {
+  const t = { ...first, status: "done" as const, syncNote: "Approved", syncedHead: "a".repeat(40), pr: "https://github.com/o/r/pull/53" };
   const view = specView({ ...plan, tickets: [t, { ...second, project: t.project }] }, projects);
   assert.deepEqual(view.tickets.map(statusText), ["Approved · waiting for PR #53 to merge", "ready"]);
+  assert.equal(statusText(specView({ ...plan, tickets: [{ ...t, syncNote: null }] }, projects).tickets[0]), "Approved · waiting for PR #53 to merge");
+  const elsewhere = { ...plan, tickets: [t, second] };
+  assert.deepEqual(specView(elsewhere, projects).tickets.map(statusText), ["Approved · waiting for PR #53 to merge", "waits on T-8"]);
+  assert.equal(ticketView(elsewhere, second, projects).blockedBy[0].state, "open");
 });

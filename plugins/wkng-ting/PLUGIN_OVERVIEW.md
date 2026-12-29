@@ -150,14 +150,14 @@ its plan and tickets before uninstalling Ting, which removes plugin data.
   Paste the GitHub PR URL. In Single PR mode, tickets for that repository use its latest head and append to the same PR.
   A closed, replaced or rewritten branch that loses the linked commit stops the run. Other repositories keep their own branches.
 - Add tickets, choose an implementation project or leave them unassigned, and optionally select a
-  prerequisite in the same spec. A dependency can span repositories. A verified approval can unblock same-project work. Cross-project dependencies require Done.
+  prerequisite in the same spec. A dependency can span repositories. A Done prerequisite unblocks work in the same project. In another project its PR must also be merged.
 - In project settings, choose Ting and configure the GitHub repository and account to run code.
   An existing GitHub Issues project can also implement shared tickets using its configured repository.
   A Ready ticket with a project and no open dependency has an **Implement** button.
 - bb groups new implementation threads under the linked spec thread, with each review under its
   implementer. If the spec thread is missing or archived, the implementation starts at the top level.
   Worker results stay in Ting without waking the planning agent. Each worker uses a separate worktree.
-  Uncommitted files in the planning worktree are never inherited. Passing work publishes to GitHub using the strategy selected at spec creation. Ting records the link and moves the ticket to Review. Ting syncs Done after merge.
+  Uncommitted files in the planning worktree are never inherited. Passing work publishes to GitHub using the strategy selected at spec creation. Ting records the link. In a single-PR spec the ticket is then Done, before the merge. Changes requested on GitHub or a closed PR take it back to Review until it is approved again. The spec stays under Active until all its PRs are merged.
 - Projects previously using markdown open the shared backlog by default. **Legacy markdown board**
   still reads existing files. Existing plans are not imported, deleted or modified by this change.
 
@@ -166,7 +166,8 @@ its plan and tickets before uninstalling Ting, which removes plugin data.
 Three slots are shared across projects. Choose **Implement** on independent Ready tickets, even
 in the same shared spec. When all slots are in use, **Queue** reserves a place. Dependencies
 still gate admission: in a single-PR spec, a prerequisite in the same project unblocks the next
-ticket once its PR has a verified approval. One in another project must be Done. Implementation and review run in separate worktrees. Only one ticket at
+ticket as soon as it is Done. One in another project must also be merged, and when nothing else can run
+the spec asks you to merge that PR. Implementation and review run in separate worktrees. Only one ticket at
 a time publishes for a spec and repository.
 
 If another ticket advances the branch, Ting asks the worker to merge that exact commit,
@@ -192,8 +193,8 @@ register a GitHub stack, because merging a stacked PR also merges the spec PR in
 automatically** then starts the next one after the next sync. Setting a ticket to Done checks GitHub right away.
 When every ticket is in, merge the spec PR into the base. Ting never merges.
 
-If a ticket owns the spec PR, for example after linking a PR, it shows **Spec PR open** and stays in
-Review until the spec PR merges. Cross-project dependencies always require Done.
+If a ticket owns the spec PR, for example after linking a PR, it is Done with the note **Spec PR open**
+once it is approved. A dependency in another project always waits for the merge.
 
 If opening the spec PR or a ticket PR fails, start or **Retry** the ticket again and Ting continues from the
 saved commit. If a PR closed without merging or a branch diverged, check it on GitHub.

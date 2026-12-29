@@ -1,0 +1,160 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { SPEC_PR_OPEN } from "../backlog.ts";
+import { specState, ticketState, type PullFact, type SpecFacts, type TicketFacts } from "../states.ts";
+
+const ticket = (id: number, over: Partial<TicketFacts> = {}): TicketFacts => ({
+  id, spec: 7, revision: 1, title: `Ticket ${id}`, body: "", status: "ready", project: "proj_web", after: null,
+  specialists: [], pr: null, running: false, result: null, run: null, ...over,
+});
+const PR = "https://github.com/team/web/pull/55";
+const API_PR = "https://github.com/team/api/pull/9";
+const done = (id: number, over: Partial<TicketFacts> = {}) => ticket(id, { status: "done", pr: PR, syncNote: "Approved", ...over });
+const writing = (id: number) => ticket(id, { running: true, run: { phase: "implementing", rounds: 0, outcome: null } });
+const ended = (id: number, outcome: NonNullable<TicketFacts["run"]>["outcome"], rounds = 1) =>
+  ticket(id, { result: "ended", run: { phase: "done", rounds, outcome } });
+const stuck = (id: number) => ended(id, { kind: "changes", updated: true }, 5);
+const asking = (id: number) => ended(id, { kind: "changes", updated: false, reason: "A bug needs your decision." });
+const pull = (over: Partial<PullFact> = {}): PullFact => ({
+  url: PR, repository: "team/web", number: 55, project: "proj_web", state: "open", checks: "passing", conflict: false, fixFailed: false, ...over,
+});
+const facts = (over: Partial<SpecFacts> = {}): SpecFacts => ({
+  strategy: "single", tickets: [ticket(1), ticket(2)], pulls: [], approved: true, dropped: false,
+  session: null, lowTokens: null, finalReview: null, ...over,
+});
+const live = { paused: false, halted: null, remaining: 1, message: "" };
+const paused = { ...live, paused: true, halted: "user" as const };
+const allDone = [done(1), done(2)];
+
+const table: [name: string, facts: Partial<SpecFacts>, state: string, line: string | RegExp][] = [
+  ["no tickets", { tickets: [], approved: false }, "Draft", "Draft, no tickets yet"],
+  ["tickets that are not ready", { tickets: [ticket(1, { status: "todo" })] }, "Draft", "No ticket is ready yet"],
+  ["an unapproved plan", { approved: false }, "Waiting for approval", "Approve the plan to start"],
+  ["approved tickets", {}, "Ready to run", "Ready to run"],
+  ["a ticket added to finished work", { tickets: [done(1), ticket(2)], pulls: [pull()], finalReview: "passed" }, "Ready to run", "Ready to run"],
+  ["writing code", { tickets: [writing(1), ticket(2)] }, "Running", "Building “Ticket 1”"],
+  ["reviewing", { tickets: [ticket(1, { running: true, run: { phase: "reviewing", rounds: 2, outcome: null } })] }, "Running", "Reviewing “Ticket 1”"],
+  ["a run between two tickets", { session: live }, "Running", "Starting the next ticket"],
+  ["low on tokens during a run", { session: live, lowTokens: { left: 18, resetsAt: null } }, "Waiting for tokens", "18% left"],
+  ["low on tokens without a run", { lowTokens: { left: 18, resetsAt: null } }, "Ready to run", "Ready to run"],
+  ["paused by the user", { session: paused }, "Paused", "You paused it"],
+  ["paused while a ticket finishes", { session: paused, tickets: [writing(1), ticket(2)] }, "Paused", "1 ticket still finishing"],
+  ["one failure and nothing running", { tickets: [stuck(1), ticket(2)] }, "Stopped", "“Ticket 1” still had bugs after 5 reviews"],
+  ["one failure while the rest continues", { tickets: [stuck(1), writing(2)] }, "Running", /Ticket 2/],
+  ["one failure in a run that continues", { tickets: [stuck(1), ticket(2)], session: live }, "Running", "Starting the next ticket"],
+  ["two failures", { tickets: [stuck(1), ended(2, { kind: "fail", reason: "The token expired" }), writing(3)] }, "Stopped", /Ticket 1/],
+  ["a run that crashed", { tickets: [ticket(1, { result: "Interrupted", run: { phase: "implementing", rounds: 0, outcome: null } })] }, "Stopped", "“Ticket 1” was interrupted"],
+  ["stopped by the user", { tickets: [ended(1, { kind: "stopped" })] }, "Stopped", "“Ticket 1” was stopped, code is saved"],
+  ["a question while the rest continues", { tickets: [asking(1), writing(2)] }, "Needs you", "“Ticket 1”: A bug needs your decision."],
+  ["two questions are not two failures", { tickets: [asking(1), asking(2)] }, "Needs you", /decision/],
+  ["changes requested on GitHub", { tickets: [ticket(1, { status: "review", pr: PR, syncNote: "Changes requested" })] }, "Needs you", "“Ticket 1”: Changes requested"],
+  ["follow-up commits nobody reviewed", { tickets: [{ ...stuck(1), syncNote: "Awaiting re-review" }] }, "Needs you", "“Ticket 1”: Awaiting re-review"],
+  ["a run that Ting could not continue", { session: { ...live, paused: true, halted: "blocked", message: "Spec changed." } }, "Needs you", "Spec changed."],
+  ["a pull request closed without a merge", { tickets: allDone, pulls: [pull({ state: "closed" })] }, "Needs you", "PR #55 was closed without a merge"],
+  ["all Done, before the final review", { tickets: allDone, pulls: [pull()] }, "Final review", /2 tickets/],
+  ["the final review runs", { tickets: allDone, pulls: [pull({ checks: "pending" })], finalReview: "running" }, "Final review", "Checking that the 2 tickets work together"],
+  ["a failed check", { tickets: allDone, pulls: [pull({ checks: "failing" })], finalReview: "passed" }, "Fixing checks", "Checks failed on PR #55"],
+  ["a conflict", { tickets: allDone, pulls: [pull({ conflict: true })], finalReview: "passed" }, "Fixing checks", "PR #55 has conflicts"],
+  ["checks that have not finished", { tickets: allDone, pulls: [pull({ checks: "pending" })], finalReview: "passed" }, "Fixing checks", "Waiting for checks on PR #55"],
+  ["checks nobody knows", { tickets: allDone, pulls: [pull({ checks: "unknown" })], finalReview: "passed" }, "Fixing checks", "Waiting for checks on PR #55"],
+  ["a check the agent could not fix", { tickets: allDone, pulls: [pull({ checks: "failing", fixFailed: true })], finalReview: "passed" }, "Needs you", "Checks still fail on PR #55"],
+  ["everything passed", { tickets: allDone, pulls: [pull()], finalReview: "passed" }, "Ready to merge", "PR #55 is ready to merge"],
+  ["one ticket needs no final review", { tickets: [done(1)], pulls: [pull()] }, "Ready to merge", "PR #55 is ready to merge"],
+  ["one of two pull requests merged", { tickets: allDone, finalReview: "passed",
+    pulls: [pull({ state: "merged" }), pull({ url: API_PR, repository: "team/api", number: 9, checks: "passing" })] }, "Ready to merge", "PR #9 is ready to merge"],
+  ["all pull requests merged", { tickets: allDone, pulls: [pull({ state: "merged" }), pull({ url: API_PR, number: 9, state: "merged" })] }, "Merged", "Merged"],
+  ["merged with a ticket left", { tickets: [done(1, { syncNote: "Merged" }), ticket(2)], pulls: [pull({ state: "merged" })] }, "Ready to run", "Ready to run"],
+  ["dropped with an open pull request", { tickets: allDone, dropped: true, pulls: [pull()] }, "Dropped", "PR #55 is still open"],
+  ["dropped", { dropped: true }, "Dropped", "Dropped"],
+];
+
+test("every spec state and its line", () => {
+  for (const [name, over, state, line] of table) {
+    const actual = specState(facts(over));
+    assert.equal(actual.state, state, name);
+    if (typeof line === "string") assert.equal(actual.line, line, name);
+    else assert.match(actual.line, line, name);
+  }
+});
+
+test("when several states apply, the first in the spec's order wins", () => {
+  // Every fact at once, then the winner's own cause taken away, one step at a time.
+  const steps: [string, Partial<SpecFacts>][] = [
+    ["Dropped", { dropped: true, tickets: allDone, pulls: [pull({ state: "merged" })], session: { ...live, paused: true, halted: "blocked", message: "Spec changed." } }],
+    ["Merged", { dropped: false }],
+    ["Needs you", { pulls: [pull({ checks: "failing" })], tickets: [asking(1), stuck(2), stuck(3), writing(4), ticket(5)], session: paused, lowTokens: { left: 5, resetsAt: null } }],
+    ["Stopped", { tickets: [stuck(2), stuck(3), writing(4), ticket(5)] }],
+    ["Paused", { tickets: [stuck(2), writing(4), ticket(5)] }],
+    ["Waiting for tokens", { session: live }],
+    ["Running", { lowTokens: null }],
+    ["Fixing checks", { session: null, tickets: allDone }],
+    ["Final review", { pulls: [pull()] }],
+    ["Ready to merge", { finalReview: "passed", approved: false }],
+    ["Waiting for approval", { tickets: [ticket(1)] }],
+    ["Ready to run", { approved: true }],
+    ["Draft", { tickets: [] }],
+  ];
+  let all = facts();
+  for (const [state, change] of steps) {
+    all = { ...all, ...change };
+    assert.equal(specState(all).state, state);
+  }
+});
+
+test("each ticket has one column and a line that explains it", () => {
+  const running = (phase: NonNullable<TicketFacts["run"]>["phase"], rounds: number) =>
+    ticket(1, { running: true, run: { phase, rounds, outcome: null } });
+  const rows: [TicketFacts, string, string | null][] = [
+    [ticket(1, { status: "todo" }), "To do", null],
+    [ticket(1), "Ready", null],
+    [ticket(1, { project: null }), "Ready", "Choose a project"],
+    [running("queued", 0), "Running", "Waiting in line"],
+    [running("implementing", 0), "Running", "Writing code"],
+    [running("reviewing", 1), "Review", "Review 1 of 5"],
+    [running("fixing", 2), "Review", "Fixing bugs · review 2 of 5"],
+    [running("publishing-wait", 1), "Review", "Waiting to publish"],
+    [running("pushing", 1), "Review", "Publishing"],
+    [stuck(1), "Review", "Still had bugs after 5 reviews"],
+    [ended(1, { kind: "fail", reason: "The token expired" }, 0), "Running", "The token expired"],
+    [ended(1, { kind: "stopped" }), "Ready", "Stopped, code is saved"],
+    [asking(1), "Review", "A bug needs your decision."],
+    [ticket(1, { status: "review", pr: PR, syncNote: "In review" }), "Review", "In review"],
+    [done(1), "Done", null],
+  ];
+  for (const [t, column, line] of rows) {
+    const actual = ticketState({ strategy: "single", tickets: [t] }, t);
+    assert.deepEqual([actual.column, actual.line], [column, line], JSON.stringify(t.run ?? t.status));
+  }
+});
+
+test("a dependency holds a ticket until it is Done, and one in another repository until it is merged", () => {
+  const next = ticket(2, { after: 1 });
+  const elsewhere = ticket(2, { after: 1, project: "proj_api" });
+  const view = (first: TicketFacts, second: TicketFacts) => {
+    const all = facts({ tickets: [first, second], pulls: [pull({ checks: "unknown" })] });
+    return { ticket: ticketState(all, second), spec: specState(all) };
+  };
+  assert.equal(view(ticket(1), next).ticket.line, "Waits for “Ticket 1”");
+  assert.deepEqual(view(done(1), next).ticket.waitsFor, null);
+  assert.equal(view(done(1), next).spec.state, "Ready to run");
+
+  const blocked = view(done(1), elsewhere);
+  assert.equal(blocked.ticket.line, "Waits for PR #55 to merge");
+  assert.deepEqual(blocked.spec, { state: "Needs you", line: "Merge PR #55 to continue" });
+  assert.equal(view(done(1, { syncNote: "Merged" }), elsewhere).ticket.waitsFor, null);
+
+  const busy = facts({ tickets: [done(1), elsewhere, writing(3)], pulls: [pull()] });
+  assert.equal(specState(busy).state, "Running");
+  assert.equal(specState({ ...busy, tickets: [done(1), elsewhere, ticket(3)] }).state, "Ready to run");
+  const failing = { ...busy, tickets: [done(1), elsewhere], pulls: [pull({ checks: "failing" })] };
+  assert.deepEqual(specState(failing), { state: "Fixing checks", line: "Checks failed on PR #55" });
+});
+
+test("with a pull request per ticket, an unmerged one holds the rest of its project", () => {
+  const review = ticket(1, { status: "review", pr: PR, syncNote: "Approved" });
+  const plan = facts({ strategy: "stacked", tickets: [review, ticket(2)] });
+  assert.equal(ticketState(plan, plan.tickets[1]!).line, "Waits for PR #55 to merge");
+  assert.deepEqual(specState(plan), { state: "Needs you", line: "Merge PR #55 to continue" });
+  const owner = { ...plan, tickets: [done(1, { syncNote: SPEC_PR_OPEN }), ticket(2)] };
+  assert.equal(specState(owner).state, "Ready to run");
+});

@@ -40,3 +40,8 @@ export async function inspectPull(repository: string, token: string, number: num
   }
   return { pr, note: reviewStatus(pr, reviews, run) };
 }
+
+export async function pullState(repository: string, token: string, number: number) {
+  const pr = await githubRest(token, AbortSignal.timeout(30000), `/repos/${repository}`)<Pick<Pull, "state" | "merged">>("GET", `/pulls/${number}`);
+  return pr.merged ? "merged" : pr.state === "open" ? "open" : "closed";
+}

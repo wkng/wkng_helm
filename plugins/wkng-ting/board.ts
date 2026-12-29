@@ -67,6 +67,8 @@ export const specSummary = z.object({
   state,
   total: z.number(),
   completed: z.number(),
+  /** Ting only: a pull request of this spec still has to merge, even when every ticket is completed. */
+  unmerged: z.boolean().optional(),
   /** Open tickets waiting on a human: a PR to review or triage. Only counted for open specs, as are the next three. */
   needsYou: z.number(),
   failed: z.number(),
@@ -76,7 +78,7 @@ export const specSummary = z.object({
 export type SpecSummary = z.infer<typeof specSummary>;
 
 /** The sidebar's Done tab: every ticket merged or closed, and at least one ticket. */
-export const isDone = (s: Pick<SpecSummary, "total" | "completed">) => s.total > 0 && s.completed === s.total;
+export const isDone = (s: Pick<SpecSummary, "total" | "completed" | "unmerged">) => s.total > 0 && s.completed === s.total && !s.unmerged;
 
 /** Sidebar search: the item's number ("20", "#20"; "2" finds local "02"), or every word of the query in its title. */
 export function matchesSearch(item: { id: string; title: string }, query: string): boolean {
