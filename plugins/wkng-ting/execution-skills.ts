@@ -51,7 +51,8 @@ export function resolveSpecialists(config: SpecialistConfig | undefined, names: 
   });
   return {
     implement: chosen.filter(s => s.stage === "implement").map(s => s.name),
-    review: chosen.filter(s => s.stage === "review").map(s => s.name),
+    // Ting decides when a review runs INTERFACE_SKILL, also when a ticket names it.
+    review: chosen.filter(s => s.stage === "review" && s.name !== INTERFACE_SKILL).map(s => s.name),
   };
 }
 

@@ -339,9 +339,7 @@ async function runIssueSteps(
   let pushed: string | undefined;
   const { tracker, agents, git } = deps;
   const label = runLabel(n);
-  const chosen = cfg.specialists ?? noSpecialists;
-  // Ting decides when this one runs, also when a ticket names it.
-  const specialists = { ...chosen, review: chosen.review.filter(name => name !== INTERFACE_SKILL) };
+  const specialists = cfg.specialists ?? noSpecialists;
   let rounds = 0;
   let implId: string | undefined;
   let revId: string | undefined;

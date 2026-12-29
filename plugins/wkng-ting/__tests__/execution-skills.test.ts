@@ -56,6 +56,13 @@ test("ticket specialists split by stage and must be approved for the project", (
   assert.throws(() => resolveSpecialists(undefined, ["audit"]), /not an approved specialist/);
 });
 
+test("a ticket that names the interface check for review leaves it to Ting, so it need not be installed", () => {
+  const name = "interfaces:better-interface";
+  assert.deepEqual(resolveSpecialists({ mode: "suggest", skills: [{ name, stage: "review" }, { name: "audit", stage: "review" }] }, [name, "audit"]),
+    { implement: [], review: ["audit"] });
+  assert.deepEqual(resolveSpecialists({ mode: "suggest", skills: [{ name, stage: "implement" }] }, [name]), { implement: [name], review: [] });
+});
+
 test("skills reserved for a person cannot be specialists", () => {
   assert.equal(isLoadable("---\nname: audit\ndisable-model-invocation: true\n---\nBody"), false);
   assert.equal(isLoadable("---\nname: audit\n---\ndisable-model-invocation: true"), true);

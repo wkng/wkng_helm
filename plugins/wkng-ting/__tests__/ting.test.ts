@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { principlesFile } from "../principles.ts";
 import { trackerConfig } from "../rpc.ts";
+import { resolveSpecialists, type SpecialistConfig } from "../execution-skills.ts";
 import {
   githubTracker,
   boardTracker,
@@ -1186,6 +1187,7 @@ test("only a requested specialist on the last line counts as unavailable", () =>
 });
 
 const INTERFACE_SKILL = "interfaces:better-interface";
+const named: SpecialistConfig = { mode: "suggest", skills: [{ name: INTERFACE_SKILL, stage: "review" }] };
 /** Which reviews of a run, counted from 1, were asked for the interface check. */
 async function interfaceChecks(opts: FakeOpts, extra: Partial<TingConfig> = {}, reviewOnly?: Parameters<typeof runIssue>[4]) {
   const run = fake(opts);
@@ -1202,7 +1204,7 @@ async function interfaceChecks(opts: FakeOpts, extra: Partial<TingConfig> = {}, 
 const page = ["src/api.ts", "src/page.tsx"];
 
 test("a ticket without interface files never gets the interface check, even when it names the skill", async () => {
-  for (const specialists of [undefined, { implement: [], review: [INTERFACE_SKILL] }]) {
+  for (const specialists of [undefined, resolveSpecialists(named, [INTERFACE_SKILL])]) {
     const { checks, events, result } = await interfaceChecks({ changedFiles: ["src/api.ts", "src/page.test.tsx"], verdicts: ["VERDICT: FAIL", "VERDICT: PASS"] }, { specialists });
     assert.equal(result.outcome, "pass");
     assert.deepEqual(checks, []);
@@ -1244,9 +1246,9 @@ test("a skill that is missing or an app that cannot start is reported and does n
 
 test("turning the interface check off in a project stops it, also for a ticket that names the skill", async () => {
   const { specialists: project } = trackerConfig.parse({ kind: "ting", code: null, pullRequests: "spec",
-    specialists: { mode: "suggest", skills: [], interfaceCheck: "off" } });
+    specialists: { ...named, interfaceCheck: "off" } });
   const { checks, result } = await interfaceChecks({ changedFiles: page },
-    { interfaceCheck: project?.interfaceCheck, specialists: { implement: [], review: [INTERFACE_SKILL] } });
+    { interfaceCheck: project?.interfaceCheck, specialists: resolveSpecialists(project, [INTERFACE_SKILL]) });
   assert.equal(result.outcome, "pass");
   assert.deepEqual(checks, []);
 });

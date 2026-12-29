@@ -287,7 +287,7 @@ export default async function plugin(bb: BbPluginApi) {
   async function specialistsFor(project: string, names: string[]) {
     if (!names.length) return noSpecialists;
     const chosen = resolveSpecialists((await savedTracker(project))?.specialists, names);
-    await requireSpecialists(project, names);
+    await requireSpecialists(project, [...chosen.implement, ...chosen.review]);
     return chosen;
   }
 
