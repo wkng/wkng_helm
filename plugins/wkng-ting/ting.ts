@@ -158,6 +158,7 @@ export type TingDeps = {
   git: {
     fetchParent(path: string, branch: string, expected: string, base: string): Promise<void>;
     requireAncestor(path: string, commit: string, tip: string): Promise<void>;
+    isAncestor(path: string, commit: string, tip: string): Promise<boolean>;
     isClean(path: string): Promise<boolean>;
     head(path: string): Promise<string>;
     commitsAhead(path: string, base: string): Promise<number>;
@@ -479,7 +480,10 @@ async function runIssueSteps(
         throw new IssueFailure(`An automated review cannot be trusted. This branch has unmerged agent configuration (${edited.slice(0, 3).join(", ")}). Review it by hand, or merge those files first.`);
       signal.throwIfAborted();
       const principles = await deps.principles();
-      const since = reviewed && await git.changedLines(ws.path, reviewed, implHead) < FULL_REVIEW_LINES ? reviewed : undefined;
+      // A fix that rewrote reviewed commits can drop work without the diff showing it.
+      const small = reviewed && await git.isAncestor(ws.path, reviewed, implHead) &&
+        await git.changedLines(ws.path, reviewed, implHead) < FULL_REVIEW_LINES;
+      const since = small ? reviewed : undefined;
       signal.throwIfAborted();
       const reviewOnce = () => review(ticket, implHead, checked.files, ws.branch, round,
         reviewerPrompt(ticket, ws.branch, base, round, limit, cfg.skills?.reviewSkill, specialists.review, { earlier, since, principles }));

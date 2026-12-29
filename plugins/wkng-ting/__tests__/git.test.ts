@@ -57,6 +57,19 @@ test("changedLines counts edits, and leaves out lockfiles, binaries and the line
   assert.equal(await git().changedLines(dir, base, sh(dir, "rev-parse", "HEAD")), 3);
 });
 
+test("isAncestor tells a dropped commit from a kept one, and reports an unknown commit as an error", async () => {
+  const dir = repo();
+  const first = sh(dir, "rev-parse", "HEAD");
+  sh(dir, "commit", "-q", "--allow-empty", "-m", "reviewed");
+  const reviewed = sh(dir, "rev-parse", "HEAD");
+  sh(dir, "reset", "-q", "--hard", first);
+  sh(dir, "commit", "-q", "--allow-empty", "-m", "rewritten");
+  const tip = sh(dir, "rev-parse", "HEAD");
+  assert.equal(await git().isAncestor(dir, first, tip), true);
+  assert.equal(await git().isAncestor(dir, reviewed, tip), false);
+  await assert.rejects(git().isAncestor(dir, "f".repeat(40), tip), /merge-base/);
+});
+
 test("changedFiles lists odd names unquoted and both sides of a rename", async () => {
   const dir = repo();
   mkdirSync(join(dir, "infra"));

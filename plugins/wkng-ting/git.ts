@@ -199,6 +199,7 @@ export function createGit(remoteUrl: string, token: () => Promise<string>, signa
       await requirePlanningDocs(path, base, tip);
     },
     requireAncestor: requirePlanningDocs,
+    isAncestor,
     async isClean(path) {
       return (await git(path, ["status", "--porcelain", "--ignore-submodules=all"])).trim() === "";
     },
@@ -335,14 +336,19 @@ export async function fastForwardSpec(path: string, branch: string, commit: stri
 export async function ensurePlanningTip(path: string, branch: string, expected?: string | null) {
   await requireSpecBranch(path, branch);
   if (!expected) return;
-  try {
-    await git(path, ["merge-base", "--is-ancestor", expected, "HEAD"]);
-    return;
-  } catch (error) {
-    if (!(error instanceof GitError && error.code === 1)) throw error;
-  }
+  if (await isAncestor(path, expected, "HEAD")) return;
   const notice = await fastForwardSpec(path, branch, expected);
   if (notice) throw new Error(`The spec worktree is behind. Save the uncommitted edits on ${branch} and sync it before retrying.`);
+}
+
+async function isAncestor(path: string, commit: string, tip: string): Promise<boolean> {
+  try {
+    await git(path, ["merge-base", "--is-ancestor", commit, tip]);
+    return true;
+  } catch (error) {
+    if (error instanceof GitError && error.code === 1) return false;
+    throw error;
+  }
 }
 
 export async function requirePlanningDocs(path: string, commit: string, tip: string) {

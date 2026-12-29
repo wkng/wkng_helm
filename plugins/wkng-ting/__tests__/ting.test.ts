@@ -119,6 +119,7 @@ function fake(opts: FakeOpts = {}) {
     git: {
       fetchParent: async () => assert.fail("unexpected fetch"),
       requireAncestor: async () => assert.fail("unexpected ancestry check"),
+      isAncestor: async () => true,
       isClean: async (path) =>
         path.includes("rev-") ? !opts.reviewerDirty : nudges >= (opts.cleanAfterNudges ?? 0),
       head: async () => "abc123",
@@ -987,12 +988,13 @@ test("clear bugs keep the run going until a round passes, and each reviewer gets
 });
 
 /** The commit each review starts from. Fix n leaves tip<n>; `lines(from, to)` sizes the change between two commits. */
-async function reviewScopes(verdicts: string[], lines: (from: string, to: string) => number) {
+async function reviewScopes(verdicts: string[], lines: (from: string, to: string) => number, isAncestor = true) {
   const { deps, prompts, calls } = fake({ verdicts });
   let fixes = 0;
   deps.agents.send = async (id) => { fixes++; calls.push(`send ${id}`); };
   deps.git.head = async () => "tip" + fixes;
   deps.git.changedLines = async (_path, from, to) => lines(from, to);
+  deps.git.isAncestor = async () => isAncestor;
   const result = await runIssue(deps, cfg, one, live());
   const reviews = prompts.slice(1);
   return { result, calls, reviews, scopes: reviews.map(p => /git --no-pager diff (\S+)\.\.\.HEAD/.exec(p)?.[1]) };
@@ -1014,6 +1016,11 @@ test("a round after a fix of 200 lines or more is a full review, and the next sm
     (from) => from === BASE ? 1000 : from === "tip0" ? 200 : 5);
   assert.deepEqual(scopes, [BASE, BASE, "tip1"]);
   assert.match(reviews[1]!, /bug A/);
+});
+
+test("a round after a fix that rewrote reviewed commits is full, however small", async () => {
+  const { scopes } = await reviewScopes(["bug\nVERDICT: FAIL", "VERDICT: PASS"], () => 5, false);
+  assert.deepEqual(scopes, [BASE, BASE]);
 });
 
 test("a failed required check goes straight back, and its commit does not count as reviewed", async () => {

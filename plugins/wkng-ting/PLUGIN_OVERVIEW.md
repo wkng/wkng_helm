@@ -51,7 +51,7 @@ for each review and stops the run if the file cannot be read. A broken principle
 something. A conflict between principles that matters stops the run for your decision.
 
 The first round reviews the whole change. A later one checks the earlier bugs and what changed since the last completed
-review. It covers the whole change again if the fix is 200 lines or more (lockfiles left out), if no review was completed yet, or
+review. It covers the whole change again if the fix is 200 lines or more (lockfiles left out), if the fix rewrote reviewed commits, if no review was completed yet, or
 after Ting merged another ticket into the branch. **Re-review** starts with a full round.
 
 Ting delegates testing strategy to the ticket skill and asks it to leave independent review
