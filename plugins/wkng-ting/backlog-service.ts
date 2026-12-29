@@ -243,12 +243,12 @@ export function backlogService(bb: BbPluginApi, ops: {
       if (last?.commit === local && last.pass === false) return save("Changes requested", local);
       return "No matching PR or new reviewed commit.";
     }
-    const { pr, note, later } = await inspectPull(repository, githubToken, number, run);
+    const { pr, note, votes } = await inspectPull(repository, githubToken, number, run);
     if (t.pr) {
       const head = pr.head.sha;
       const holds = async (tip: string, commit: string) => tip === commit ||
         createGitHub(repository, githubToken, AbortSignal.timeout(30000)).contains(tip, commit);
-      return save(store.spec(t.spec).strategy === "single" ? await sharedVerdict(note, head, run, later, holds) : note, head);
+      return save(store.spec(t.spec).strategy === "single" ? await sharedVerdict(note, head, run, votes, holds) : note, head);
     }
     if (pr.head.sha !== local || pr.head.ref !== run.branch || pr.state !== "open" || !worktree)
       throw Error("Expected an open PR from the exact implementation commit.");
@@ -267,16 +267,17 @@ export function backlogService(bb: BbPluginApi, ops: {
 
   /**
    * Tickets on one PR move its head for each other, so a new head does not undo a passed review.
-   * A later request or failed review does, and so does a head without the reviewed commit.
+   * Requested changes or a failed review do, and so does a head without the reviewed commit.
    */
-  async function sharedVerdict(note: string, head: string, run: RunRecord, later: Review[], holds: (tip: string, commit: string) => Promise<boolean>) {
+  async function sharedVerdict(note: string, head: string, run: RunRecord, votes: Review[], holds: (tip: string, commit: string) => Promise<boolean>) {
     if (note !== "In review") return note;
-    if (later.some(r => r.state === "CHANGES_REQUESTED")) return "Awaiting re-review";
     const { outcome } = run;
     const own = outcome?.kind === "approved" ? outcome.commit : run.rounds.at(-1)?.commit;
+    // A commit without the reviewed one is older than this ticket's code or its fix, so the request is not about it.
+    for (const r of votes) if (r.state === "CHANGES_REQUESTED" && (!own || await holds(r.commit_id, own))) return "Awaiting re-review";
     if (outcome?.kind === "approved" || outcome?.kind === "pass") return own && await holds(head, own) ? "Approved" : note;
     // A person can overrule a failed review, after it ended and on a commit that has this ticket's code.
-    const approval = later.find(r => Date.parse(r.submitted_at) >= Date.parse(run.finishedAt ?? ""));
+    const approval = votes.find(r => r.state === "APPROVED" && Date.parse(r.submitted_at) >= Date.parse(run.finishedAt ?? ""));
     if (own && approval && await holds(approval.commit_id, own) && await holds(head, approval.commit_id)) return "Approved";
     return requestedChanges(outcome) ? "Awaiting re-review" : note;
   }

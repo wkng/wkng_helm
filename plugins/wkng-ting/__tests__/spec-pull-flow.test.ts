@@ -66,9 +66,9 @@ function fakeGitHub(repository = "team/web", first = 100) {
       reviews.push({ number, user: { id: 2 }, state: "APPROVED", commit_id: p.head.sha, submitted_at: new Date().toISOString(), author_association });
     },
     /** A person asks for changes on the PR's current commit. */
-    requestChanges(number: number, submitted_at = new Date().toISOString()) {
+    requestChanges(number: number) {
       const p = view(pulls.find(p => p.number === number)!);
-      reviews.push({ number, user: { id: 2 }, state: "CHANGES_REQUESTED", commit_id: p.head.sha, submitted_at });
+      reviews.push({ number, user: { id: 2 }, state: "CHANGES_REQUESTED", commit_id: p.head.sha, submitted_at: new Date().toISOString() });
     },
     /** A reviewed commit reaches the spec branch, and its PR if there is none yet. */
     land(branch: string, title: string) {
@@ -354,19 +354,48 @@ test("changes requested on GitHub take Done back until the fix is approved", asy
   assert.equal((await f.ticket(a.id)).state.column, "Review");
 });
 
-test("changes requested before the PR moved on still take Done back, unless a later review answered them", async t => {
-  for (const [submitted, note, column] of [["2100-01-01T00:00:00Z", "Awaiting re-review", "Review"], ["2000-01-01T00:00:00Z", "Approved", "Done"]] as const) {
+test("a change request stays open when the PR moves on, until a review passes a newer commit", async t => {
+  const f = setup(t);
+  const add = await f.shared();
+  const a = await add("First", "proj_web"), b = await add("Second", "proj_web"), c = await add("Third", "proj_web", a.id);
+  await f.run(a.id);
+  f.pass();
+  await f.reconcile();
+  f.hub.requestChanges(100);
+  const key = `T-${a.id}`, run = f.records.get(key)!;
+  const approved = (commit: string) => f.records.set(key, { ...run, outcome: { kind: "approved", commit }, rounds: [{ ...run.rounds[0]!, commit, startedAt: "2100-01-01T00:00:00Z" }] });
+  approved(run.rounds[0]!.commit!);
+  await f.run(b.id);
+  f.pass();
+  await f.reconcile();
+  assert.equal((await f.ticket(a.id)).syncNote, "Awaiting re-review");
+  await assert.rejects(f.run(c.id), /Waiting for T-1/);
+  const { branch } = await f.board();
+  approved(f.hub.land(branch, "Fix").tip);
+  f.hub.land(branch, "Later ticket");
+  await f.reconcile();
+  assert.equal((await f.ticket(a.id)).state.column, "Done");
+});
+
+test("votes on a commit without a ticket's code say nothing about that ticket", async t => {
+  for (const vote of ["requestChanges", "approve"] as const) {
     const f = setup(t);
     const add = await f.shared();
-    const a = await add("First", "proj_web");
+    const a = await add("First", "proj_web"), b = await add("Second", "proj_web"), c = await add("Third", "proj_web");
+    const d = await add("Fourth", "proj_web", b.id);
     await f.run(a.id);
+    const old = (f.pass(), f.hub.refs.get((await f.board()).branch)!);
+    await f.run(b.id);
+    f.hub[vote](100);
+    f.pass();
+    await f.run(c.id);
     f.pass();
     await f.reconcile();
-    f.hub.requestChanges(100, submitted);
-    f.hub.land((await f.board()).branch, "Later ticket");
+    assert.equal((await f.ticket(b.id)).state.column, "Done");
+    f.hub.refs.set((await f.board()).branch, f.hub.commit(old));
     await f.reconcile();
-    assert.equal((await f.ticket(a.id)).syncNote, note);
-    assert.equal((await f.ticket(a.id)).state.column, column);
+    assert.equal((await f.ticket(b.id)).state.column, "Review");
+    await assert.rejects(f.run(d.id), /Waiting for T-2/);
   }
 });
 

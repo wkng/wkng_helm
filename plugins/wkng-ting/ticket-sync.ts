@@ -28,16 +28,15 @@ export function reviewStatus(pr: Pull, reviews: Omit<Review, "submitted_at">[], 
   return "In review";
 }
 
-/** What each person last decided on the PR after the ticket's last review began, on any commit. */
-function laterVotes(pr: Pull, reviews: Review[], run: Pick<RunRecord, "queuedAt" | "rounds">) {
-  const since = Date.parse(run.rounds.at(-1)?.startedAt ?? run.queuedAt);
+/** What each person last decided on the PR, on any commit. */
+function lastVotes(pr: Pull, reviews: Review[]) {
   const last = new Map<number, Review>();
   for (const r of reviews) {
     if (!r.user || r.user.id === pr.user.id) continue;
     if (r.state === "DISMISSED") last.delete(r.user.id);
     if (decides(r)) last.set(r.user.id, r);
   }
-  return [...last.values()].filter(r => Date.parse(r.submitted_at) >= since);
+  return [...last.values()];
 }
 
 export async function inspectPull(repository: string, token: string, number: number, run: RunRecord) {
@@ -53,7 +52,7 @@ export async function inspectPull(repository: string, token: string, number: num
       if (batch.length < 100) break;
     }
   }
-  return { pr, note: reviewStatus(pr, reviews, run), later: laterVotes(pr, reviews, run) };
+  return { pr, note: reviewStatus(pr, reviews, run), votes: lastVotes(pr, reviews) };
 }
 
 export async function pullState(repository: string, token: string, number: number) {
