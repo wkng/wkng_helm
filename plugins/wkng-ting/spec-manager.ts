@@ -27,7 +27,7 @@ export function specManager(ops: {
   const starting = new Map<number, symbol>();
   function state(id: number) {
     const s = sessions.get(id);
-    return s ? { paused: s.paused, halted: s.halted, limit: s.limit, message: s.message, remaining: s.remaining.size } : null;
+    return s ? { paused: s.paused, halted: s.halted, limit: s.limit, message: s.message, remaining: s.remaining.size, queue: [...s.remaining.keys()] } : null;
   }
 
   async function advance(id: number, s: Session) {

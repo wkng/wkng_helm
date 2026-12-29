@@ -150,13 +150,15 @@ export function backlogService(bb: BbPluginApi, ops: {
   }
 
   async function backlog() {
-    const plans = store.list();
-    const projects = new Set(plans.flatMap(s => s.tickets.flatMap(t => t.project ?? [])));
+    const projects = new Set(store.list().flatMap(s => s.tickets.flatMap(t => t.project ?? [])));
     const repositories = new Map(await Promise.all([...projects].map(async p => [p, await repositoryOf(p)] as const)));
+    // Read together, so a ticket that passes meanwhile never looks stopped without a result.
+    const plans = store.list();
+    const active = new Set(plans.flatMap(s => s.tickets.filter(busy).map(t => t.id)));
     return Promise.all(plans.map(async s => ({
       ...s, manager: manager.state(s.id), planningProject: await planningProject(s), tickets: await Promise.all(s.tickets.map(async t => {
         const run = t.project && await ops.readRecord(t.project, runId(t));
-        const running = busy(t);
+        const running = active.has(t.id);
         const result = running && run ? run.phase : isMerged(t) ? null : t.syncNote ? t.syncNote : !run ? null
           : requestedChanges(run.outcome) ? "Changes requested" : run.outcome?.kind === "approved" ? "Approved"
           : run.outcome?.kind === "fail" ? run.outcome.reason

@@ -341,7 +341,7 @@ function Workflow({ spec }: { spec: Spec }) {
       <span className="flex-1">{session.message || "Spec running"} · {session.remaining} left to start · {session.limit} at a time</span>
       <Button size="sm" variant="secondary" disabled={request.isPending} onClick={() => control("pause")}>Pause</Button>
     </> : <>
-      <span className="flex-1">{session?.message || (merge || "Ticket by ticket")}</span>
+      <span className="flex-1">{spec.state.state === "Needs you" ? spec.state.line : session?.message || merge || "Ticket by ticket"}</span>
       {!active && next && !choosing && <Button size="sm" variant="secondary" onClick={() => choose(true)}>Start spec</Button>}
       {choosing && next && !active && <div className="flex w-full flex-wrap items-center gap-2 rounded-lg border border-border p-3">
         <p className="w-full font-medium text-foreground">How should this spec run?</p>

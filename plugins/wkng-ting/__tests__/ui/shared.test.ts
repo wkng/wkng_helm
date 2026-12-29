@@ -85,6 +85,11 @@ test("review findings count as needing attention without a failure or another im
   assert.equal(statusText(specView(spec, projects).tickets[0]), "Changes requested");
 });
 
+test("a spec that waits for a merge needs you although no ticket does", () => {
+  const spec = { ...plan, state: { state: "Needs you" as const, line: "Merge PR #1 to continue" } };
+  assert.equal(summary(spec, projects).needsYou, 1);
+});
+
 test("synced status replaces previous findings without prematurely releasing the next ticket", () => {
   const t = { ...first, status: "review" as const, syncNote: "In review", pr: "https://github.com/o/r/pull/104" };
   const view = specView({ ...plan, strategy: "stacked", tickets: [t, { ...second, project: t.project }] }, projects);

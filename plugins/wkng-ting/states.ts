@@ -32,8 +32,8 @@ export type SpecFacts = Tickets & {
   pulls: PullFact[];
   approved: boolean;
   dropped: boolean;
-  /** `halted`: who stopped new starts. `blocked` means that `message` says what a person has to decide. */
-  session: { paused: boolean; halted: "user" | "blocked" | null; remaining: number; message: string } | null;
+  /** `halted`: who stopped new starts. `blocked` means that `message` says what a person has to decide. `queue`: tickets the run has yet to start. */
+  session: { paused: boolean; halted: "user" | "blocked" | null; remaining: number; queue: number[]; message: string } | null;
   /** Set while too few tokens are left to start a ticket. */
   lowTokens: { left: number; resetsAt: string | null } | null;
   finalReview: "running" | "passed" | null;
@@ -124,15 +124,20 @@ function pullProblem(p: PullFact) {
   return p.conflict ? `PR #${p.number} has conflicts` : p.checks === "failing" ? `Checks failed on PR #${p.number}` : null;
 }
 
-/** The pull request that holds up everything that is left, once nothing else in the spec can run. */
-function mergeToContinue(facts: SpecFacts) {
-  if (facts.tickets.some(t => t.running || runnable(facts, t))) return null;
+/** The pull request that holds up everything that is left, once nothing else can run. A live run starts only its own tickets. */
+function mergeToContinue(facts: SpecFacts, live: boolean) {
+  const startable = facts.tickets.filter(t => !live || facts.session!.queue.includes(t.id));
+  if (facts.tickets.some(t => t.running) || startable.some(t => runnable(facts, t))) return null;
   const held = facts.tickets.flatMap(t => {
     if (awaitsMerge(facts, t)) return [t.pr!];
-    const pr = eligible(t) && waitsFor(facts, t)?.pr;
+    const pr = startable.includes(t) && eligible(t) && waitsFor(facts, t)?.pr;
     return pr ? [pr] : [];
-  })[0];
-  return held ? { number: prNumber(held), pull: facts.pulls.find(p => p.url.toLowerCase() === held.toLowerCase()) } : null;
+  }).map(url => {
+    const number = prNumber(url);
+    const pull = facts.pulls.find(p => p.url.toLowerCase() === url.toLowerCase());
+    return { number, heldBy: pull && (pullProblem(pull) ?? (pull.checks === "pending" ? `Waiting for checks on PR #${number}` : null)) };
+  });
+  return held.find(p => !p.heldBy) ?? held[0];
 }
 
 export function specState(facts: SpecFacts): { state: SpecState; line: string } {
@@ -157,8 +162,8 @@ export function specState(facts: SpecFacts): { state: SpecState; line: string } 
   if (closed) return { state: "Needs you", line: `PR #${closed.number} was closed without a merge` };
   const unfixed = open.find(p => p.fixFailed && pullProblem(p));
   if (unfixed) return { state: "Needs you", line: unfixed.conflict ? `PR #${unfixed.number} still has conflicts` : `Checks still fail on PR #${unfixed.number}` };
-  const merge = mergeToContinue(facts);
-  const holdsMerge = merge?.pull && (pullProblem(merge.pull) ?? (merge.pull.checks === "pending" ? `Waiting for checks on PR #${merge.number}` : null));
+  const merge = mergeToContinue(facts, live);
+  const holdsMerge = merge?.heldBy;
   if (merge && !holdsMerge) return { state: "Needs you", line: `Merge PR #${merge.number} to continue` };
   if (session?.halted === "blocked" && !running.length && !finished) return { state: "Needs you", line: session.message };
 

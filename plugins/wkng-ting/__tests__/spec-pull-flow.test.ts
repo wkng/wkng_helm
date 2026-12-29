@@ -538,3 +538,17 @@ test("with a PR per ticket, another repository waits for the spec PR to merge", 
   assert.equal((await f.ticket(c.id)).state.waitsFor, null);
   await f.run(c.id);
 });
+
+test("a run that waits for a merge needs you, also when a ticket outside the run could start", async t => {
+  const f = setup(t);
+  await f.commands["create-plan"].run({ positionals: {}, passthrough: [], help: "", options: { title: "Checkout", body: "" } } as never, { threadId: "thr_spec", projectId: "proj_web" } as never);
+  const { id, revision } = await f.board();
+  const add = (title: string, project: string, after: number | null = null) => f.handlers.saveTicket({ spec: id, title, body: "", project, status: "ready", after });
+  const a = await add("API", "proj_api"), b = await add("Form", "proj_web", a.id);
+  await f.handlers.manageSpec({ id, revision, action: "start", limit: 1, tickets: [a, b].map(t => ({ id: t.id, revision: t.revision })) });
+  for (let i = 0; i < 100 && !f.jobs.length; i++) await new Promise(r => setTimeout(r, 10));
+  await add("Added later", "proj_web");
+  f.pass();
+  await f.reconcile();
+  assert.deepEqual((await f.board()).state, { state: "Needs you", line: "Merge PR #200 to continue" });
+});

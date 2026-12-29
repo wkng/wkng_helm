@@ -389,7 +389,7 @@ function DraftList({ drafts, error }: { drafts: DraftItem[] | undefined; error: 
 function SpecRow({ spec: s, doneWord, current, onOpen }: { spec: Spec; doneWord: string; current: boolean; onOpen: () => void }) {
   const flag =
     s.needsYou > 0
-      ? { text: `${s.needsYou} need you`, tone: "text-warning" }
+      ? { text: `${s.needsYou} ${s.needsYou === 1 ? "needs" : "need"} you`, tone: "text-warning" }
       : s.failed > 0
         ? { text: `${s.failed} failed`, tone: "text-destructive" }
         : s.total === 0

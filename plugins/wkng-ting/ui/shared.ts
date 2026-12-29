@@ -39,8 +39,11 @@ function row(plan: Plan, t: Ticket, projects: Projects): TicketRow {
 export function summary(plan: Plan, projects: Projects): SpecSummary {
   const tickets = plan.tickets.map(t => row(plan, t, projects));
   const completed = tickets.filter(t => t.status === "done").length;
+  const counts = countTickets(tickets);
+  // A Done ticket can still wait for a merge, which no ticket counts.
+  const needsYou = plan.state.state === "Needs you" ? Math.max(1, counts.needsYou) : counts.needsYou;
   return { id: "S-" + plan.id, title: plan.title, completed, total: tickets.length,
-    state: plan.state.state === "Merged" ? "closed" : "open", unmerged: plan.state.state !== "Merged", ...countTickets(tickets) };
+    state: plan.state.state === "Merged" ? "closed" : "open", unmerged: plan.state.state !== "Merged", ...counts, needsYou };
 }
 
 export function specView(plan: Plan, projects: Projects): SpecDetail {

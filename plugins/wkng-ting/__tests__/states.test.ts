@@ -22,7 +22,7 @@ const facts = (over: Partial<SpecFacts> = {}): SpecFacts => ({
   strategy: "single", tickets: [ticket(1), ticket(2)], pulls: [], approved: true, dropped: false,
   session: null, lowTokens: null, finalReview: null, ...over,
 });
-const live = { paused: false, halted: null, remaining: 1, message: "" };
+const live = { paused: false, halted: null, remaining: 1, queue: [2], message: "" };
 const paused = { ...live, paused: true, halted: "user" as const };
 const allDone = [done(1), done(2)];
 
@@ -35,6 +35,10 @@ const table: [name: string, facts: Partial<SpecFacts>, state: string, line: stri
   ["writing code", { tickets: [writing(1), ticket(2)] }, "Running", "Building “Ticket 1”"],
   ["reviewing", { tickets: [ticket(1, { running: true, run: { phase: "reviewing", rounds: 2, outcome: null } })] }, "Running", "Reviewing “Ticket 1”"],
   ["a run between two tickets", { session: live }, "Running", "Starting the next ticket"],
+  ["a run that waits for a merge while another ticket could start", { strategy: "single", session: live, pulls: [pull()],
+    tickets: [done(1), ticket(2, { after: 1, project: "proj_api" }), ticket(3)] }, "Needs you", "Merge PR #55 to continue"],
+  ["two merges, one held up by its checks", { pulls: [pull({ checks: "failing" }), pull({ url: API_PR, repository: "team/api", number: 9 })],
+    tickets: [done(1), ticket(2, { after: 1, project: "proj_api" }), done(3, { project: "proj_api", pr: API_PR, unmerged: API_PR }), ticket(4, { after: 3 })] }, "Needs you", "Merge PR #9 to continue"],
   ["low on tokens during a run", { session: live, lowTokens: { left: 18, resetsAt: null } }, "Waiting for tokens", "18% left"],
   ["low on tokens without a run", { lowTokens: { left: 18, resetsAt: null } }, "Ready to run", "Ready to run"],
   ["paused by the user", { session: paused }, "Paused", "You paused it"],
