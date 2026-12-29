@@ -69,13 +69,13 @@ Check `pulls` in show-plan. The link applies to tickets in that repository. Each
 **Changes requested** means a bug was still open after five rounds, needs a product decision (the review
 ends with DECIDE), or fixes made the change much larger. The report says which. Notes in a review are not bugs and never stop a ticket. Ting hands back the worktree without pushing.
 For UI changes, `before.png` and `after.png` are in the implementer thread's storage. Continue in thread
-to inspect the fixes. On a shared ticket use **Re-review** for one fresh review of the
-committed work. After the user says yes, the spec thread can start it with
+to inspect the fixes. On a shared ticket use **Re-review** for a fresh review of the
+committed work. Clear bugs go back to the implementer, as in a normal run. After the user says yes, the spec thread can start it with
 `bb wkng-ting review-ticket --ticket N --revision R` (the ticket revision from show-plan). If the ticket stopped for a
 decision, first send the user's answer to the implementer thread and wait for its commit. End your turn after starting
 a re-review. Ting reports the result to the spec thread. The rest of the run stays paused: when the ticket is done,
 start the remaining approved tickets with `spec-workflow`. A pass publishes it like any other run and moves the ticket to Review.
-If the ticket already has a PR, a pass only approves that commit and pushes nothing.
+If the ticket already has a PR, a pass only approves that commit, and Ting fixes and pushes nothing.
 
 To recover a stopped or failed Ready ticket with a linked PR and user approval, use
 `bb wkng-ting retry-ticket --spec N --ticket T --revision R --project proj_ID --notes "Recovery instructions"`

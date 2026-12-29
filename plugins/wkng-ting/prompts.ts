@@ -51,6 +51,9 @@ const infrastructureRules = "Infrastructure code, Terraform configuration and en
 
 const checkRules = shellGuidance + " Run checks directly using the repository’s documented commands. Never source temporary shell scripts with dot or source, or use eval to set up tests. Use inherited settings, the project’s documented environment loader, or inline assignments for non-secret local test settings only. Keep secrets out of commands and logs. If a check needs approval, do not repeat the blocked command or bypass Safety Net. Report any check you could not run.";
 
+/** Ting refuses to review a branch that changes these, see `isAgentConfig`. */
+const agentConfigRules = "Do not change agent configuration (`.claude`, `.agents`, `.bb`, `.mcp.json`, `CLAUDE.md`, `AGENTS.md`, or files they import) unless the ticket asks for it: Ting cannot review a branch that does. Put any edit you would suggest there in your summary instead.";
+
 const commitRules = "Check your Git instructions before committing, including any restrictions on Co-Authored-By trailers. Verify the commit message with git log -1 --format=%B.";
 
 /** For changes a user can see. The reviewer opens the app too, so the check does not rest on the implementer's word. */
@@ -105,6 +108,7 @@ Rules:
 - ${checkRules}
 - ${browserRules}
 - ${captureRules}
+- ${agentConfigRules}
 - Never use \`--no-verify\`.
 - Keep the change to what the issue asks for.
 
@@ -189,6 +193,7 @@ ${infrastructureRules}
 ${checkRules}
 ${browserRules}
 ${fixCaptureRules}
+${agentConfigRules}
 ${workerRole}`, `<findings>
 ${findings}
 </findings>`);

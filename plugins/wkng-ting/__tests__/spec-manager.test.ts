@@ -53,12 +53,13 @@ test("the user is notified once when a run stops or ends, not while it waits for
   const stopped = fixture();
   await stopped.control("start");
   await tick();
+  stopped.b.after = 1;
   Object.assign(stopped.a, { running: false, result: "Changes requested" });
   stopped.manager.refresh();
   await tick();
   stopped.manager.refresh();
   await tick();
-  assert.deepEqual(stopped.notices, ["1 needs you: T-1 needs attention. Check its run and review."]);
+  assert.deepEqual(stopped.notices, ["1 needs you: T-1 needs attention. Check the run and review."]);
 
   const waiting = fixture();
   waiting.plan.strategy = "stacked";
@@ -127,11 +128,44 @@ test("changed selection and unresolved findings pause without relaunching", asyn
     await f.control("start");
     await tick();
     if (edited) { f.b.revision++; await f.finish(); }
-    else { f.a.running = false; f.a.result = "Changes requested"; f.manager.refresh(); await tick(); }
+    else { f.b.after = 1; f.a.running = false; f.a.result = "Changes requested"; f.manager.refresh(); await tick(); }
     assert.ok(f.manager.state(7)?.paused);
     assert.equal(f.events.length, 2);
     assert.match(f.events[1], /selection changed|needs attention/);
   }
+});
+
+test("a stuck ticket holds back only what depends on it, and is reported when the rest is done", async () => {
+  const f = fixture();
+  const c = { ...f.b, id: 3, after: 1 };
+  f.plan.tickets.push(c);
+  await f.control("start", [f.a, f.b, c]);
+  await tick();
+  Object.assign(f.a, { running: false, result: "Changes requested" });
+  f.manager.refresh();
+  await tick();
+  assert.deepEqual(f.events, ["start 1", "start 2"]);
+  assert.deepEqual(f.notices, []);
+  Object.assign(f.b, { running: false, status: "review", pr: "https://github.com/o/r/pull/42", syncNote: "Approved" });
+  f.manager.refresh();
+  await tick();
+  assert.deepEqual(f.notices, ["1,2 needs you: T-1 needs attention. Check the run and review."]);
+});
+
+test("a second stuck ticket stops the run", async () => {
+  const f = fixture();
+  const c = { ...f.b, id: 3 };
+  f.plan.tickets.push(c);
+  await f.control("start", [f.a, f.b, c]);
+  await tick();
+  for (const t of [f.a, f.b]) {
+    Object.assign(t, { running: false, result: "The token expired" });
+    f.manager.refresh();
+    await tick();
+  }
+  assert.deepEqual(f.events.slice(0, 2), ["start 1", "start 2"]);
+  assert.equal(f.events.length, 3);
+  assert.deepEqual(f.notices, ["1,2 needs you: T-1 and T-2 need attention. Check the run and review."]);
 });
 
 test("pause, stop and reload cancel Start even during the first plan read", async () => {
@@ -195,25 +229,26 @@ test("cross-project dependencies resume on merge unless explicitly paused", asyn
   }
 });
 
-test("parallel blocker reports once immediately and once after remaining workers finish", async () => {
+test("two parallel blockers report once immediately and once after remaining workers finish", async () => {
   const f = fixture();
-  await f.control("start", [f.a, f.b], 2);
+  const c = { ...f.b, id: 3 };
+  f.plan.tickets.push(c);
+  await f.control("start", [f.a, f.b, c], 3);
   await tick();
-  f.a.running = false;
-  f.a.result = "Changes requested";
+  for (const t of [f.a, f.b]) Object.assign(t, { running: false, result: "Changes requested" });
   f.manager.refresh();
-  f.manager.refresh();
-  await tick();
-  assert.equal(f.events.length, 3);
-  assert.match(f.events[2], /needs attention/);
-  f.b.running = false;
-  f.b.status = "review";
-  f.manager.refresh();
-  f.manager.refresh();
-  await tick();
   f.manager.refresh();
   await tick();
   assert.equal(f.events.length, 4);
-  assert.match(f.events[3], /Remaining workers finished/);
+  assert.match(f.events[3], /need attention/);
+  c.running = false;
+  c.status = "review";
+  f.manager.refresh();
+  f.manager.refresh();
+  await tick();
+  f.manager.refresh();
+  await tick();
+  assert.equal(f.events.length, 5);
+  assert.match(f.events[4], /Remaining workers finished/);
   assert.ok(f.manager.state(7)?.paused);
 });

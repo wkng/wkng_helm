@@ -1,6 +1,6 @@
 import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
-import { waitIdle } from "../worker-status.ts";
+import { waitIdle, WorkerEnded } from "../worker-status.ts";
 
 const queuedMessages = { list: async () => [] };
 
@@ -53,10 +53,22 @@ test("a 75-second bb transport timeout while the reviewer is active does not end
   assert.equal(reads, 3);
 });
 
+test("time the clock loses to a sleeping Mac does not count against the worker", async () => {
+  let reads = 0;
+  const threads = { queuedMessages, get: async () => {
+    if (++reads > 1) return { status: "idle" };
+    await new Promise((resolve) => setTimeout(resolve, 60)); // far past the allotted 20 ms
+    return { status: "active" };
+  } };
+  await waitIdle(threads, "rev", 20, new AbortController().signal);
+  assert.equal(reads, 2);
+});
+
 test("terminal errors, cancellation and the worker deadline never count as idle", async () => {
   const signal = new AbortController().signal;
   const active = { queuedMessages, get: async () => ({ status: "active" }) };
   await assert.rejects(waitIdle(active, "rev", 10, signal), /did not finish/);
   await assert.rejects(waitIdle(active, "rev", 30000, AbortSignal.abort()), /abort/i);
-  await assert.rejects(waitIdle({ queuedMessages, get: async () => ({ status: "error" }) }, "rev", 30000, signal), /status error/);
+  await assert.rejects(waitIdle({ queuedMessages, get: async () => ({ status: "error" }) }, "rev", 30000, signal),
+    (error) => error instanceof WorkerEnded && /status error/.test(error.message));
 });

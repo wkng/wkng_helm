@@ -17,6 +17,7 @@ import {
   unavailableSpecialist,
 } from "../ting.ts";
 import { runLabel, type RunTicket } from "../run-record.ts";
+import { WorkerEnded } from "../worker-status.ts";
 import { createGitHub, isTrusted } from "../github.ts";
 
 const cfg: TingConfig = {
@@ -769,8 +770,39 @@ test("a failed wait does not archive a still-active reviewer or push", async () 
   assert.ok(!calls.some(c => c.startsWith("archive rev") || c.startsWith("push ")));
 });
 
-test("manual review uses the existing implementation once, and only a pass publishes it", async () => {
-  for (const verdict of ["PASS", "FAIL", "INTERRUPTED"]) {
+test("a reviewer that is cut off is replaced once, in the same round", async () => {
+  const slept = "API Error: Your computer went to sleep mid-response.";
+  const recovered = fake({ verdicts: [slept, "VERDICT: PASS"] });
+  assert.equal((await runIssue(recovered.deps, cfg, one, live())).outcome, "pass");
+  assert.deepEqual(recovered.events.filter(e => e.includes("review-started")), ["#1 review-started 1", "#1 review-started 1"]);
+
+  const crashed = fake({ onWait(id) { if (id === "rev-2") throw new WorkerEnded("thread rev-2 ended in status error"); } });
+  assert.equal((await runIssue(crashed.deps, cfg, one, live())).outcome, "pass");
+
+  const twice = fake({ verdicts: [slept, slept, "VERDICT: PASS"] });
+  const result = await runIssue(twice.deps, cfg, one, live());
+  assert.match(result.outcome === "fail" ? result.reason : "", /interrupted twice/);
+  assert.ok(!twice.calls.some(c => c.startsWith("push ")));
+
+  const deliberate = fake({ verdicts: ["No database here.\nVERDICT: INTERRUPTED", "VERDICT: PASS"] });
+  assert.equal((await runIssue(deliberate.deps, cfg, one, live())).outcome, "fail");
+});
+
+test("a re-review sends clear bugs back to the implementer and publishes once a later round passes", async () => {
+  const { deps, calls } = fake({ verdicts: ["bug\nVERDICT: FAIL", "VERDICT: PASS"] });
+  const ticket = { kind: "ting" as const, spec: "S-3", ticket: "T-5", title: "Follow-up", text: "", specText: "" };
+  deps.tracker = boardTracker(async () => ticket);
+  deps.git.requireAncestor = async () => {};
+  const result = await runIssue(deps, cfg, ticket, live(), {
+    specPr, reviewOnly: { threadId: "original", branch: "bb/feature", base: "before", previousRounds: 5 },
+  });
+  assert.equal(result.outcome, "pass");
+  assert.deepEqual(calls, ["spawn review r6 from bb/feature under original", "archive rev-1", "send original",
+    "spawn review r7 from bb/feature under original", "archive rev-2", "push ting/spec-7", "pr ting/spec-7"]);
+});
+
+test("manual review uses the existing implementation, and only a pass publishes it", async () => {
+  for (const verdict of ["PASS", "DECIDE", "INTERRUPTED"]) {
     const { deps, calls, events } = fake({ verdicts: ["check\nVERDICT: " + verdict] });
     const ticket = { kind: "ting" as const, spec: "S-3", ticket: "T-5", title: "Follow-up", text: "", specText: "" };
     deps.tracker = boardTracker(async () => ticket);
@@ -778,7 +810,7 @@ test("manual review uses the existing implementation once, and only a pass publi
     const result = await runIssue(deps, cfg, ticket, live(), {
       specPr, reviewOnly: { threadId: "original", branch: "bb/feature", base: "before", previousRounds: 2 },
     });
-    assert.equal(result.outcome, verdict === "PASS" ? "pass" : verdict === "FAIL" ? "changes" : "fail");
+    assert.equal(result.outcome, verdict === "PASS" ? "pass" : verdict === "DECIDE" ? "changes" : "fail");
     assert.ok(events.includes("S-3/T-5 review-started 3"));
     assert.deepEqual(calls, ["spawn review r3 from bb/feature under original", "archive rev-1",
       ...(verdict === "PASS" ? ["push ting/spec-7", "pr ting/spec-7"] : [])]);

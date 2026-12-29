@@ -150,7 +150,7 @@ export function applyEvent(r: RunRecord, e: RunEvent, now: string): RunRecord {
         ...r,
         phase: "reviewing",
         fixingSince: null,
-        rounds: [...r.rounds, { round: e.round, threadId: e.threadId, startedAt: now, files: e.files, ...(e.commit && { commit: e.commit }), finishedAt: null, pass: null, findings: null, look: [] }],
+        rounds: [...r.rounds.filter((x) => x.round !== e.round), { round: e.round, threadId: e.threadId, startedAt: now, files: e.files, ...(e.commit && { commit: e.commit }), finishedAt: null, pass: null, findings: null, look: [] }],
       };
     case "review":
       return {

@@ -4,6 +4,7 @@ import { noSpecialists, type ExecutionSkills, type Specialists } from "./executi
 import type { ticketStack } from "./stack.ts";
 import { reconcilePrompt, commitNudgePrompt, fixPrompt, implementerPrompt, reviewerPrompt, screenshotNudgePrompt } from "./prompts.ts";
 import { canMerge, isTerraformState } from "./spec-rules.ts";
+import { WorkerEnded } from "./worker-status.ts";
 import { runLabel, type LookLine, type RunEvent, type RunTicket } from "./run-record.ts";
 
 export const SPEC_STOPPED = "spec-stopped";
@@ -339,9 +340,38 @@ async function runIssueSteps(
       if (signal.aborted) throw error; // the abort path stops both workers
       const reason = error instanceof Error ? error.message : String(error);
       const left = await agents.stop(id).then(() => "", (e) => ` It may still be running: ${e instanceof Error ? e.message : String(e)}`);
-      throw new IssueFailure(reason + left);
+      throw new IssueFailure(reason + left, { cause: error });
     }
   };
+
+  /** One fresh reviewer's verdict on `commit`, or null when it was cut off before giving one. */
+  async function review(ticket: Ticket, commit: string, files: number, branch: string, round: number, prompt: string): Promise<Verdict | null> {
+    const id = revId = await agents.spawnReviewer(ticket, implId!, branch, round, prompt);
+    deps.record(n, { type: "review-started", round, threadId: id, commit, files });
+    deps.log(`${label} reviewer ${id} round ${round}`);
+    try {
+      await settled(id, cfg.reviewerTimeoutMs);
+    } catch (error) {
+      if (!(error instanceof IssueFailure && error.cause instanceof WorkerEnded)) throw error;
+      deps.log(`${label} reviewer ${id} was cut off: ${error.message}`);
+      return null;
+    }
+    try {
+      signal.throwIfAborted();
+      const out = (await agents.output(id)).trim();
+      const { path } = await agents.workspace(id);
+      if (!(await git.isClean(path)) || (await git.head(path)) !== commit) throw new IssueFailure("The reviewer modified files. Review discarded.");
+      if (out.endsWith("VERDICT: INTERRUPTED")) throw new IssueFailure(`Review interrupted · ${out.split("\n")[0]!.slice(0, 300)}`);
+      if (/^VERDICT:\s*(PASS|FAIL|DECIDE)$/i.test((out.split("\n").at(-1) ?? "").replace(/\*/g, "").trim())) return parseVerdict(out);
+      deps.log(`${label} reviewer ${id} returned no verdict`);
+      return null;
+    } finally {
+      if (!signal.aborted) {
+        await archive(id);
+        revId = undefined;
+      }
+    }
+  }
 
   deps.record(n, { type: "started" });
   const requested = reviewOnly ? specialists.review : [...specialists.implement, ...specialists.review];
@@ -412,7 +442,7 @@ async function runIssueSteps(
     /** The change's size when its first review started. */
     let firstLines: number | undefined;
     const first = reviewOnly ? reviewOnly.previousRounds + 1 : 1;
-    let limit = reviewOnly ? first : MAX_REVIEW_ROUNDS;
+    let limit = first + MAX_REVIEW_ROUNDS - 1;
     let reserved = false;
     let reconciled: string | undefined;
     for (let round = first; round <= limit; round++) {
@@ -434,35 +464,11 @@ async function runIssueSteps(
       if (edited.length)
         throw new IssueFailure(`An automated review cannot be trusted. This branch has unmerged agent configuration (${edited.slice(0, 3).join(", ")}). Review it by hand, or merge those files first.`);
       signal.throwIfAborted();
-      revId = await agents.spawnReviewer(
-        ticket,
-        implId,
-        ws.branch,
-        round,
-        reviewerPrompt(ticket, ws.branch, base, round, limit, cfg.skills?.reviewSkill, specialists.review, earlier),
-      );
-      deps.record(n, { type: "review-started", round, threadId: revId, commit: implHead, files: checked.files });
-      deps.log(`${label} reviewer ${revId} round ${round}`);
-      let verdict: Verdict;
-      await settled(revId, cfg.reviewerTimeoutMs);
-      try {
-        signal.throwIfAborted();
-        const out = await agents.output(revId);
-        const revWs = await agents.workspace(revId);
-        const untouched =
-          (await git.isClean(revWs.path)) && (await git.head(revWs.path)) === implHead;
-        if (!untouched) throw new IssueFailure("The reviewer modified files. Review discarded.");
-        if (out.trim().endsWith("VERDICT: INTERRUPTED"))
-          throw new IssueFailure(`Review interrupted · ${out.split("\n")[0].slice(0, 300)}`);
-        if (!/^VERDICT:\s*(PASS|FAIL|DECIDE)$/i.test((out.trim().split("\n").at(-1) ?? "").replace(/\*/g, "").trim()))
-          throw new IssueFailure("Review interrupted. The reviewer returned no valid verdict.");
-        verdict = parseVerdict(out);
-      } finally {
-        if (!signal.aborted) {
-          await archive(revId);
-          revId = undefined;
-        }
-      }
+      const reviewOnce = () => review(ticket, implHead, checked.files, ws.branch, round,
+        reviewerPrompt(ticket, ws.branch, base, round, limit, cfg.skills?.reviewSkill, specialists.review, earlier));
+      // A reviewer changes nothing, so one that was cut off can safely be replaced. Once.
+      const verdict = await reviewOnce() ?? await reviewOnce();
+      if (!verdict) throw new IssueFailure("Review interrupted twice. The reviewers returned no valid verdict.");
 
       signal.throwIfAborted();
       deps.record(n, { type: "review", round, pass: verdict.pass, findings: verdict.findings, look: verdict.look });
@@ -470,8 +476,8 @@ async function runIssueSteps(
       if (reviewOnly) {
         if (await git.head(ws.path) !== implHead || !(await git.isClean(ws.path)))
           throw new IssueFailure("The implementation changed during review. Request a fresh review.");
-        if (!verdict.pass) return { id: n, outcome: "changes", updated: false, rounds };
-        if (!specPr) return { id: n, outcome: "approved", commit: implHead, rounds };
+        // Without a destination nothing here is pushed, so fixes would only drift from the open PR.
+        if (!specPr) return verdict.pass ? { id: n, outcome: "approved", commit: implHead, rounds } : { id: n, outcome: "changes", updated: false, rounds };
       }
       if (verdict.pass) {
         if (deps.reservePublication && !reserved) {
@@ -560,6 +566,7 @@ async function runIssueSteps(
 
       deps.record(n, { type: "fixing" });
       signal.throwIfAborted();
+      implIsOurs = true;
       await agents.send(implId, fixPrompt(findings, cfg.skills?.ticketSkill));
       await settled(implId, cfg.fixTimeoutMs);
       signal.throwIfAborted();
@@ -616,7 +623,7 @@ async function runIssueSteps(
       (await deps.git.isClean(ws.path)) &&
       (await deps.git.commitsAhead(ws.path, base)) > 0;
     if (!(await ok())) {
-      if (reviewOnly) throw new IssueFailure("Commit your changes and leave the implementation worktree clean before re-review.");
+      if (!implIsOurs) throw new IssueFailure("Commit your changes and leave the implementation worktree clean before re-review.");
       await deps.agents.send(threadId, commitNudgePrompt());
       await settled(threadId, cfg.fixTimeoutMs);
       if (!(await ok())) throw new IssueFailure("implementer left no clean commits");
