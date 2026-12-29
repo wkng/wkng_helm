@@ -165,7 +165,7 @@ export function specState(facts: SpecFacts): { state: SpecState; line: string } 
   const merge = mergeToContinue(facts, live);
   const holdsMerge = merge?.heldBy;
   if (merge && !holdsMerge) return { state: "Needs you", line: `Merge PR #${merge.number} to continue` };
-  if (session?.halted === "blocked" && !running.length && !finished) return { state: "Needs you", line: session.message };
+  if (session?.halted === "blocked" && !finished) return { state: "Needs you", line: session.message };
 
   const failed = problems.filter(p => p.kind === "failed");
   // A new run goes on past older failures, and pauses itself when two of its own tickets fail.

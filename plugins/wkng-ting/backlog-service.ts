@@ -278,10 +278,14 @@ export function backlogService(bb: BbPluginApi, ops: {
     // A commit without the reviewed one is older than this ticket's code or its fix, so the request is not about it.
     if (note === "In review") for (const r of votes) if (r.state === "CHANGES_REQUESTED" && (!own || await holds(r.commit_id, own))) return "Awaiting re-review";
     if (!own) return note;
-    if (outcome?.kind === "approved" || outcome?.kind === "pass") return await holds(head, own) ? "Approved" : "In review";
-    // A person can overrule a failed review, after it ended and on a commit that has this ticket's code.
-    const approval = votes.find(r => r.state === "APPROVED" && Date.parse(r.submitted_at) >= Date.parse(run.finishedAt ?? ""));
-    if (approval && await holds(approval.commit_id, own) && await holds(head, approval.commit_id)) return "Approved";
+    // A re-review that was stopped says nothing, so the verdict before it stands.
+    const verdict = run.rounds.filter(r => r.pass !== null).at(-1);
+    if (outcome?.kind === "approved" || outcome?.kind === "pass" || (outcome?.kind === "stopped" && verdict?.pass)) return await holds(head, own) ? "Approved" : "In review";
+    // A person can stand in for a missing verdict, or overrule a failed one afterwards, on a commit that has this ticket's code.
+    const failed = verdict?.pass === false || requestedChanges(outcome);
+    const since = Date.parse((verdict?.pass === false && verdict.finishedAt) || run.finishedAt || "");
+    for (const r of votes) if (r.state === "APPROVED" && (!failed || Date.parse(r.submitted_at) >= since) &&
+      await holds(r.commit_id, own) && await holds(head, r.commit_id)) return "Approved";
     return requestedChanges(outcome) ? "Awaiting re-review" : "In review";
   }
 
@@ -430,7 +434,7 @@ export function backlogService(bb: BbPluginApi, ops: {
     changed();
   }
 
-  /** A single-PR ticket's pending publication. `passed` clears it together with the ticket's move to Review. */
+  /** A single-PR ticket's pending publication. `passed` clears it when it links the PR. */
   function publication(id: number, repository: string, branch: string): PublicationStore {
     return {
       async load() {

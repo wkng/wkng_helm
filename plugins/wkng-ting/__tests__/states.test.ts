@@ -55,6 +55,7 @@ const table: [name: string, facts: Partial<SpecFacts>, state: string, line: stri
   ["two questions are not two failures", { tickets: [asking(1), asking(2)] }, "Needs you", /decision/],
   ["changes requested on GitHub", { tickets: [ticket(1, { status: "review", pr: PR, syncNote: "Changes requested" })] }, "Needs you", "“Ticket 1”: Changes requested"],
   ["follow-up commits nobody reviewed", { tickets: [{ ...stuck(1), syncNote: "Awaiting re-review" }] }, "Needs you", "“Ticket 1”: Awaiting re-review"],
+  ["a run that Ting could not continue while a ticket finishes", { tickets: [writing(1), ticket(2)], session: { ...live, paused: true, halted: "blocked", message: "Spec changed." } }, "Needs you", "Spec changed."],
   ["a run that Ting could not continue", { session: { ...live, paused: true, halted: "blocked", message: "Spec changed." } }, "Needs you", "Spec changed."],
   ["a pull request closed without a merge", { tickets: allDone, pulls: [pull({ state: "closed" })] }, "Needs you", "PR #55 was closed without a merge"],
   ["all Done, before the final review", { tickets: allDone, pulls: [pull()] }, "Final review", /2 tickets/],

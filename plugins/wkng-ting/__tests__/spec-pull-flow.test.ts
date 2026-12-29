@@ -61,9 +61,9 @@ function fakeGitHub(repository = "team/web", first = 100) {
   return {
     fetch, pulls, refs, commit, fail(route: string) { failNext = route; },
     /** A person approves the PR's current commit. */
-    approve(number: number, author_association = "MEMBER") {
+    approve(number: number, author_association = "MEMBER", id = 2) {
       const p = view(pulls.find(p => p.number === number)!);
-      reviews.push({ number, user: { id: 2 }, state: "APPROVED", commit_id: p.head.sha, submitted_at: new Date().toISOString(), author_association });
+      reviews.push({ number, user: { id }, state: "APPROVED", commit_id: p.head.sha, submitted_at: new Date().toISOString(), author_association });
     },
     /** A person asks for changes on the PR's current commit. */
     requestChanges(number: number, author_association = "MEMBER") {
@@ -402,6 +402,46 @@ test("an approval from before a failed re-review does not overrule it", async t 
   f.records.set(`T-${a.id}`, { ...f.records.get(`T-${a.id}`)!, outcome: { kind: "changes", updated: false }, finishedAt: "2100-01-01T00:00:00Z" });
   await f.reconcile();
   assert.equal((await f.ticket(a.id)).state.column, "Review");
+});
+
+test("a re-review that ends without a verdict leaves the last one in place", async t => {
+  const f = setup(t);
+  const add = await f.shared();
+  const a = await add("First", "proj_web");
+  await f.run(a.id);
+  f.pass();
+  const run = f.records.get(`T-${a.id}`)!, passed = run.rounds[0]!;
+  const failed = { ...passed, round: 2, pass: false, finishedAt: "2100-01-01T00:00:00Z" };
+  const settle = async (kind: "stopped" | "fail", rounds: typeof run.rounds) => {
+    const outcome = kind === "fail" ? { kind, reason: "GitHub timed out" } : { kind };
+    f.records.set(`T-${a.id}`, { ...run, outcome, rounds, finishedAt: "2100-01-02T00:00:00Z" });
+    await f.reconcile();
+    return (await f.ticket(a.id)).state.column;
+  };
+  assert.equal(await settle("stopped", [passed]), "Done");
+  assert.equal(await settle("fail", [passed]), "Review");
+  f.hub.approve(100);
+  assert.equal(await settle("fail", [passed]), "Done");
+  assert.equal(await settle("stopped", [passed, failed]), "Review");
+});
+
+test("an approval of an older commit does not hide a valid one", async t => {
+  const f = setup(t);
+  const add = await f.shared();
+  const a = await add("First", "proj_web"), b = await add("Second", "proj_web");
+  await f.run(a.id);
+  f.pass();
+  await f.run(b.id);
+  const { branch } = await f.board(), old = f.hub.refs.get(branch)!;
+  f.pass();
+  f.records.set(`T-${b.id}`, { ...f.records.get(`T-${b.id}`)!, outcome: { kind: "changes", updated: false }, finishedAt: "2026-12-02T00:00:00Z" });
+  const head = f.hub.refs.get(branch)!;
+  f.hub.refs.set(branch, old);
+  f.hub.approve(100, "MEMBER", 2);
+  f.hub.refs.set(branch, head);
+  f.hub.approve(100, "MEMBER", 3);
+  await f.reconcile();
+  assert.equal((await f.ticket(b.id)).state.column, "Done");
 });
 
 test("votes on a commit without a ticket's code say nothing about that ticket", async t => {
