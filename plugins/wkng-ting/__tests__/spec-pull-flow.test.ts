@@ -88,7 +88,7 @@ function setup(t: TestContext) {
     sdk: { plugins: { callRpc: async (o: { input: typeof pushes[number] }) => { pushes.push(o.input); throw Error("offline"); } }, threads: { send: async (o: { input: { text: string }[] }) => void sent.push(o.input[0]!.text), get: async () => ({ projectId: "proj_web", status: "idle", archivedAt: null }) }, projects: { get: async () => ({ sources: [{ isDefault: true, hostId: "host", path }] }) } },
   };
   const service = backlogService(bb as unknown as BbPluginApi, {
-    specSkill: async () => "skill", specialists: async () => null, capacity: () => true, stopManaged: async () => {}, stopJob: async () => {},
+    specialists: async () => null, capacity: () => true, stopManaged: async () => {}, stopJob: async () => {},
     isBusy: (_, t) => t.ticket === busy,
     token: async () => "token",
     requireTracker: async () => ({ kind: "local", code: { repository: "team/web", githubUser: "me", baseBranch: "main" } }) as unknown as TrackerConfig,
@@ -231,4 +231,17 @@ test("re-review publishes a ticket without a PR and only approves one that has a
   const approving = f.jobs.at(-1)!;
   assert.deepEqual([approving.specPr, approving.resolveTarget, approving.trunk], [null, undefined, "main"]);
   assert.equal(f.hub.pulls.length, 2);
+});
+
+test("starting a spec queues its first ticket without a turn in the spec thread", async t => {
+  const f = setup(t);
+  const ctx = { threadId: "thr_spec", projectId: "proj_web" } as never;
+  const args = { positionals: {}, passthrough: [], help: "" };
+  await f.commands["create-plan"].run({ ...args, options: { title: "Checkout", body: "Scope" } } as never, ctx);
+  await f.commands["add-ticket"].run({ ...args, options: { title: "First", body: "Task", status: "ready" } } as never, ctx);
+  const { id, revision, tickets: [first] } = await f.board();
+  await f.handlers.manageSpec({ id, revision, action: "next", limit: 1, tickets: [{ id: first!.id, revision: first!.revision }] });
+  for (let i = 0; i < 100 && !f.jobs.length; i++) await new Promise(r => setTimeout(r, 10));
+  assert.deepEqual(f.jobs.map(j => j.ticket), [`T-${first!.id}`]);
+  assert.deepEqual(f.sent, []);
 });

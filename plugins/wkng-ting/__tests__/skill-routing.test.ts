@@ -33,7 +33,7 @@ function fixture(approved: Approved = null) {
   };
   const unexpected = async (): Promise<never> => { throw new Error("Planning must not touch workers or code trackers"); };
   const shared = backlogService(bb as unknown as BbPluginApi, {
-    specSkill: async () => "mattpocock-skills:implement-spec", specialists: async () => approved, capacity: () => true, stopManaged: unexpected, isBusy: () => false, requireTracker: unexpected, readRecord: async () => null, enqueue: unexpected, stopJob: unexpected,
+    specialists: async () => approved, capacity: () => true, stopManaged: unexpected, isBusy: () => false, requireTracker: unexpected, readRecord: async () => null, enqueue: unexpected, stopJob: unexpected,
   });
   return { ...shared, sent, pushes, busy: () => { status = "active"; } };
 }
@@ -236,22 +236,6 @@ test("spec reports show queue and worker outcomes over stale ready status", () =
 test("the wrapper accepts only a skill name, keeps Ting instructions separate and preserves context", () => {
   assert.equal(invokeSkill("/team:build", "Workflow", "Ticket"), "/team:build <ting>\nWorkflow\n</ting>\n\nTicket");
   for (const invalid of ["", "/a b", "a\n/b", "one;two", "<ting>", "//bad"]) assert.throws(() => invokeSkill(invalid, "rules"));
-});
-
-test("a spec workflow sends the wrapped skill to the planning thread and blocks without spawning", async () => {
-  const { commands, handlers, sent, pushes } = fixture();
-  const ctx = { threadId: "thr_a", projectId: "proj_a" };
-  const args = { positionals: {}, passthrough: [], help: "" };
-  await commands["create-plan"].run({ ...args, options: { title: "Work", body: "Scope" } }, ctx);
-  await commands["add-ticket"].run({ ...args, options: { title: "Task", body: "Task", status: "ready" } }, ctx);
-  await handlers.manageSpec({ id: 1, revision: 1, action: "start", limit: 1, tickets: [{ id: 1, revision: 1 }] });
-  assert.match(sent[0], /^\/mattpocock-skills:implement-spec <ting>/);
-  assert.match(sent[0], /approved selection: T-1/);
-  const run = sent[0].match(/dispatch-spec --run ([a-f0-9-]+)/)![1];
-  await commands["dispatch-spec"].run({ ...args, options: { run, blocked: true } }, ctx);
-  assert.equal((await handlers.backlog())[0].manager?.paused, true);
-  await new Promise(setImmediate);
-  assert.deepEqual(pushes, [{ title: "Ting · S-1 needs you", body: "Check the spec thread for blockers.", threadId: "thr_a" }]);
 });
 
 const approved = (mode: "manual" | "suggest" | "automatic") => ({ mode, skills: [

@@ -1014,7 +1014,7 @@ test("a shared PR must still have the approved prerequisite head before starting
 test("custom skill settings drive the implementer, fixes and each review", async () => {
   const { deps, prompts } = fake({ verdicts: ["issue\nVERDICT: FAIL", "VERDICT: PASS"] });
   deps.agents.send = async (_, text) => { prompts.push(text); };
-  const skills = { ticketSkill: "local:build", specSkill: "local:graph", reviewSkill: "/local:check" };
+  const skills = { ticketSkill: "local:build", reviewSkill: "/local:check" };
   const result = await runIssue(deps, { ...cfg, skills }, one, live());
   assert.equal(result.outcome, "pass");
   assert.deepEqual(prompts.map(p => p.split(" ")[0]), ["/local:build", "/local:check", "/local:build", "/local:check"]);
@@ -1039,7 +1039,7 @@ test("specialists reach only the worker for their stage and are recorded once", 
 });
 
 test("unmerged agent configuration stops every review, whichever skills are used", async () => {
-  const skills = { ticketSkill: "team:build", specSkill: "team:spec", reviewSkill: "team:review" };
+  const skills = { ticketSkill: "team:build", reviewSkill: "team:review" };
   for (const extra of [{}, { skills }, { specialists: { implement: [], review: ["audit"] } }]) {
     const { deps, calls } = fake({ agentConfig: [".claude/settings.json"] });
     const result = await runIssue(deps, { ...cfg, ...extra }, one, live());

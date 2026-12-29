@@ -26,6 +26,11 @@ test("project overrides preserve inherited roles and never mutate settings", () 
   assert.throws(() => trackerConfig.parse({ ...tracker, skills: { reviewSkill: "review args" } }));
 });
 
+test("project settings saved with the retired spec skill still load", () => {
+  const { skills } = trackerConfig.parse({ kind: "ting", code: null, pullRequests: "spec", skills: { specSkill: "team:spec", reviewSkill: "review" } });
+  assert.deepEqual(skills, { reviewSkill: "review" });
+});
+
 test("missing commands and unsupported providers stop only the affected role", () => {
   for (const reviewSkill of ["missing", "review", "polish"]) {
     assert.throws(() => resolveSkills(defaultSkills, { reviewSkill }, installed, ["reviewSkill"], "claude-code"), /unavailable/);
@@ -33,13 +38,12 @@ test("missing commands and unsupported providers stop only the affected role", (
   assert.equal(resolveSkills(defaultSkills, { reviewSkill: "review" }, installed, ["reviewSkill"], "codex").reviewSkill, "review");
 });
 
-test("manual trials keep commands first with an advisory scope and no dispatch", () => {
+test("manual trials keep commands first with an advisory scope", () => {
   for (const provider of ["codex", "claude-code"] as const) {
     const prompt = trialPrompt("/example:polish", provider, "Check hover");
     assert.ok(prompt.startsWith((provider === "codex" ? "$" : "/") + "example:polish <ting>"));
     assert.match(prompt, /Advisory feedback only/);
     assert.ok(prompt.endsWith("</ting>\n\nCheck hover"));
-    assert.doesNotMatch(prompt, /dispatch-spec/);
   }
 });
 

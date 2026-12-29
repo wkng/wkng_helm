@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { cliCommand, type BbPluginApi } from "@get-bb/plugin-sdk";
 import { createCodeReader, type TicketCode } from "./code.ts";
-import { resolveSpecialists, selectionGuidance, specExecutionPrompt, specialistNames, type SpecialistConfig } from "./execution-skills.ts";
+import { resolveSpecialists, selectionGuidance, specialistNames, type SpecialistConfig } from "./execution-skills.ts";
 import { specManager, type Plan } from "./spec-manager.ts";
 import { canSync, createBacklog, migrations, runId, type StoredTicket } from "./backlog.ts";
 import { openSpecPull, readSpecPull, openPlanningDraft } from "./shared-pr.ts";
@@ -31,7 +31,6 @@ export function reportStatus(t: StoredTicket, busy: boolean, run: Pick<RunRecord
 }
 
 export function backlogService(bb: BbPluginApi, ops: {
-  specSkill(project: string): Promise<string>;
   /** The project's approved specialists with their descriptions, or null when it has none. */
   specialists(project: string): Promise<{ mode: SpecialistConfig["mode"]; skills: (SpecialistConfig["skills"][number] & { description: string | null })[] } | null>;
   capacity(): boolean;
@@ -91,14 +90,6 @@ export function backlogService(bb: BbPluginApi, ops: {
       const plan = (await backlog()).find(s => s.id === id);
       if (!plan?.thread) throw Error("Link a spec thread before starting.");
       return plan;
-    },
-    async coordinate(plan, tickets, limit, run) {
-      const threadId = plan.thread!;
-      const thread = await bb.sdk.threads.get({ threadId });
-      if (thread.archivedAt != null || thread.providerId !== PROVIDER)
-        throw Error("Spec execution needs an available Claude Code planning thread.");
-      const text = specExecutionPrompt(await ops.specSkill(thread.projectId), plan, tickets, limit, run);
-      await bb.sdk.threads.send({ threadId, mode: "queue-if-active", input: [{ type: "text", text, mentions: [] }] });
     },
     async launch(ticket, allowed, session) {
       const t = store.ticket(ticket.id);
@@ -527,18 +518,6 @@ ${spec.body}`,
   }
 
   const commands = {
-    "dispatch-spec": cliCommand({
-      summary: "Release or block the current approved selection from its spec skill",
-      options: {
-        run: { type: "string", required: true, description: "One-use run ID supplied by Ting" },
-        blocked: { type: "boolean", description: "Pause the selection without starting workers" },
-      },
-      async run({ options }, ctx) {
-        const spec = store.forThread(ctx.threadId ?? "");
-        manager.dispatch(spec.id, options.run, options.blocked);
-        return { exitCode: 0, stdout: `S-${spec.id} · ${options.blocked ? "paused" : "delegated to Ting"}` };
-      },
-    }),
     "spec-workflow": cliCommand({
       summary: "Run the user's approved selection from this spec thread, pause or stop",
       options: {
