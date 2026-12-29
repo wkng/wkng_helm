@@ -234,9 +234,9 @@ export function backlogService(bb: BbPluginApi, ops: {
       if (last?.commit === local && last.pass === false) return save("Changes requested", local);
       return "No matching PR or new reviewed commit.";
     }
-    const { pr, note } = await inspectPull(repository, githubToken, number, run);
+    const { pr, note, unanswered } = await inspectPull(repository, githubToken, number, run);
     if (t.pr) {
-      const verdict = store.spec(t.spec).strategy === "single" ? sharedVerdict(t, note, pr.head.sha, run) : { note, head: pr.head.sha };
+      const verdict = store.spec(t.spec).strategy === "single" ? sharedVerdict(t, unanswered && note === "In review" ? "Awaiting re-review" : note, pr.head.sha, run) : { note, head: pr.head.sha };
       return save(verdict.note, verdict.head);
     }
     if (pr.head.sha !== local || pr.head.ref !== run.branch || pr.state !== "open" || !worktree)

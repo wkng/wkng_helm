@@ -27,7 +27,7 @@ function fakeGitHub(repository = "team/web", first = 100) {
   };
   const refs = new Map([["main", commit()]]);
   const pulls: Pull[] = [];
-  const reviews: { number: number; user: { id: number }; state: string; commit_id: string }[] = [];
+  const reviews: { number: number; user: { id: number }; state: string; commit_id: string; submitted_at: string }[] = [];
   let failNext = "";
   const view = (p: Pull) => ({ ...p, head: { ...p.head, sha: p.state === "open" ? refs.get(p.head.ref)! : p.head.sha } });
   async function fetch(url: string, init: RequestInit = {}) {
@@ -61,9 +61,9 @@ function fakeGitHub(repository = "team/web", first = 100) {
   return {
     fetch, pulls, refs, commit, fail(route: string) { failNext = route; },
     /** A person asks for changes on the PR's current commit. */
-    requestChanges(number: number) {
+    requestChanges(number: number, submitted_at = new Date().toISOString()) {
       const p = view(pulls.find(p => p.number === number)!);
-      reviews.push({ number, user: { id: 2 }, state: "CHANGES_REQUESTED", commit_id: p.head.sha });
+      reviews.push({ number, user: { id: 2 }, state: "CHANGES_REQUESTED", commit_id: p.head.sha, submitted_at });
     },
     /** A reviewed commit reaches the spec branch, and its PR if there is none yet. */
     land(branch: string, title: string) {
@@ -129,7 +129,7 @@ function setup(t: TestContext) {
     const pr = await target.stack!.publish(createGitHub("team/web", "token", signal), target.title, saved, signal);
     service.passed(Number(job.ticket.slice(2)), "team/web", pr);
     records.set(job.ticket, { implementer: { threadId: "thr_w" }, branch: target.branch, baseCommit: parent.parentTip, queuedAt: 1,
-      outcome: { kind: "pass", pr }, rounds: [{ pass: true, commit: tip }] } as unknown as RunRecord);
+      outcome: { kind: "pass", pr }, rounds: [{ pass: true, commit: tip, startedAt: "2026-12-01T00:00:00Z" }] } as unknown as RunRecord);
     busy = null;
     return pr;
   }
@@ -140,7 +140,7 @@ function setup(t: TestContext) {
     const { tip, number } = (job.repository === "team/api" ? api : hub).land(target.branch, target.title);
     service.passed(Number(job.ticket.slice(2)), job.repository, number);
     records.set(job.ticket, { implementer: { threadId: "thr_w" }, branch: target.branch, baseCommit: "1", queuedAt: 1, phase: "done",
-      outcome: { kind: "pass", pr: number }, rounds: [{ pass: true, commit: tip }] } as unknown as RunRecord);
+      outcome: { kind: "pass", pr: number }, rounds: [{ pass: true, commit: tip, startedAt: "2026-12-01T00:00:00Z" }] } as unknown as RunRecord);
     busy = null;
     return number;
   }
@@ -345,6 +345,22 @@ test("changes requested on GitHub take Done back until the fix is approved", asy
   await f.reconcile();
   assert.equal((await f.ticket(a.id)).syncNote, "Awaiting re-review");
   assert.equal((await f.ticket(a.id)).state.column, "Review");
+});
+
+test("changes requested before the PR moved on still take Done back, unless a later review answered them", async t => {
+  for (const [submitted, note, column] of [["2100-01-01T00:00:00Z", "Awaiting re-review", "Review"], ["2000-01-01T00:00:00Z", "Approved", "Done"]] as const) {
+    const f = setup(t);
+    const add = await f.shared();
+    const a = await add("First", "proj_web");
+    await f.run(a.id);
+    f.pass();
+    await f.reconcile();
+    f.hub.requestChanges(100, submitted);
+    f.hub.land((await f.board()).branch, "Later ticket");
+    await f.reconcile();
+    assert.equal((await f.ticket(a.id)).syncNote, note);
+    assert.equal((await f.ticket(a.id)).state.column, column);
+  }
 });
 
 test("after the upgrade, a passed ticket whose PR moved on becomes Done at the next sync", async t => {

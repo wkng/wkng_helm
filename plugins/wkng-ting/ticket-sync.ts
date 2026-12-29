@@ -1,13 +1,13 @@
 import { githubRest } from "./github.ts";
 import type { RunRecord } from "./run-record.ts";
 
-type Review = { user: { id: number } | null; state: string; commit_id: string };
+type Review = { user: { id: number } | null; state: string; commit_id: string; submitted_at: string };
 type Pull = {
   number: number; state: string; merged: boolean; user: { id: number };
   base: { ref: string; sha?: string }; head: { ref: string; sha: string; repo: { full_name: string } | null };
 };
 
-export function reviewStatus(pr: Pull, reviews: Review[], run: Pick<RunRecord, "outcome" | "rounds">) {
+export function reviewStatus(pr: Pull, reviews: Omit<Review, "submitted_at">[], run: Pick<RunRecord, "outcome" | "rounds">) {
   if (pr.merged) return "Merged";
   if (pr.state !== "open") return "Closed without merge";
   const votes = new Map<number, string>();
@@ -25,6 +25,18 @@ export function reviewStatus(pr: Pull, reviews: Review[], run: Pick<RunRecord, "
   return "In review";
 }
 
+/** Someone asked for changes after the ticket's last review began, on any commit, and has not approved since. */
+function unansweredRequest(pr: Pull, reviews: Review[], run: Pick<RunRecord, "queuedAt" | "rounds">) {
+  const since = Date.parse(run.rounds.at(-1)?.startedAt ?? run.queuedAt);
+  const last = new Map<number, Review>();
+  for (const r of reviews) {
+    if (!r.user || r.user.id === pr.user.id) continue;
+    if (r.state === "DISMISSED") last.delete(r.user.id);
+    if (r.state === "APPROVED" || r.state === "CHANGES_REQUESTED") last.set(r.user.id, r);
+  }
+  return [...last.values()].some(r => r.state === "CHANGES_REQUESTED" && Date.parse(r.submitted_at) >= since);
+}
+
 export async function inspectPull(repository: string, token: string, number: number, run: RunRecord) {
   const call = githubRest(token, AbortSignal.timeout(30000), `/repos/${repository}`);
   const pr = await call<Pull>("GET", `/pulls/${number}`);
@@ -38,7 +50,7 @@ export async function inspectPull(repository: string, token: string, number: num
       if (batch.length < 100) break;
     }
   }
-  return { pr, note: reviewStatus(pr, reviews, run) };
+  return { pr, note: reviewStatus(pr, reviews, run), unanswered: unansweredRequest(pr, reviews, run) };
 }
 
 export async function pullState(repository: string, token: string, number: number) {
