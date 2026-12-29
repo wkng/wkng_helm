@@ -1,7 +1,10 @@
-import { githubRest } from "./github.ts";
+import { githubRest, isTrusted } from "./github.ts";
 import type { RunRecord } from "./run-record.ts";
 
-export type Review = { user: { id: number } | null; state: string; commit_id: string; submitted_at: string };
+export type Review = { user: { id: number } | null; state: string; commit_id: string; submitted_at: string; author_association?: string };
+/** On a public repository anyone can approve, so only the approval of someone who belongs to it counts. */
+const decides = (r: Pick<Review, "state" | "author_association">) =>
+  r.state === "CHANGES_REQUESTED" || (r.state === "APPROVED" && isTrusted(r.author_association));
 type Pull = {
   number: number; state: string; merged: boolean; user: { id: number };
   base: { ref: string; sha?: string }; head: { ref: string; sha: string; repo: { full_name: string } | null };
@@ -14,7 +17,7 @@ export function reviewStatus(pr: Pull, reviews: Omit<Review, "submitted_at">[], 
   for (const r of reviews) {
     if (!r.user || r.user.id === pr.user.id || r.commit_id !== pr.head.sha) continue;
     if (r.state === "DISMISSED") votes.delete(r.user.id);
-    if (r.state === "APPROVED" || r.state === "CHANGES_REQUESTED") votes.set(r.user.id, r.state);
+    if (decides(r)) votes.set(r.user.id, r.state);
   }
   const last = run.rounds.at(-1);
   if ([...votes.values()].includes("CHANGES_REQUESTED")) return "Changes requested";
@@ -32,7 +35,7 @@ function laterVotes(pr: Pull, reviews: Review[], run: Pick<RunRecord, "queuedAt"
   for (const r of reviews) {
     if (!r.user || r.user.id === pr.user.id) continue;
     if (r.state === "DISMISSED") last.delete(r.user.id);
-    if (r.state === "APPROVED" || r.state === "CHANGES_REQUESTED") last.set(r.user.id, r);
+    if (decides(r)) last.set(r.user.id, r);
   }
   return [...last.values()].filter(r => Date.parse(r.submitted_at) >= since);
 }

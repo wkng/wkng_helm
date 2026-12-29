@@ -27,7 +27,7 @@ function fakeGitHub(repository = "team/web", first = 100) {
   };
   const refs = new Map([["main", commit()]]);
   const pulls: Pull[] = [];
-  const reviews: { number: number; user: { id: number }; state: string; commit_id: string; submitted_at: string }[] = [];
+  const reviews: { number: number; user: { id: number }; state: string; commit_id: string; submitted_at: string; author_association?: string }[] = [];
   let failNext = "";
   const view = (p: Pull) => ({ ...p, head: { ...p.head, sha: p.state === "open" ? refs.get(p.head.ref)! : p.head.sha } });
   async function fetch(url: string, init: RequestInit = {}) {
@@ -61,9 +61,9 @@ function fakeGitHub(repository = "team/web", first = 100) {
   return {
     fetch, pulls, refs, commit, fail(route: string) { failNext = route; },
     /** A person approves the PR's current commit. */
-    approve(number: number) {
+    approve(number: number, author_association = "MEMBER") {
       const p = view(pulls.find(p => p.number === number)!);
-      reviews.push({ number, user: { id: 2 }, state: "APPROVED", commit_id: p.head.sha, submitted_at: new Date().toISOString() });
+      reviews.push({ number, user: { id: 2 }, state: "APPROVED", commit_id: p.head.sha, submitted_at: new Date().toISOString(), author_association });
     },
     /** A person asks for changes on the PR's current commit. */
     requestChanges(number: number, submitted_at = new Date().toISOString()) {
@@ -392,15 +392,17 @@ test("a failed re-review takes Done back after the PR moved on, until a person a
     await f.run(b.id);
     f.pass();
     await f.reconcile();
-    f.records.set(`T-${a.id}`, { ...f.records.get(`T-${a.id}`)!, outcome });
+    f.records.set(`T-${a.id}`, { ...f.records.get(`T-${a.id}`)!, outcome, finishedAt: "2026-12-02T00:00:00Z" });
     await f.reconcile();
     await f.reconcile();
     assert.deepEqual((await f.board()).tickets.map(t => t.state.column), ["Review", "Done", "Ready"]);
     await assert.rejects(f.run(c.id), /Waiting for T-1/);
-    f.hub.approve(100);
-    f.hub.land((await f.board()).branch, "Later ticket");
-    await f.reconcile();
-    assert.equal((await f.ticket(a.id)).state.column, "Done");
+    for (const [who, column] of [["NONE", "Review"], ["MEMBER", "Done"]] as const) {
+      f.hub.approve(100, who);
+      f.hub.land((await f.board()).branch, "Later ticket");
+      await f.reconcile();
+      assert.equal((await f.ticket(a.id)).state.column, column);
+    }
   }
 });
 
@@ -415,6 +417,11 @@ test("a ticket is not Done once its code is gone from the PR", async t => {
   await f.reconcile();
   assert.equal((await f.ticket(a.id)).state.column, "Review");
   await assert.rejects(f.run(b.id), /Waiting for T-1/);
+  // Approving the PR without that code says nothing about this ticket once the PR moves on.
+  f.hub.approve(100);
+  f.hub.land((await f.board()).branch, "Later ticket");
+  await f.reconcile();
+  assert.equal((await f.ticket(a.id)).state.column, "Review");
 });
 
 test("after the upgrade, a ticket approved by a re-review becomes Done although its PR moved on", async t => {
