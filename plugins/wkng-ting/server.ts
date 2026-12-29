@@ -44,7 +44,7 @@ export default async function plugin(bb: BbPluginApi) {
     },
     ticketSkill: { type: "string", label: "Ticket and fix skill", default: defaultSkills.ticketSkill, experimental_schema: skillName },
     reviewSkill: { type: "string", label: "Independent review skill", default: defaultSkills.reviewSkill, experimental_schema: skillName },
-    principlesFile: { type: "string", label: PRINCIPLES_LABEL, description: "Absolute path to the principles every review follows. Leave empty for none.", default: "" },
+    principlesFile: { type: "string", label: PRINCIPLES_LABEL, description: "Absolute path to the principles the Standards review also reads. Leave empty for none.", default: "" },
     implementerModel: { type: "string", label: "Implementer model", default: "claude-opus-5-5" },
     implementerReasoning: {
       type: "select",

@@ -12,7 +12,7 @@ export async function principlesFile(setting: string): Promise<string | null> {
   try {
     await readFile(path);
   } catch (error) {
-    throw stop(`points to ${path}, which cannot be read (${(error as NodeJS.ErrnoException).code})`, error);
+    throw stop(`points to a file that cannot be read (${(error as NodeJS.ErrnoException).code})`, error);
   }
   return path;
 }

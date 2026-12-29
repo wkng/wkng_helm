@@ -1040,7 +1040,9 @@ test("an unreadable principles file stops the run before any work and names the 
     const { deps, calls } = fake();
     deps.principles = () => principlesFile(path);
     const result = await runIssue(deps, cfg, one, live());
-    assert.match(result.outcome === "fail" ? result.reason : "", /Principles file/, path);
+    const reason = result.outcome === "fail" ? result.reason : "";
+    assert.match(reason, /Principles file/, path);
+    assert.ok(!reason.includes(path), "the reason can end up on a GitHub issue");
     assert.ok(!calls.some(c => c.startsWith("spawn")), path);
   }
 });
