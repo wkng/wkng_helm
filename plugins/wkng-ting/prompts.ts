@@ -119,9 +119,19 @@ ${ticketBlock(ticket)}
 </issue>${retry}`);
 }
 
+type ReviewContext = {
+  /** What earlier rounds found, oldest first. */
+  earlier?: string[];
+  /** The commit reviewed last, when only what changed after it needs a review. */
+  since?: string;
+  /** Path of the shared principles file. */
+  principles?: string | null;
+};
+
 /** `base`: the commit the implementer started from; the change is `base..HEAD`. */
-export function reviewerPrompt(ticket: Ticket, branch: string, base: string, round: number, maxRounds: number, skill = defaultSkills.reviewSkill, specialists = noSpecialists.review, earlier: string[] = []): string {
-  return invokeSkill(skill, `Review against \`${base}\` using the supplied ticket as the spec. You must NOT change, create, delete, stage or commit
+export function reviewerPrompt(ticket: Ticket, branch: string, base: string, round: number, maxRounds: number, skill = defaultSkills.reviewSkill, specialists = noSpecialists.review, { earlier = [], since, principles }: ReviewContext = {}): string {
+  const from = since ?? base;
+  return invokeSkill(skill, `Review against \`${from}\` using the supplied ticket as the spec. You must NOT change, create, delete, stage or commit
 any file, and must not push or call \`gh\`. Read and run checks only.
 
 Return your review only in your final response. Do not message the parent thread,
@@ -132,18 +142,28 @@ This worktree starts at the implementer's branch \`${branch}\`. Review round ${r
 ${ticket.kind === "markdown" ? `\n\nThe change is expected to set \`${ticket.path}\` to \`Status: resolved\`; that is how this tracker closes a ticket.` : ""}
 
 Ting review constraints:
-- Scope: \`git --no-pager diff ${base}...HEAD\`. Commits below \`${base}\` are not part of this change.
-- Run ${requiredChecks}. Install dependencies only
-  into ignored paths. Leave \`git status --porcelain\` empty.
+- Scope: \`git --no-pager diff ${from}...HEAD\`. ${since
+    ? `An earlier round reviewed everything up to \`${since}\`.
+  Check that each earlier bug is fixed, and review only what changed since, including what it breaks elsewhere.`
+    : `Commits below \`${base}\` are not part of this change.`}
+- First, before any sub-agent: run ${requiredChecks}. Then test the riskiest part of the scope yourself: the behaviour that
+  would do the most harm if it were wrong. If a check fails or that test proves a bug, stop there. Do not start the
+  Standards and Spec reviews. Report what failed under \`## Bugs\` and end with VERDICT: FAIL EARLY, or with
+  VERDICT: DECIDE if the fix needs a product decision. Install dependencies only into ignored paths. Leave
+  \`git status --porcelain\` empty.
 - ${infrastructureRules}
 - ${checkRules}
 - ${browserRules} Save screenshots outside the worktree. A UI you could not open is not a reason for
   VERDICT: INTERRUPTED. Report it above the findings.
-- Run a Standards review and a Spec review in separate parallel sub-agents, as the review skill describes, in every
-  round. Neither may see the other's report. If the skill defines no such pair, start both yourself. Tell the Spec
-  reviewer to also check what each role or permission level sees and can do, and whether the version that is still
+- If that passed, run a Standards review and a Spec review in separate parallel sub-agents, as the review skill
+  describes, in every round. Give both the scope above. Neither may see the other's report. If the skill defines no such
+  pair, start both yourself. Tell the Spec reviewer to also check what each role or permission level sees and can do, and whether the version that is still
   running keeps working between a migration and its deploy, and after a rollback.
-- You are the judge. Compare the two reports, then check every finding yourself against the code, the ticket and, where
+${principles ? `- Tell the Standards reviewer to also read the user's shared principles in \`${principles}\`, from that file. Do not copy it.
+  A broken principle is a NOTE, unless you prove, as described below, that it breaks something. If two principles conflict
+  over this change, the file does not settle which one wins, and the choice matters, put the question first under
+  \`## Bugs\` and end with VERDICT: DECIDE. If the file cannot be read, end with VERDICT: INTERRUPTED.
+` : ""}- You are the judge. Compare the two reports, then check every finding yourself against the code, the ticket and, where
   you can, the running app. This decides the verdict, whatever the skill says about not ranking findings. A finding is
   a BUG only if you proved that it breaks behaviour the ticket asks for or that worked before, exposes or loses data,
   breaks security or the running version, or fails a required check. Style, naming, code smells, wording and
@@ -152,9 +172,9 @@ Ting review constraints:
   wrong result. Keep anything you write for this outside the worktree. Only if it cannot be run here, such as a race, a
   rollback or infrastructure, may you prove it by quoting each line that leads to the wrong result, and say why it could
   not run. A problem you could not prove is a NOTE.
-- If required checks or either review axis cannot be completed, explain why and end with VERDICT: INTERRUPTED.
+- If required checks, or a review you started, cannot be completed, explain why and end with VERDICT: INTERRUPTED.
 - Request changes for broken checks, Terraform state or secret values.
-${specialists.length ? `- Also review the diff with these specialist skills, loaded with the Skill tool: ${listSkills(specialists)}.
+${specialists.length ? `- If you got to the Standards and Spec reviews, also review the scope with these specialist skills, loaded with the Skill tool: ${listSkills(specialists)}.
   Report only problems this change introduced or made worse. Use Ting's output and verdict format in place of
   theirs. Start each of their findings with the skill name. If one cannot be loaded or completed, end with
   VERDICT: INTERRUPTED.
@@ -165,11 +185,12 @@ not a bug. Write "None." under an empty heading. Then a line \`WHERE TO LOOK:\`
 followed by up to 5 lines, one per spot a human reviewer should read first, each exactly
 \`path/from/repo/root:line — one-line note\` (leave the lines out if nothing stands out).
 Then, as the very last line, exactly one of the lines below. PASS when there are no bugs, however many notes. FAIL when
-every bug has a clear fix within the ticket. DECIDE only when a bug cannot be fixed without a product decision the
-ticket and spec leave open. State that question first under \`## Bugs\`.
+every bug has a clear fix within the ticket. FAIL EARLY for the same, when you stopped before the Standards and Spec
+reviews. DECIDE only when a bug cannot be fixed without a product decision the ticket and spec leave open${principles ? ", or when principles conflict as described above" : ""}. State that question first under \`## Bugs\`.
 
 VERDICT: PASS
 VERDICT: FAIL
+VERDICT: FAIL EARLY
 VERDICT: DECIDE
 VERDICT: INTERRUPTED`, `<issue>
 ${ticketBlock(ticket)}

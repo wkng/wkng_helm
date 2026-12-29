@@ -1,6 +1,10 @@
 import { test } from "node:test";
 import { evidenceRules } from "../prompts.ts";
 import assert from "node:assert/strict";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { principlesFile } from "../principles.ts";
 import {
   githubTracker,
   boardTracker,
@@ -80,6 +84,7 @@ function fake(opts: FakeOpts = {}) {
   const md = opts.markdown;
   const deps: TingDeps = {
     checkout: async () => "/checkout",
+    principles: async () => null,
     landed: async () => null,
     log: () => {},
     record: (t, e) => void events.push(`${runLabel(t)} ${e.type}${"round" in e ? ` ${e.round}` : ""}${e.type === "done" ? ` ${e.outcome.kind}` : ""}`),
@@ -134,7 +139,8 @@ test("parseVerdict reads the last line, tolerating markdown bold", () => {
   assert.equal(parseVerdict("1. bug\nVERDICT: PASS").pass, true);
   assert.equal(parseVerdict("1. bug\n**VERDICT: FAIL**\n").pass, false);
   assert.equal(parseVerdict("1. bug\nVERDICT: FAIL").findings, "1. bug");
-  assert.deepEqual(parseVerdict("Which date?\nVERDICT: DECIDE"), { pass: false, decision: true, findings: "Which date?", look: [] });
+  assert.deepEqual(parseVerdict("Which date?\nVERDICT: DECIDE"), { pass: false, decision: true, early: false, findings: "Which date?", look: [] });
+  assert.deepEqual(parseVerdict("tsc fails\n**VERDICT: FAIL EARLY**"), { pass: false, decision: false, early: true, findings: "tsc fails", look: [] });
   const missing = parseVerdict("looks good to me");
   assert.equal(missing.pass, false);
   assert.match(missing.findings, /no verdict/);
@@ -696,7 +702,7 @@ test("a sibling publication requires a verified merge and fresh review before th
     assert.ok(events.includes("S-3/T-7 reconciling"));
     if (outcome === "pass") {
       assert.equal(result.rounds, 2);
-      assert.ok(prompts.at(-1)?.includes(parent));
+      assert.ok(prompts.at(-1)!.includes(`git --no-pager diff ${parent}...HEAD`), "a full review of the merged change");
       assert.match(edits[0].body, /^Sibling/);
     }
   }
@@ -978,6 +984,81 @@ test("clear bugs keep the run going until a round passes, and each reviewer gets
   const reviews = prompts.slice(1);
   assert.doesNotMatch(reviews[0]!, /earlier-reviews/);
   assert.match(reviews[3]!, /Round 1:\nbug A\n\nRound 2:\nbug B\n\nRound 3:\nbug C/);
+});
+
+/** The commit each review starts from. Fix n leaves tip<n>; `lines(from, to)` sizes the change between two commits. */
+async function reviewScopes(verdicts: string[], lines: (from: string, to: string) => number) {
+  const { deps, prompts, calls } = fake({ verdicts });
+  let fixes = 0;
+  deps.agents.send = async (id) => { fixes++; calls.push(`send ${id}`); };
+  deps.git.head = async () => "tip" + fixes;
+  deps.git.changedLines = async (_path, from, to) => lines(from, to);
+  const result = await runIssue(deps, cfg, one, live());
+  const reviews = prompts.slice(1);
+  return { result, calls, reviews, scopes: reviews.map(p => /git --no-pager diff (\S+)\.\.\.HEAD/.exec(p)?.[1]) };
+}
+const BASE = "base-of-main";
+
+test("a round after a small fix gets the last reviewed commit and the earlier bugs, not the whole change", async () => {
+  const { result, reviews, scopes } = await reviewScopes(["bug A\nVERDICT: FAIL", "bug B\nVERDICT: FAIL", "VERDICT: PASS"],
+    (from) => from === BASE ? 1000 : 199);
+  assert.equal(result.outcome, "pass");
+  assert.deepEqual(scopes, [BASE, "tip0", "tip1"]);
+  assert.ok(!reviews[1]!.includes(BASE));
+  assert.match(reviews[1]!, /bug A/);
+  assert.match(reviews[2]!, /bug A[\s\S]*bug B/);
+});
+
+test("a round after a fix of 200 lines or more is a full review, and the next small one is not", async () => {
+  const { scopes, reviews } = await reviewScopes(["bug A\nVERDICT: FAIL", "bug B\nVERDICT: FAIL", "VERDICT: PASS"],
+    (from) => from === BASE ? 1000 : from === "tip0" ? 200 : 5);
+  assert.deepEqual(scopes, [BASE, BASE, "tip1"]);
+  assert.match(reviews[1]!, /bug A/);
+});
+
+test("a failed required check goes straight back, and its commit does not count as reviewed", async () => {
+  const early = await reviewScopes(["tests fail\nVERDICT: FAIL EARLY", "bug\nVERDICT: FAIL", "VERDICT: PASS"], (from) => from === BASE ? 1000 : 5);
+  assert.equal(early.result.outcome, "pass");
+  assert.equal(early.calls.filter(c => c === "send impl-1").length, 2);
+  assert.deepEqual(early.scopes, [BASE, BASE, "tip1"], "round 1 never reviewed the change");
+
+  const later = await reviewScopes(["bug\nVERDICT: FAIL", "tests fail\nVERDICT: FAIL EARLY", "VERDICT: PASS"], (from) => from === BASE ? 1000 : 5);
+  assert.deepEqual(later.scopes, [BASE, "tip0", "tip0"], "round 2 never reviewed the first fix");
+});
+
+test("an unreadable principles file stops the run before any work and names the setting", async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "ting-principles-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  for (const path of [join(dir, "missing.md"), dir, "PRINCIPLES.md"]) {
+    const { deps, calls } = fake();
+    deps.principles = () => principlesFile(path);
+    const result = await runIssue(deps, cfg, one, live());
+    assert.match(result.outcome === "fail" ? result.reason : "", /Principles file/, path);
+    assert.ok(!calls.some(c => c.startsWith("spawn")), path);
+  }
+});
+
+test("a principles file is checked again for each review, and reaches only the reviewer, by path", async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "ting-principles-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const path = join(dir, "PRINCIPLES.md");
+  writeFileSync(path, "Least that works");
+  const { deps, prompts, calls } = fake({ verdicts: ["bug\nVERDICT: FAIL", "VERDICT: PASS"] });
+  deps.principles = () => principlesFile(path);
+  deps.agents.send = async () => rmSync(path);
+  const result = await runIssue(deps, cfg, one, live());
+  assert.match(result.outcome === "fail" ? result.reason : "", /Principles file/);
+  assert.equal(calls.filter(c => c.startsWith("spawn review")).length, 1);
+  assert.ok(!prompts[0]!.includes(path));
+  assert.ok(prompts[1]!.includes(path));
+  assert.ok(!prompts[1]!.includes("Least that works"));
+});
+
+test("an empty principles setting adds nothing to the review", async () => {
+  for (const setting of ["", "  "]) assert.equal(await principlesFile(setting), null);
+  const { deps, prompts } = fake();
+  assert.equal((await runIssue(deps, cfg, one, live())).outcome, "pass");
+  assert.doesNotMatch(prompts[1]!, /principle/i);
 });
 
 test("a run stops when review fixes make the change much larger than the one first reviewed", async () => {

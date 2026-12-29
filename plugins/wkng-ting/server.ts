@@ -28,6 +28,7 @@ import { backlogService } from "./backlog-service.ts";
 import { createSpecThreads } from "./spec-threads.ts";
 import { PROVIDER, workerParent, command, shellGuidance, DEFAULT_GRILL, skillThread, type GrillSkill, type Skill } from "./skill-thread.ts";
 import { catalog, providerCommands, executionSchema, resolveSkills, resolveSpecialists, isLoadable, noSpecialists, type Role, defaultSkills, skillName } from "./execution-skills.ts";
+import { PRINCIPLES_LABEL, principlesFile } from "./principles.ts";
 import { versionLine } from "./version.ts";
 
 const REASONING = ["low", "medium", "high", "xhigh", "max"];
@@ -43,6 +44,7 @@ export default async function plugin(bb: BbPluginApi) {
     },
     ticketSkill: { type: "string", label: "Ticket and fix skill", default: defaultSkills.ticketSkill, experimental_schema: skillName },
     reviewSkill: { type: "string", label: "Independent review skill", default: defaultSkills.reviewSkill, experimental_schema: skillName },
+    principlesFile: { type: "string", label: PRINCIPLES_LABEL, description: "Absolute path to the principles every review follows. Leave empty for none.", default: "" },
     implementerModel: { type: "string", label: "Implementer model", default: "claude-opus-5-5" },
     implementerReasoning: {
       type: "select",
@@ -119,6 +121,7 @@ export default async function plugin(bb: BbPluginApi) {
         : target.tracker.kind === "ting" ? target.specPr ? shared.publication(target.tracker.id, target.repository, target.specPr.branch) : undefined
         : target.tracker.kind === "github" ? issuePublication(target) : undefined,
       checkout: async () => (await defaultSource()).path,
+      principles: async () => principlesFile((await settings.get()).principlesFile),
       tracker: trackerFor(target, github, signal),
       landed: plans.landed,
       pulls: github,

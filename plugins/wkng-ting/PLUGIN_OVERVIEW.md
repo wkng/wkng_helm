@@ -42,12 +42,21 @@ does not guarantee workflow compatibility. Try design critiques separately befor
 changing a role that must commit work or return a review verdict.
 
 Claude Code receives the selected slash command first, followed by Ting’s workflow in
-`<ting>` and the task context. Each ticket run reads its settings once for all rounds.
+`<ting>` and the task context. Each ticket run reads its skill settings once for all rounds.
 An individual **Implement** goes directly to the ticket skill. **Start spec** checks the
 approved revisions and dependencies itself and queues the first ticket, without a turn in the spec thread.
 
+Set **Principles file** to the absolute path of a shared principles file, and the Standards review reads it too. Ting reads the setting
+for each review and stops the run if the file cannot be read. A broken principle is a note unless the reviewer proves that it breaks
+something. A conflict between principles that matters stops the run for your decision.
+
+The first round reviews the whole change. A later one checks the earlier bugs and what changed since the last completed
+review. It covers the whole change again if the fix is 200 lines or more (lockfiles left out), if no review was completed yet, or
+after Ting merged another ticket into the branch. **Re-review** starts with a full round.
+
 Ting delegates testing strategy to the ticket skill and asks it to leave independent review
-to Ting. Each round starts a fresh reviewer thread, which runs a Standards review and a Spec review in
+to Ting. Each round starts a fresh reviewer thread, which runs the required checks and tests the riskiest part first.
+If either fails, the ticket goes straight back. Otherwise it runs a Standards review and a Spec review in
 separate sub-agents. It then compares them, checks every finding itself and decides which are bugs. A bug needs proof from a run, or from the code when it cannot run.
 Only confirmed bugs go back to the implementer. The rest stay as notes in the review and the PR. The next
 reviewer also gets the earlier reviews when it judges. Ting stops for you when a bug needs a product

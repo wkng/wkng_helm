@@ -12,6 +12,8 @@ export const MAX_ISSUES_CAP = 3;
 export const MAX_REVIEW_ROUNDS = 5;
 /** In the runs of December 2026, review fixes grew a change by 24% at most. */
 const outgrown = (first: number, now: number) => now - first >= 200 && now > first * 1.5;
+/** A fix this large gets a full review instead of one of only what it changed. */
+const FULL_REVIEW_LINES = 200;
 const SKIP_LABELS = ["in-progress", "needs-human", "blocked"];
 const PROTECTED_BRANCHES = ["main", "master"];
 
@@ -137,6 +139,8 @@ export type TingDeps = {
   publication?: PublicationStore;
   /** The project's checkout. Its object store has every worktree's commits. */
   checkout(): Promise<string>;
+  /** The shared principles file reviews follow, or null when none is set. Throws when it cannot be read. */
+  principles(): Promise<string | null>;
   tracker: Tracker;
   pulls: PullRequests;
   agents: {
@@ -193,8 +197,11 @@ export type RunResult =
   | { id: RunTicket; outcome: "changes"; updated: boolean; reason?: string; rounds: number }
   | { id: RunTicket; outcome: "stopped"; rounds: number };
 
-/** `decision`: a finding needs a product decision, so no fix can be sent. */
-export type Verdict = { pass: boolean; decision: boolean; findings: string; look: LookLine[] };
+/**
+ * `decision`: a finding needs a product decision, so no fix can be sent.
+ * `early`: a required check or the riskiest part failed, so the change itself was not reviewed.
+ */
+export type Verdict = { pass: boolean; decision: boolean; early: boolean; findings: string; look: LookLine[] };
 
 /** Files that change what a user sees, for which the implementer owes screenshots. */
 const UI_FILE = /^(?!.*(?:\.test\.|\.spec\.|__tests__\/)).*\.(?:tsx|jsx|vue|svelte|css|scss|html)$/;
@@ -211,11 +218,16 @@ export function unavailableSpecialist(output: string, requested: string[]) {
   return requested.find(name => last === `SPECIALIST UNAVAILABLE: ${name}`) ?? null;
 }
 
+/** The verdict on the output's last line, tolerating markdown bold, or null. */
+function verdictLine(output: string) {
+  const last = output.trimEnd().split("\n").at(-1)!.replace(/\*/g, "").trim();
+  return /^VERDICT:\s*(PASS|FAIL|FAIL EARLY|DECIDE)$/i.exec(last)?.[1]!.toUpperCase() ?? null;
+}
+
 export function parseVerdict(output: string): Verdict {
   const lines = output.trimEnd().split("\n");
-  const last = (lines.at(-1) ?? "").trim().replace(/\*/g, "");
-  const match = /^VERDICT:\s*(PASS|FAIL|DECIDE)$/i.exec(last);
-  if (!match) return { pass: false, decision: false, findings: `Reviewer gave no verdict line.\n\n${output.trim()}`, look: [] };
+  const result = verdictLine(output);
+  if (!result) return { pass: false, decision: false, early: false, findings: `Reviewer gave no verdict line.\n\n${output.trim()}`, look: [] };
   const body = lines.slice(0, -1);
   const heading = body.findIndex((l) => LOOK_HEADING.test(l));
   const look = (heading < 0 ? [] : body.slice(heading + 1))
@@ -224,8 +236,7 @@ export function parseVerdict(output: string): Verdict {
     .slice(0, MAX_LOOK_LINES)
     .map((m) => ({ path: m[1]!, line: Number(m[2]), note: m[3]! }));
   const findings = (heading < 0 ? body : body.slice(0, heading)).join("\n").trim();
-  const result = match[1]!.toUpperCase();
-  return { pass: result === "PASS", decision: result === "DECIDE", findings, look };
+  return { pass: result === "PASS", decision: result === "DECIDE", early: result === "FAIL EARLY", findings, look };
 }
 
 export function formatResult(r: RunResult): string {
@@ -362,7 +373,7 @@ async function runIssueSteps(
       const { path } = await agents.workspace(id);
       if (!(await git.isClean(path)) || (await git.head(path)) !== commit) throw new IssueFailure("The reviewer modified files. Review discarded.");
       if (out.endsWith("VERDICT: INTERRUPTED")) throw new IssueFailure(`Review interrupted · ${out.split("\n")[0]!.slice(0, 300)}`);
-      if (/^VERDICT:\s*(PASS|FAIL|DECIDE)$/i.test((out.split("\n").at(-1) ?? "").replace(/\*/g, "").trim())) return parseVerdict(out);
+      if (verdictLine(out)) return parseVerdict(out);
       deps.log(`${label} reviewer ${id} returned no verdict`);
       return null;
     } finally {
@@ -415,6 +426,7 @@ async function runIssueSteps(
         from = specPr.branch;
       }
     }
+    await deps.principles(); // a wrong path should not cost an implementation first
     signal.throwIfAborted();
     const impl = reviewOnly ?? await agents.spawnImplementer(ticket, implementerPrompt(ticket, notes, cfg.skills?.ticketSkill, specialists.implement, cfg.captureRules), from, parent?.parentTip ?? existing?.sha, parent?.anchor);
     implId = impl.threadId;
@@ -439,6 +451,8 @@ async function runIssueSteps(
 
     /** What each earlier review of this same change found, oldest first. */
     let earlier: string[] = [];
+    /** The last commit whose review was completed. Unset: the next round reviews the whole change. */
+    let reviewed: string | undefined;
     /** The change's size when its first review started. */
     let firstLines: number | undefined;
     const first = reviewOnly ? reviewOnly.previousRounds + 1 : 1;
@@ -464,13 +478,17 @@ async function runIssueSteps(
       if (edited.length)
         throw new IssueFailure(`An automated review cannot be trusted. This branch has unmerged agent configuration (${edited.slice(0, 3).join(", ")}). Review it by hand, or merge those files first.`);
       signal.throwIfAborted();
+      const principles = await deps.principles();
+      const since = reviewed && await git.changedLines(ws.path, reviewed, implHead) < FULL_REVIEW_LINES ? reviewed : undefined;
+      signal.throwIfAborted();
       const reviewOnce = () => review(ticket, implHead, checked.files, ws.branch, round,
-        reviewerPrompt(ticket, ws.branch, base, round, limit, cfg.skills?.reviewSkill, specialists.review, earlier));
+        reviewerPrompt(ticket, ws.branch, base, round, limit, cfg.skills?.reviewSkill, specialists.review, { earlier, since, principles }));
       // A reviewer changes nothing, so one that was cut off can safely be replaced. Once.
       const verdict = await reviewOnce() ?? await reviewOnce();
       if (!verdict) throw new IssueFailure("Review interrupted twice. The reviewers returned no valid verdict.");
 
       signal.throwIfAborted();
+      if (!verdict.early) reviewed = implHead;
       deps.record(n, { type: "review", round, pass: verdict.pass, findings: verdict.findings, look: verdict.look });
 
       if (reviewOnly) {
@@ -511,6 +529,7 @@ async function runIssueSteps(
             reconciled = implHead;
             limit = round + MAX_REVIEW_ROUNDS;
             earlier = [];
+            reviewed = undefined;
             firstLines = undefined;
             continue;
           }
