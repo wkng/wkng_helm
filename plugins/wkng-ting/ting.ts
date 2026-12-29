@@ -234,8 +234,8 @@ function verdictLine(output: string) {
   return /^VERDICT:\s*(PASS|FAIL|FAIL EARLY|DECIDE)$/i.exec(last)?.[1]!.toUpperCase() ?? null;
 }
 
-/** A line of the report just above the verdict, tolerating markdown bold and a list marker. */
-const REPORT_LINE = /^[-*\s]*(SUMMARY|CONFIRMED):[*\s]*(.*?)(?:\*\*)?\s*$/i;
+/** A line of the report just above the verdict, tolerating markdown bold. Findings can hold "Confirmed: …" in a list or indented. */
+const REPORT_LINE = /^\**(SUMMARY|CONFIRMED):[*\s]*(.*?)(?:\*\*)?\s*$/;
 const ITEM_NUMBERS = /^#?\d+(?:[\s,]+#?\d+)*\.?$/;
 
 /** Takes the summary and the confirmed items off the end of a review. `items`: how many the ticket's checklist has. */
@@ -245,7 +245,7 @@ function takeReport(body: string[], items: number) {
   for (; end > 0; end--) {
     const line = body[end - 1]!;
     const found = REPORT_LINE.exec(line);
-    if (found) report.set(found[1]!.toUpperCase(), found[2]!);
+    if (found && !report.has(found[1]!)) report.set(found[1]!, found[2]!);
     else if (line.trim()) break;
   }
   const list = report.get("CONFIRMED") ?? "";

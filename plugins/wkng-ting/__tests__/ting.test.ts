@@ -1316,3 +1316,18 @@ test("a confirmed number that is not in the ticket's checklist is ignored", asyn
   assert.deepEqual((await savedRounds([report])).rounds[0]!.confirmed, [2]);
   assert.deepEqual((await savedRounds([report], "No checklist here.")).rounds[0]!.confirmed, []);
 });
+
+test("findings that look like the summary or checklist lines stay in the findings and leave the report alone", async () => {
+  const bug = "## Bugs\n1. No file\n   Confirmed: ran export(), the folder stayed empty.";
+  const note = "## Notes\n- Confirmed: the round 1 bug is fixed.";
+  const quoted = "## Notes\nThe reviewer prints:\nCONFIRMED: 3";
+  const { rounds, reported, prs } = await savedRounds([
+    bug + "\nSUMMARY: No file is saved.\nCONFIRMED: 1\nVERDICT: FAIL EARLY",
+    bug + "\nSUMMARY: No file is saved.\nVERDICT: FAIL", // no list of its own
+    quoted + "\nSUMMARY: Half works.\nCONFIRMED: 1\nVERDICT: FAIL",
+    note + "\nSUMMARY: Works.\nCONFIRMED: 1, 2\nVERDICT: PASS",
+  ]);
+  assert.deepEqual(reported, [["No file is saved.", [1]], ["No file is saved.", null], ["Half works.", [1]], ["Works.", [1, 2]]]);
+  assert.deepEqual(rounds.map(r => r.findings), [bug, bug, quoted, note]);
+  assert.match(prs[0]!.body, /Confirmed: the round 1 bug is fixed/);
+});
