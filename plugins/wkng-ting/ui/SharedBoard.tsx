@@ -2,6 +2,7 @@ import { experimental_useRpcMutation, experimental_useRpcQuery, useBbNavigate, t
 import { useState, useEffect, useRef } from "react";
 import { exportPlan, unmergedPull, type deletion } from "../backlog";
 import { rpcContract } from "../rpc";
+import { approvedSpecialists, defaultSpecialists, INTERFACE_SKILL } from "../execution-skills";
 import { eligible, runnable } from "../spec-manager";
 import { setupPrompt } from "./setup-prompt";
 import { PANEL_PATH } from "./route";
@@ -182,7 +183,7 @@ function SharedActions({ spec, projects, project, ticket, children }: {
       <select aria-label="Status" className={field} value={status} onChange={e => setStatus(e.target.value as Ticket["status"])}>
         <option value="todo">To do</option><option value="ready">Ready</option><option value="review">Review</option><option value="done">Done</option>
       </select>
-      {approved.length + unapproved.length > 0 && <fieldset className="flex flex-col gap-1 rounded-md border border-border px-3 py-2 text-sm">
+      {(approved.length + unapproved.length > 0 || offersCheck) && <fieldset className="flex flex-col gap-1 rounded-md border border-border px-3 py-2 text-sm">
         <legend className="px-1 text-xs text-muted-foreground">Specialists</legend>
         {approved.map(s => <label key={s.name} className="flex items-center gap-2 py-1">
           <input type="checkbox" checked={specialists.includes(s.name)}
@@ -190,6 +191,12 @@ function SharedActions({ spec, projects, project, ticket, children }: {
           <span className="min-w-0 flex-1 wrap-anywhere">{s.name}</span>
           <span className="text-xs text-muted-foreground">{s.stage === "implement" ? "Implement" : "Review"}</span>
         </label>)}
+        {offersCheck && <label className="flex items-center gap-2 py-1">
+          <input type="checkbox" checked={namesCheck}
+            onChange={e => setSpecialists(e.target.checked ? [...specialists, INTERFACE_SKILL] : specialists.filter(name => name !== INTERFACE_SKILL))} />
+          <span className="min-w-0 flex-1 wrap-anywhere">{INTERFACE_SKILL}</span>
+          <span className="text-xs text-muted-foreground">{checkOff ? "Off in this project" : "Review"}</span>
+        </label>}
         {unapproved.map(name => <label key={name} className="flex items-center gap-2 py-1">
           <input type="checkbox" checked onChange={() => setSpecialists(specialists.filter(other => other !== name))} />
           <span className="min-w-0 flex-1 wrap-anywhere">{name}</span>
@@ -203,8 +210,12 @@ function SharedActions({ spec, projects, project, ticket, children }: {
   const [after, setAfter] = useState<number | null>(null);
   const [target, setTarget] = useState("");
   const [specialists, setSpecialists] = useState<string[]>([]);
-  const approved = projects.find(p => p.id === target)?.tracker?.specialists?.skills ?? [];
-  const unapproved = specialists.filter(name => !approved.some(s => s.name === name));
+  const config = projects.find(p => p.id === target)?.tracker?.specialists ?? defaultSpecialists;
+  const approved = approvedSpecialists(config.skills);
+  const namesCheck = specialists.includes(INTERFACE_SKILL);
+  const checkOff = config.interfaceCheck === "off";
+  const offersCheck = namesCheck || !checkOff;
+  const unapproved = specialists.filter(name => name !== INTERFACE_SKILL && !approved.some(s => s.name === name));
   const [status, setStatus] = useState<Ticket["status"]>("todo");
   function begin(t?: Ticket) {
     setAfter(t?.after ?? null);

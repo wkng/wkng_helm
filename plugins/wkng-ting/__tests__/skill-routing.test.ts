@@ -9,7 +9,7 @@ import { implementerPrompt, reviewerPrompt, fixPrompt, reconcilePrompt, commitNu
 
 type Approved = Awaited<ReturnType<Parameters<typeof backlogService>[1]["specialists"]>>;
 
-function fixture(approved: Approved = null) {
+function fixture(approved: Approved = { mode: "suggest", skills: [] }) {
   const db = new DatabaseSync(":memory:");
   const sent: string[] = [];
   const pushes: { title: string; body: string; threadId: string }[] = [];
@@ -278,4 +278,33 @@ test("manual projects keep agents from assigning specialists", async () => {
   await commands["create-plan"].run({ ...args, options: { title: "Work", body: "Scope" } }, ctx);
   await assert.rejects(async () => commands["add-ticket"].run({ ...args,
     options: { title: "Form", body: "", specialists: "polish" } }, ctx), /by hand/);
+});
+
+test("a ticket can name the interface check in a project without approved specialists, and planners are told when", async () => {
+  const check = "interfaces:better-interface";
+  const ctx = { threadId: "thr_a", projectId: "proj_a" };
+  const args = { positionals: {}, passthrough: [], help: "" };
+  const plan = async (project?: Approved) => {
+    const { commands, handlers } = fixture(project);
+    await commands["create-plan"].run({ ...args, options: { title: "Work", body: "Scope" } }, ctx);
+    const shown = JSON.parse(String((await commands["show-plan"].run({ ...args, options: {} }, ctx)).stdout));
+    const add = async () => {
+      await commands["add-ticket"].run({ ...args, options: { title: "Form", body: "", specialists: check } }, ctx);
+      return (await handlers.backlog())[0].tickets[0].specialists;
+    };
+    return { add, guidance: shown.specialists?.proj_a.guidance as string | undefined };
+  };
+
+  for (const project of [undefined, approved("suggest"), approved("automatic")]) {
+    const { add, guidance } = await plan(project);
+    assert.ok(guidance?.includes(check));
+    assert.deepEqual(await add(), [check]);
+  }
+  const off = await plan({ mode: "suggest", skills: [], interfaceCheck: "off" });
+  assert.equal(off.guidance, undefined);
+  assert.deepEqual(await off.add(), [check]); // the run skips it
+
+  const manual = await plan({ mode: "manual", skills: [] });
+  assert.match(manual.guidance ?? "", /Do not choose any/);
+  await assert.rejects(manual.add(), /by hand/);
 });

@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { principlesFile } from "../principles.ts";
 import { runView, trackerConfig } from "../rpc.ts";
-import { resolveSpecialists, type SpecialistConfig } from "../execution-skills.ts";
+import { interfaceCheck, resolveSpecialists, type SpecialistConfig } from "../execution-skills.ts";
 import {
   githubTracker,
   boardTracker,
@@ -1187,9 +1187,12 @@ test("only a requested specialist on the last line counts as unavailable", () =>
 });
 
 const INTERFACE_SKILL = "interfaces:better-interface";
-const named: SpecialistConfig = { mode: "suggest", skills: [{ name: INTERFACE_SKILL, stage: "review" }] };
-/** Which reviews of a run, counted from 1, were asked for the interface check. */
-async function interfaceChecks(opts: FakeOpts, extra: Partial<TingConfig> = {}, reviewOnly?: Parameters<typeof runIssue>[4]) {
+/** The run settings of a ticket with these specialists. `names`: null for a tracker whose tickets cannot name any. */
+const choice = (names: string[] | null, project?: SpecialistConfig): Partial<TingConfig> =>
+  ({ specialists: resolveSpecialists(project, names ?? []), interfaceCheck: interfaceCheck(project, names) });
+const naming = choice([INTERFACE_SKILL]);
+/** Which reviews of a run, counted from 1, were asked for the interface check, and which to note that the ticket leaves it out. */
+async function interfaceChecks(opts: FakeOpts, extra: Partial<TingConfig> = naming, reviewOnly?: Parameters<typeof runIssue>[4]) {
   const run = fake(opts);
   const reviews: string[] = [];
   const recorded: Extract<RunEvent, { type: "review" }>[] = [];
@@ -1199,20 +1202,34 @@ async function interfaceChecks(opts: FakeOpts, extra: Partial<TingConfig> = {}, 
   const { record } = run.deps;
   run.deps.record = (t, e) => { if (e.type === "review") recorded.push(e); record(t, e); };
   const result = await runIssue(run.deps, { ...cfg, ...extra }, one, live(), reviewOnly);
-  return { ...run, result, reviews, recorded, checks: reviews.flatMap((p, i) => p.includes(INTERFACE_SKILL) ? [i + 1] : []) };
+  const asked = (text: string) => reviews.flatMap((p, i) => p.includes(text) ? [i + 1] : []);
+  return { ...run, result, reviews, recorded, checks: asked("INTERFACE: checked, <screens>"), notes: asked(`does not name \`${INTERFACE_SKILL}\``) };
 }
 const page = ["src/api.ts", "src/page.tsx"];
 
-test("a ticket without interface files never gets the interface check, even when it names the skill", async () => {
-  for (const specialists of [undefined, resolveSpecialists(named, [INTERFACE_SKILL])]) {
-    const { checks, events, result } = await interfaceChecks({ changedFiles: ["src/api.ts", "src/page.test.tsx"], verdicts: ["VERDICT: FAIL", "VERDICT: PASS"] }, { specialists });
+test("a ticket without interface files gets neither the check nor the note, whether or not it names the skill", async () => {
+  for (const names of [[], [INTERFACE_SKILL]]) {
+    const { checks, notes, events, result } = await interfaceChecks({ changedFiles: ["src/api.ts", "src/page.test.tsx"], verdicts: ["VERDICT: FAIL", "VERDICT: PASS"] }, choice(names));
     assert.equal(result.outcome, "pass");
-    assert.deepEqual(checks, []);
+    assert.deepEqual([checks, notes], [[], []]);
     assert.ok(!events.includes("#1 specialists"));
   }
 });
 
-test("a ticket that changes the interface gets the check once, in the first review that reaches the end", async () => {
+test("a ticket that changes the interface without naming the check gets a note and no check", async () => {
+  const { checks, notes, events, result } = await interfaceChecks({ changedFiles: page }, choice([]));
+  assert.equal(result.outcome, "pass");
+  assert.deepEqual([checks, notes], [[], [1]]);
+  assert.ok(!events.includes("#1 specialists"));
+});
+
+test("a ticket whose tracker cannot name specialists gets neither the check nor the note", async () => {
+  const { checks, notes, result } = await interfaceChecks({ changedFiles: page }, choice(null));
+  assert.equal(result.outcome, "pass");
+  assert.deepEqual([checks, notes], [[], []]);
+});
+
+test("a ticket that names the check and changes the interface gets it once, in the first review that reaches the end", async () => {
   const done = "INTERFACE: checked, the list\n1. bug\n";
   for (const [verdicts, expected] of [
     [[done + "VERDICT: PASS"], [1]],
@@ -1220,9 +1237,9 @@ test("a ticket that changes the interface gets the check once, in the first revi
     [["tests fail\nVERDICT: FAIL EARLY", done + "VERDICT: FAIL", "VERDICT: PASS"], [1, 2]],
     [["1. bug\nVERDICT: FAIL", "VERDICT: PASS"], [1]], // it forgot the line
   ] as const) {
-    const { checks, events, result } = await interfaceChecks({ changedFiles: page, verdicts: [...verdicts] });
+    const { checks, notes, events, result } = await interfaceChecks({ changedFiles: page, verdicts: [...verdicts] });
     assert.equal(result.outcome, "pass");
-    assert.deepEqual(checks, expected);
+    assert.deepEqual([checks, notes], [expected, []]);
     assert.equal(events.filter(e => e === "#1 specialists").length, 1);
   }
 });
@@ -1244,13 +1261,14 @@ test("a skill that is missing or an app that cannot start is reported and does n
   assert.match(silent.prs[0]!.body, /INTERFACE: unknown/);
 });
 
-test("turning the interface check off in a project stops it, also for a ticket that names the skill", async () => {
+test("turning the interface check off in a project stops it, whether or not the ticket names it", async () => {
   const { specialists: project } = trackerConfig.parse({ kind: "ting", code: null, pullRequests: "spec",
-    specialists: { ...named, interfaceCheck: "off" } });
-  const { checks, result } = await interfaceChecks({ changedFiles: page },
-    { interfaceCheck: project?.interfaceCheck, specialists: resolveSpecialists(project, [INTERFACE_SKILL]) });
-  assert.equal(result.outcome, "pass");
-  assert.deepEqual(checks, []);
+    specialists: { mode: "suggest", skills: [], interfaceCheck: "off" } });
+  for (const names of [[], [INTERFACE_SKILL]]) {
+    const { checks, notes, result } = await interfaceChecks({ changedFiles: page }, choice(names, project));
+    assert.equal(result.outcome, "pass");
+    assert.deepEqual([checks, notes], [[], []]);
+  }
 });
 
 test("a re-review does not repeat the interface check, but gets what it found", async () => {
@@ -1262,11 +1280,11 @@ test("a re-review does not repeat the interface check, but gets what it found", 
     record = applyEvent(record, e, "now");
   }
   const reviewOnly = { threadId: "impl-1", branch: "bb/feature", base: "before", previousRounds: 5 };
-  const again = await interfaceChecks({ changedFiles: page }, {}, { reviewOnly: { ...reviewOnly, interfaceReview: interfaceReview(record.rounds) } });
+  const again = await interfaceChecks({ changedFiles: page }, naming, { reviewOnly: { ...reviewOnly, interfaceReview: interfaceReview(record.rounds) } });
   assert.deepEqual(again.checks, []);
   assert.match(again.reviews[0]!, /Round 1:\nINTERFACE: checked\nThe menu has no name/);
 
-  const never = await interfaceChecks({ changedFiles: page }, {}, { reviewOnly: { ...reviewOnly, interfaceReview: interfaceReview([]) } });
+  const never = await interfaceChecks({ changedFiles: page }, naming, { reviewOnly: { ...reviewOnly, interfaceReview: interfaceReview([]) } });
   assert.deepEqual(never.checks, [1]);
 });
 

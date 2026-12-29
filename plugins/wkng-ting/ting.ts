@@ -1,7 +1,7 @@
 // Ting's loop: pure control flow over injected tracker, pull-request, agent-thread and
 // git operations, so every rule here is enforced by code and covered by tests.
 import { ticketSections } from "./board.ts";
-import { INTERFACE_SKILL, noSpecialists, type ExecutionSkills, type SpecialistConfig, type Specialists } from "./execution-skills.ts";
+import { INTERFACE_SKILL, noSpecialists, type ExecutionSkills, type InterfaceCheck, type Specialists } from "./execution-skills.ts";
 import type { ticketStack } from "./stack.ts";
 import { reconcilePrompt, commitNudgePrompt, fixPrompt, implementerPrompt, reviewerPrompt, screenshotNudgePrompt, type EarlierReview } from "./prompts.ts";
 import { canMerge, isTerraformState } from "./spec-rules.ts";
@@ -185,8 +185,8 @@ export type TingConfig = {
   skills?: ExecutionSkills;
   /** Extra skills chosen for this ticket, by the stage that loads them. */
   specialists?: Specialists;
-  /** The project's choice about INTERFACE_SKILL. Unset: automatic. */
-  interfaceCheck?: SpecialistConfig["interfaceCheck"];
+  /** What reviews do when the ticket changes interface files. Unset: nothing. */
+  interfaceCheck?: InterfaceCheck;
   /** What the implementer saves about its change. Default: screenshots only. */
   captureRules?: string;
   maxIssues: number;
@@ -211,7 +211,7 @@ export type RunResult =
  */
 export type Verdict = { pass: boolean; decision: boolean; early: boolean; findings: string; look: LookLine[]; summary: string | null; confirmed: number[] | null };
 
-/** Files that change what a user sees, for which the implementer owes screenshots and one review checks the interface. */
+/** Files that change what a user sees, for which the implementer owes screenshots and a review can check the interface. */
 const UI_FILE = /^(?!.*(?:\.test\.|\.spec\.|__tests__\/)).*\.(?:tsx|jsx|vue|svelte|css|scss|html)$/;
 /** The reviewer's report of the interface check. */
 const INTERFACE_LINE = /^[*`\s]*INTERFACE:/im;
@@ -517,14 +517,15 @@ async function runIssueSteps(
       const small = reviewed && await git.isAncestor(ws.path, reviewed, implHead) &&
         await git.changedLines(ws.path, reviewed, implHead) < FULL_REVIEW_LINES;
       const since = small ? reviewed : undefined;
-      const checkInterface = cfg.interfaceCheck !== "off" && !interfaceDone && checked.paths.some(path => UI_FILE.test(path));
+      const interfaceStep = !interfaceDone && checked.paths.some(path => UI_FILE.test(path)) ? cfg.interfaceCheck : undefined;
+      const checkInterface = interfaceStep === "run";
       if (checkInterface && !interfaceRequested) {
         deps.record(n, { type: "specialists", names: [INTERFACE_SKILL] });
         interfaceRequested = true;
       }
       signal.throwIfAborted();
       const reviewOnce = () => review(ticket, implHead, checked.files, ws.branch, round,
-        reviewerPrompt(ticket, ws.branch, base, round, limit, cfg.skills?.reviewSkill, specialists.review, { earlier, since, principles, checkInterface, checklist }), checklist.length);
+        reviewerPrompt(ticket, ws.branch, base, round, limit, cfg.skills?.reviewSkill, specialists.review, { earlier, since, principles, interfaceStep, checklist }), checklist.length);
       // A reviewer changes nothing, so one that was cut off can safely be replaced. Once.
       const verdict = await reviewOnce() ?? await reviewOnce();
       if (!verdict) throw new IssueFailure("Review interrupted twice. The reviewers returned no valid verdict.");

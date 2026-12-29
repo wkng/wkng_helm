@@ -26,7 +26,7 @@ export function providerCommands<T extends InstalledSkill & { scope: string }>(s
     ? [{ ...s, name: BB_PREFIX + s.name, providers: ["claude-code"] }, { ...s, providers: ["codex"] }] : [s]);
 }
 
-/** Ting itself adds this to one review of each ticket that changes the interface. */
+/** Any ticket can name this without project approval. Ting runs it once, in a review, if the ticket changes the interface. */
 export const INTERFACE_SKILL = "interfaces:better-interface";
 
 const specialistName = skillName.refine(name => !name.startsWith("/"), "Omit the leading slash.");
@@ -36,24 +36,39 @@ export const specialistConfig = z.object({
   mode: z.enum(["manual", "suggest", "automatic"]),
   skills: z.array(z.object({ name: specialistName, stage: z.enum(["implement", "review"]) }).strict()).max(20)
     .refine(skills => new Set(skills.map(s => s.name)).size === skills.length, "Add each specialist once."),
-  /** One review of a ticket that changes the interface also runs INTERFACE_SKILL. Unset: automatic. */
+  /** `off` skips INTERFACE_SKILL, also when a ticket names it. Unset or `automatic`: it runs when a ticket names it. */
   interfaceCheck: z.enum(["automatic", "off"]).optional(),
 }).strict();
 export type SpecialistConfig = z.infer<typeof specialistConfig>;
 export type Specialists = Record<SpecialistConfig["skills"][number]["stage"], string[]>;
 export const noSpecialists: Specialists = { implement: [], review: [] };
+/** What a project has until it saves its own choice. */
+export const defaultSpecialists: SpecialistConfig = { mode: "suggest", skills: [] };
+
+/** The specialists a project approved. INTERFACE_SKILL needs no approval and has its own setting. */
+export function approvedSpecialists<T extends { name: string }>(skills: T[]) {
+  return skills.filter(s => s.name !== INTERFACE_SKILL);
+}
 
 export function resolveSpecialists(config: SpecialistConfig | undefined, names: string[]): Specialists {
-  const chosen = names.map(name => {
+  // INTERFACE_SKILL is not loaded like the others, see `interfaceCheck`.
+  const chosen = names.filter(name => name !== INTERFACE_SKILL).map(name => {
     const found = config?.skills.find(s => s.name === name);
     if (!found) throw Error(`/${name} is not an approved specialist in this project. Edit the ticket or check Ting project skills.`);
     return found;
   });
   return {
     implement: chosen.filter(s => s.stage === "implement").map(s => s.name),
-    // Ting decides when a review runs INTERFACE_SKILL, also when a ticket names it.
-    review: chosen.filter(s => s.stage === "review" && s.name !== INTERFACE_SKILL).map(s => s.name),
+    review: chosen.filter(s => s.stage === "review").map(s => s.name),
   };
+}
+
+/** `run`: one review checks the changed screens. `note`: reviews only say that the ticket does not name the check. */
+export type InterfaceCheck = "run" | "note";
+/** What reviews do about a changed interface. `names`: the ticket's specialists, or null when its tracker has none. */
+export function interfaceCheck(config: SpecialistConfig | undefined, names: string[] | null): InterfaceCheck | undefined {
+  if (!names || config?.interfaceCheck === "off") return undefined;
+  return names.includes(INTERFACE_SKILL) ? "run" : "note";
 }
 
 /** Workers load specialists through the Skill tool, which refuses skills reserved for a person. */
@@ -62,13 +77,18 @@ export function isLoadable(content: string) {
   return !/^disable-model-invocation:\s*true\s*$/m.test(frontmatter);
 }
 
-export function selectionGuidance(mode: SpecialistConfig["mode"]) {
+/** How a planner assigns specialists in this project, or null when there are none to assign. */
+export function selectionGuidance({ mode, skills, interfaceCheck }: SpecialistConfig) {
+  const approved = approvedSpecialists(skills).length > 0;
+  const check = interfaceCheck !== "off";
+  if (!approved && !check) return null;
+  if (mode === "manual") return "The user assigns specialists in Ting. Do not choose any.";
   const pick = "Match each ticket's acceptance criteria to the descriptions. Most tickets need none. Each specialist costs extra tokens.";
-  switch (mode) {
-    case "manual": return "The user assigns specialists in Ting. Do not choose any.";
-    case "suggest": return `${pick} Show the suggested specialists with the ticket breakdown. Pass --specialists only for choices the user approved.`;
-    case "automatic": return `${pick} Pass your choices with --specialists and report them with the ticket IDs.`;
-  }
+  const choose = mode === "suggest"
+    ? `${pick} Show the suggested specialists with the ticket breakdown. Pass --specialists only for choices the user approved.`
+    : `${pick} Pass your choices with --specialists and report them with the ticket IDs.`;
+  const name = `Name ${INTERFACE_SKILL} on each ticket that changes what people see, and leave it off the rest. It needs no approval in the project's settings. One review of the ticket then checks the changed screens, which costs extra tokens. Show which tickets name it with the ticket breakdown, so the user approves that choice, then pass it with --specialists.`;
+  return [approved && choose, check && name].filter(Boolean).join(" ");
 }
 
 export function catalog(entries: InstalledSkill[]) {

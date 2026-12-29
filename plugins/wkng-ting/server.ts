@@ -27,7 +27,7 @@ import { serial } from "./serial.ts";
 import { backlogService } from "./backlog-service.ts";
 import { createSpecThreads } from "./spec-threads.ts";
 import { PROVIDER, workerParent, command, shellGuidance, DEFAULT_GRILL, skillThread, type GrillSkill, type Skill } from "./skill-thread.ts";
-import { catalog, providerCommands, executionSchema, resolveSkills, resolveSpecialists, isLoadable, noSpecialists, type Role, defaultSkills, skillName } from "./execution-skills.ts";
+import { catalog, providerCommands, executionSchema, resolveSkills, resolveSpecialists, isLoadable, defaultSpecialists, interfaceCheck, noSpecialists, type Role, defaultSkills, skillName } from "./execution-skills.ts";
 import { PRINCIPLES_LABEL, principlesFile } from "./principles.ts";
 import { versionLine } from "./version.ts";
 
@@ -293,10 +293,10 @@ export default async function plugin(bb: BbPluginApi) {
 
   const shared = backlogService(bb, { requireTracker, isBusy, readRecord, enqueue, stopJob,
     async specialists(project) {
-      const config = (await savedTracker(project))?.specialists;
-      if (!config?.skills.length) return null;
+      const config = (await savedTracker(project))?.specialists ?? defaultSpecialists;
+      if (!config.skills.length) return { ...config, skills: [] };
       const { skills } = await skillCatalog(project);
-      return { mode: config.mode, skills: config.skills.map(s => ({ ...s, description: skills.find(i => i.name === s.name)?.description ?? null })) };
+      return { ...config, skills: config.skills.map(s => ({ ...s, description: skills.find(i => i.name === s.name)?.description ?? null })) };
     },
     capacity: () => active.size < MAX_ISSUES_CAP && queued().length === 0,
     async stopManaged(id, session) {
@@ -359,9 +359,10 @@ export default async function plugin(bb: BbPluginApi) {
         if (owner.status !== "idle" || owner.projectId !== job.project || owner.archivedAt != null)
           throw new Error("The implementation thread is no longer available for review.");
       }
+      const specialists = job.tracker.kind === "ting" ? shared.specialists(job.tracker.id) : null;
       const result = await runIssue(
         deps,
-        { interfaceCheck: (await savedTracker(job.project))?.specialists?.interfaceCheck, skills: await skillsFor(job.project, prior && !job.specPr ? ["reviewSkill"] : ["ticketSkill", "reviewSkill"]), captureRules: (await requireTracker(job.project)).evidence === "automatic" ? evidenceRules : undefined, specialists: await specialistsFor(job.project, job.tracker.kind === "ting" ? shared.specialists(job.tracker.id) : []), maxIssues: MAX_ISSUES_CAP, baseBranch: job.trunk ?? (job.tracker.kind === "markdown" ? job.tracker.baseBranch : BASE_BRANCH), implementerTimeoutMs: 2 * 60 * 60_000, fixTimeoutMs: 60 * 60_000, reviewerTimeoutMs: 45 * 60_000 },
+        { interfaceCheck: interfaceCheck((await savedTracker(job.project))?.specialists, specialists), skills: await skillsFor(job.project, prior && !job.specPr ? ["reviewSkill"] : ["ticketSkill", "reviewSkill"]), captureRules: (await requireTracker(job.project)).evidence === "automatic" ? evidenceRules : undefined, specialists: await specialistsFor(job.project, specialists ?? []), maxIssues: MAX_ISSUES_CAP, baseBranch: job.trunk ?? (job.tracker.kind === "markdown" ? job.tracker.baseBranch : BASE_BRANCH), implementerTimeoutMs: 2 * 60 * 60_000, fixTimeoutMs: 60 * 60_000, reviewerTimeoutMs: 45 * 60_000 },
         { ticket: job.ticket, spec: job.spec },
         signal,
         { notes: job.notes ?? undefined, resume: !!job.resume, specPr: job.specPr, reviewOnly: prior && {

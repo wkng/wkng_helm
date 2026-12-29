@@ -92,25 +92,33 @@ Skills in a repository’s `.bb/skills/` work for every provider. Claude Code li
 those reserved for a person to start.
 
 Edit a ticket to override its specialists in any mode. The approved list belongs to the ticket's
-implementation project. In the spec thread, `show-plan` lists approved skills by project, with guidance for the mode.
+implementation project. In the spec thread, `show-plan` gives guidance for the mode by project, with the approved skills.
 `add-ticket` and `triage-ticket` accept `--specialists name,name`, or `none` to clear.
 
 The specialist runs inside the existing implementer or reviewer thread through the Skill tool. The
 configured ticket and review skills still lead, and Ting keeps its own verdict. Ting stops a run when a
-chosen skill is missing, no longer approved or reserved for a person to start. It also stops when the
+chosen skill is missing, no longer approved or reserved for a person to start, except for the interface check below. It also stops when the
 implementer reports that a skill would not load. The Run tab shows which
 specialists Ting requested. Check the worker's thread to confirm it loaded them. GitHub and legacy
 markdown tickets have no specialists of their own.
 
 #### Interface check
 
-Ting adds one specialist itself. When a ticket changes interface files, one review opens the changed screens in the
-running app and checks them with `interfaces:better-interface`. This is the first review that gets past the required checks, so
-it happens once per ticket. Later rounds and a **Re-review** only confirm that the bugs it found are fixed. Implementing the
-ticket again starts over. It covers Ting, GitHub and markdown tickets. Its findings follow the same rule: only what is proven to break something is a bug.
+Any ticket can name `interfaces:better-interface` as a specialist, without the project approving it first. In Suggest and
+Automatic, the spec thread names it on tickets that change what people see and shows that choice with the ticket breakdown for
+your approval. In Manual, you tick it when editing the ticket.
+
+When such a ticket changes interface files, one review opens the changed screens in the running app and checks them with the skill.
+This is the first review that gets past the required checks, so it happens once per ticket. Later rounds and a **Re-review** only
+confirm that the bugs it found are fixed. Implementing the ticket again starts over. Its findings follow the same rule: only what
+is proven to break something is a bug.
+
+When a ticket changes interface files without naming the skill, the review has a note about it and runs no check. The note never
+changes the verdict. GitHub and legacy markdown tickets cannot name specialists, so they get neither.
 
 If the skill is not installed or the app cannot be opened, the review says so on its `INTERFACE:` line and goes on. To turn the
-check off for a project, set **Project skills → Specialists → Interface check** to Off. That also applies to a ticket that names this skill for review.
+check off for a project, set **Project skills → Specialists → Interface check** to Off. Tickets that name it then go on without it,
+and get no note.
 
 ### Changes to agent configuration
 

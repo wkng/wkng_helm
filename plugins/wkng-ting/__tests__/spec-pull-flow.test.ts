@@ -88,7 +88,7 @@ function setup(t: TestContext) {
     sdk: { plugins: { callRpc: async (o: { input: typeof pushes[number] }) => { pushes.push(o.input); throw Error("offline"); } }, threads: { send: async (o: { input: { text: string }[] }) => void sent.push(o.input[0]!.text), get: async () => ({ projectId: "proj_web", status: "idle", archivedAt: null }) }, projects: { get: async () => ({ sources: [{ isDefault: true, hostId: "host", path }] }) } },
   };
   const service = backlogService(bb as unknown as BbPluginApi, {
-    specialists: async () => null, capacity: () => true, stopManaged: async () => {}, stopJob: async () => {},
+    specialists: async () => ({ mode: "suggest", skills: [] }), capacity: () => true, stopManaged: async () => {}, stopJob: async () => {},
     isBusy: (_, t) => t.ticket === busy,
     token: async () => "token",
     requireTracker: async () => ({ kind: "local", code: { repository: "team/web", githubUser: "me", baseBranch: "main" } }) as unknown as TrackerConfig,

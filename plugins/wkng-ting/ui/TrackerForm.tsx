@@ -1,7 +1,7 @@
 import { experimental_useRpcMutation, experimental_useRpcQuery, type PluginRpcResult } from "@get-bb/plugin-sdk/app";
 import { useId, useState, type ReactNode } from "react";
 import { cn } from "@/lib/utils";
-import { INTERFACE_SKILL, trialPrompt, type ExecutionSkills, type Role, type SpecialistConfig } from "../execution-skills";
+import { approvedSpecialists, defaultSpecialists, INTERFACE_SKILL, trialPrompt, type ExecutionSkills, type Role, type SpecialistConfig } from "../execution-skills";
 import { rpcContract } from "../rpc";
 import { Button, Card } from "./ui";
 
@@ -24,7 +24,7 @@ function TrackerFields({ project, onDone, suggested, accounts }: FormProps & {
 }) {
   const t = project.tracker;
   const [skills, setSkills] = useState<Partial<ExecutionSkills>>(t?.skills ?? {});
-  const [specialists, setSpecialists] = useState<SpecialistConfig>(t?.specialists ?? { mode: "suggest", skills: [] });
+  const [specialists, setSpecialists] = useState<SpecialistConfig>(t?.specialists ?? defaultSpecialists);
   const start = t?.kind === "github" ? t : t?.code ?? suggested;
   const [kind, setKind] = useState<"ting" | "github">(t?.kind === "github" ? "github" : "ting");
   const [repository, setRepository] = useState(start.repository);
@@ -335,7 +335,7 @@ function Specialists({ config, change, installed, loadable }: {
         <option value="automatic">Automatic · the spec thread chooses</option>
       </select>
     </label>
-    {skills.map(s => <div key={s.name} className="flex flex-col gap-1">
+    {approvedSpecialists(skills).map(s => <div key={s.name} className="flex flex-col gap-1">
       <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
         <span className="min-w-0 flex-[1_0_14rem] wrap-anywhere">{s.name}</span>
         <select aria-label={`Stage for ${s.name}`} className={control + " max-w-32"} value={s.stage}
@@ -350,16 +350,17 @@ function Specialists({ config, change, installed, loadable }: {
       {([["implement", "Add to Implement"], ["review", "Add to Review"]] as const).map(([stage, label]) =>
         <select key={stage} aria-label={label} className={control + " flex-[1_1_12rem]"} value="" onChange={e => setSkills([...skills, { name: e.target.value, stage }])}>
           <option value="" disabled>{label}</option>
-          {loadable.filter(name => !skills.some(s => s.name === name)).map(name => <option key={name}>{name}</option>)}
+          {loadable.filter(name => name !== INTERFACE_SKILL && !skills.some(s => s.name === name)).map(name => <option key={name}>{name}</option>)}
         </select>)}
     </div>
     <label className="flex flex-col gap-1">Interface check
       <select className={control} value={config.interfaceCheck ?? "automatic"}
         onChange={e => change({ ...config, interfaceCheck: e.target.value === "off" ? "off" : "automatic" })}>
-        <option value="automatic">Automatic · once per ticket that changes the interface</option>
+        <option value="automatic">On tickets that name it</option>
         <option value="off">Off</option>
       </select>
-      <span className="text-muted-foreground">One review opens the changed screens and checks them with {INTERFACE_SKILL}.</span>
+      <span className="text-muted-foreground">If a ticket names {INTERFACE_SKILL} and changes the interface, one review checks the changed screens with it. It needs no approval above.</span>
+      {!installed.includes(INTERFACE_SKILL) && <span className="text-muted-foreground">Not installed in this project. Tickets that name it go on without the check.</span>}
     </label>
   </>;
 }

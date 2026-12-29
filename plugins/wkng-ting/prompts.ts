@@ -1,5 +1,5 @@
 import { reportRules } from "./evidence-files.ts";
-import { defaultSkills, INTERFACE_SKILL, invokeSkill, noSpecialists } from "./execution-skills.ts";
+import { defaultSkills, INTERFACE_SKILL, invokeSkill, noSpecialists, type InterfaceCheck } from "./execution-skills.ts";
 import { shellGuidance } from "./skill-thread.ts";
 import type { Issue, Ticket } from "./ting.ts";
 
@@ -128,14 +128,14 @@ type ReviewContext = {
   since?: string;
   /** Path of the shared principles file. */
   principles?: string | null;
-  /** This review also runs the ticket's one interface check. */
-  checkInterface?: boolean;
+  /** What this review does about the changed interface: the ticket's one check, or a note that the ticket names none. */
+  interfaceStep?: InterfaceCheck;
   /** The ticket's checklist items, in order. */
   checklist?: string[];
 };
 
 /** `base`: the commit the implementer started from; the change is `base..HEAD`. */
-export function reviewerPrompt(ticket: Ticket, branch: string, base: string, round: number, maxRounds: number, skill = defaultSkills.reviewSkill, specialists = noSpecialists.review, { earlier = [], since, principles, checkInterface = false, checklist = [] }: ReviewContext = {}): string {
+export function reviewerPrompt(ticket: Ticket, branch: string, base: string, round: number, maxRounds: number, skill = defaultSkills.reviewSkill, specialists = noSpecialists.review, { earlier = [], since, principles, interfaceStep, checklist = [] }: ReviewContext = {}): string {
   const from = since ?? base;
   return invokeSkill(skill, `Review against \`${from}\` using the supplied ticket as the spec. You must NOT change, create, delete, stage or commit
 any file, and must not push or call \`gh\`. Read and run checks only.
@@ -184,7 +184,7 @@ ${specialists.length ? `- If you got to the Standards and Spec reviews, also rev
   Report only problems this change introduced or made worse. Use Ting's output and verdict format in place of
   theirs. Start each of their findings with the skill name. If one cannot be loaded or completed, end with
   VERDICT: INTERRUPTED.
-` : ""}${checkInterface ? `- If you got to the Standards and Spec reviews, also check the interface, once for the whole ticket. Work out which screens
+` : ""}${interfaceStep === "run" ? `- If you got to the Standards and Spec reviews, also check the interface, once for the whole ticket. Work out which screens
   \`${base}...HEAD\` changes and open them in the running app, as described above. Then load \`${INTERFACE_SKILL}\`
   with the Skill tool and give it those screens as its scope: name each screen, its URL and its states. It refuses a diff, branch or commit
   range, so never give it one. Report only problems this change introduced or made worse. Its severities and
@@ -192,6 +192,9 @@ ${specialists.length ? `- If you got to the Standards and Spec reviews, also rev
   \`better-interface\`. If the skill is not installed or cannot be completed, or the app cannot be opened, go on without it. That is
   never a bug and never a reason for VERDICT: INTERRUPTED. Above \`## Bugs\`, write exactly one line:
   \`INTERFACE: checked, <screens>\` or \`INTERFACE: not checked, <reason>\`. Leave the line out if you stopped before this step.
+` : ""}${interfaceStep === "note" ? `- This change touches interface files, but the ticket does not name \`${INTERFACE_SKILL}\`. Do not run that skill. Add one
+  line about this under \`## Notes\`, for the user: the interface was not checked with it, and nothing needs fixing. It is never
+  a bug and never changes the verdict.
 ` : ""}
 Output: \`## Bugs\`, a numbered list of the confirmed bugs, each with file:line, what is wrong, the proof (what you ran, what it
 gave and what the ticket needs) and which review found it (Standards, Spec, both or you). Then \`## Notes\`, one line for each other finding with why it is

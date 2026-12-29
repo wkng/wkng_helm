@@ -41,7 +41,7 @@ From any other thread, `bb wkng-ting suggest-ticket --spec N --title … --body 
 spec, always as To do. Use it when the user asks for a ticket there, or agrees to one for something you found outside
 your task. Ask which spec if the user has not named it. Leave triage to the user: never mark a suggested ticket ready without their yes.
 
-When show-plan returns `specialists`, find the ticket's project ID and follow its guidance before assigning any. Pass approved names to
+When show-plan returns `specialists`, find the ticket's project ID and follow its guidance before you show the ticket breakdown. Pass the names it allows to
 `add-ticket` or `triage-ticket` with `--specialists name,name`, or `none` to clear. Assign them before
 requesting a spec workflow, because the change updates the ticket revision.
 

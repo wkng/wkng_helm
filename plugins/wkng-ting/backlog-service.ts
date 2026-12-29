@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { cliCommand, type BbPluginApi } from "@get-bb/plugin-sdk";
 import { createCodeReader, type TicketCode } from "./code.ts";
-import { resolveSpecialists, selectionGuidance, specialistNames, type SpecialistConfig } from "./execution-skills.ts";
+import { approvedSpecialists, resolveSpecialists, selectionGuidance, specialistNames, type SpecialistConfig } from "./execution-skills.ts";
 import { specManager, type Plan } from "./spec-manager.ts";
 import { canSync, createBacklog, migrations, runId, type StoredTicket } from "./backlog.ts";
 import { openSpecPull, readSpecPull, openPlanningDraft } from "./shared-pr.ts";
@@ -31,8 +31,8 @@ export function reportStatus(t: StoredTicket, busy: boolean, run: Pick<RunRecord
 }
 
 export function backlogService(bb: BbPluginApi, ops: {
-  /** The project's approved specialists with their descriptions, or null when it has none. */
-  specialists(project: string): Promise<{ mode: SpecialistConfig["mode"]; skills: (SpecialistConfig["skills"][number] & { description: string | null })[] } | null>;
+  /** The project's specialist settings, with the description of each approved skill. */
+  specialists(project: string): Promise<Omit<SpecialistConfig, "skills"> & { skills: (SpecialistConfig["skills"][number] & { description: string | null })[] }>;
   capacity(): boolean;
   stopManaged(id: number, session: object): Promise<void>;
   requireTracker(project: string): Promise<TrackerConfig>;
@@ -62,9 +62,9 @@ export function backlogService(bb: BbPluginApi, ops: {
   async function chooseSpecialists(project: string | null, option: string) {
     if (!project) throw Error("Assign a project before choosing specialists.");
     const names = specialistNames.parse(option === "none" ? [] : option.split(",").map(name => name.trim()));
-    const approved = await ops.specialists(project);
-    if (approved?.mode === "manual") throw Error("This project assigns specialists by hand in Ting.");
-    resolveSpecialists(approved ? { mode: approved.mode, skills: approved.skills } : undefined, names);
+    const config = await ops.specialists(project);
+    if (config.mode === "manual") throw Error("This project assigns specialists by hand in Ting.");
+    resolveSpecialists(config, names);
     return names;
   }
 
@@ -468,7 +468,7 @@ ${spec.body}`,
     }
   }
 
-  const specialists = { type: "string", description: "Approved specialist skills from show-plan, separated by commas, or none" } as const;
+  const specialists = { type: "string", description: "Specialist skills that show-plan allows, separated by commas, or none" } as const;
   const readiness = { type: "enum", values: ["ready", "todo"], description: "Skill assessment of implementation readiness" } as const;
   const publishing = new Set<number>();
   async function publishDocs(threadId: string, revision: number, commit: string) {
@@ -625,10 +625,12 @@ ${spec.body}`,
         const plan = (await backlog()).find(s => s.id === spec.id);
         const planningProject = spec.planningProject ?? ctx.projectId ?? null;
         const open = (plan?.tickets ?? []).filter(t => t.status === "todo" || t.status === "ready");
-        const specialists: Record<string, { guidance: string; approved: NonNullable<Awaited<ReturnType<typeof ops.specialists>>>["skills"] }> = {};
+        const specialists: Record<string, { guidance: string; approved: Awaited<ReturnType<typeof ops.specialists>>["skills"] }> = {};
         for (const project of new Set([planningProject, ...open.map(t => t.project)])) {
-          const approved = project && await ops.specialists(project);
-          if (approved) specialists[project] = { guidance: selectionGuidance(approved.mode), approved: approved.skills };
+          if (!project) continue;
+          const config = await ops.specialists(project);
+          const guidance = selectionGuidance(config);
+          if (guidance) specialists[project] = { guidance, approved: approvedSpecialists(config.skills) };
         }
         return { exitCode: 0, stdout: JSON.stringify({ ...plan, planningProject, ...(Object.keys(specialists).length && { specialists }) }) };
       },
