@@ -419,6 +419,8 @@ test("a re-review that ends without a verdict leaves the last one in place", asy
     return (await f.ticket(a.id)).state.column;
   };
   assert.equal(await settle("stopped", [passed]), "Done");
+  const { tip } = f.hub.land((await f.board()).branch, "Unreviewed fix");
+  assert.equal(await settle("stopped", [passed, { ...passed, round: 2, commit: tip, pass: null }]), "Review");
   assert.equal(await settle("fail", [passed]), "Review");
   f.hub.approve(100);
   assert.equal(await settle("fail", [passed]), "Done");

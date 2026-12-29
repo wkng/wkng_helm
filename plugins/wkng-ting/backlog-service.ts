@@ -278,9 +278,9 @@ export function backlogService(bb: BbPluginApi, ops: {
     // A commit without the reviewed one is older than this ticket's code or its fix, so the request is not about it.
     if (note === "In review") for (const r of votes) if (r.state === "CHANGES_REQUESTED" && (!own || await holds(r.commit_id, own))) return "Awaiting re-review";
     if (!own) return note;
-    // A re-review that was stopped says nothing, so the verdict before it stands.
+    // A re-review that was stopped says nothing, so an earlier pass of the same commit stands.
     const verdict = run.rounds.filter(r => r.pass !== null).at(-1);
-    if (outcome?.kind === "approved" || outcome?.kind === "pass" || (outcome?.kind === "stopped" && verdict?.pass)) return await holds(head, own) ? "Approved" : "In review";
+    if (outcome?.kind === "approved" || outcome?.kind === "pass" || (outcome?.kind === "stopped" && verdict?.pass && verdict.commit === own)) return await holds(head, own) ? "Approved" : "In review";
     // A person can stand in for a missing verdict, or overrule a failed one afterwards, on a commit that has this ticket's code.
     const failed = verdict?.pass === false || requestedChanges(outcome);
     const since = Date.parse((verdict?.pass === false && verdict.finishedAt) || run.finishedAt || "");
