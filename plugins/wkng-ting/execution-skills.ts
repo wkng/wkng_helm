@@ -26,6 +26,9 @@ export function providerCommands<T extends InstalledSkill & { scope: string }>(s
     ? [{ ...s, name: BB_PREFIX + s.name, providers: ["claude-code"] }, { ...s, providers: ["codex"] }] : [s]);
 }
 
+/** Ting itself adds this to one review of each ticket that changes the interface. */
+export const INTERFACE_SKILL = "interfaces:better-interface";
+
 const specialistName = skillName.refine(name => !name.startsWith("/"), "Omit the leading slash.");
 export const specialistNames = z.array(specialistName).max(5).refine(names => new Set(names).size === names.length, "Choose each specialist once.");
 /** The skills a project lets tickets add to the worker that runs each stage. */
@@ -33,6 +36,8 @@ export const specialistConfig = z.object({
   mode: z.enum(["manual", "suggest", "automatic"]),
   skills: z.array(z.object({ name: specialistName, stage: z.enum(["implement", "review"]) }).strict()).max(20)
     .refine(skills => new Set(skills.map(s => s.name)).size === skills.length, "Add each specialist once."),
+  /** One review of a ticket that changes the interface also runs INTERFACE_SKILL. Unset: automatic. */
+  interfaceCheck: z.enum(["automatic", "off"]).optional(),
 }).strict();
 export type SpecialistConfig = z.infer<typeof specialistConfig>;
 export type Specialists = Record<SpecialistConfig["skills"][number]["stage"], string[]>;

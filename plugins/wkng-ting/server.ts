@@ -15,7 +15,7 @@ import { createGit, fetchBranch, requirePlanningDocs } from "./git.ts";
 import { createGitHub } from "./github.ts";
 import { afterDispatch, afterIdle, draft, draftForSpec, grillingLog, makeTickets, openDrafts, specLinks, startDraft, withPublishedSpec, withTickets, writeSpec, type Draft } from "./drafts.ts";
 import { boardTag, draftTag, draftsTag, ghAccountsTag, rpcContract, slotsTag, trackersTag, viewedTag } from "./rpc.ts";
-import { IMPLEMENTER_EVENT_TYPES, applyEvent, markResolved, queuedRecord, readImplementerEvents, runLabel, type RunRecord, type RunTicket } from "./run-record.ts";
+import { IMPLEMENTER_EVENT_TYPES, applyEvent, interfaceReview, markResolved, queuedRecord, readImplementerEvents, runLabel, type RunRecord, type RunTicket } from "./run-record.ts";
 import { readWorker, waitIdle } from "./worker-status.ts";
 import { evidenceService } from "./evidence.ts";
 import { publicationQueue } from "./publication.ts";
@@ -361,11 +361,11 @@ export default async function plugin(bb: BbPluginApi) {
       }
       const result = await runIssue(
         deps,
-        { skills: await skillsFor(job.project, prior && !job.specPr ? ["reviewSkill"] : ["ticketSkill", "reviewSkill"]), captureRules: (await requireTracker(job.project)).evidence === "automatic" ? evidenceRules : undefined, specialists: await specialistsFor(job.project, job.tracker.kind === "ting" ? shared.specialists(job.tracker.id) : []), maxIssues: MAX_ISSUES_CAP, baseBranch: job.trunk ?? (job.tracker.kind === "markdown" ? job.tracker.baseBranch : BASE_BRANCH), implementerTimeoutMs: 2 * 60 * 60_000, fixTimeoutMs: 60 * 60_000, reviewerTimeoutMs: 45 * 60_000 },
+        { interfaceCheck: (await savedTracker(job.project))?.specialists?.interfaceCheck, skills: await skillsFor(job.project, prior && !job.specPr ? ["reviewSkill"] : ["ticketSkill", "reviewSkill"]), captureRules: (await requireTracker(job.project)).evidence === "automatic" ? evidenceRules : undefined, specialists: await specialistsFor(job.project, job.tracker.kind === "ting" ? shared.specialists(job.tracker.id) : []), maxIssues: MAX_ISSUES_CAP, baseBranch: job.trunk ?? (job.tracker.kind === "markdown" ? job.tracker.baseBranch : BASE_BRANCH), implementerTimeoutMs: 2 * 60 * 60_000, fixTimeoutMs: 60 * 60_000, reviewerTimeoutMs: 45 * 60_000 },
         { ticket: job.ticket, spec: job.spec },
         signal,
         { notes: job.notes ?? undefined, resume: !!job.resume, specPr: job.specPr, reviewOnly: prior && {
-          threadId: prior.implementer!.threadId, branch: prior.branch!, base: prior.baseCommit!, previousRounds: prior.rounds.length,
+          threadId: prior.implementer!.threadId, branch: prior.branch!, base: prior.baseCommit!, previousRounds: prior.rounds.length, interfaceReview: interfaceReview(prior.rounds),
         } },
       );
       if (job.tracker.kind === "ting" && result.outcome === "pass") shared.passed(job.tracker.id, job.repository, result.pr);

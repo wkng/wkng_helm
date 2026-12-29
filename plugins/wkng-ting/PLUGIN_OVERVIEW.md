@@ -98,7 +98,17 @@ configured ticket and review skills still lead, and Ting keeps its own verdict. 
 chosen skill is missing, no longer approved or reserved for a person to start. It also stops when the
 implementer reports that a skill would not load. The Run tab shows which
 specialists Ting requested. Check the worker's thread to confirm it loaded them. GitHub and legacy
-markdown tickets have no specialists.
+markdown tickets have no specialists of their own.
+
+#### Interface check
+
+Ting adds one specialist itself. When a ticket changes interface files, one review opens the changed screens in the
+running app and checks them with `interfaces:better-interface`. This is the first review that gets past the required checks, so
+it happens once per ticket. Later rounds and a **Re-review** only confirm that the bugs it found are fixed. Implementing the
+ticket again starts over. It covers Ting, GitHub and markdown tickets. Its findings follow the same rule: only what is proven to break something is a bug.
+
+If the skill is not installed or the app cannot be opened, the review says so on its `INTERFACE:` line and goes on. To turn the
+check off for a project, set **Project skills → Specialists → Interface check** to Off. That also applies to a ticket that names this skill for review.
 
 ### Changes to agent configuration
 

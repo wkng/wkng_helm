@@ -1,5 +1,5 @@
 import { reportRules } from "./evidence-files.ts";
-import { defaultSkills, invokeSkill, noSpecialists } from "./execution-skills.ts";
+import { defaultSkills, INTERFACE_SKILL, invokeSkill, noSpecialists } from "./execution-skills.ts";
 import { shellGuidance } from "./skill-thread.ts";
 import type { Issue, Ticket } from "./ting.ts";
 
@@ -119,17 +119,21 @@ ${ticketBlock(ticket)}
 </issue>${retry}`);
 }
 
+export type EarlierReview = { round: number; findings: string };
+
 type ReviewContext = {
   /** What earlier rounds found, oldest first. */
-  earlier?: string[];
+  earlier?: EarlierReview[];
   /** The commit reviewed last, when only what changed after it needs a review. */
   since?: string;
   /** Path of the shared principles file. */
   principles?: string | null;
+  /** This review also runs the ticket's one interface check. */
+  checkInterface?: boolean;
 };
 
 /** `base`: the commit the implementer started from; the change is `base..HEAD`. */
-export function reviewerPrompt(ticket: Ticket, branch: string, base: string, round: number, maxRounds: number, skill = defaultSkills.reviewSkill, specialists = noSpecialists.review, { earlier = [], since, principles }: ReviewContext = {}): string {
+export function reviewerPrompt(ticket: Ticket, branch: string, base: string, round: number, maxRounds: number, skill = defaultSkills.reviewSkill, specialists = noSpecialists.review, { earlier = [], since, principles, checkInterface = false }: ReviewContext = {}): string {
   const from = since ?? base;
   return invokeSkill(skill, `Review against \`${from}\` using the supplied ticket as the spec. You must NOT change, create, delete, stage or commit
 any file, and must not push or call \`gh\`. Read and run checks only.
@@ -178,6 +182,14 @@ ${specialists.length ? `- If you got to the Standards and Spec reviews, also rev
   Report only problems this change introduced or made worse. Use Ting's output and verdict format in place of
   theirs. Start each of their findings with the skill name. If one cannot be loaded or completed, end with
   VERDICT: INTERRUPTED.
+` : ""}${checkInterface ? `- If you got to the Standards and Spec reviews, also check the interface, once for the whole ticket. Work out which screens
+  \`${base}...HEAD\` changes and open them in the running app, as described above. Then load \`${INTERFACE_SKILL}\`
+  with the Skill tool and give it those screens as its scope: name each screen, its URL and its states. It refuses a diff, branch or commit
+  range, so never give it one. Report only problems this change introduced or made worse. Its severities and
+  verdict do not count: the rules above decide what is a BUG and what is a NOTE. Start each of its findings with
+  \`better-interface\`. If the skill is not installed or cannot be completed, or the app cannot be opened, go on without it. That is
+  never a bug and never a reason for VERDICT: INTERRUPTED. Above \`## Bugs\`, write exactly one line:
+  \`INTERFACE: checked, <screens>\` or \`INTERFACE: not checked, <reason>\`. Leave the line out if you stopped before this step.
 ` : ""}
 Output: \`## Bugs\`, a numbered list of the confirmed bugs, each with file:line, what is wrong, the proof (what you ran, what it
 gave and what the ticket needs) and which review found it (Standards, Spec, both or you). Then \`## Notes\`, one line for each other finding with why it is
@@ -200,7 +212,7 @@ Earlier rounds reviewed this change and the implementer has worked on it since. 
 you judge, confirm that each earlier bug is fixed, and keep an earlier NOTE a note unless you have new evidence.
 
 <earlier-reviews>
-${earlier.map((findings, i) => `Round ${round - earlier.length + i}:\n${findings}`).join("\n\n")}
+${earlier.map(e => `Round ${e.round}:\n${e.findings}`).join("\n\n")}
 </earlier-reviews>` : ""}`);
 }
 

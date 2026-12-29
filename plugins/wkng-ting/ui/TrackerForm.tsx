@@ -1,7 +1,7 @@
 import { experimental_useRpcMutation, experimental_useRpcQuery, type PluginRpcResult } from "@get-bb/plugin-sdk/app";
 import { useId, useState, type ReactNode } from "react";
 import { cn } from "@/lib/utils";
-import { trialPrompt, type ExecutionSkills, type Role, type SpecialistConfig } from "../execution-skills";
+import { INTERFACE_SKILL, trialPrompt, type ExecutionSkills, type Role, type SpecialistConfig } from "../execution-skills";
 import { rpcContract } from "../rpc";
 import { Button, Card } from "./ui";
 
@@ -324,12 +324,12 @@ function Specialists({ config, change, installed, loadable }: {
   config: SpecialistConfig; change: (next: SpecialistConfig) => void; installed: string[]; loadable: string[];
 }) {
   const { mode, skills } = config;
-  const setSkills = (next: SpecialistConfig["skills"]) => change({ mode, skills: next });
+  const setSkills = (next: SpecialistConfig["skills"]) => change({ ...config, skills: next });
   return <>
     <strong className="mt-1 border-t border-border pt-4">Specialists</strong>
     <p className="text-muted-foreground">Extra skills a Ting ticket can add to its implementer or reviewer. Each one uses more tokens.</p>
     <label className="flex flex-col gap-1">Who chooses
-      <select className={control} value={mode} onChange={e => change({ mode: e.target.value as SpecialistConfig["mode"], skills })}>
+      <select className={control} value={mode} onChange={e => change({ ...config, mode: e.target.value as SpecialistConfig["mode"] })}>
         <option value="manual">Manual · you choose per ticket</option>
         <option value="suggest">Suggest · the spec thread asks you</option>
         <option value="automatic">Automatic · the spec thread chooses</option>
@@ -353,5 +353,13 @@ function Specialists({ config, change, installed, loadable }: {
           {loadable.filter(name => !skills.some(s => s.name === name)).map(name => <option key={name}>{name}</option>)}
         </select>)}
     </div>
+    <label className="flex flex-col gap-1">Interface check
+      <select className={control} value={config.interfaceCheck ?? "automatic"}
+        onChange={e => change({ ...config, interfaceCheck: e.target.value === "off" ? "off" : "automatic" })}>
+        <option value="automatic">Automatic · once per ticket that changes the interface</option>
+        <option value="off">Off</option>
+      </select>
+      <span className="text-muted-foreground">One review opens the changed screens and checks them with {INTERFACE_SKILL}.</span>
+    </label>
   </>;
 }

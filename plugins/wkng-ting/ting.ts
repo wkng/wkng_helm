@@ -1,8 +1,8 @@
 // Ting's loop: pure control flow over injected tracker, pull-request, agent-thread and
 // git operations, so every rule here is enforced by code and covered by tests.
-import { noSpecialists, type ExecutionSkills, type Specialists } from "./execution-skills.ts";
+import { INTERFACE_SKILL, noSpecialists, type ExecutionSkills, type SpecialistConfig, type Specialists } from "./execution-skills.ts";
 import type { ticketStack } from "./stack.ts";
-import { reconcilePrompt, commitNudgePrompt, fixPrompt, implementerPrompt, reviewerPrompt, screenshotNudgePrompt } from "./prompts.ts";
+import { reconcilePrompt, commitNudgePrompt, fixPrompt, implementerPrompt, reviewerPrompt, screenshotNudgePrompt, type EarlierReview } from "./prompts.ts";
 import { canMerge, isTerraformState } from "./spec-rules.ts";
 import { WorkerEnded } from "./worker-status.ts";
 import { runLabel, type LookLine, type RunEvent, type RunTicket } from "./run-record.ts";
@@ -181,6 +181,8 @@ export type TingConfig = {
   skills?: ExecutionSkills;
   /** Extra skills chosen for this ticket, by the stage that loads them. */
   specialists?: Specialists;
+  /** The project's choice about INTERFACE_SKILL. Unset: automatic. */
+  interfaceCheck?: SpecialistConfig["interfaceCheck"];
   /** What the implementer saves about its change. Default: screenshots only. */
   captureRules?: string;
   maxIssues: number;
@@ -204,8 +206,10 @@ export type RunResult =
  */
 export type Verdict = { pass: boolean; decision: boolean; early: boolean; findings: string; look: LookLine[] };
 
-/** Files that change what a user sees, for which the implementer owes screenshots. */
+/** Files that change what a user sees, for which the implementer owes screenshots and one review checks the interface. */
 const UI_FILE = /^(?!.*(?:\.test\.|\.spec\.|__tests__\/)).*\.(?:tsx|jsx|vue|svelte|css|scss|html)$/;
+/** The reviewer's report of the interface check. */
+const INTERFACE_LINE = /^[*`\s]*INTERFACE:/im;
 const SCREENSHOT_LINE = /^[*`\s]*SCREENSHOTS:\s*(?:saved|none\b.*\w)/im;
 
 const MAX_LOOK_LINES = 5;
@@ -319,7 +323,7 @@ export async function runIssue(
   return result;
 }
 
-type ReviewOnly = { threadId: string; branch: string; base: string; previousRounds: number };
+type ReviewOnly = { threadId: string; branch: string; base: string; previousRounds: number; /** An earlier run's review that had the interface check. */ interfaceReview?: EarlierReview };
 
 async function runIssueSteps(
   deps: TingDeps,
@@ -335,7 +339,9 @@ async function runIssueSteps(
   let pushed: string | undefined;
   const { tracker, agents, git } = deps;
   const label = runLabel(n);
-  const specialists = cfg.specialists ?? noSpecialists;
+  const chosen = cfg.specialists ?? noSpecialists;
+  // Ting decides when this one runs, also when a ticket names it.
+  const specialists = { ...chosen, review: chosen.review.filter(name => name !== INTERFACE_SKILL) };
   let rounds = 0;
   let implId: string | undefined;
   let revId: string | undefined;
@@ -451,7 +457,9 @@ async function runIssueSteps(
     }
 
     /** What each earlier review of this same change found, oldest first. */
-    let earlier: string[] = [];
+    let earlier: EarlierReview[] = reviewOnly?.interfaceReview ? [reviewOnly.interfaceReview] : [];
+    let interfaceDone = !!reviewOnly?.interfaceReview;
+    let interfaceRequested = false;
     /** The last commit whose review was completed. Unset: the next round reviews the whole change. */
     let reviewed: string | undefined;
     /** The change's size when its first review started. */
@@ -484,16 +492,27 @@ async function runIssueSteps(
       const small = reviewed && await git.isAncestor(ws.path, reviewed, implHead) &&
         await git.changedLines(ws.path, reviewed, implHead) < FULL_REVIEW_LINES;
       const since = small ? reviewed : undefined;
+      const checkInterface = cfg.interfaceCheck !== "off" && !interfaceDone && checked.paths.some(path => UI_FILE.test(path));
+      if (checkInterface && !interfaceRequested) {
+        deps.record(n, { type: "specialists", names: [INTERFACE_SKILL] });
+        interfaceRequested = true;
+      }
       signal.throwIfAborted();
       const reviewOnce = () => review(ticket, implHead, checked.files, ws.branch, round,
-        reviewerPrompt(ticket, ws.branch, base, round, limit, cfg.skills?.reviewSkill, specialists.review, { earlier, since, principles }));
+        reviewerPrompt(ticket, ws.branch, base, round, limit, cfg.skills?.reviewSkill, specialists.review, { earlier, since, principles, checkInterface }));
       // A reviewer changes nothing, so one that was cut off can safely be replaced. Once.
       const verdict = await reviewOnce() ?? await reviewOnce();
       if (!verdict) throw new IssueFailure("Review interrupted twice. The reviewers returned no valid verdict.");
 
       signal.throwIfAborted();
       if (!verdict.early) reviewed = implHead;
-      deps.record(n, { type: "review", round, pass: verdict.pass, findings: verdict.findings, look: verdict.look });
+      if (checkInterface && !verdict.early) {
+        const reported = INTERFACE_LINE.test(verdict.findings);
+        // A question can stop a review before the check. Any other verdict here means it reached the end.
+        interfaceDone = reported || !verdict.decision;
+        if (!reported && interfaceDone) verdict.findings = `INTERFACE: unknown, the reviewer did not say whether it checked the changed screens.\n\n${verdict.findings}`;
+      }
+      deps.record(n, { type: "review", round, pass: verdict.pass, findings: verdict.findings, look: verdict.look, ...(checkInterface && interfaceDone && { interfaceChecked: true }) });
 
       if (reviewOnly) {
         if (await git.head(ws.path) !== implHead || !(await git.isClean(ws.path)))
@@ -584,7 +603,7 @@ async function runIssueSteps(
         await tracker.failed(n, failComment(`${reason}\n\n${findings}`, rounds, implId));
         return { id: n, outcome: "changes", updated: false, reason, rounds };
       }
-      earlier.push(findings);
+      earlier.push({ round, findings });
       firstLines ??= await git.changedLines(ws.path, base, implHead);
 
       deps.record(n, { type: "fixing" });

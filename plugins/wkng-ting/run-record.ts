@@ -18,7 +18,15 @@ export const runRound = z.object({
   findings: z.string().nullable(),
   /** Where to look, from the reviewer; empty when it named no lines. */
   look: z.array(lookLine).default([]),
+  /** This review had the ticket's one interface check. */
+  interfaceChecked: z.boolean().optional(),
 });
+
+/** The review that had the ticket's interface check, or undefined when none has yet. */
+export function interfaceReview(rounds: RunRecord["rounds"]) {
+  const found = rounds.find(r => r.interfaceChecked);
+  return found && { round: found.round, findings: found.findings ?? "" };
+}
 
 export const runOutcome = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("pass"), pr: z.number() }),
@@ -99,7 +107,7 @@ export type RunEvent =
   | { type: "base"; commit: string }
   | { type: "worktree"; branch: string }
   | { type: "review-started"; round: number; threadId: string; files: number; commit?: string }
-  | { type: "review"; round: number; pass: boolean; findings: string; look: LookLine[] }
+  | { type: "review"; round: number; pass: boolean; findings: string; look: LookLine[]; interfaceChecked?: boolean }
   | { type: "fixing" }
   | { type: "publishing-wait" | "reconciling" }
   | { type: "pushing" }
@@ -155,7 +163,7 @@ export function applyEvent(r: RunRecord, e: RunEvent, now: string): RunRecord {
     case "review":
       return {
         ...r,
-        rounds: r.rounds.map((x) => (x.round === e.round ? { ...x, finishedAt: now, pass: e.pass, findings: e.findings, look: e.look } : x)),
+        rounds: r.rounds.map((x) => (x.round === e.round ? { ...x, finishedAt: now, pass: e.pass, findings: e.findings, look: e.look, ...(e.interfaceChecked && { interfaceChecked: true }) } : x)),
       };
     case "fixing":
       return { ...r, phase: "fixing", fixingSince: now };

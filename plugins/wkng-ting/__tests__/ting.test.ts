@@ -5,6 +5,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { principlesFile } from "../principles.ts";
+import { trackerConfig } from "../rpc.ts";
 import {
   githubTracker,
   boardTracker,
@@ -20,7 +21,7 @@ import {
   type PendingPublication,
   unavailableSpecialist,
 } from "../ting.ts";
-import { runLabel, type RunTicket } from "../run-record.ts";
+import { applyEvent, interfaceReview, queuedRecord, runLabel, type RunEvent, type RunTicket } from "../run-record.ts";
 import { WorkerEnded } from "../worker-status.ts";
 import { createGitHub, isTrusted } from "../github.ts";
 
@@ -1182,4 +1183,87 @@ test("an implementer that cannot load a specialist stops the run by name, withou
 test("only a requested specialist on the last line counts as unavailable", () => {
   assert.equal(unavailableSpecialist("SPECIALIST UNAVAILABLE: other", ["polish"]), null);
   assert.equal(unavailableSpecialist("SPECIALIST UNAVAILABLE: polish\nLoaded on retry. Done.", ["polish"]), null);
+});
+
+const INTERFACE_SKILL = "interfaces:better-interface";
+/** Which reviews of a run, counted from 1, were asked for the interface check. */
+async function interfaceChecks(opts: FakeOpts, extra: Partial<TingConfig> = {}, reviewOnly?: Parameters<typeof runIssue>[4]) {
+  const run = fake(opts);
+  const reviews: string[] = [];
+  const recorded: Extract<RunEvent, { type: "review" }>[] = [];
+  const { spawnReviewer } = run.deps.agents;
+  run.deps.agents.spawnReviewer = async (...args) => { reviews.push(args[4]); return spawnReviewer(...args); };
+  run.deps.git.requireAncestor = async () => {};
+  const { record } = run.deps;
+  run.deps.record = (t, e) => { if (e.type === "review") recorded.push(e); record(t, e); };
+  const result = await runIssue(run.deps, { ...cfg, ...extra }, one, live(), reviewOnly);
+  return { ...run, result, reviews, recorded, checks: reviews.flatMap((p, i) => p.includes(INTERFACE_SKILL) ? [i + 1] : []) };
+}
+const page = ["src/api.ts", "src/page.tsx"];
+
+test("a ticket without interface files never gets the interface check, even when it names the skill", async () => {
+  for (const specialists of [undefined, { implement: [], review: [INTERFACE_SKILL] }]) {
+    const { checks, events, result } = await interfaceChecks({ changedFiles: ["src/api.ts", "src/page.test.tsx"], verdicts: ["VERDICT: FAIL", "VERDICT: PASS"] }, { specialists });
+    assert.equal(result.outcome, "pass");
+    assert.deepEqual(checks, []);
+    assert.ok(!events.includes("#1 specialists"));
+  }
+});
+
+test("a ticket that changes the interface gets the check once, in the first review that reaches the end", async () => {
+  const done = "INTERFACE: checked, the list\n1. bug\n";
+  for (const [verdicts, expected] of [
+    [[done + "VERDICT: PASS"], [1]],
+    [[done + "VERDICT: FAIL", "VERDICT: FAIL", "VERDICT: PASS"], [1]],
+    [["tests fail\nVERDICT: FAIL EARLY", done + "VERDICT: FAIL", "VERDICT: PASS"], [1, 2]],
+    [["1. bug\nVERDICT: FAIL", "VERDICT: PASS"], [1]], // it forgot the line
+  ] as const) {
+    const { checks, events, result } = await interfaceChecks({ changedFiles: page, verdicts: [...verdicts] });
+    assert.equal(result.outcome, "pass");
+    assert.deepEqual(checks, expected);
+    assert.equal(events.filter(e => e === "#1 specialists").length, 1);
+  }
+});
+
+test("a fix that first touches the interface still gets the check", async () => {
+  const changedFiles = ["src/api.ts"];
+  const { checks } = await interfaceChecks({ changedFiles, verdicts: ["VERDICT: FAIL", "VERDICT: FAIL", "VERDICT: PASS"],
+    onWait: id => { if (id === "rev-2") changedFiles.push("src/page.tsx"); } });
+  assert.deepEqual(checks, [2]);
+});
+
+test("a skill that is missing or an app that cannot start is reported and does not fail the ticket", async () => {
+  const { result, prs } = await interfaceChecks({ changedFiles: page, verdicts: ["INTERFACE: not checked, the skill is not installed\nVERDICT: PASS"] });
+  assert.equal(result.outcome, "pass");
+  assert.match(prs[0]!.body, /not checked, the skill is not installed/);
+
+  const silent = await interfaceChecks({ changedFiles: page, verdicts: ["VERDICT: PASS"] });
+  assert.equal(silent.result.outcome, "pass");
+  assert.match(silent.prs[0]!.body, /INTERFACE: unknown/);
+});
+
+test("turning the interface check off in a project stops it, also for a ticket that names the skill", async () => {
+  const { specialists: project } = trackerConfig.parse({ kind: "ting", code: null, pullRequests: "spec",
+    specialists: { mode: "suggest", skills: [], interfaceCheck: "off" } });
+  const { checks, result } = await interfaceChecks({ changedFiles: page },
+    { interfaceCheck: project?.interfaceCheck, specialists: { implement: [], review: [INTERFACE_SKILL] } });
+  assert.equal(result.outcome, "pass");
+  assert.deepEqual(checks, []);
+});
+
+test("a re-review does not repeat the interface check, but gets what it found", async () => {
+  const first = await interfaceChecks({ changedFiles: page, verdicts: ["INTERFACE: checked\nThe menu has no name\nVERDICT: FAIL", ...Array(4).fill("VERDICT: FAIL")] });
+  assert.deepEqual(first.recorded.map(e => !!e.interfaceChecked), [true, false, false, false, false]);
+  let record = queuedRecord("proj_a", one, null, "now");
+  for (const e of first.recorded) {
+    record = applyEvent(record, { type: "review-started", round: e.round, threadId: "rev", files: 1 }, "now");
+    record = applyEvent(record, e, "now");
+  }
+  const reviewOnly = { threadId: "impl-1", branch: "bb/feature", base: "before", previousRounds: 5 };
+  const again = await interfaceChecks({ changedFiles: page }, {}, { reviewOnly: { ...reviewOnly, interfaceReview: interfaceReview(record.rounds) } });
+  assert.deepEqual(again.checks, []);
+  assert.match(again.reviews[0]!, /Round 1:\nINTERFACE: checked\nThe menu has no name/);
+
+  const never = await interfaceChecks({ changedFiles: page }, {}, { reviewOnly: { ...reviewOnly, interfaceReview: interfaceReview([]) } });
+  assert.deepEqual(never.checks, [1]);
 });
