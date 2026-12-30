@@ -139,6 +139,10 @@ function setup(t: TestContext) {
   const logged: string[] = [];
   let worktree: string | null = null;
   let migrated = 0;
+  /** The tickets with evidence that nobody has published. */
+  const evidence = new Set<string>();
+  /** When the implementer last finished a turn. */
+  let turnAt = 0;
   let page: (c: unknown) => Promise<Response>;
   const bb = {
     log: { warn(line: string) { logged.push(line); } },
@@ -160,10 +164,11 @@ function setup(t: TestContext) {
       },
       output: async (o: { threadId: string }) => ({ output: finals.find(x => x.id === o.threadId)!.output }),
       stop: async (o: { threadId: string }) => void stopped.push(o.threadId), archive: async () => {},
+      events: { list: async () => turnAt ? [{ type: "turn/completed", createdAt: turnAt }] : [] },
       queuedMessages: { list: async () => [] } }, environments: { get: async () => ({ path: worktree, isWorktree: true, branchName: "bb/work" }) }, projects: { get: async (o: { projectId: keyof typeof paths }) => ({ sources: [{ isDefault: true, hostId: "host", path: paths[o.projectId] }] }) } },
   };
   const start = () => backlogService(bb as unknown as BbPluginApi, {
-    specialists: async () => ({ mode: "suggest", skills: [] }), implementerEffort: async () => "medium", capacity: () => true, stopManaged: async () => stopWorker(), stopJob: async () => stopWorker(),
+    specialists: async () => ({ mode: "suggest", skills: [] }), implementerEffort: async () => "medium", hasUnpublishedEvidence: async (_, t) => evidence.has(t.ticket), capacity: () => true, stopManaged: async () => stopWorker(), stopJob: async () => stopWorker(),
     isBusy: (_, t) => t.ticket === busy,
     token: async () => "token",
     fetchBase: async (_, repository) => (repository === "team/api" ? api : hub).refs.get("main")!,
@@ -233,9 +238,9 @@ function setup(t: TestContext) {
     assert.equal(finals.length, count);
     return finals.at(-1)!;
   }
-  return { reviewers, finals, settle, logged, stopped, fetched, reviewerEdits() { edits = true; }, hub, api, db, records, pass, sent, pushes, jobs, work, board, ticket, approve, approvePlan,
+  return { evidence, reviewers, finals, settle, logged, stopped, fetched, reviewerEdits() { edits = true; }, hub, api, db, records, pass, sent, pushes, jobs, work, board, ticket, approve, approvePlan,
     get handlers() { return service.handlers; }, get commands() { return service.commands; },
-    reviewed: (id: number) => service.reviewed(id), reconcile: () => service.reconcile(), stopRuns: () => service.stopRuns(), resume: () => service.resume(),
+    reviewed: (id: number) => service.ended(id, true), ended: (id: number) => service.ended(id, false), answered: (thread: string) => service.answered(thread), reconcile: () => service.reconcile(), stopRuns: () => service.stopRuns(), resume: () => service.resume(),
     stopRun: (id: number, spec: number, project = "proj_web") => service.stopRun({ project, spec: `S-${spec}`, ticket: `T-${id}` }),
     /** bb or the plugin restarts: the worker is cut off, and Ting settles its record before it resumes. */
     async restart(progress?: Partial<RunRecord>, meanwhile: () => Promise<unknown> = async () => {}) {
@@ -245,6 +250,15 @@ function setup(t: TestContext) {
       await meanwhile();
       await service.resume();
     },
+    /** The current run ends with a question for the user. */
+    asks(text = "Which date counts?") {
+      const job = jobs.at(-1)!;
+      records.set(job.ticket, { implementer: { threadId: `thr_${job.ticket}` }, branch: "bb/work", baseCommit: "1", queuedAt: `run ${jobs.length}`, phase: "done", finishedAt: "2026-12-30T10:00:00Z",
+        outcome: { kind: "changes", updated: false, reason: text, question: { text, context: "" } }, rounds: [] } as unknown as RunRecord);
+      busy = null;
+    },
+    /** The implementer finishes another turn, at a time in ms. */
+    turnAt(at: number) { turnAt = at; },
     /** The current run ends with findings and leaves its commits in the worktree. */
     changesRequested() {
       const job = jobs.at(-1)!;
@@ -774,7 +788,8 @@ async function planned(t: TestContext) {
     async start() {
       await f.approvePlan();
       const { id, revision } = await f.board();
-      await f.handlers.manageSpec({ id, revision, action: "start", limit: 1, tickets: await selection() });
+      const left = (await f.board()).tickets.filter(x => x.status !== "done").map(x => x.id);
+      await f.handlers.manageSpec({ id, revision, action: "start", limit: 1, tickets: await selection(left) });
     },
     async control(action: "pause" | "stop") { await f.handlers.manageSpec({ id: (await f.board()).id, revision: 1, action, limit: 1, tickets: [] }); },
     /** The spec's own thread asks for the whole run. */
@@ -1969,4 +1984,142 @@ test("a ticket whose effort changed must be approved again before it runs", asyn
   await assert.rejects(f.handlers.runTicket({ id: a.id, revision }), /T-1 is not approved/);
   await f.run(a.id);
   assert.deepEqual(f.jobs.map(effortOf), ["low"]);
+});
+
+test("an answer continues only the ticket that asked, in its own thread, and the run then starts the next one", async t => {
+  const f = await planned(t);
+  await f.start();
+  await f.queued(1);
+  f.asks();
+  await f.ended(f.a);
+  await f.reconcile();
+  const asked = await f.board();
+  assert.deepEqual([asked.state.state, asked.state.line], ["Needs you", "“First”: Which date counts?"]);
+  assert.deepEqual([asked.tickets[0]!.state.column, asked.tickets[0]!.state.line, asked.tickets[0]!.state.mark], ["To do", "Which date counts?", "needs you"]);
+  assert.equal(f.pushes.length, 1);
+  assert.match(f.sent.at(-1)!, /T-1 has a question/);
+
+  await f.answered("thr_other");
+  assert.deepEqual(await f.queued(1), ["T-1"]);
+  await f.answered("thr_T-1");
+  await f.answered("thr_T-1");
+  assert.deepEqual(await f.queued(2), ["T-1", "T-1"]);
+  assert.deepEqual([f.jobs[1]!.carryOn?.after, f.jobs[1]!.carryOn?.implementer?.threadId], ["answer", "thr_T-1"]);
+  assert.equal((await f.board()).state.state, "Running");
+  f.pass();
+  await f.reconcile();
+  assert.deepEqual(await f.queued(3), ["T-1", "T-1", "T-2"]);
+});
+
+test("a question holds up only its own ticket, and its answer does not wait for a free place in the spec", async t => {
+  const f = await planned(t);
+  const { id } = await f.board();
+  await f.handlers.saveTicket({ spec: id, title: "Third", body: "", project: "proj_web2", status: "ready" });
+  await f.start();
+  await f.queued(1);
+  await f.control("pause");
+  f.asks();
+  await f.approvePlan();
+  const plan = await f.board();
+  await f.handlers.manageSpec({ id, revision: plan.revision, action: "start", limit: 1, tickets: plan.tickets.slice(1).map(x => ({ id: x.id, revision: x.revision })) });
+  assert.deepEqual(await f.queued(2), ["T-1", "T-3"]);
+  await f.answered("thr_T-1");
+  assert.deepEqual(await f.queued(3), ["T-1", "T-3", "T-1"]);
+});
+
+test("an answer given while bb was restarting still continues the ticket", async t => {
+  for (const [at, jobs] of [["2026-12-30T09:59:00Z", 1], ["2026-12-30T10:05:00Z", 2]] as const) {
+    const f = await planned(t);
+    await f.start();
+    await f.queued(1);
+    f.asks();
+    f.turnAt(Date.parse(at));
+    await f.restart();
+    assert.equal((await f.queued(jobs)).length, jobs, at);
+  }
+});
+
+test("a stopped or failed ticket goes on where it was when the user starts it again, also as part of the spec", async t => {
+  for (const how of ["stopped", "failed", "changes"] as const) {
+    const f = await planned(t);
+    await f.start();
+    await f.queued(1);
+    if (how === "stopped") await f.control("stop");
+    else if (how === "failed") f.failed();
+    else f.changesRequested();
+    await f.reconcile();
+    await f.settle();
+    assert.equal((await f.board()).state.state, "Stopped", how);
+    await f.start();
+    assert.deepEqual(await f.queued(2), ["T-1", "T-1"], how);
+    assert.deepEqual([f.jobs[1]!.carryOn?.after, f.jobs[1]!.carryOn?.implementer?.threadId], ["retry", "thr_w"], how);
+    f.pass();
+    await f.reconcile();
+    assert.deepEqual(await f.queued(3), ["T-1", "T-1", "T-2"], how);
+    assert.equal(f.jobs[2]!.carryOn, undefined);
+  }
+});
+
+test("pausing a spec whose ticket was started alone lets it finish, and stopping ends it and keeps its work", async t => {
+  const f = await planned(t);
+  await f.run(f.a);
+  await f.control("pause");
+  assert.deepEqual((await f.board()).state, { state: "Paused", line: "1 ticket still finishing" });
+  f.pass();
+  await f.reconcile();
+  const { state, tickets } = await f.board();
+  assert.deepEqual([state.state, tickets[0]!.state.column], ["Paused", "Done"]);
+  await f.start();
+  assert.deepEqual(await f.queued(2), ["T-1", "T-2"]);
+
+  const stopped = await planned(t);
+  await stopped.run(stopped.a);
+  await stopped.control("stop");
+  const after = await stopped.ticket(stopped.a);
+  assert.deepEqual([after.running, after.state.line], [false, "Stopped, code is saved"]);
+  await stopped.restart();
+  assert.equal((await stopped.queued(1)).length, 1);
+});
+
+test("a paused spec can be resumed while a ticket is still finishing", async t => {
+  const f = await planned(t);
+  await f.start();
+  await f.queued(1);
+  await f.control("pause");
+  const plan = await f.board();
+  await f.handlers.manageSpec({ id: plan.id, revision: plan.revision, action: "start", limit: 1, tickets: plan.tickets.slice(1).map(x => ({ id: x.id, revision: x.revision })) });
+  assert.equal((await f.queued(1)).length, 1);
+  f.pass();
+  await f.reconcile();
+  assert.deepEqual(await f.queued(2), ["T-1", "T-2"]);
+});
+
+test("a dropped spec can be brought back with its tickets and approval as they were", async t => {
+  const f = await planned(t);
+  await f.approvePlan();
+  await assert.rejects(f.handlers.bringBack({ id: 1 }), /not dropped/);
+  f.db.exec("UPDATE specs SET droppedAt='2026-12-18T09:00:00Z'");
+  await f.handlers.bringBack({ id: 1 });
+  const { state, tickets, approved } = await f.board();
+  assert.deepEqual([state.state, approved, tickets.map(x => x.state.column)], ["Ready to run", true, ["Ready", "Ready"]]);
+});
+
+test("the board tells how many checks there are, and which tickets still have evidence to publish", async t => {
+  const f = setup(t);
+  const a = await (await f.shared())("First", "proj_web");
+  await f.run(a.id);
+  const pr = f.pass();
+  f.evidence.add("T-1");
+  f.hub.checks(pr, { runs: [{ name: "lint" }, { name: "typecheck", conclusion: "failure" }], statuses: [{ context: "preview", state: "success" }] });
+  await f.reconcile();
+  const failing = await f.board();
+  assert.deepEqual(failing.pullRequests.map(p => [p.checks, p.failing, p.total]), [["failing", ["typecheck"], 3]]);
+  assert.deepEqual(failing.unpublishedEvidence, []);
+  assert.equal(failing.pullRequests[0]!.fixTicket, 1);
+  assert.equal(failing.pullForUser, null);
+  f.pass();
+  f.hub.checks(pr, { runs: [{ name: "lint" }, { name: "typecheck" }] });
+  await f.reconcileLater();
+  const ready = await f.board();
+  assert.deepEqual([ready.state.state, ready.pullRequests[0]!.total, ready.unpublishedEvidence], ["Ready to merge", 2, [1]]);
 });

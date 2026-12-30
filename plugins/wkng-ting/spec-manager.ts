@@ -1,5 +1,5 @@
 import { notApproved, unmergedPull, type SavedRun, type StoredSpec } from "./backlog.ts";
-import { eligible, mergeBefore, runnable, type TicketFacts } from "./states.ts";
+import { asks, eligible, mergeBefore, resumable, startable, type TicketFacts } from "./states.ts";
 
 export type { SavedRun };
 /** `approved`: the user approved this exact revision. */
@@ -110,7 +110,9 @@ export function specManager(ops: {
         if (stale) return await block(stale, running);
         // Someone started or finished these outside the run.
         for (const t of plan.tickets) if (t.running || t.status === "done") s.remaining.delete(t.id);
-        const stuck = plan.tickets.filter(t => s.started.has(t.id) && !t.running && t.status !== "done" &&
+        // A question is not a failure. Its answer continues the ticket, and until then only that ticket waits.
+        const asking = plan.tickets.filter(t => s.started.has(t.id) && asks(t)).map(t => `T-${t.id}`).join(" and ");
+        const stuck = plan.tickets.filter(t => s.started.has(t.id) && !t.running && !asks(t) && t.status !== "done" &&
           (t.status !== "review" || t.syncNote === "Changes requested" || t.syncNote === "Closed without merge"));
         const attention = `${stuck.map(t => `T-${t.id}`).join(" and ")} need${stuck.length === 1 ? "s" : ""} attention. Check the run and review.`;
         // One stuck ticket holds back only what depends on it. Two suggest a shared cause, so stop spending.
@@ -122,7 +124,15 @@ export function specManager(ops: {
           changed(id, s);
           return;
         }
+        // The service has told the user about the question, so this only says why the run stands still.
+        const waitForAnswer = () => {
+          const message = `Waiting for your answer on ${asking}.`;
+          if (s.message === message) return;
+          s.message = message;
+          changed(id, s);
+        };
         if (!s.remaining.size) {
+          if (asking) return active.length ? undefined : waitForAnswer();
           const asked = plan.tickets.filter(t => t.finding && t.status !== "done").map(t => `T-${t.id}`).join(" and ");
           if (!active.length) await pause(stuck.length ? attention : asked ? `The final review still asks for ${asked}. The spec is not done until that is handled.`
             : plan.reviewTurnedDown ? "What the final review asked for was closed without a fix. Accept that in Ting, or build it." : s.ask ? "Ticket finished. Ask before starting another ticket." : COMPLETE);
@@ -133,14 +143,15 @@ export function specManager(ops: {
         const next = candidates.find(t => {
           if (!t.approved) return false;
           if (plan.strategy === "stacked" && active.some(other => other.project === t.project)) return false;
-          return runnable(plan, t);
+          return startable(plan, t);
         });
         if (!next) {
           if (active.length) return;
           if (stuck.length) return await pause(attention);
+          if (asking) return waitForAnswer();
           // A changed ticket holds back only itself, so it is reported once nothing else can start.
           const reason = changedSince(plan, s.remaining) ??
-            (candidates.some(t => !eligible(t)) ? "Ticket selection changed. Review before restarting." : null);
+            (candidates.some(t => !eligible(t) && !resumable(t)) ? "Ticket selection changed. Review before restarting." : null);
           if (reason) return await block(reason);
           const merge = plan.strategy === "stacked" && candidates.map(t => unmergedPull(plan.tickets, t)).find(o => o && (!o.syncNote || o.syncNote === "Approved"));
           if (merge) return await wait(`Merge the PR for T-${merge.id} into the spec PR to continue.`);
@@ -201,12 +212,14 @@ export function specManager(ops: {
       ...plan.tickets.filter(t => !t.approved && tickets.some(other => other.id === t.id)).map(t => `T-${t.id}`)];
     if (open[0]) throw Error(notApproved(open[0], id));
     if (sessions.get(id) !== current || current && !current.paused || plan.revision !== revision ||
-        !tickets.length || plan.tickets.some(t => t.running) ||
-        tickets.some(t => !plan.tickets.some(item => item.id === t.id && item.revision === t.revision && eligible(item))))
-      throw Error("Check the selected tickets and wait for active work before starting.");
-    if (action === "next" && (tickets.length !== 1 || !plan.tickets.some(t => t.id === tickets[0]?.id && runnable(plan, t))))
+        !tickets.length ||
+        tickets.some(t => !plan.tickets.some(item => item.id === t.id && item.revision === t.revision && (eligible(item) || resumable(item)))))
+      throw Error("The spec or a chosen ticket changed, or it is already running. Check them and start again.");
+    if (action === "next" && (tickets.length !== 1 || !plan.tickets.some(t => t.id === tickets[0]?.id && startable(plan, t))))
       throw Error("Choose one unblocked ticket.");
-    const s: Session = { followUp: false, ask: action === "next", limit, remaining: new Set(tickets.map(t => t.id)), waking: false, cut: [], started: new Set<number>(),
+    const s: Session = { followUp: false, ask: action === "next", limit, remaining: new Set(tickets.map(t => t.id)), waking: false, cut: [],
+      // Tickets that are still running, or that wait for an answer, now belong to this run.
+      started: new Set(plan.tickets.filter(t => t.running || asks(t)).map(t => t.id)),
       paused: false, halted: null, haltedAt: null, message: "", draining: false, again: false };
     sessions.set(id, s);
     changed(id, s);
@@ -217,6 +230,13 @@ export function specManager(ops: {
     const s = sessions.get(id);
     if (starting.has(id) || (s && active.length >= s.limit && (!s.paused || active.some(n => s.started.has(n)))))
       throw Error("Spec concurrency limit reached. Wait for a ticket to finish.");
+  }
+  /** Pause a spec whose tickets the user started one by one, so that nothing else starts in it. */
+  function pauseAll(id: number) {
+    const s: Session = { limit: 1, ask: true, remaining: new Set(), started: new Set(), followUp: false, paused: true, halted: "user", haltedAt: new Date().toISOString(),
+      message: "Paused. Active tickets can finish.", draining: false, again: false, waking: false, cut: [] };
+    sessions.set(id, s);
+    changed(id, s);
   }
   /** Drop a run without stopping its workers. */
   function forget(id: number) {
@@ -285,7 +305,7 @@ export function specManager(ops: {
     s.message = message;
     changed(id, s);
   }
-  return { control, state, checkSlot, forget, resume, hold, unblock, conclude,
+  return { control, pauseAll, state, checkSlot, forget, resume, hold, unblock, conclude,
     forgetAll() { for (const id of [...sessions.keys(), ...starting.keys()]) forget(id); },
     refresh() { for (const [id, s] of sessions) if (!s.paused || s.followUp) void advance(id, s); },
     dispose() { starting.clear(); sessions.clear(); } };

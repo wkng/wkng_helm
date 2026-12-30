@@ -66,16 +66,16 @@ draft spec PR per repository when the first ticket starts, unless a planning or 
 run one at a time, and each gets a draft PR into the spec PR. The next ticket starts after a human merges that PR.
 Other repositories wait for the merge. Leave merging to the human. Never register these PRs as a GitHub stack. Retry finishes an interrupted publication instead of implementing again.
 
-For an existing open PR, use Read spec → Link PR or
+For an existing open PR, use ⋯ → Link a pull request on the spec or
 `bb wkng-ting link-pr --spec N --revision R --project proj_ID --url URL` with the spec revision.
 Check `pulls` in show-plan. The link applies to tickets in that repository. Each run fetches its latest head.
 **Changes requested** means a bug was still open after five rounds, needs a product decision (the review
-ends with DECIDE), or fixes made the change much larger. The report says which. Notes in a review, including known gaps (proven bugs that normal use does not meet and that do no serious harm), never stop a ticket. Ting hands back the worktree without pushing.
+ends with DECIDE and the ticket shows the question), or fixes made the change much larger. The report says which. Notes in a review, including known gaps (proven bugs that normal use does not meet and that do no serious harm), never stop a ticket. Ting hands back the worktree without pushing.
 For UI changes, `before.png` and `after.png` are in the implementer thread's storage. Continue in thread
 to inspect the fixes. On a shared ticket use **Re-review** for a fresh review of the
 committed work. Clear bugs go back to the implementer, as in a normal run. After the user says yes, the spec thread can start it with
-`bb wkng-ting review-ticket --ticket N --revision R` (the ticket revision from show-plan). If the ticket stopped for a
-decision, first send the user's answer to the implementer thread and wait for its commit. End your turn after starting
+`bb wkng-ting review-ticket --ticket N --revision R` (the ticket revision from show-plan). If the ticket asks a
+question, the user answers in the implementer thread and the ticket continues by itself. Do not start a re-review for that. End your turn after starting
 a re-review. Ting reports the result to the spec thread. The rest of the run stays paused: when the ticket is done,
 start the remaining approved tickets with `spec-workflow`. A pass publishes it like any other run. The ticket is then Done, or in Review until its own PR merges in stacked mode.
 If the ticket already has a PR, a pass only approves that commit, and Ting fixes and pushes nothing.
@@ -148,7 +148,7 @@ Default to asking. Planning approval alone never starts work.
 
 Only the user can approve, on the Ting page. No command can. `show-plan` gives `approved` for the spec and for each ticket.
 Until both are true, `spec-workflow`, `review-ticket` and `retry-ticket` are refused. Ask the user to open the spec in Ting
-and choose **Start spec**, which approves the tickets it starts, or **Implement** on one ticket. Any change to the spec or a ticket needs approval again.
+and choose **Run**, which approves the tickets it starts, or **Run** on one ticket. Any change to the spec or a ticket needs approval again.
 
 Starting a workflow checks the approved revisions and dependencies and queues the first ticket at once.
 Check the dependency graph before requesting it, then end the turn.

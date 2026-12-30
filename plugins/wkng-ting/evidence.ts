@@ -175,5 +175,20 @@ export function evidenceService(bb: BbPluginApi, ops: {
       } finally { release(); }
     });
   }
-  return { capture, inspect, publish };
+  /** Whether the ticket has files that nobody published. It asks no other service, so it does not know whether they are out of date. */
+  async function unpublished(key: Key) {
+    const tracker = await ops.tracker(key.project);
+    const mode = tracker.evidence ?? "off";
+    const code = tracker.kind === "github" ? tracker : tracker.code;
+    const pr = mode !== "off" && code ? await ops.pull(key, code.repository) : undefined;
+    const c = pr ? await find(key, { mode, repo: code!.repository, pr }) : null;
+    if (!c) return false;
+    try {
+      const location = await bb.sdk.threads.storageLocation({ threadId: c.thread });
+      return (await readPreview(location.storageRootPath, c)).digest !== c.published;
+    } catch {
+      return false; // nothing here that could be published. The ticket's evidence view says why
+    }
+  }
+  return { capture, inspect, publish, unpublished };
 }

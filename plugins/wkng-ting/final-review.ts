@@ -208,7 +208,7 @@ export function createFinalReviews(bb: BbPluginApi, store: ReturnType<typeof cre
     for (const c of changes) fetched.push(await ops.fetch(c, signal));
     signal.throwIfAborted();
     tries.delete(id);
-    const row: FinalReview = { ...last, status: "running", started: Object.fromEntries(read.map(c => [c.key, c.tip])), thread: null, reason: null };
+    const row: FinalReview = { ...last, status: "running", started: Object.fromEntries(read.map(c => [c.key, c.tip])), thread: null, startedAt: new Date().toISOString(), reason: null };
     store.saveFinalReview(id, row);
     ops.changed();
     return { s, row, changes, fetched };

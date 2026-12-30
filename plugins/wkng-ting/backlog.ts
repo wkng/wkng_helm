@@ -22,7 +22,9 @@ export const storedTicket = z.object({ ...fields, ...saved, ...assignment, speci
   /** What a final review found that this ticket still has to solve. A Done ticket that has one was closed by hand. */
   finding: z.string().nullish(),
   /** `queuedAt` of the run that was finished before that review. It says nothing about the work that is left. */
-  oldRun: z.string().nullish() });
+  oldRun: z.string().nullish(),
+  /** Missing for a ticket from before Ting kept it. */
+  createdAt: z.string().nullish() });
 export const specPull = z.object({
   spec: id, project: z.string(), repository: z.string(), number: id, branch: z.string(), base: z.string(), anchor: z.string(),
 });
@@ -117,6 +119,8 @@ export const migrations = [
   "ALTER TABLE specs ADD COLUMN droppedAt TEXT",
   // NULL follows the Implementer reasoning setting.
   "ALTER TABLE tickets ADD COLUMN effort TEXT",
+  // NULL for a ticket from before Ting kept it.
+  "ALTER TABLE tickets ADD COLUMN createdAt TEXT",
 ];
 
 /** Holds only for this commit and base branch. */
@@ -126,6 +130,8 @@ export const pullChecks = z.object({
   branch: z.string(),
   checks: z.enum(["passing", "failing", "pending", "unknown", "unreadable"]),
   failing: z.array(z.string()),
+  /** How many checks there are. Missing while Ting does not know. */
+  total: z.number().optional(),
   conflict: z.boolean().nullable(),
   /** When Ting first asked about this commit. */
   since: z.number(),
@@ -164,6 +170,8 @@ export const finalReview = z.object({
   /** The reports of the reviews in a row without a pass, oldest first. */
   reports: z.array(z.string()),
   thread: z.string().nullable(),
+  /** When the last review started. Missing in one from before Ting kept it. */
+  startedAt: z.string().optional(),
   /** Why it stopped. */
   reason: z.string().nullable(),
   /** Findings whose ticket was deleted before it solved them. The user has not accepted that yet. */
@@ -252,7 +260,7 @@ export function specPulls(plan: StoredSpec & { pulls: SpecPull[]; tickets: Store
 }
 
 export const notApproved = (what: string, spec: number) =>
-  `${what} is not approved. Only the user can approve it, on the Ting page: open S-${spec}, then choose Start spec or Implement.`;
+  `${what} is not approved. Only the user can approve it, on the Ting page: open S-${spec}, then choose Run.`;
 
 export function createBacklog(db: Database, busy: (ticket: StoredTicket) => boolean = () => false) {
   function spec(id: number) {
@@ -324,8 +332,8 @@ export function createBacklog(db: Database, busy: (ticket: StoredTicket) => bool
       const row = id
         ? db.prepare("UPDATE tickets SET title=?,body=?,project=?,status=?,[after]=?,specialists=COALESCE(?,specialists),effort=?,revision=revision+1 WHERE spec=? AND id=? AND revision=? RETURNING *")
             .get(title, body, project, status, after, extra, level, parent, id, revision ?? null)
-        : db.prepare("INSERT INTO tickets(id,title,body,project,status,[after],spec,specialists,effort) VALUES((SELECT nextTicket FROM backlog_ids),?,?,?,?,?,?,COALESCE(?,'[]'),?) RETURNING *")
-            .get(title, body, project, status, after, parent, extra, level);
+        : db.prepare("INSERT INTO tickets(id,title,body,project,status,[after],spec,specialists,effort,createdAt) VALUES((SELECT nextTicket FROM backlog_ids),?,?,?,?,?,?,COALESCE(?,'[]'),?,?) RETURNING *")
+            .get(title, body, project, status, after, parent, extra, level, new Date().toISOString());
       if (!row) throw new Error("Ticket changed. Reload before editing.");
       if (outdated) forget(id!);
       const saved = storedRow.parse(row);
@@ -820,7 +828,11 @@ export function createBacklog(db: Database, busy: (ticket: StoredTicket) => bool
     clear() { db.exec("DELETE FROM launched_tickets"); },
     list: () => z.array(z.object({ ticket: id })).parse(db.prepare("SELECT ticket FROM launched_tickets ORDER BY ticket").all()).map(row => row.ticket),
   };
-  return { closedFindings, acceptFindings, finalReviewOf, saveFinalReview, finishFinalReview, approve, approvedSpec, isApproved, requireApproved, saveRun, savedRuns, launched, pullsOf, unmerged, savePullState, savePullChecks, saveFollowUp, startFix, endFix, fixNotes, needsSpecPull, recordSpecPull, syncLayer, sync, codePull, stackPlan, pending, remember, forget, linkPull, runBranch, remove, recordDocs, linkedPlan, list, spec, ticket, createPlan, saveSpec, saveTicket, prepareRun, passed, attach, forThread };
+  /** The user goes on with a spec they had dropped. Its tickets and approval were kept. */
+  function bringBack(id: number) {
+    if (!db.prepare("UPDATE specs SET droppedAt=NULL WHERE id=? AND droppedAt IS NOT NULL RETURNING id").get(id)) throw new Error("This spec is not dropped.");
+  }
+  return { bringBack, closedFindings, acceptFindings, finalReviewOf, saveFinalReview, finishFinalReview, approve, approvedSpec, isApproved, requireApproved, saveRun, savedRuns, launched, pullsOf, unmerged, savePullState, savePullChecks, saveFollowUp, startFix, endFix, fixNotes, needsSpecPull, recordSpecPull, syncLayer, sync, codePull, stackPlan, pending, remember, forget, linkPull, runBranch, remove, recordDocs, linkedPlan, list, spec, ticket, createPlan, saveSpec, saveTicket, prepareRun, passed, attach, forThread };
 }
 
 export function exportPlan(spec: StoredSpec & { tickets: StoredTicket[] }) {

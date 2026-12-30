@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { SPEC_PR_OPEN } from "../backlog.ts";
-import { datedLine, groupSpecs, progressOf, specState, ticketState, type PullFact, type SpecFacts, type SpecState, type TicketFacts } from "../states.ts";
+import { datedLine, timedLine, groupSpecs, progressOf, specState, ticketState, type PullFact, type SpecFacts, type SpecState, type TicketFacts } from "../states.ts";
 
 const ticket = (id: number, over: Partial<TicketFacts> = {}): TicketFacts => ({
   id, spec: 7, revision: 1, title: `Ticket ${id}`, body: "", status: "ready", project: "proj_web", after: null,
@@ -15,8 +15,9 @@ const ended = (id: number, outcome: NonNullable<TicketFacts["run"]>["outcome"], 
   ticket(id, { result: "ended", run: { phase: "done", rounds, outcome } });
 const stuck = (id: number) => ended(id, { kind: "changes", updated: true }, 5);
 const asking = (id: number) => ended(id, { kind: "changes", updated: false, reason: "A bug needs your decision." });
+const question = (id: number) => ended(id, { kind: "changes", updated: false, reason: "Which date counts?", question: { text: "Which date counts?", context: "" } }, 2);
 const pull = (over: Partial<PullFact> = {}): PullFact => ({
-  url: PR, repository: "team/web", number: 55, project: "proj_web", state: "open", checks: "passing", failing: [], conflict: false, fixFailed: false, fixTicket: null, mergedAt: null, ...over,
+  url: PR, repository: "team/web", number: 55, project: "proj_web", state: "open", checks: "passing", failing: [], total: null, conflict: false, fixFailed: false, fixTicket: null, mergedAt: null, ...over,
 });
 const facts = (over: Partial<SpecFacts> = {}): SpecFacts => ({
   strategy: "single", tickets: [ticket(1), ticket(2)], pulls: [], approved: true, droppedAt: null,
@@ -53,6 +54,7 @@ const table: [name: string, facts: Partial<SpecFacts>, state: string, line: stri
   ["stopped by the user", { tickets: [ended(1, { kind: "stopped" })] }, "Stopped", "“Ticket 1” was stopped, code is saved"],
   ["a question while the rest continues", { tickets: [asking(1), writing(2)] }, "Needs you", "“Ticket 1”: A bug needs your decision."],
   ["two questions are not two failures", { tickets: [asking(1), asking(2)] }, "Needs you", /decision/],
+  ["an agent that asks, among failures", { tickets: [question(1), stuck(2), stuck(3)] }, "Needs you", "“Ticket 1”: Which date counts?"],
   ["changes requested on GitHub", { tickets: [ticket(1, { status: "review", pr: PR, syncNote: "Changes requested" })] }, "Needs you", "“Ticket 1”: Changes requested"],
   ["follow-up commits nobody reviewed", { tickets: [{ ...stuck(1), syncNote: "Awaiting re-review" }] }, "Needs you", "“Ticket 1”: Awaiting re-review"],
   ["a run that Ting could not continue while a ticket finishes", { tickets: [writing(1), ticket(2)], session: { ...live, paused: true, halted: "blocked", message: "Spec changed." } }, "Needs you", "Spec changed."],
@@ -142,6 +144,10 @@ test("each ticket has one column and a line that explains it", () => {
     [stuck(1), "Review", "Still had bugs after 5 reviews"],
     [ended(1, { kind: "fail", reason: "The token expired" }, 0), "Running", "The token expired"],
     [ended(1, { kind: "stopped" }), "Ready", "Stopped, code is saved"],
+    [question(1), "To do", "Which date counts?"],
+    [{ ...question(1), syncNote: "Awaiting re-review" }, "To do", "Which date counts?"],
+    [ticket(1, { running: true, run: { phase: "fixing", rounds: 2, outcome: null, bugs: 1 } }), "Review", "Fixing 1 bug · review 2 of 5"],
+    [running("implementing", 2), "Review", "Fixing bugs · review 2 of 5"],
     [asking(1), "Review", "A bug needs your decision."],
     [ticket(1, { status: "review", pr: PR, syncNote: "In review" }), "Review", "In review"],
     [done(1), "Done", null],
@@ -227,4 +233,23 @@ test("a finished or paused spec says when that was", () => {
     [specState(facts()), "Ready to run"],
   ];
   for (const [state, line] of rows) assert.equal(datedLine(state, now), line);
+});
+
+test("a ticket says how long it has been at it, and a Done one the day it was finished", () => {
+  const now = new Date(2026, 11, 30, 14, 0);
+  const at = (...parts: [number, number, number]) => new Date(2026, 11, ...parts).toISOString();
+  const line = (t: TicketFacts) => timedLine(ticketState({ strategy: "single", tickets: [t] }, t), now);
+  const writingSince = (since: string | null) => ticket(1, { running: true, run: { phase: "implementing", rounds: 0, outcome: null, since } });
+  const doneSince = (since: string) => done(1, { run: { phase: "done", rounds: 1, outcome: { kind: "pass", pr: 55 }, since } });
+  assert.equal(line(writingSince(at(30, 13, 48))), "Writing code · 12 min");
+  assert.equal(line(writingSince(at(30, 11, 55))), "Writing code · 2 h 5 min");
+  assert.equal(line(writingSince(at(30, 12, 0))), "Writing code · 2 h");
+  assert.equal(line(writingSince(at(30, 14, 0))), "Writing code · under a minute");
+  assert.equal(line(writingSince(null)), "Writing code");
+  assert.equal(line(ticket(1, { running: true, run: { phase: "fixing", rounds: 2, bugs: 2, outcome: null, since: at(30, 13, 48) } })), "Fixing 2 bugs · review 2 of 5");
+  assert.equal(line(ticket(1, { running: true, finding: "T-1: Shows dropped specs\nThe filter hides them.", run: { phase: "implementing", rounds: 0, outcome: null, since: at(30, 13, 48) } })), "Fixing: shows dropped specs");
+  assert.equal(line(doneSince(at(29, 23, 59))), "Yesterday");
+  assert.equal(line(doneSince(at(26, 9, 0))), "26 Dec");
+  assert.equal(line(done(1)), null);
+  assert.equal(line(question(1)), "Which date counts?");
 });

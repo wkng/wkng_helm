@@ -70,6 +70,12 @@ export const evidenceRules = screenshotRules + " Also leave a short evidence rep
 
 const fixCaptureRules = "The files you saved under `$BB_THREAD_STORAGE` must still show the whole ticket, not only this fix. Keep `before.png`. Retake `after.png` and correct evidence.json, if there is one, only where the fix changes what they show or say. Repeat the `SCREENSHOTS:` line in your summary.";
 
+/** `parseQuestion` in ting.ts reads these two lines. */
+const questionRules = `stop and ask the user. Do not ask about what the ticket, spec or repository settles. End your reply with exactly these two lines, in plain language and without secrets or customer data:
+QUESTION: <the question in one sentence of at most 120 characters>
+CONTEXT: <the choices, what each one means and which you recommend, in at most three sentences>
+The user answers in this thread. Then finish the work as instructed. Until you can go on, end every reply with those two lines.`;
+
 const workerRole = "Use the supplied ticket as the tracker record. Ting runs the independent review after your commit. Do not start another review, spawn workers, push or open PRs.";
 
 const listSkills = (names: string[]) => names.map(name => `\`${name}\``).join(", ");
@@ -85,7 +91,7 @@ ${notes.trim()}
 `
     : "";
   return invokeSkill(skill, `Implement ${what(ticket)} in this worktree. This run is unattended. Use the approved scope and test seams in the supplied context.
-If an unresolved product decision blocks work, report it and stop. Ting handles review and publication. Return results in your final response only. Do not message the parent thread.
+If an unresolved product decision blocks work, ${ticket.kind === "ting" ? questionRules : "report it and stop."} Ting handles review and publication. Return results in your final response only. Do not message the parent thread.
 
 ${workerRole}
 
@@ -321,6 +327,25 @@ ${accepted.join("\n\n")}
 
 export function carryOnPrompt(): string {
   return `bb restarted and cut you off. Continue your last task from where it stopped, in this worktree and on this branch. Check git status and git log first, and do not redo finished work. If everything was already done, change nothing. The earlier instructions still hold. Run ${requiredChecks}. Commit, leave the working tree clean, and end with the full summary you were asked for. ${commitRules} ${infrastructureRules} ${checkRules}`;
+}
+
+/** The user starts a stopped or failed ticket again. Its text may have changed since. */
+export function retryPrompt(ticket: Ticket): string {
+  return `Your work on this ticket had stopped, and the user started it again. Continue from where you were, in this worktree and on this branch. Check git status and git log first, and do not redo finished work. If a review found bugs that are still there, fix them. If everything was already done, change nothing. The earlier instructions still hold, and the ticket below is how it reads now. Run ${requiredChecks}. Commit, leave the working tree clean, and end with the full summary you were asked for. ${commitRules} ${infrastructureRules} ${checkRules}
+
+<issue>
+${ticketBlock(ticket)}
+</issue>`;
+}
+
+/** A review found a bug that only the user can decide about. */
+export function decisionPrompt(findings: string): string {
+  return `The review below found a bug that needs a product decision. Change nothing yet. Instead, ${questionRules}
+Fix every bug in the review once the user has answered.
+
+<findings>
+${findings}
+</findings>`;
 }
 
 export function reconcilePrompt(commit: string) {

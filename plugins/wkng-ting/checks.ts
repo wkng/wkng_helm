@@ -6,7 +6,8 @@ type Suite = { status: string | null; conclusion: string | null; latest_check_ru
 type Run = { name: string; status: string; conclusion: string | null; started_at: string | null; app: App };
 type Status = { context: string; state: string };
 /** `none`: nothing has reported on the commit. `unreadable`: the account may not see its checks. */
-export type Checks = { checks: "passing" | "pending" | "none" | "unreadable" } | { checks: "failing"; failing: string[] };
+/** `total`: how many checks there are for the commit, the failed ones included. */
+export type Checks = { checks: "pending" | "none" | "unreadable" } | { checks: "passing"; total: number } | { checks: "failing"; failing: string[]; total: number };
 
 const PASSED = ["success", "neutral", "skipped"];
 const PER_PAGE = 100;
@@ -47,6 +48,7 @@ export async function readChecks(repository: string, token: string, commit: stri
   const failing = [...reports.filter(s => !s.latest_check_runs_count && !PASSED.includes(s.conclusion ?? "")).map(s => s.app?.name ?? "A workflow"),
     ...current.filter(r => !PASSED.includes(r.conclusion ?? "")).map(r => r.name),
     ...statuses.filter(s => s.state !== "success").map(s => s.context)];
-  if (failing.length) return { checks: "failing", failing: [...new Set(failing.map(plainName))] };
-  return { checks: reports.length || current.length || statuses.length ? "passing" : "none" };
+  const total = reports.filter(s => !s.latest_check_runs_count && !PASSED.includes(s.conclusion ?? "")).length + current.length + statuses.length;
+  if (failing.length) return { checks: "failing", failing: [...new Set(failing.map(plainName))], total };
+  return reports.length || total ? { checks: "passing", total } : { checks: "none" };
 }

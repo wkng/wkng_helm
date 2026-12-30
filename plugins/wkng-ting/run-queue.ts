@@ -1,10 +1,10 @@
 import { canStartRun } from "./spec-rules.ts";
 import type { Effort } from "./effort.ts";
 import { applyEvent, queuedRecord, runKey, runLabel, type RunRecord, type RunTicket } from "./run-record.ts";
-import { MAX_ISSUES_CAP, SPEC_STOPPED, type SpecPr, type TingTicket } from "./ting.ts";
+import { MAX_ISSUES_CAP, SPEC_STOPPED, type CarryOn, type SpecPr, type TingTicket } from "./ting.ts";
 
 export type Target = { pullRequests: "spec" | "ticket"; project: string; repository: string; githubToken: string; tracker: { kind: "ting"; item: TingTicket; id: number; specThread: string | null; /** The ticket's own, or null to follow the setting. */ effort: Effort | null } | { kind: "github" } | { kind: "markdown"; directory: string; baseBranch: string } };
-export type Job = Target & RunTicket & { manager?: object; notes: string | null; specPr: SpecPr | null; reviewOnly?: RunRecord; /** The run whose saved publication this one finishes. */ resume?: RunRecord; /** The run that a restart cut off, to continue in its own thread and worktree. */ carryOn?: RunRecord; resolveTarget?: () => SpecPr; /** The merged branch, for a re-review that has no spec PR target. */ trunk?: string };
+export type Job = Target & RunTicket & { manager?: object; notes: string | null; specPr: SpecPr | null; reviewOnly?: RunRecord; /** The run whose saved publication this one finishes. */ resume?: RunRecord; /** The unfinished run to continue in its own thread and worktree. `after`: see `CarryOn`. */ carryOn?: RunRecord & Pick<CarryOn, "after">; resolveTarget?: () => SpecPr; /** The merged branch, for a re-review that has no spec PR target. */ trunk?: string };
 export const jobKey = (project: string, t: RunTicket) => `${project}:${runKey(t)}`;
 
 type Operations = {

@@ -67,26 +67,38 @@ export const slotsTag = "slots";
 export const runView = runRecordShape.extend({ interrupted: z.boolean() });
 const fileStat = z.object({ path: z.string(), additions: z.number(), deletions: z.number() });
 
+/** How many tickets of a spec run at once at most. */
+export const MAX_PARALLEL = 3;
+
 export const rpcContract = defineRpcContract({
   /** The gh accounts logged in on this Mac; the active one is what gh and git over HTTPS use. */
   backlog: {
     input: z.null(),
-    output: z.array(storedSpec.extend({ manager: z.object({ paused: z.boolean(), halted: z.enum(["user", "blocked"]).nullable(), haltedAt: z.string().nullable(), limit: z.number(), message: z.string(), remaining: z.number() }).nullable(), pulls: z.array(specPull),
+    output: z.array(storedSpec.extend({ manager: z.object({ paused: z.boolean(), halted: z.enum(["user", "blocked"]).nullable(), haltedAt: z.string().nullable(), limit: z.number(), message: z.string(), remaining: z.number(), /** The tickets it has yet to start. */ queue: z.array(z.number()) }).nullable(), pulls: z.array(specPull),
       state: z.object({ state: z.enum(specStates), line: z.string(), at: z.string().optional() }),
       /** What the final review asked for was closed without a fix, so the user has to accept that. */
       reviewTurnedDown: z.boolean(),
       /** The PRs that ship the spec. `pulls` holds only the ones linked to it. */
-      pullRequests: z.array(z.object({ url: z.string(), repository: z.string(), number: z.number(), state: z.enum(["open", "merged", "closed"]), mergedAt: z.string().nullable() })),
+      pullRequests: z.array(z.object({ url: z.string(), repository: z.string(), number: z.number(), state: z.enum(["open", "merged", "closed"]), mergedAt: z.string().nullable(),
+        checks: z.enum(["passing", "failing", "pending", "unknown", "unreadable"]), failing: z.array(z.string()), total: z.number().nullable(), conflict: z.boolean().nullable(), fixTicket: z.number().nullable() })),
+      /** The PR a person has to do something about, while the spec needs them for that. */
+      pullForUser: z.string().nullable(),
+      /** `report`: the last one, while something it found is not solved. */
+      finalReview: z.object({ passed: z.boolean(), startedAt: z.string().nullable(), report: z.string().nullable() }).nullable(),
+      /** The tickets of a spec that is ready to merge whose evidence nobody has published. */
+      unpublishedEvidence: z.array(z.number()),
       tickets: z.array(storedTicket.extend({ running: z.boolean(), result: z.string().nullable(), repository: z.string().nullable(), unmerged: z.string().nullable(),
-        run: runRecordShape.pick({ phase: true, outcome: true }).extend({ rounds: z.number() }).nullable(),
-        state: z.object({ column: z.enum(columns), line: z.string().nullable(), waitsFor: z.number().nullable(), mark: z.enum(marks).nullable() }) })) })),
+        run: runRecordShape.pick({ phase: true, outcome: true }).extend({ rounds: z.number(), since: z.string().nullable(), /** The builder. */ thread: z.string().nullable(), bugs: z.number().nullable() }).nullable(),
+        state: z.object({ column: z.enum(columns), line: z.string().nullable(), waitsFor: z.number().nullable(), mark: z.enum(marks).nullable(), since: z.string().optional() }) })) })),
     tags: () => ["backlog"],
   },
   manageSpec: { input: z.object({
     id: z.number().int().positive(), revision: z.number().int().positive(),
-    action: z.enum(["next", "start", "pause", "stop"]), limit: z.number().int().min(1).max(3),
+    action: z.enum(["next", "start", "pause", "stop"]), limit: z.number().int().min(1).max(MAX_PARALLEL),
     tickets: z.array(z.object({ id: z.number().int().positive(), revision: z.number().int().positive() })),
   }), output: z.null() },
+  /** Go on with a spec that was dropped. */
+  bringBack: { input: z.object({ id: z.number().int().positive() }).strict(), output: z.null() },
   linkSpecPr: { input: z.object({ id: z.number().int().positive(), revision: z.number().int().positive(),
     project: projectId, url: z.string().max(512) }).strict(), output: specPull },
   deleteBacklogItem: { input: deletion, output: z.null() },

@@ -12,7 +12,7 @@ The skills own the interview, spec format, ticket breakdown, test strategy and r
 | Write spec | `to-spec` | SQLite spec and optional draft PR for approved docs |
 | Make tickets or Split | `to-tickets` | Tracker destination and dependency links |
 | Triage a markdown ticket | `triage` | File and thread selection |
-| Start spec | None | Approved selection, queue, dependencies and PR strategy |
+| Run a ticket or the whole spec | None | Approved selection, queue, dependencies and PR strategy |
 | Implement or fix findings | `implement` | Approved ticket, branch, checks and commit |
 | Capture evidence | Repository `pr-evidence` when available | Pinned PR comparison, local preview and approved publication |
 | Review | `code-review` | Independent worktree, base commit, verdict and retry |
@@ -43,7 +43,7 @@ changing a role that must commit work or return a review verdict.
 
 Claude Code receives the selected slash command first, followed by Ting’s workflow in
 `<ting>` and the task context. Each ticket run reads its skill settings once for all rounds.
-An individual **Implement** goes directly to the ticket skill. **Start spec** checks the
+**Run** on a ticket goes directly to the ticket skill. **Run** on a spec checks the
 approved revisions and dependencies itself and queues the first ticket, without a turn in the spec thread.
 
 Set **Principles file** to the absolute path of a shared principles file, and the Standards review reads it too. Ting reads the setting
@@ -72,8 +72,8 @@ known gap, with the steps that trigger it and what goes wrong.
 Only bugs that fail the review go back to the implementer. The rest stay as notes in the review and the PR. The review also
 sums itself up in one line and names the items under the ticket's Acceptance criteria that it confirmed. Ting saves both with the round,
 or as unknown when they are missing or malformed. They never change the verdict or the ticket's text. The next
-reviewer also gets the earlier reviews when it judges. Ting stops for you when a bug needs a product
-decision, when fixes add 200 lines or more and over half the size first reviewed (lockfiles left out), or after five rounds, when the last fix awaits **Re-review**. A reviewer that is cut off is
+reviewer also gets the earlier reviews when it judges. Ting asks you when a bug needs a product
+decision, and stops when fixes add 200 lines or more and over half the size first reviewed (lockfiles left out), or after five rounds, when the last fix awaits **Re-review**. A reviewer that is cut off is
 replaced once. **Re-review**, or `review-ticket` in the spec thread, checks the clean commits in the idle worktree, sends clear bugs
 back for up to five more rounds and reports the result to the spec thread. In a spec run, a stuck ticket holds back only the tickets
 that depend on it. Ting reports it when the rest is done, or at once when a second one gets stuck. Ting also notifies your devices through
@@ -153,12 +153,18 @@ Review those tickets by hand, or merge the configuration first.
 
 Ting opens on the specs of all projects, as a list or a board, grouped by what they need. Its search also finds tickets, and merged and
 dropped work. Choose **New spec** to start one.
+
+A spec opens on its tickets in five steps: To do, Ready, Running, Review and Done. Its buttons follow what it is doing, and **⋯** holds
+the rest, such as editing it or adding a ticket. A ticket opens on its own page: what to build, its checklist, what happened, evidence
+and code changes. An item on the checklist gets a tick when a review confirmed it. **Open thread** goes to the planning thread on a
+spec and to the builder on a ticket.
+
 Specs and tickets live in the plugin’s SQLite database on this bb server. Inside a spec, the sidebar and its search show specs planned in the
 selected project or with tickets targeting it. Choose **All projects** to see the shared backlog.
 **Edit spec** changes the default project for future tickets. Existing assignments stay intact. Use **Export Markdown** on a spec to copy
 its plan and tickets before uninstalling Ting, which removes plugin data.
 
-- Write the spec directly or open **Plan in …** for a persistent planning thread in a separate worktree.
+- Write the spec directly or choose **Plan in chat** for a persistent planning thread in a separate worktree.
   When the thread is idle, an idea offers **Write spec**. A saved spec offers **Make tickets**.
   Both use the same conversation and retain the skills’ approval steps. Once tickets exist the
   header shows progress and **Open in Ting**.
@@ -169,14 +175,14 @@ its plan and tickets before uninstalling Ting, which removes plugin data.
   linked thread with the ticket revision from show-plan. Add `--assign-default` to fill an empty assignment. You can change or clear the assignment before implementation.
   These commands operate on the thread’s own spec. From any other thread, `suggest-ticket --spec N --title … --body …`
   adds a To do ticket to an existing spec for you to triage. Plans without domain doc edits need no GitHub account.
-- If the spec already has an open PR, choose **Read spec → Link PR** in its implementation project.
+- If the spec already has an open PR, choose **⋯ → Link a pull request** in its implementation project.
   Paste the GitHub PR URL. In Single PR mode, tickets for that repository use its latest head and append to the same PR.
   A closed, replaced or rewritten branch that loses the linked commit stops the run. Other repositories keep their own branches.
 - Add tickets, choose an implementation project or leave them unassigned, and optionally select a
   prerequisite in the same spec. A dependency can span repositories. A Done prerequisite unblocks work in the same repository. In another repository the spec PR must also be merged.
 - In project settings, choose Ting and configure the GitHub repository and account to run code.
   An existing GitHub Issues project can also implement shared tickets using its configured repository.
-  A Ready ticket with a project and no open dependency has an **Implement** button.
+  A Ready ticket with a project and no open dependency has a **Run** button.
 - bb groups new implementation threads under the linked spec thread, with each review under its
   implementer. If the spec thread is missing or archived, the implementation starts at the top level.
   Worker results stay in Ting without waking the planning agent. Each worker uses a separate worktree.
@@ -186,8 +192,7 @@ its plan and tickets before uninstalling Ting, which removes plugin data.
 
 ### Parallel tickets
 
-Three slots are shared across projects. Choose **Implement** on independent Ready tickets, even
-in the same shared spec. When all slots are in use, **Queue** reserves a place. Dependencies
+Three slots are shared across projects. **Whole spec** runs up to three independent tickets at once. You can also choose **Run** on each. When all slots are in use, a ticket waits in line. Dependencies
 still gate admission: in a single-PR spec, a prerequisite in the same repository unblocks the next
 ticket as soon as it is Done. One in another repository must also be merged, and when nothing else can run
 the spec asks you to merge that PR. Implementation and review run in separate worktrees. Only one ticket at
@@ -201,6 +206,14 @@ fails, inspect the worker's worktree. Ting never force pushes or merges a PR.
 If publishing is interrupted after a passing review, **Retry** finishes it: Ting checks what already
 reached GitHub and does only the rest, without implementing again. Editing the ticket's text or project,
 or marking it Done, drops the reviewed commit and Retry starts over. On a GitHub issue, Retry with notes also starts over.
+
+### Questions, pause and stop
+
+An agent that needs a decision ends its work with one question. The ticket then shows as Needs you, and only the tickets that depend on
+it wait. Choose **Answer** and reply in the builder’s thread. That ticket continues with your answer, without another click.
+
+**Pause** lets running tickets finish and starts no new ones. **Stop** ends running work at once and keeps its code. **Retry** goes on from
+there, in the same thread and worktree.
 
 ### Final review
 
@@ -218,7 +231,7 @@ spec's thread without waking it. Final reviews run one at a time across all spec
 - A pass counts only for the commits and base branch it reviewed. After new code the review runs again and looks at what changed.
   A PR that targets another base branch than the project's settings stops the spec.
 - A reviewer that is cut off is replaced once. After that, after five final reviews without a pass, or when you choose
-  **Stop spec**, the spec stops. **Run final review** or **Start spec** lets it go on.
+  **Stop**, the spec stops. **Run final review** lets it go on.
 
 Pausing a spec lets a final review finish but starts no fixes.
 
@@ -241,7 +254,7 @@ a private repository. Without that access the spec needs you and says so. Ting n
 
 ### Approval and restarts
 
-Only a click on the Ting page approves work. **Start spec** approves the spec and the tickets it starts. **Implement**, **Retry**
+Only a click on the Ting page approves work. **Run**, **Resume** and **Retry** on a spec approve its text and the tickets they start. **Run** and **Retry** on a ticket,
 and **Re-review** approve that ticket and the spec's text. Commands and RPC calls can start approved work, but never approve it.
 bb cannot tell a program on this Mac that imitates a browser from the page itself.
 
@@ -263,8 +276,8 @@ when present. Otherwise Ting opens one when the first ticket starts. GitHub need
 a PR, so that branch starts with an empty one.
 
 Tickets in a project run one at a time. Each passing ticket opens a draft PR into the spec PR. Ting does not
-register a GitHub stack, because merging a stacked PR also merges the spec PR into the base. Merge the ticket PR into the spec PR to finish the ticket. **Start spec → Run
-automatically** then starts the next one after the next sync. Setting a ticket to Done checks GitHub right away.
+register a GitHub stack, because merging a stacked PR also merges the spec PR into the base. Merge the ticket PR into the spec PR to finish the ticket. A run of the
+whole spec then starts the next one after the next sync. Setting a ticket to Done checks GitHub right away.
 When every ticket is in, merge the spec PR into the base. Ting never merges.
 
 If a ticket owns the spec PR, for example after linking a PR, it is Done with the note **Spec PR open**
@@ -276,7 +289,7 @@ Deleting a ticket leaves its published branch in the spec’s history.
 
 ### Deleting shared backlog items
 
-Open a ticket’s Details and choose **Delete ticket**, or choose **Read spec → Delete spec**
+Choose **⋯ → Delete** on a ticket, or on a spec
 to remove a whole spec and all its tickets. Check the ID, title and ticket count before
 **Confirm delete**. This affects the shared backlog in every project and cannot be undone.
 Use **Export Markdown** first if you need a copy.

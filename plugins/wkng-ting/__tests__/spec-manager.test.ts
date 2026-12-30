@@ -174,6 +174,26 @@ test("a stuck ticket holds back only what depends on it, and is reported when th
   assert.deepEqual(f.notices, ["1,2 needs you: T-1 needs attention. Check the run and review."]);
 });
 
+test("two questions do not stop the run, which goes on once they are answered", async () => {
+  const f = fixture();
+  const c = { ...f.b, id: 3 }, d = { ...f.b, id: 4, after: 1 };
+  f.plan.tickets.push(c, d);
+  await f.control("start", [f.a, f.b, c, d]);
+  await tick();
+  const run = { phase: "done" as const, rounds: 0, outcome: { kind: "changes" as const, updated: false, question: { text: "Which?", context: "" } } };
+  for (const t of [f.a, f.b, c]) {
+    Object.assign(t, t === c ? { running: false, status: "done" } : { running: false, result: "Changes requested", run });
+    f.manager.refresh();
+    await tick();
+  }
+  assert.deepEqual(f.events, ["start 1", "start 2", "start 3"]);
+  assert.equal(f.manager.state(7)?.paused, false);
+  assert.match(f.manager.state(7)!.message, /answer on T-1 and T-2/);
+  Object.assign(f.a, { result: null, run: null });
+  await f.finish();
+  assert.deepEqual(f.events.at(-1), "start 4");
+});
+
 test("a second stuck ticket stops the run", async () => {
   const f = fixture();
   const c = { ...f.b, id: 3 };

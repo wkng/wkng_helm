@@ -17,10 +17,10 @@ type View = "list" | "board";
 type Open = (spec: Spec, ticket?: number) => void;
 
 const VIEW_KEY = "wkng-ting:spec-view";
-const secondary = "text-[var(--ting-text-secondary,var(--muted-foreground))]";
-const control = "bg-[var(--ting-control,var(--secondary))]";
-const focus = "outline-none focus-visible:ring-2 focus-visible:ring-ring";
-const focusInside = "outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring";
+export const secondary = "text-[var(--ting-text-secondary,var(--muted-foreground))]";
+export const control = "bg-[var(--ting-control,var(--secondary))]";
+export const focus = "outline-none focus-visible:ring-2 focus-visible:ring-ring";
+export const focusInside = "outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring";
 const row = "flex w-full items-center border-t border-border-hairline text-left";
 const specRow = cn(row, "min-h-12 gap-3 py-[11px] @min-[1000px]:gap-6 @min-[1000px]:py-1 @min-[1000px]:pl-6");
 /** How many finished specs show before "Show more". */
@@ -385,7 +385,7 @@ function BoardLoading() {
   );
 }
 
-function Glyph({ d, className }: { d: string; className?: string }) {
+export function Glyph({ d, className }: { d: string; className?: string }) {
   return (
     <svg width="14" height="14" viewBox="0 0 14 14" aria-hidden className={cn("shrink-0", secondary, className)}>
       <path d={d} fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" />
@@ -409,7 +409,7 @@ const icons: Record<SpecGroup | Column, { tone: string; solid?: true; mark?: Rea
 };
 
 /** Decorative beside its name; give it a `label` where the name is not written out. */
-function StateIcon({ name, label }: { name: SpecGroup | Column; label?: string }) {
+export function StateIcon({ name, label }: { name: SpecGroup | Column; label?: string }) {
   const { tone, solid, mark } = icons[name];
   return (
     <svg width="16" height="16" viewBox="0 0 16 16" {...(label ? { role: "img", "aria-label": label } : { "aria-hidden": true })} className={cn("shrink-0", tone)}

@@ -230,7 +230,7 @@ export default async function plugin(bb: BbPluginApi) {
     completed(job) {
       if (job.tracker.kind === "ting") {
         const { id } = job.tracker;
-        void shared.reconcile(undefined, id).then(() => job.reviewOnly && shared.reviewed(id)).catch(e => log(String(e)));
+        void shared.reconcile(undefined, id).then(() => shared.ended(id, !!job.reviewOnly)).catch(e => log(String(e)));
       }
       else shared.manager.refresh();
     },
@@ -298,6 +298,7 @@ export default async function plugin(bb: BbPluginApi) {
       return { ...config, skills: config.skills.map(s => ({ ...s, description: skills.find(i => i.name === s.name)?.description ?? null })) };
     },
     implementerEffort: async () => (await settings.get()).implementerReasoning,
+    hasUnpublishedEvidence: (project, ticket) => evidence.unpublished({ project, ...ticket }),
     async fetchBase(project, repository, githubToken, base) {
       const source = (await bb.sdk.projects.get({ projectId: project })).sources.find(src => src.isDefault);
       if (!source) throw new Error(`Project ${project} has no default source`);
@@ -403,7 +404,7 @@ export default async function plugin(bb: BbPluginApi) {
         { ticket: job.ticket, spec: job.spec },
         signal,
         { notes: job.notes ?? undefined, resume: !!job.resume, specPr: job.specPr, carryOn: cutOff && {
-          threadId: cutOff.implementer!.threadId, base: cutOff.baseCommit!, rounds: cutOff.rounds,
+          threadId: cutOff.implementer!.threadId, base: cutOff.baseCommit!, rounds: cutOff.rounds, after: cutOff.after,
         }, reviewOnly: prior && {
           threadId: prior.implementer!.threadId, branch: prior.branch!, base: prior.baseCommit!, previousRounds: prior.rounds.length, interfaceReview: interfaceReview(prior.rounds),
         } },
@@ -526,7 +527,8 @@ export default async function plugin(bb: BbPluginApi) {
 
   bb.events.on("thread.active", ({ thread }) => {
     const threadId = String(thread.id);
-    if (shared.linkedPlan(threadId)) bb.rpc.experimental_invalidate(draftTag({ threadId }));
+    if (shared.linkedPlan(threadId)) return bb.rpc.experimental_invalidate(draftTag({ threadId }));
+    void shared.answered(threadId).catch(e => bb.log.error(String(e)));
   });
   bb.events.on("thread.idle", async ({ thread, lastAssistantText }) => {
     const id = String(thread.id);

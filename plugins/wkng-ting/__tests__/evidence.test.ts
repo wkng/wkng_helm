@@ -131,10 +131,12 @@ test("an implementer's own report is published for its commit without a capture 
   const { service, state } = await implementerEvidence(t, "automatic");
   const view = await service.inspect(key);
   assert.equal(view.status, "ready", view.message);
+  assert.equal(await service.unpublished(key), true);
   assert.deepEqual([view.base, view.head], [snapshot.base, snapshot.head]);
   await service.publish(key, view.preview!.digest);
   assert.equal(state.uploaded, snapshot.head);
   assert.equal((await service.inspect(key)).status, "published");
+  assert.equal(await service.unpublished(key), false);
   // New commits for this ticket ask for approval again.
   state.run = passedRun("e".repeat(40));
   assert.equal((await service.inspect(key)).status, "ready");
@@ -155,6 +157,7 @@ test("a missing report, manual mode and an unfinished run offer nothing to publi
   const own = await implementerEvidence(t, "automatic");
   await rm(join(own.root, "evidence.json"));
   assert.equal((await own.service.inspect(key)).status, "empty");
+  assert.equal(await own.service.unpublished(key), false);
   assert.equal(passedChange({ ...own.state.run, outcome: { kind: "stopped" } }), null);
   assert.equal((await (await implementerEvidence(t, "manual")).service.inspect(key)).status, "empty");
 });

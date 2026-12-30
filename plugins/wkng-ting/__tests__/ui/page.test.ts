@@ -1,0 +1,173 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { pullForUser, specState, ticketState, type PullFact, type SpecFacts, type TicketFacts } from "../../states.ts";
+import { cardLine, choosesAmount, selection, specActions, specBanner, specHeading, ticked, ticketActions, ticketEvents, ticketFiles, ticketHeading, ticketReason, type Spec } from "../../ui/page.ts";
+import type { Run } from "../../ui/run.ts";
+
+const now = new Date(2026, 11, 30, 18, 45);
+const at = (hour: number, minute: number, day = 30) => new Date(2026, 11, day, hour, minute).toISOString();
+const PR = "https://github.com/team/web/pull/55";
+
+type Part = Partial<TicketFacts> & { title?: string };
+const ticket = (id: number, over: Part = {}): TicketFacts => ({
+  id, spec: 1, title: `Ticket ${id}`, body: "", revision: 1, after: null, project: "proj_web", status: "ready", specialists: [], effort: null,
+  pr: null, repository: "team/web", unmerged: null, running: false, result: null, run: null, ...over,
+});
+type RunPart = NonNullable<TicketFacts["run"]> & { thread?: string };
+const run = (over: Partial<RunPart>) => ({ phase: "done", outcome: null, rounds: 0, since: null, bugs: null, thread: "thr_builder", ...over }) as RunPart;
+const done = (id: number, over: Part = {}) => ticket(id, { status: "done", pr: PR, unmerged: PR, run: run({ outcome: { kind: "pass", pr: 55 }, rounds: 2, since: at(17, 31) }), ...over });
+const writing = (id: number, over: Part = {}) => ticket(id, { running: true, run: run({ phase: "implementing", since: at(18, 33) }), ...over });
+const ended = (id: number, outcome: RunPart["outcome"], rounds = 0) => ticket(id, { result: "ended", run: run({ outcome, rounds }) });
+const asking = (id: number) => ended(id, { kind: "changes", updated: false, reason: "Which date?", question: { text: "Which date?", context: "The spec names two." } });
+const buggy = (id: number) => ended(id, { kind: "changes", updated: true }, 5);
+const pull = (over: Partial<PullFact> = {}): PullFact => ({ url: PR, repository: "team/web", number: 55, project: "proj_web", state: "open",
+  checks: "passing", failing: [], total: 4, conflict: false, fixFailed: false, fixTicket: null, mergedAt: null, ...over });
+const session = { paused: false, halted: null, haltedAt: null, remaining: 1, queue: [2], message: "" };
+
+function spec(over: Partial<SpecFacts> = {}, page: Partial<Spec> = {}): Spec {
+  const facts: SpecFacts = { strategy: "single", tickets: [ticket(1), ticket(2)], pulls: [pull()], approved: true, droppedAt: null, session: null, lowTokens: null, finalReview: null, ...over };
+  return { id: 1, title: "Dashboard", thread: "thr_plan", manager: facts.session, state: specState(facts), pullForUser: pullForUser(facts), pullRequests: facts.pulls, strategy: "single",
+    reviewTurnedDown: facts.finalReview === "turnedDown", finalReview: null, unpublishedEvidence: [],
+    tickets: facts.tickets.map(t => ({ ...t, state: ticketState(facts, t) })), ...page } as unknown as Spec;
+}
+const buttons = (actions: { label: string; primary?: true }[]) => actions.map(a => a.primary ? `*${a.label}` : a.label).join(", ");
+const heading = ({ label, details }: ReturnType<typeof specHeading>) => [label, ...details].join(" · ");
+const finished = [done(1), done(2)];
+
+test("a spec's page says where it is and offers what can be done about it", () => {
+  const rows: [Spec, string, string][] = [
+    [spec({ tickets: [], pulls: [] }), "Draft · no tickets yet", "*Plan in chat"],
+    [spec({ pulls: [] }), "Ready to run · 0 of 2 done", "Open thread, *Run"],
+    [spec({ pulls: [], approved: false }), "Needs you · approve the plan · 0 of 2 done", "Open thread, *Approve and run"],
+    [spec({ tickets: [done(1), writing(2)] }), "Running · 1 of 2 done · PR #55", "Open thread, Pause"],
+    [spec({ tickets: [done(1), asking(2)] }), "Needs you · 1 question · 1 of 2 done · PR #55", "*Answer"],
+    [spec({ tickets: [asking(1), writing(2)] }), "Needs you · 1 question · 0 of 2 done · PR #55", "Pause, *Answer"],
+    [spec({ tickets: [done(1), buggy(2)] }), "Stopped · 1 of 2 done · PR #55", "Open thread, *Retry"],
+    [spec({ tickets: [done(1), writing(2), ticket(3)], session: { ...session, paused: true, halted: "user" } }), "Paused · 1 ticket still finishing · 1 of 3 done · PR #55", "Open thread, *Resume"],
+    [spec({ tickets: finished, pulls: [pull({ state: "merged", mergedAt: at(9, 0) })] }), "Merged · today · 2 tickets · PR #55", "Open thread, Open PR #55"],
+    [spec({ tickets: finished, finalReview: "running" }), "Final review · 2 of 2 done · PR #55", "Open thread, Stop"],
+    [spec({ tickets: [done(1), writing(2, { finding: "T-2: Hides dropped specs" })] }), "Fixing · 1 of 2 done · PR #55", "Open thread, Pause"],
+    [spec({ tickets: [done(1), writing(2)], pulls: [pull({ checks: "failing", failing: ["typecheck"], fixTicket: 2 })] }), "Fixing checks · 1 of 2 done · PR #55", "Open thread, Stop"],
+    [spec({ tickets: [done(1), ticket(2)], session, lowTokens: { left: 18, resetsAt: null } }), "Waiting for tokens · 1 of 2 done · PR #55", "Open thread, Pause"],
+    [spec({ tickets: finished, finalReview: "passed" }), "Ready to merge · 2 of 2 done · PR #55", "Open thread, Code changes, *Open PR #55"],
+    [spec({ tickets: [done(1), ticket(2)], droppedAt: at(9, 0) }), "Dropped · today · 1 of 2 done", "Open thread, Bring back"],
+    [spec({ tickets: finished, pulls: [pull({ state: "closed" })] }), "Needs you · 2 of 2 done", "Open thread, *Open PR #55"],
+    [spec({ tickets: finished, finalReview: "turnedDown" }), "Needs you · 2 of 2 done · PR #55", "Open thread, *Accept without changes"],
+    [spec({ tickets: finished, finalReview: { stopped: "Still had problems" } }), "Stopped · 2 of 2 done · PR #55", "Open thread, *Run final review"],
+  ];
+  for (const [s, line, actions] of rows) assert.deepEqual([heading(specHeading(s, now)), buttons(specActions(s))], [line, actions]);
+});
+
+test("the banner explains what Ting does with the whole spec", () => {
+  const banner = (s: Spec) => { const b = specBanner(s, now); return b && [b.title, b.text, b.aside ?? b.action?.label]; };
+  assert.deepEqual(banner(spec({ tickets: finished, finalReview: "running" }, { finalReview: { passed: false, startedAt: at(18, 39), report: null } })),
+    ["Checking that the 2 tickets work together", "Looks for tickets that clash and parts of the spec nobody built.", "6 min"]);
+  assert.deepEqual(banner(spec({ tickets: [done(1), writing(2, { finding: "T-2: Hides dropped specs\nSteps" })] }, { finalReview: { passed: false, startedAt: null, report: "## Problems" } })),
+    ["Final review found 1 problem", "Hides dropped specs", "Read review"]);
+  const failing = pull({ checks: "failing", failing: ["typecheck"], fixTicket: 2 });
+  assert.deepEqual(banner(spec({ tickets: [done(1), writing(2)], pulls: [failing] })),
+    ["1 of 4 checks failed on PR #55", "Typecheck failed. The agent is fixing it, then it’s reviewed again.", "See check"]);
+  const ready = (over: Partial<PullFact>, passed: boolean, evidence: number[]) =>
+    banner(spec({ tickets: finished, finalReview: "passed", pulls: [pull(over)] }, { finalReview: { passed, startedAt: null, report: null }, unpublishedEvidence: evidence }));
+  assert.deepEqual(ready({}, true, [1, 2]), ["Final review passed. All 4 checks pass. No conflicts.", "Evidence for 2 tickets isn’t published yet.", "Look through and publish"]);
+  assert.deepEqual(ready({ total: null }, false, []), ["No conflicts.", undefined, undefined]);
+  assert.equal(banner(spec({ tickets: [done(1), writing(2)] })), null);
+  assert.equal(banner(spec({ tickets: [asking(1)] })), null);
+});
+
+test("one ticket or the whole spec starts what is left, and a retry only what stopped with its run", () => {
+  const ids = (s: Spec, ...how: [Parameters<typeof selection>[1], boolean]) => selection(s, ...how).map(t => t.id);
+  const plan = spec({ tickets: [done(1), buggy(2), ticket(3, { after: 2 }), ticket(4), ticket(5, { status: "todo" }), asking(6)] });
+  assert.deepEqual(ids(plan, "run", false), [2]);
+  assert.deepEqual(ids(plan, "run", true), [2, 3, 4]);
+  assert.deepEqual(ids(plan, "retry", true), [2]);
+  assert.deepEqual(ids({ ...plan, manager: { ...session, queue: [3], limit: 3 } }, "retry", true), [2, 3]);
+});
+
+test("a spec without a planning thread starts one ticket at a time, and stops instead of pausing", () => {
+  const alone = { thread: null };
+  assert.deepEqual([true, false], [spec(), spec({}, alone)].map(choosesAmount));
+  assert.equal(buttons(specActions(spec({ tickets: [writing(1), ticket(2)] }, alone))), "Stop");
+});
+
+test("a card names the next ticket only while the user picks what to run", () => {
+  const lines = (s: Spec) => s.tickets.map(t => cardLine(s, t, now)?.text ?? null);
+  assert.deepEqual(lines(spec({ tickets: [ticket(1), ticket(2), ticket(3, { after: 2 })], pulls: [] })), ["Next", null, "Waits for “Ticket 2”"]);
+  assert.deepEqual(lines(spec({ tickets: [done(1), writing(2), ticket(3)] })), ["Today", "Writing code · 12 min", null]);
+  assert.deepEqual(lines(spec({ tickets: finished, finalReview: "running" })), [null, null]);
+  assert.deepEqual(lines(spec({ tickets: [done(1), writing(2, { finding: "T-2: Hides dropped specs" })] })), [null, "Fixing: hides dropped specs"]);
+});
+
+test("a ticket's page says where it is and offers what can be done about it", () => {
+  const fixing = ticket(2, { running: true, run: run({ phase: "fixing", rounds: 2, bugs: 2 }) });
+  const rows: [Part & { id: number }, string, string][] = [
+    [ticket(2), "Ready · T-2 · next in line", "*Run"],
+    [ticket(2, { after: 1 }), "Ready · T-2 · waits for “Ticket 1”", ""],
+    [ticket(2, { status: "todo" }), "To do · T-2", "Edit"],
+    [asking(2), "Needs you · T-2 · in To do", "*Answer in chat"],
+    [writing(2), "Writing code · 12 min · T-2", "Open thread, Stop"],
+    [fixing, "Fixing 2 bugs · review 2 of 5 · T-2", "Open thread, Stop"],
+    [buggy(2), "Stopped · in Review · T-2", "Open thread, *Retry"],
+    [done(2), "Done · in PR #55 · T-2", "Open thread, Open PR #55"],
+  ];
+  for (const [facts, line, actions] of rows) {
+    const s = spec({ tickets: [writing(1), facts as TicketFacts] });
+    const t = s.tickets[1]!;
+    assert.deepEqual([heading(ticketHeading(s, t, now)), buttons(ticketActions(s, t))], [line, actions]);
+  }
+});
+
+const round = (n: number, over: Partial<Run["rounds"][number]>) =>
+  ({ round: n, threadId: "r", startedAt: at(17, 5), files: 7, finishedAt: at(17, 20), pass: false, findings: "## Bugs\n1. One\n2. Two", look: [], summary: null, confirmed: null, ...over });
+const record = (over: Partial<Run>) => ({ queuedAt: at(17, 0), implementer: { threadId: "thr_builder", startedAt: at(17, 5) }, phase: "done", finishedAt: at(18, 40), outcome: null, latest: null, rounds: [], ...over }) as unknown as Run;
+const events = (facts: TicketFacts, r: Run | null) => {
+  const t = spec({ tickets: [facts] }).tickets[0]!;
+  return ticketEvents(t, r, now).map(e => [e.at, e.text, e.tone]);
+};
+
+test("what happened to a ticket has one line per review, the newest first", () => {
+  assert.deepEqual(events(ticket(1, { createdAt: at(16, 40) }), null), [["16:40", "Ticket written from the spec", undefined]]);
+  assert.deepEqual(events(asking(1), record({ finishedAt: at(16, 52) })), [["16:52", "The agent stopped to ask you", "warning"], ["", "Ticket written from the spec", undefined]]);
+  const latest = { seq: 1, done: ["Read the files"], message: { itemId: "m", text: "Adding tests for the tabs" }, commands: [] };
+  assert.deepEqual(events(writing(1), record({ phase: "implementing", latest })), [["Now", "Adding tests for the tabs", "accent"], ["17:05", "Started", undefined]]);
+  const fixing = ticket(1, { running: true, run: run({ phase: "fixing", rounds: 2, bugs: 2 }) });
+  assert.deepEqual(events(fixing, record({ phase: "fixing", rounds: [round(1, { summary: "The count is wrong" }), round(2, { finishedAt: at(17, 28) })] })), [
+    ["Now", "Fixing 2 bugs from review 2", "accent"], ["17:28", "Review 2 found 2 bugs", undefined], ["17:20", "Review 1: The count is wrong.", undefined], ["17:05", "Built", undefined]]);
+  assert.deepEqual(events(done(1), record({ rounds: [round(1, { startedAt: at(17, 5, 29), finishedAt: at(17, 20, 29) }), round(2, { pass: true, findings: "", finishedAt: at(17, 31) })] })), [
+    ["17:31", "Review 2 passed", "success"], ["29 Dec", "Review 1 found 2 bugs. Fixed.", undefined], ["29 Dec", "Built", undefined]]);
+  assert.deepEqual(events(buggy(1), record({ rounds: [round(5, {})] })).slice(0, 1), [["18:40", "Stopped after review 5", "danger"]]);
+});
+
+test("work from before the final review is not read as the work that is left", () => {
+  const facts = ticket(1, { finding: "T-1: Hides dropped specs\nSteps", oldRun: at(17, 0) });
+  const found = events(facts, record({ rounds: [round(1, { pass: true, findings: "" })] }));
+  assert.deepEqual(found.map(e => e[1]), ["The final review sent it back", "Review 1 passed", "Built"]);
+  assert.deepEqual(ticketReason(spec({ tickets: [facts] }).tickets[0]!, null), { title: "The final review found a problem: hides dropped specs", text: "Steps" });
+});
+
+test("a checklist item is ticked only when a review confirmed that same item", () => {
+  const checklist = ["Counts match", "Survives a reload"];
+  assert.deepEqual(ticked(checklist, []), [false, false]);
+  assert.deepEqual(ticked(checklist, [round(1, { confirmed: null, checklist })]), [false, false]);
+  // The second review only looked at the fix.
+  assert.deepEqual(ticked(checklist, [round(1, { confirmed: [1], checklist }), round(2, { confirmed: [], checklist })]), [true, false]);
+  assert.deepEqual(ticked(["Counts match the list", "Survives a reload"], [round(1, { confirmed: [1, 2], checklist })]), [false, true]);
+  assert.deepEqual(ticked(checklist, [round(1, { confirmed: [1, 2] })]), [false, false]);
+});
+
+test("a stopped ticket says why and that its code is kept", () => {
+  const reason = (facts: TicketFacts, r: Run) => ticketReason(spec({ tickets: [facts] }).tickets[0]!, r);
+  const outcome = buggy(1).run!.outcome;
+  assert.deepEqual(reason(buggy(1), record({ outcome, rounds: [round(5, { summary: "Each search takes 2 seconds." })] })),
+    { title: "Still had bugs after 5 reviews", text: "Each search takes 2 seconds. The code is saved, and Retry continues from here." });
+  assert.deepEqual(reason(asking(1), record({})), { title: "Which date?", text: "The spec names two." });
+  assert.equal(reason(done(1), record({})), null);
+});
+
+test("a ticket counts its own files, and never shows zero for unknown", () => {
+  const files = (facts: TicketFacts, r: Run | null, live: number | null) => { const f = ticketFiles(spec({ tickets: [facts] }).tickets[0]!, r, live); return f && [f.label, f.files]; };
+  assert.deepEqual(files(writing(1), record({}), 4), ["Code so far", 4]);
+  assert.equal(files(writing(1), record({}), 0), null);
+  assert.deepEqual(files(done(1), record({ rounds: [round(1, {})] }), null), ["Code changes", 7]);
+  assert.equal(files(ticket(1), null, null), null);
+});

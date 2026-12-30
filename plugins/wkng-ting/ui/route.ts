@@ -33,3 +33,13 @@ export function sharedView(path: string, kind?: "ting" | "github" | "local") {
   if (kind === "local") return !spec && section !== "~legacy";
   return kind !== "github";
 }
+
+/** The views of a ticket that open from its page. */
+export const ticketViews = ["code", "evidence", "review", "run"] as const;
+export type TicketView = (typeof ticketViews)[number];
+
+/** "<project>/~backlog/<spec>[/T-<ticket>[/<view>]]". An unknown view is the ticket's own page. */
+export function sharedRoute(path: string) {
+  const [, , spec, ticket, view] = path.split("/");
+  return { spec: spec || null, ticket: ticket || null, view: ticketViews.find(v => v === view) ?? null };
+}

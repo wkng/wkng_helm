@@ -16,6 +16,7 @@ const paper = {
   borderStrong: "#2C2C2C",
   text: "#EDEDED",
   textStrong: "#F4F4F4",
+  textBody: "#D4D4D4",
   textSecondary: "#A8A8A8",
   textMuted: "#7A7A7A",
   textFaint: "#5E5E5E",
@@ -78,8 +79,9 @@ const dark: Record<string, string> = {
   "--ting-accent-divider": paper.accentDivider,
   "--ting-accent-strong": paper.accentStrong,
   "--ting-on-accent": paper.onAccent,
-  // The list and board of all specs.
+  // The list and board of all specs, and the pages of a spec and a ticket.
   "--ting-text-strong": paper.textStrong,
+  "--ting-text-body": paper.textBody,
   "--ting-text-secondary": paper.textSecondary,
   "--ting-on-success": paper.onSuccess,
   "--ting-todo": paper.todo,

@@ -25,6 +25,8 @@ export const runRound = z.object({
   summary: z.string().nullable().default(null),
   /** The ticket's checklist items this review confirmed, counted from 1; null when unknown. */
   confirmed: z.array(z.number()).nullable().default(null),
+  /** The checklist as this review read it, for `confirmed`. The ticket can be edited later. */
+  checklist: z.array(z.string()).optional(),
   /** This review had the ticket's one interface check. */
   interfaceChecked: z.boolean().optional(),
 });
@@ -38,7 +40,9 @@ export function interfaceReview(rounds: RunRecord["rounds"]) {
 export const runOutcome = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("pass"), pr: z.number() }),
   z.object({ kind: z.literal("fail"), reason: z.string() }),
-  z.object({ kind: z.literal("changes"), updated: z.boolean(), /** Why Ting stopped before the last round. */ reason: z.string().optional() }),
+  z.object({ kind: z.literal("changes"), updated: z.boolean(), /** Why Ting stopped before the last round. */ reason: z.string().optional(),
+    /** The agent stopped to ask the user. The answer in its thread continues the ticket. `reason` has the question too, for versions that do not know this field. */
+    question: z.object({ text: z.string(), context: z.string() }).optional() }),
   z.object({ kind: z.literal("approved"), commit: z.string() }),
   z.object({ kind: z.literal("stopped") }),
 ]);
@@ -102,6 +106,35 @@ export function requestedChanges(outcome: RunRecord["outcome"]) {
     (outcome?.kind === "fail" && /^review failed after [0-9]+ rounds$/i.test(outcome.reason));
 }
 
+/** What the agent asks the user, while its ticket waits for the answer. */
+export function questionOf(outcome: RunRecord["outcome"]) {
+  return outcome?.kind === "changes" ? outcome.question ?? null : null;
+}
+
+/** The run ended without a result, so its implementer can go on from where it was. A question waits for its answer instead. */
+export function canGoOn(outcome: RunRecord["outcome"]) {
+  return !outcome || outcome.kind === "stopped" || outcome.kind === "fail" || (outcome.kind === "changes" && !outcome.question);
+}
+
+/** How many bugs a review lists under its Bugs heading; null when it has no such list. */
+export function bugsIn(findings: string | null) {
+  const list = /^#+[ \t]*Bugs\b.*\n([\s\S]*?)(?=^#+[ \t]|$(?![\s\S]))/im.exec(findings ?? "")?.[1];
+  return list?.match(/^\d+[.)][ \t]/gm)?.length ?? null;
+}
+
+/** When what the run is doing now started, or when it ended. */
+export function phaseSince(r: RunRecord) {
+  const round = r.rounds.at(-1);
+  switch (r.phase) {
+    case "queued": return r.queuedAt;
+    case "implementing": return r.implementer?.startedAt ?? r.startedAt;
+    case "reviewing": return round?.startedAt ?? null;
+    case "fixing": return r.fixingSince;
+    case "publishing-wait": case "reconciling": case "pushing": return round?.finishedAt ?? null;
+    case "done": return r.finishedAt;
+  }
+}
+
 /** A saved run. Legacy GitHub records: `{issue: number}` in place of `ticket` and `spec`. */
 export const runRecord = z.preprocess((raw) => {
   if (typeof raw !== "object" || raw === null || !("issue" in raw) || "ticket" in raw) return raw;
@@ -117,7 +150,7 @@ export type RunEvent =
   | { type: "base"; commit: string }
   | { type: "worktree"; branch: string }
   | { type: "review-started"; round: number; threadId: string; files: number; commit?: string }
-  | { type: "review"; round: number; pass: boolean; findings: string; look: LookLine[]; summary?: string | null; confirmed?: number[] | null; interfaceChecked?: boolean }
+  | { type: "review"; round: number; pass: boolean; findings: string; look: LookLine[]; summary?: string | null; confirmed?: number[] | null; checklist?: string[]; interfaceChecked?: boolean }
   | { type: "fixing" }
   | { type: "publishing-wait" | "reconciling" }
   | { type: "pushing" }
@@ -176,7 +209,7 @@ export function applyEvent(r: RunRecord, e: RunEvent, now: string): RunRecord {
     case "review":
       return {
         ...r,
-        rounds: r.rounds.map((x) => (x.round === e.round ? { ...x, finishedAt: now, pass: e.pass, findings: e.findings, look: e.look, summary: e.summary ?? null, confirmed: e.confirmed ?? null, ...(e.interfaceChecked && { interfaceChecked: true }) } : x)),
+        rounds: r.rounds.map((x) => (x.round === e.round ? { ...x, finishedAt: now, pass: e.pass, findings: e.findings, look: e.look, summary: e.summary ?? null, confirmed: e.confirmed ?? null, ...(e.checklist && { checklist: e.checklist }), ...(e.interfaceChecked && { interfaceChecked: true }) } : x)),
       };
     case "fixing":
       return { ...r, phase: "fixing", fixingSince: now };

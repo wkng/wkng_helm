@@ -1,6 +1,6 @@
 // The one place that decides the state of a spec and the column of a ticket. It only reads the facts it is given.
 import { dependencyReady, unmergedPull, type Placement, type StoredSpec, type StoredTicket } from "./backlog.ts";
-import { MAX_REVIEW_ROUNDS, requestedChanges, type RunRecord } from "./run-record.ts";
+import { canGoOn, MAX_REVIEW_ROUNDS, questionOf, requestedChanges, type RunRecord } from "./run-record.ts";
 
 export const columns = ["To do", "Ready", "Running", "Review", "Done"] as const;
 export type Column = (typeof columns)[number];
@@ -34,7 +34,8 @@ export type TicketFacts = StoredTicket & Placement & {
   running: boolean;
   /** What the last run left to look at; null when nothing keeps the ticket from starting. */
   result: string | null;
-  run: Pick<RunRecord, "phase" | "outcome"> & { rounds: number } | null;
+  /** `since`: when this phase started or the run ended. `bugs`: how many the last review found, when Ting could count them. */
+  run: Pick<RunRecord, "phase" | "outcome"> & { rounds: number; since?: string | null; bugs?: number | null } | null;
 };
 type Tickets = { strategy: StoredSpec["strategy"]; tickets: TicketFacts[] };
 
@@ -45,6 +46,8 @@ export type PullFact = {
   checks: "passing" | "failing" | "pending" | "unknown" | "unreadable";
   /** The names of the checks that failed. */
   failing: string[];
+  /** How many checks there are, when Ting knows. */
+  total: number | null;
   /** Null while GitHub has not said. */
   conflict: boolean | null;
   /** The agent has used its one try to fix the checks or the conflict. */
@@ -79,6 +82,21 @@ export function runnable(plan: Tickets, t: TicketFacts) {
   return eligible(t) && !waitsFor(plan, t);
 }
 
+/** What the agent on this ticket asks the user, until the answer continues the ticket. */
+export function asks(t: TicketFacts) {
+  return t.status === "ready" && !t.running ? questionOf(t.run?.outcome ?? null) : null;
+}
+
+/** Unfinished work that goes on from where it was when the user starts it again. */
+export function resumable(t: TicketFacts) {
+  return t.status === "ready" && !!t.project && !t.pr && !t.running && !!t.run && canGoOn(t.run.outcome);
+}
+
+/** The user can start this ticket now, for the first time or again. */
+export function startable(plan: Tickets, t: TicketFacts) {
+  return (eligible(t) || resumable(t)) && !waitsFor(plan, t);
+}
+
 /** Reviewed work in its own pull request, which a person has to merge into the spec's. */
 const awaitsMerge = (plan: Tickets, t: StoredTicket) =>
   plan.strategy === "stacked" && t.status === "review" && !!t.pr && (!t.syncNote || t.syncNote === "Approved");
@@ -103,6 +121,8 @@ function problem(plan: Tickets, t: TicketFacts): { kind: "person" | "failed" | "
   if (t.running || t.status === "done" || awaitsMerge(plan, t)) return null;
   if (t.status === "todo") return t.finding ? { kind: "person", line: "The final review asks for this ticket" } : null;
   const outcome = t.run?.outcome ?? null;
+  const question = asks(t);
+  if (question) return { kind: "person", line: question.text };
   if (t.status === "ready") {
     if (outcome?.kind === "stopped") return { kind: "stopped", line: "Stopped, code is saved" };
     if (outcome?.kind === "fail" && !requestedChanges(outcome)) return { kind: "failed", line: outcome.reason };
@@ -120,13 +140,25 @@ function problem(plan: Tickets, t: TicketFacts): { kind: "person" | "failed" | "
   return t.run && !outcome ? { kind: "failed", line: "Interrupted" } : null;
 }
 
-function activity(t: TicketFacts) {
+/** What a final review found in a ticket: the problem in one line, and the rest of what it said. */
+export function problemIn(finding: string) {
+  const [first = "", ...rest] = finding.trim().split("\n");
+  return { title: first.replace(/^T-\d+\s*[:.]?\s*/, "").trim(), text: rest.join("\n").trim() };
+}
+
+/** A sentence that goes on after a colon. A word like "PR" keeps its capitals. */
+export const goesOn = (text: string) => /^[A-Z](?![A-Z])/.test(text) ? text[0]!.toLowerCase() + text.slice(1) : text;
+
+function activity(t: TicketFacts): { line: string; spec: string; untimed?: true } {
   const round = t.run?.rounds ?? 0;
   const review = round > MAX_REVIEW_ROUNDS ? `review ${round}` : `review ${round} of ${MAX_REVIEW_ROUNDS}`;
+  const bugs = t.run?.bugs ? `${t.run.bugs} ${t.run.bugs === 1 ? "bug" : "bugs"}` : "bugs";
+  const fixing = { line: `Fixing ${bugs} · ${review}`, spec: `Fixing ${named(t)}`, untimed: true as const };
   switch (t.run?.phase) {
-    case "implementing": return { line: "Writing code", spec: `Building ${named(t)}` };
+    // Work that goes on after a review does what that review asked for.
+    case "implementing": return round ? fixing : t.finding ? { line: `Fixing: ${goesOn(problemIn(t.finding).title)}`, spec: `Fixing ${named(t)}`, untimed: true } : { line: "Writing code", spec: `Building ${named(t)}` };
     case "reviewing": return { line: round ? `R${review.slice(1)}` : "Reviewing", spec: `Reviewing ${named(t)}` };
-    case "fixing": return { line: `Fixing bugs · ${review}`, spec: `Fixing ${named(t)}` };
+    case "fixing": return fixing;
     case "publishing-wait": return { line: "Waiting to publish", spec: `Publishing ${named(t)}` };
     case "reconciling": return { line: "Adding the latest changes", spec: `Publishing ${named(t)}` };
     case "pushing": return { line: "Publishing", spec: `Publishing ${named(t)}` };
@@ -134,15 +166,20 @@ function activity(t: TicketFacts) {
   }
 }
 
-export function ticketState(plan: Tickets, t: TicketFacts): { column: Column; line: string | null; waitsFor: number | null; mark: Mark | null } {
+/** `since`: when what the line says started, or when the ticket became Done. Missing for a fix, whose line names the review instead, and when Ting does not know. */
+export type StateOfTicket = { column: Column; line: string | null; waitsFor: number | null; mark: Mark | null; since?: string };
+
+export function ticketState(plan: Tickets, t: TicketFacts): StateOfTicket {
   // Stuck work stays in the step where it got stuck.
   const step = t.run?.rounds || t.status === "review" ? "Review" : "Running";
   const waits = waitsFor(plan, t);
-  const at = (column: Column, line: string | null, mark: Mark | null = null) => ({ column, line, waitsFor: waits?.ticket.id ?? null, mark });
+  const timed = !activity(t).untimed;
+  const at = (column: Column, line: string | null, mark: Mark | null = null): StateOfTicket =>
+    ({ column, line, waitsFor: waits?.ticket.id ?? null, mark, ...(((mark === "running" && timed) || mark === "done") && t.run?.since && { since: t.run.since }) });
   if (t.running) return at(["publishing-wait", "reconciling", "pushing"].includes(t.run?.phase ?? "") ? "Review" : step, activity(t).line, "running");
   if (t.status === "done") return at("Done", null, "done");
   const stop = problem(plan, t);
-  if (stop) return at(t.status === "todo" ? "To do" : stop.kind === "stopped" ? "Ready" : step, stop.line, stop.kind === "person" ? "needs you" : "stopped");
+  if (stop) return at(t.status === "todo" || asks(t) ? "To do" : stop.kind === "stopped" ? "Ready" : step, stop.line, stop.kind === "person" ? "needs you" : "stopped");
   if (awaitsMerge(plan, t)) return at("Review", `Waiting for PR #${prNumber(t.pr!)} to merge`, "needs you");
   const waiting = waits && (waits.pr ? `Waits for PR #${prNumber(waits.pr)} to merge` : `Waits for ${named(waits.ticket)}`);
   if (t.status === "todo") return at("To do", waiting);
@@ -186,7 +223,7 @@ function mergeToContinue(facts: SpecFacts, live: boolean) {
   }).map(url => {
     const number = prNumber(url);
     const pull = facts.pulls.find(p => p.url.toLowerCase() === url.toLowerCase());
-    return { number, pull, heldBy: pull && (pullProblem(pull) ?? pullNeedsUser(pull) ?? pullWait(pull)) };
+    return { number, url, pull, heldBy: pull && (pullProblem(pull) ?? pullNeedsUser(pull) ?? pullWait(pull)) };
   });
   return held.find(p => !p.heldBy) ?? held[0];
 }
@@ -201,6 +238,14 @@ export function pullsToFix(facts: SpecFacts) {
 }
 
 export function specState(facts: SpecFacts): StateOfSpec {
+  const { pull: _, ...state } = decide(facts);
+  return state;
+}
+
+/** The pull request a person has to do something about, while the spec needs them for that. */
+export const pullForUser = (facts: SpecFacts) => decide(facts).pull ?? null;
+
+function decide(facts: SpecFacts): StateOfSpec & { pull?: string } {
   const { tickets, session } = facts;
   const running = tickets.filter(t => t.running);
   const open = facts.pulls.filter(p => p.state !== "merged");
@@ -226,14 +271,14 @@ export function specState(facts: SpecFacts): StateOfSpec {
   const asks = problems.find(p => p.kind === "person" && !unfixed.some(o => o.fixTicket === p.t.id));
   if (asks) return { state: "Needs you", line: `${named(asks.t)}: ${asks.line}` };
   const closed = open.find(p => p.state === "closed");
-  if (closed) return { state: "Needs you", line: `PR #${closed.number} was closed without a merge` };
+  if (closed) return { state: "Needs you", line: `PR #${closed.number} was closed without a merge`, pull: closed.url };
   if (facts.finalReview === "turnedDown") return { state: "Needs you", line: "What the final review asked for was closed without a fix" };
-  if (unfixed[0]) return { state: "Needs you", line: pullNeedsUser(unfixed[0])! };
+  if (unfixed[0]) return { state: "Needs you", line: pullNeedsUser(unfixed[0])!, pull: unfixed[0].url };
   const merge = mergeToContinue(facts, live);
   const holdsMerge = merge?.heldBy;
   const unreadable = (finished ? open : merge?.pull ? [merge.pull] : []).find(isUnreadable);
-  if (unreadable) return { state: "Needs you", line: pullNeedsUser(unreadable)! };
-  if (merge && !holdsMerge) return { state: "Needs you", line: `Merge PR #${merge.number} to continue` };
+  if (unreadable) return { state: "Needs you", line: pullNeedsUser(unreadable)!, pull: unreadable.url };
+  if (merge && !holdsMerge) return { state: "Needs you", line: `Merge PR #${merge.number} to continue`, pull: merge.url };
   if (session?.halted === "blocked" && !finished) return { state: "Needs you", line: session.message };
 
   const failed = problems.filter(p => p.kind === "failed");
@@ -306,4 +351,21 @@ export function datedLine({ state, line, at }: StateOfSpec, now: Date) {
   if (!at) return line;
   const day = dayOf(at, now);
   return state === "Dropped" && line !== "Dropped" ? `Dropped ${day} · ${line}` : `${line} ${day}`;
+}
+
+/** "under a minute", "12 min" or "1 h 5 min". */
+export function durationOf(since: string, now: Date) {
+  const minutes = Math.floor((now.getTime() - Date.parse(since)) / 60_000);
+  if (minutes < 1) return "under a minute";
+  const hours = Math.floor(minutes / 60);
+  return [hours && `${hours} h`, minutes % 60 && `${minutes % 60} min`].filter(Boolean).join(" ");
+}
+
+/** A ticket's line, with how long it has been going on or the day it became Done. */
+export function timedLine({ line, since, mark }: StateOfTicket, now: Date) {
+  if (mark === "done") {
+    const day = since && dayOf(since, now);
+    return day ? day[0]!.toUpperCase() + day.slice(1) : line;
+  }
+  return line && since ? `${line} · ${durationOf(since, now)}` : line;
 }

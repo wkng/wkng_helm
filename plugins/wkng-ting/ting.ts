@@ -3,7 +3,7 @@
 import { ticketSections } from "./board.ts";
 import { INTERFACE_SKILL, noSpecialists, type ExecutionSkills, type InterfaceCheck, type Specialists } from "./execution-skills.ts";
 import type { ticketStack } from "./stack.ts";
-import { carryOnPrompt, reconcilePrompt, commitNudgePrompt, fixPrompt, implementerPrompt, reviewerPrompt, screenshotNudgePrompt, type EarlierReview } from "./prompts.ts";
+import { carryOnPrompt, decisionPrompt, reconcilePrompt, retryPrompt, commitNudgePrompt, fixPrompt, implementerPrompt, reviewerPrompt, screenshotNudgePrompt, type EarlierReview } from "./prompts.ts";
 import { canMerge, isTerraformState } from "./spec-rules.ts";
 import { WorkerEnded } from "./worker-status.ts";
 import { MAX_REVIEW_ROUNDS, runLabel, type LookLine, type RunEvent, type RunRecord, type RunTicket } from "./run-record.ts";
@@ -203,7 +203,7 @@ export type RunResult =
   | { id: RunTicket; outcome: "pass"; pr: number; rounds: number }
   | { id: RunTicket; outcome: "fail"; reason: string; rounds: number }
   | { id: RunTicket; outcome: "approved"; commit: string; rounds: number }
-  | { id: RunTicket; outcome: "changes"; updated: boolean; reason?: string; rounds: number }
+  | { id: RunTicket; outcome: "changes"; updated: boolean; reason?: string; question?: Question; rounds: number }
   | { id: RunTicket; outcome: "stopped"; rounds: number };
 
 /**
@@ -228,6 +228,15 @@ const LOOK_LINE = /^\s*(?:[-*]|\d+[.)])?\s*`?([^\s`:]+):(\d+)`?\s*(?:[—–]|\s
 export function unavailableSpecialist(output: string, requested: string[]) {
   const last = output.trimEnd().split("\n").at(-1)!.replace(/[*`]/g, "").trim();
   return requested.find(name => last === `SPECIALIST UNAVAILABLE: ${name}`) ?? null;
+}
+
+/** What the agent asks the user, in one sentence, and what they need to know to answer. */
+export type Question = { text: string; context: string };
+
+/** The question an implementer stopped on, from the last lines of its reply, or null. */
+export function parseQuestion(output: string): Question | null {
+  const found = /(?:^|\n)[*`]*QUESTION:[*`]*[ \t]*(\S[^\n]*?)[*`]*(?:\s*\n[*`]*CONTEXT:[*`]*[ \t]*([^\n]*?)[*`]*)?\s*$/.exec(output);
+  return found && { text: found[1]!.trim(), context: found[2]?.trim() ?? "" };
 }
 
 /** The verdict on the output's last line, tolerating markdown bold, or null. */
@@ -345,7 +354,7 @@ export async function runIssue(
     id,
     {
       type: "done",
-      outcome: result.outcome === "changes" ? { kind: "changes", updated: result.updated, ...(result.reason && { reason: result.reason }) }
+      outcome: result.outcome === "changes" ? { kind: "changes", updated: result.updated, ...(result.reason && { reason: result.reason }), ...(result.question && { question: result.question }) }
         : result.outcome === "approved" ? { kind: "approved", commit: result.commit }
         : result.outcome === "pass" ? { kind: "pass", pr: result.pr } : result.outcome === "fail" ? { kind: "fail", reason: result.reason } : { kind: "stopped" },
     },
@@ -355,7 +364,11 @@ export async function runIssue(
 
 type ReviewOnly = { threadId: string; branch: string; base: string; previousRounds: number; /** An earlier run's review that had the interface check. */ interfaceReview?: EarlierReview };
 
-type CarryOn = { threadId: string; base: string; rounds: RunRecord["rounds"] };
+/**
+ * `after`: what the implementer's earlier work ended with. After a `restart` it goes on where it was, a `retry` also
+ * gets five more reviews, and after an `answer` it is already at work, because the user wrote in its thread.
+ */
+export type CarryOn = { threadId: string; base: string; rounds: RunRecord["rounds"]; after: "restart" | "retry" | "answer" };
 
 async function runIssueSteps(
   deps: TingDeps,
@@ -479,9 +492,15 @@ async function runIssueSteps(
     if (!reviewOnly && !carryOn) deps.record(n, { type: "effort", effort: cfg.effort });
     deps.record(n, { type: "implementer", threadId: implId });
     deps.log(`${label} implementer ${implId} ${carryOn ? "continues" : "started"}`);
-    if (carryOn) await tell(implId, carryOnPrompt());
+    if (carryOn?.after === "restart") await tell(implId, carryOnPrompt());
+    if (carryOn?.after === "retry") await tell(implId, retryPrompt(ticket));
+    /** The implementer can stop to ask the user something. Only a Ting ticket goes on by itself after the answer. */
+    const asked = async (id: string) => ticket.kind === "ting" ? parseQuestion(await agents.output(id)) : null;
+    const waitForAnswer = (question: Question) => ({ id: n, outcome: "changes" as const, updated: false, reason: question.text, question, rounds });
     if (!reviewOnly) {
       await settled(implId, cfg.implementerTimeoutMs);
+      const question = await asked(implId);
+      if (question) return waitForAnswer(question);
       const missing = specialists.implement.length ? unavailableSpecialist(await agents.output(implId), specialists.implement) : null;
       if (missing) throw new IssueFailure(`The implementer could not load /${missing}. Check that the skill exists on the branch this run started from, or remove it from the ticket.`);
     }
@@ -508,7 +527,7 @@ async function runIssueSteps(
     let firstLines: number | undefined;
     const first = reviewOnly ? reviewOnly.previousRounds + 1 : (completed.at(-1)?.round ?? 0) + 1;
     // A restart does not buy a ticket more reviews, except the one that its last fix still needs.
-    let limit = carryOn ? Math.max(first, MAX_REVIEW_ROUNDS) : first + MAX_REVIEW_ROUNDS - 1;
+    let limit = carryOn && carryOn.after !== "retry" ? Math.max(first, MAX_REVIEW_ROUNDS) : first + MAX_REVIEW_ROUNDS - 1;
     let reserved = false;
     let reconciled: string | undefined;
     for (let round = first; round <= limit; round++) {
@@ -556,7 +575,7 @@ async function runIssueSteps(
         interfaceDone = reported || !verdict.decision;
         if (!reported && interfaceDone) verdict.findings = `INTERFACE: unknown, the reviewer did not say whether it checked the changed screens.\n\n${verdict.findings}`;
       }
-      deps.record(n, { type: "review", round, pass: verdict.pass, findings: verdict.findings, look: verdict.look, summary: verdict.summary, confirmed: verdict.confirmed, ...(checkInterface && interfaceDone && { interfaceChecked: true }) });
+      deps.record(n, { type: "review", round, pass: verdict.pass, findings: verdict.findings, look: verdict.look, summary: verdict.summary, confirmed: verdict.confirmed, ...(checklist.length && { checklist }), ...(checkInterface && interfaceDone && { interfaceChecked: true }) });
 
       if (reviewOnly) {
         if (await git.head(ws.path) !== implHead || !(await git.isClean(ws.path)))
@@ -590,6 +609,8 @@ async function runIssueSteps(
             await tell(implId, reconcilePrompt(tip));
             await settled(implId, cfg.fixTimeoutMs);
             signal.throwIfAborted();
+            const question = await asked(implId);
+            if (question) return waitForAnswer(question);
             base = tip;
             deps.record(n, { type: "base", commit: base });
             checked = await ensureCommitted(implId, ws, base, ticket.kind);
@@ -644,6 +665,14 @@ async function runIssueSteps(
       const { findings } = verdict;
       if (verdict.decision) {
         const reason = "A bug needs your decision.";
+        if (ticket.kind === "ting") {
+          // The user answers in the implementer's thread, so it has to know what the review found.
+          implIsOurs = true;
+          await tell(implId, decisionPrompt(findings));
+          await settled(implId, cfg.fixTimeoutMs);
+          signal.throwIfAborted();
+          return waitForAnswer(await asked(implId) ?? { text: verdict.summary ?? reason, context: "" });
+        }
         await tracker.failed(n, failComment(`${reason}\n\n${findings}`, rounds, implId));
         return { id: n, outcome: "changes", updated: false, reason, rounds };
       }
@@ -656,6 +685,8 @@ async function runIssueSteps(
       await tell(implId, fixPrompt(findings, cfg.skills?.ticketSkill));
       await settled(implId, cfg.fixTimeoutMs);
       signal.throwIfAborted();
+      const question = await asked(implId);
+      if (question) return waitForAnswer(question);
       checked = await ensureCommitted(implId, ws, base, ticket.kind);
       const lines = await git.changedLines(ws.path, base, checked.tip);
       if (outgrown(firstLines, lines)) {

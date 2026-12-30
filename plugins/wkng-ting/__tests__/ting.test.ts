@@ -829,13 +829,13 @@ test("manual review uses the existing implementation, and only a pass publishes 
     assert.equal(result.outcome, verdict === "PASS" ? "pass" : verdict === "DECIDE" ? "changes" : "fail");
     assert.ok(events.includes("S-3/T-5 review-started 3"));
     assert.deepEqual(calls, ["spawn review r3 from bb/feature under original", "archive rev-1",
-      ...(verdict === "PASS" ? ["push ting/spec-7", "pr ting/spec-7"] : [])]);
+      ...(verdict === "PASS" ? ["push ting/spec-7", "pr ting/spec-7"] : verdict === "DECIDE" ? ["send original"] : [])]);
   }
 });
 
 test("a run that a restart cut off continues with its own implementer, and keeps the reviews it had", async () => {
   const round = (n: number, findings: string | null) => ({ round: n, threadId: "r", startedAt: "", files: 1, finishedAt: findings && "2026-12-30", pass: findings ? false : null, findings, look: [], summary: null, confirmed: null });
-  const carryOn = { threadId: "impl-0", base: "before", rounds: [round(1, "1. Off by one"), round(2, null)] };
+  const carryOn = { threadId: "impl-0", base: "before", rounds: [round(1, "1. Off by one"), round(2, null)], after: "restart" as const };
   const f = fake();
   assert.deepEqual(await runIssue(f.deps, cfg, one, live(), { carryOn }), { id: one, outcome: "pass", pr: 99, rounds: 2 });
   assert.ok(!f.calls.some(c => c.startsWith("spawn impl")));
@@ -847,6 +847,64 @@ test("a run that a restart cut off continues with its own implementer, and keeps
   const last = fake({ verdicts: ["1. Bug\nVERDICT: FAIL", "VERDICT: PASS"] });
   const result = await runIssue(last.deps, cfg, one, live(), { carryOn: { ...carryOn, rounds: [1, 2, 3, 4, 5].map(n => round(n, "Bug")) } });
   assert.deepEqual([result.outcome, result.rounds], ["changes", 6]);
+});
+
+/** A Ting ticket whose implementer replies with these, in order, and then with a plain summary. */
+function askingRun(replies: string[], opts: FakeOpts = {}) {
+  const f = fake(opts);
+  const ticket = { kind: "ting" as const, spec: "S-3", ticket: "T-5", title: "Tabs", text: "Add tabs", specText: "" };
+  f.deps.tracker = boardTracker(async () => ticket);
+  const { output, send } = f.deps.agents;
+  const sent: string[] = [];
+  f.deps.agents.output = async id => id.startsWith("impl") ? replies[0] ?? "summary" : output(id);
+  f.deps.agents.send = async (id, text, effort) => { sent.push(text); replies.shift(); return send(id, text, effort); };
+  let record = queuedRecord("proj", ticket, null, "");
+  f.deps.record = (_, e) => { record = applyEvent(record, e, "2026-12-30"); };
+  return { ...f, ticket, sent, record: () => record, run: (extra?: Parameters<typeof runIssue>[4]) => runIssue(f.deps, cfg, ticket, live(), extra) };
+}
+const QUESTION = "I looked at the design.\n\n**QUESTION:** Should the tabs remember the last choice?\nCONTEXT: Per browser is simple. I recommend that.";
+
+test("an implementer's question stops its ticket without a nudge, a review or a push, and keeps the question", async () => {
+  const f = askingRun([QUESTION], { cleanAfterNudges: 1 });
+  const question = { text: "Should the tabs remember the last choice?", context: "Per browser is simple. I recommend that." };
+  assert.deepEqual(await f.run(), { id: f.ticket, outcome: "changes", updated: false, reason: question.text, question, rounds: 0 });
+  assert.deepEqual(f.record().outcome, { kind: "changes", updated: false, reason: question.text, question });
+  assert.deepEqual(f.sent, []);
+  assert.ok(!f.calls.some(c => /review|push|archive/.test(c)));
+});
+
+test("after the answer the same implementer goes on without being told anything, and keeps its reviews", async () => {
+  const round = { round: 1, threadId: "r", startedAt: "", files: 1, finishedAt: "2026-12-30", pass: false, findings: "1. Off by one", look: [], summary: null, confirmed: null };
+  const f = askingRun([]);
+  const result = await f.run({ carryOn: { threadId: "impl-0", base: "before", rounds: [round], after: "answer" } });
+  assert.deepEqual([result.outcome, result.rounds], ["pass", 2]);
+  assert.deepEqual(f.sent, []);
+  assert.ok(!f.calls.some(c => c.startsWith("spawn impl")));
+});
+
+test("a question can also come while fixing, and a review's question reaches the user through the implementer", async () => {
+  const fixing = askingRun(["summary", QUESTION], { verdicts: ["1. Bug\nVERDICT: FAIL"] });
+  assert.match((await fixing.run() as { reason?: string }).reason!, /remember the last choice/);
+
+  const decide = askingRun(["summary", QUESTION], { verdicts: ["## Bugs\n1. Which date counts?\nSUMMARY: The date is unclear\nVERDICT: DECIDE"] });
+  const result = await decide.run();
+  assert.equal(result.outcome === "changes" && result.question?.text, "Should the tabs remember the last choice?");
+  assert.equal(decide.sent.length, 1);
+  assert.match(decide.sent[0]!, /Which date counts/);
+  assert.ok(!decide.calls.some(c => c.startsWith("push")));
+
+  const silent = askingRun([], { verdicts: ["## Bugs\n1. Which date counts?\nSUMMARY: The date is unclear\nVERDICT: DECIDE"] });
+  const unasked = await silent.run();
+  assert.equal(unasked.outcome === "changes" && unasked.question?.text, "The date is unclear");
+});
+
+test("a retry goes on in the same thread and gets five more reviews", async () => {
+  const rounds = [1, 2, 3, 4, 5].map(n => ({ round: n, threadId: "r", startedAt: "", files: 1, finishedAt: "2026-12-30", pass: false, findings: "Bug", look: [], summary: null, confirmed: null }));
+  const f = askingRun([], { verdicts: ["1. Bug\nVERDICT: FAIL", "1. Bug\nVERDICT: FAIL", "VERDICT: PASS"] });
+  const result = await f.run({ carryOn: { threadId: "impl-0", base: "before", rounds, after: "retry" } });
+  assert.deepEqual([result.outcome, result.rounds], ["pass", 8]);
+  assert.match(f.sent[0]!, /Add tabs/);
+  assert.ok(!f.calls.some(c => c.startsWith("spawn impl")));
 });
 
 test("a manual review without a destination approves the commit and never sends, pushes or archives the worker", async () => {
@@ -1175,7 +1233,7 @@ test("the implementer builds, continues and fixes with the run's effort, and the
   };
   const failThenPass = ["bug\nVERDICT: FAIL", "VERDICT: PASS"];
   assert.deepEqual(await run(failThenPass), { efforts: ["max", "max"], recorded: "max" });
-  assert.deepEqual(await run(["VERDICT: PASS"], { carryOn: { threadId: "impl-0", base: "before", rounds: [] } }), { efforts: ["max"], recorded: "max" });
+  assert.deepEqual(await run(["VERDICT: PASS"], { carryOn: { threadId: "impl-0", base: "before", rounds: [], after: "restart" } }), { efforts: ["max"], recorded: "max" });
   assert.deepEqual(await run(failThenPass, { specPr, reviewOnly }), { efforts: ["max"], recorded: "max" });
   // A re-review that asks the implementer for nothing keeps what built the ticket.
   assert.deepEqual(await run(["VERDICT: PASS"], { specPr, reviewOnly }), { efforts: [], recorded: "low" });
@@ -1344,6 +1402,7 @@ test("each review's summary line and confirmed checklist items are saved with it
   assert.equal(result.outcome, "pass");
   assert.deepEqual(reported, [["The button works, but no file is saved.", [1]], ["All of `export` works.", [1, 2, 3]]]);
   assert.deepEqual(rounds.map(r => r.findings), ["## Bugs\n1. No file", "## Bugs\nNone."]);
+  assert.deepEqual(rounds[1]!.checklist, ["Has a button", "Saves a file", "Says when it is done"]);
   assert.deepEqual(rounds[0]!.look, [{ path: "src/a.ts", line: 3, note: "the write" }]);
   assert.doesNotMatch(prs[0]!.body, /CONFIRMED/);
   assert.match(prompts[1]!, /1\. Has a button\n2\. Saves a file\n3\. Says when it is done/);

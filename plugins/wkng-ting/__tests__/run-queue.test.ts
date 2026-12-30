@@ -253,7 +253,7 @@ test("a run that finishes an earlier publication or continues after a restart ke
   for (const e of [{ type: "implementer", threadId: "impl" }, { type: "base", commit: "base" }, { type: "worktree", branch: "bb/x" }, { type: "effort", effort: "max" },
     { type: "review-started", round: 1, threadId: "rev", files: 2 }] as const) earlier = applyEvent(earlier, e, now);
   await queue.enqueue({ ...job("1"), resume: earlier });
-  await queue.enqueue({ ...job("2"), carryOn: earlier });
+  await queue.enqueue({ ...job("2"), carryOn: { ...earlier, after: "restart" } });
   assert.equal(saved.length, 2);
   for (const { implementer, baseCommit, branch, rounds, effort, outcome } of saved)
     assert.deepEqual({ implementer, baseCommit, branch, rounds, effort, outcome },
