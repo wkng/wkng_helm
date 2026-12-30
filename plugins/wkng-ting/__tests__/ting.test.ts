@@ -1306,6 +1306,39 @@ test("each review's summary line and confirmed checklist items are saved with it
   assert.match(prompts[1]!, /1\. Has a button\n2\. Saves a file\n3\. Says when it is done/);
 });
 
+const knownGap = "Known gap: `src/a.ts:3` the label says 1 file. Steps: export, rename the folder, then undo twice.";
+
+test("a review with only known gaps passes, asks for no fix and keeps them on the ticket and in the spec PR", async () => {
+  const { deps, calls, prs } = fake({ verdicts: [`## Bugs\nNone.\n\n## Notes\n- ${knownGap}\n\nSUMMARY: Works, with one known gap.\nVERDICT: PASS`] });
+  const ticket = { kind: "ting" as const, spec: "S-3", ticket: "T-7", title: "Export", text: "", specText: "" };
+  deps.tracker = boardTracker(async () => ticket);
+  let record = queuedRecord("proj_a", ticket, null, "now");
+  deps.record = (_, e) => { record = applyEvent(record, e, "now"); };
+  const result = await runIssue(deps, cfg, ticket, live(), { specPr });
+  assert.deepEqual([result.outcome, result.rounds], ["pass", 1]);
+  assert.ok(!calls.some(c => c.startsWith("send")), "the implementer gets nothing to fix");
+  assert.deepEqual(record.rounds.map(r => [r.pass, r.findings?.includes(knownGap)]), [[true, true]]);
+  assert.ok(prs[0]!.body.includes(knownGap));
+});
+
+test("the review after another ticket was merged in gets the known gaps of the review that passed", async () => {
+  const { deps, prompts } = fake({ verdicts: [`## Notes\n- ${knownGap}\nVERDICT: PASS`, "VERDICT: PASS"] });
+  const ticket = { kind: "ting" as const, spec: "S-3", ticket: "T-7", title: "Export", text: "", specText: "" };
+  deps.tracker = boardTracker(async () => ticket);
+  let tip = "abc123";
+  deps.reservePublication = async () => {
+    deps.pulls.findOpenPullRequest = async () => ({ number: 84, base: "main", sha: "b".repeat(40), body: "Sibling" });
+    return { ...specPr, planningPr: 84 };
+  };
+  deps.git.requireAncestor = async () => {};
+  deps.git.fetchParent = async () => {};
+  deps.git.head = async () => tip;
+  deps.agents.send = async () => { tip = "c".repeat(40); };
+  const result = await runIssue(deps, cfg, ticket, live(), { specPr });
+  assert.deepEqual([result.outcome, result.rounds], ["pass", 2]);
+  assert.ok(prompts.at(-1)!.includes(knownGap));
+});
+
 test("a missing or malformed summary or checklist is saved as unknown and never changes the verdict", async () => {
   for (const [report, expected] of [
     ["", [null, null]],

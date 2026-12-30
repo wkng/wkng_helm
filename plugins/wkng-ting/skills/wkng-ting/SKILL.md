@@ -67,7 +67,7 @@ For an existing open PR, use Read spec → Link PR or
 `bb wkng-ting link-pr --spec N --revision R --project proj_ID --url URL` with the spec revision.
 Check `pulls` in show-plan. The link applies to tickets in that repository. Each run fetches its latest head.
 **Changes requested** means a bug was still open after five rounds, needs a product decision (the review
-ends with DECIDE), or fixes made the change much larger. The report says which. Notes in a review are not bugs and never stop a ticket. Ting hands back the worktree without pushing.
+ends with DECIDE), or fixes made the change much larger. The report says which. Notes in a review, including known gaps (proven bugs that normal use does not meet and that do no serious harm), never stop a ticket. Ting hands back the worktree without pushing.
 For UI changes, `before.png` and `after.png` are in the implementer thread's storage. Continue in thread
 to inspect the fixes. On a shared ticket use **Re-review** for a fresh review of the
 committed work. Clear bugs go back to the implementer, as in a normal run. After the user says yes, the spec thread can start it with

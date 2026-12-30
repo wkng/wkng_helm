@@ -576,7 +576,7 @@ async function runIssueSteps(
             checked = await ensureCommitted(implId, ws, base, ticket.kind);
             reconciled = implHead;
             limit = round + MAX_REVIEW_ROUNDS;
-            earlier = [];
+            earlier = [{ round, findings: verdict.findings }]; // no bugs, but its known gaps belong in the PR too
             reviewed = undefined;
             firstLines = undefined;
             continue;

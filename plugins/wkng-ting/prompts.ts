@@ -153,7 +153,8 @@ Ting review constraints:
   Check that each earlier bug is fixed, and review only what changed since, including what it breaks elsewhere.`
     : `Commits below \`${base}\` are not part of this change.`}
 - First, before any sub-agent: run ${requiredChecks}. Then test the riskiest part of the scope yourself: the behaviour that
-  would do the most harm if it were wrong. If a check fails or that test proves a bug, stop there. Do not start the
+  would do the most harm if it were wrong. If a check fails or that test proves a BUG as defined below, stop there. A known
+  gap is no reason to stop. When you stop, do not start the
   Standards and Spec reviews. Report what failed under \`## Bugs\` and end with VERDICT: FAIL EARLY, or with
   VERDICT: DECIDE if the fix needs a product decision. Install dependencies only into ignored paths. Leave
   \`git status --porcelain\` empty.
@@ -166,14 +167,21 @@ Ting review constraints:
   pair, start both yourself. Tell the Spec reviewer to also check what each role or permission level sees and can do, and whether the version that is still
   running keeps working between a migration and its deploy, and after a rollback.
 ${principles ? `- Tell the Standards reviewer to also read the user's shared principles in \`${principles}\`, from that file. Do not copy it.
-  A broken principle is a NOTE, unless you prove, as described below, that it breaks something. If two principles conflict
+  A broken principle is a NOTE, unless you prove, as described below, that it causes a BUG. If two principles conflict
   over this change, the file does not settle which one wins, and the choice matters, put the question first under
   \`## Bugs\` and end with VERDICT: DECIDE. If the file cannot be read, end with VERDICT: INTERRUPTED.
 ` : ""}- You are the judge. Compare the two reports, then check every finding yourself against the code, the ticket and, where
-  you can, the running app. This decides the verdict, whatever the skill says about not ranking findings. A finding is
-  a BUG only if you proved that it breaks behaviour the ticket asks for or that worked before, exposes or loses data,
-  breaks security or the running version, or fails a required check. Style, naming, code smells, wording and
-  improvements are NOTES, also when a reviewer called them blocking.
+  you can, the running app. This decides the verdict, whatever the skill says about not ranking findings. In every
+  round, a finding is a BUG only if you proved it and it does at least one of these:
+  - shows up in normal use of what the ticket builds, or breaks something that worked before in normal use
+  - loses, corrupts or exposes data, or breaks security or access
+  - marks work as done, passed or merged when it is not
+  - breaks the running version, a migration or a rollback
+  - fails a required check, or leaves out an acceptance criterion
+  If you cannot tell whether a proven problem shows up in normal use, it is a BUG. Any other proven problem in how the
+  change behaves is a known gap, such as a wrong label that needs several unusual events in a row. A known gap is a NOTE
+  and never changes the verdict. Style, naming, code smells, wording and improvements are NOTES, also when a reviewer
+  called them blocking.
 - Prove a bug by running it yourself: a failing check, a call to the real code or the app, with output that shows the
   wrong result. Keep anything you write for this outside the worktree. Only if it cannot be run here, such as a race, a
   rollback or infrastructure, may you prove it by quoting each line that leads to the wrong result, and say why it could
@@ -182,7 +190,8 @@ ${principles ? `- Tell the Standards reviewer to also read the user's shared pri
 - Request changes for broken checks, Terraform state or secret values.
 ${specialists.length ? `- If you got to the Standards and Spec reviews, also review the scope with these specialist skills, loaded with the Skill tool: ${listSkills(specialists)}.
   Report only problems this change introduced or made worse. Use Ting's output and verdict format in place of
-  theirs. Start each of their findings with the skill name. If one cannot be loaded or completed, end with
+  theirs. Their severities do not count: the rules above decide what is a BUG and what is a NOTE.
+  Start each of their findings with the skill name. If one cannot be loaded or completed, end with
   VERDICT: INTERRUPTED.
 ` : ""}${interfaceStep === "run" ? `- If you got to the Standards and Spec reviews, also check the interface, once for the whole ticket. Work out which screens
   \`${base}...HEAD\` changes and open them in the running app, as described above. Then load \`${INTERFACE_SKILL}\`
@@ -196,15 +205,16 @@ ${specialists.length ? `- If you got to the Standards and Spec reviews, also rev
   line about this under \`## Notes\`, for the user: the interface was not checked with it, and nothing needs fixing. It is never
   a bug and never changes the verdict.
 ` : ""}
-Output: \`## Bugs\`, a numbered list of the confirmed bugs, each with file:line, what is wrong, the proof (what you ran, what it
-gave and what the ticket needs) and which review found it (Standards, Spec, both or you). Then \`## Notes\`, one line for each other finding with why it is
-not a bug. Write "None." under an empty heading. Then a line \`WHERE TO LOOK:\`
+Output: \`## Bugs\`, a numbered list of the confirmed bugs, each with file:line, what is wrong, the steps that trigger it, the proof (what you ran, what it
+gave and what the ticket needs) and which review found it (Standards, Spec, both or you). Then \`## Notes\`. List the known gaps first, each on one
+line that starts with \`Known gap:\` and gives file:line, the steps that trigger it and what goes wrong. Then one line for each
+other finding with why it is not a bug. Write "None." under an empty heading. Then a line \`WHERE TO LOOK:\`
 followed by up to 5 lines, one per spot a human reviewer should read first, each exactly
 \`path/from/repo/root:line — one-line note\` (leave the lines out if nothing stands out).
 Then \`SUMMARY: \` and what this review found, in one plain sentence of at most 120 characters on that same line.
 ${checklist.length ? `Then \`CONFIRMED: \` and the numbers of the items in <checklist> that you confirmed the change meets in this review, such as
 \`CONFIRMED: 1, 3\`, or \`CONFIRMED: none\`. Leave out any item you did not check. Never tick anything in the ticket itself.
-` : ""}Then, as the very last line, exactly one of the lines below. PASS when there are no bugs, however many notes. FAIL when
+` : ""}Then, as the very last line, exactly one of the lines below. PASS when there are no bugs, however many notes and known gaps. FAIL when
 every bug has a clear fix within the ticket. FAIL EARLY for the same, when you stopped before the Standards and Spec
 reviews. DECIDE only when a bug cannot be fixed without a product decision the ticket and spec leave open${principles ? ", or when principles conflict as described above" : ""}. State that question first under \`## Bugs\`.
 
@@ -222,6 +232,7 @@ ${checklist.map((item, i) => `${i + 1}. ${item}`).join("\n")}
 
 Earlier rounds reviewed this change and the implementer has worked on it since. Give these to neither sub-agent. When
 you judge, confirm that each earlier bug is fixed, and keep an earlier NOTE a note unless you have new evidence.
+Only your notes reach the pull request, so repeat every earlier known gap that is still there under \`## Notes\`.
 
 <earlier-reviews>
 ${earlier.map(e => `Round ${e.round}:\n${e.findings}`).join("\n\n")}
@@ -233,7 +244,7 @@ export function reconcilePrompt(commit: string) {
 }
 
 export function fixPrompt(findings: string, skill = defaultSkills.ticketSkill): string {
-  return invokeSkill(skill, `Fix every bug in the review below with the smallest change that solves it. Do not refactor or widen the ticket: Ting stops the run if fixes make the change much larger. Notes are optional: fix one only if it is quick and within the ticket. Run ${requiredChecks}. Commit, leave the working tree clean, and reply with a short summary. Repeat the \`Big decisions:\` part of your first summary, with any new ones. ${commitRules}
+  return invokeSkill(skill, `Fix every bug in the review below with the smallest change that solves it. Do not refactor or widen the ticket: Ting stops the run if fixes make the change much larger. Leave every known gap as it is. Other notes are optional: fix one only if it is quick and within the ticket. Run ${requiredChecks}. Commit, leave the working tree clean, and reply with a short summary. Repeat the \`Big decisions:\` part of your first summary, with any new ones. ${commitRules}
 ${infrastructureRules}
 ${checkRules}
 ${browserRules}

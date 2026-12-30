@@ -47,8 +47,8 @@ An individual **Implement** goes directly to the ticket skill. **Start spec** ch
 approved revisions and dependencies itself and queues the first ticket, without a turn in the spec thread.
 
 Set **Principles file** to the absolute path of a shared principles file, and the Standards review reads it too. Ting reads the setting
-for each review and stops the run if the file cannot be read. A broken principle is a note unless the reviewer proves that it breaks
-something. A conflict between principles that matters stops the run for your decision.
+for each review and stops the run if the file cannot be read. A broken principle is a note unless the reviewer proves that it causes
+a bug that fails the review. A conflict between principles that matters stops the run for your decision.
 
 The first round reviews the whole change. A later one checks the earlier bugs and what changed since the last completed
 review. It covers the whole change again if the fix is 200 lines or more (lockfiles left out), if the fix rewrote reviewed commits, if no review was completed yet, or
@@ -58,7 +58,18 @@ Ting delegates testing strategy to the ticket skill and asks it to leave indepen
 to Ting. Each round starts a fresh reviewer thread, which runs the required checks and tests the riskiest part first.
 If either fails, the ticket goes straight back. Otherwise it runs a Standards review and a Spec review in
 separate sub-agents. It then compares them, checks every finding itself and decides which are bugs. A bug needs proof from a run, or from the code when it cannot run.
-Only confirmed bugs go back to the implementer. The rest stay as notes in the review and the PR. The review also
+It fails the review only if it does at least one of these:
+
+- shows up in normal use of what the ticket builds, or breaks something that worked before in normal use
+- loses, corrupts or exposes data, or breaks security or access
+- marks work as Done, passed or merged when it is not
+- breaks the running version, a migration or a rollback
+- fails a required check, or leaves out an acceptance criterion
+
+When the reviewer cannot tell whether a bug shows up in normal use, it counts. Any other proven bug is a note marked as a
+known gap, with the steps that trigger it and what goes wrong.
+
+Only bugs that fail the review go back to the implementer. The rest stay as notes in the review and the PR. The review also
 sums itself up in one line and names the items under the ticket's Acceptance criteria that it confirmed. Ting saves both with the round,
 or as unknown when they are missing or malformed. They never change the verdict or the ticket's text. The next
 reviewer also gets the earlier reviews when it judges. Ting stops for you when a bug needs a product
@@ -110,8 +121,8 @@ your approval. In Manual, you tick it when editing the ticket.
 
 When such a ticket changes interface files, one review opens the changed screens in the running app and checks them with the skill.
 This is the first review that gets past the required checks, so it happens once per ticket. Later rounds and a **Re-review** only
-confirm that the bugs it found are fixed. Implementing the ticket again starts over. Its findings follow the same rule: only what
-is proven to break something is a bug.
+confirm that the bugs it found are fixed. Implementing the ticket again starts over. Its findings follow the same rule for
+what fails a review.
 
 When a ticket changes interface files without naming the skill, the review has a note about it and runs no check. The note never
 changes the verdict. GitHub and legacy markdown tickets cannot name specialists, so they get neither.
