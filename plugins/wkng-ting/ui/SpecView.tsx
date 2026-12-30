@@ -46,6 +46,7 @@ export function SpecView({ spec, project, projects, alert }: { spec: Spec; proje
       case "stop": return void work.stop();
       case "bringBack": return void work.bringBack();
       case "approve": return void work.approveTicket(spec.tickets.find(t => t.id === action.ticket)!);
+      case "reReview": return void work.reviewTicket(spec.tickets.find(t => t.id === action.ticket)!);
       case "accept": case "finalReview": return void work.approveReview();
       case "plan": return void planWith(DEFAULT_GRILL);
       case "readReview": return setDialog("review");
@@ -157,9 +158,11 @@ function Step({ name, spec, now, tickets, open }: { name: Column; spec: Spec; no
               <button type="button" onClick={() => open(`T-${t.id}`)}
                 className={cn("flex w-full flex-col gap-1 rounded-lg border border-border bg-popover p-4 text-left hover:bg-accent", focus)}>
                 <span className="text-[14px] leading-5 font-medium wrap-anywhere">{t.title}</span>
-                {line && <span className={cn("line-clamp-4 text-[13px] leading-4 wrap-anywhere", toneText[line.tone])}>
-                  {t.state.mark === "needs you" && <span className="sr-only">Needs you: </span>}{line.text}
-                </span>}
+                <span className={cn("line-clamp-4 text-[13px] leading-4 wrap-anywhere", secondary)}>
+                  <span className="whitespace-nowrap">T-{t.id}</span>{line && <>
+                    {" · "}<span className={toneText[line.tone]}>{t.state.mark === "needs you" && <span className="sr-only">Needs you: </span>}{line.text}</span>
+                  </>}
+                </span>
               </button>
             </li>
           );

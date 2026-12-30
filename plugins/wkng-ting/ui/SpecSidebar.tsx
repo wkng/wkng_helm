@@ -322,7 +322,7 @@ function SpecList({ project, selected, shared }: { shared?: PluginRpcResult<type
               )}
               <nav aria-label="Specs" className="-mx-0.5 flex min-h-0 flex-col gap-1 overflow-y-auto px-0.5">
                 {byTab[tab].map((s) => (
-                  <SpecRow key={s.id} spec={s} doneWord={doneWord} current={selected === s.id} onOpen={() => open(s.id, null)} />
+                  <SpecRow key={s.id} spec={s} number={shared ? s.id : null} doneWord={doneWord} current={selected === s.id} onOpen={() => open(s.id, null)} />
                 ))}
               </nav>
             </>
@@ -378,7 +378,7 @@ function SearchResults({
             className={rowClass(hit.kind === "spec" && selected === hit.id)}
           >
             <span className="flex items-baseline gap-2">
-              <span className="shrink-0 font-mono text-[11px] text-muted-foreground">{hit.kind === "spec" ? "spec" : hit.label}</span>
+              <span className="shrink-0 font-mono text-[11px] text-muted-foreground">{hit.kind === "spec" && !plans ? "spec" : hit.label}</span>
               <span className="truncate text-[13px] font-medium">{hit.title}</span>
             </span>
             {hit.spec && <span className="truncate text-[11px] text-muted-foreground">in {hit.spec.title}</span>}
@@ -417,7 +417,8 @@ function DraftList({ drafts, error }: { drafts: DraftItem[] | undefined; error: 
   );
 }
 
-function SpecRow({ spec: s, doneWord, current, onOpen }: { spec: Spec; doneWord: string; current: boolean; onOpen: () => void }) {
+/** `number`: shown for Ting's own specs. */
+function SpecRow({ spec: s, number, doneWord, current, onOpen }: { spec: Spec; number: string | null; doneWord: string; current: boolean; onOpen: () => void }) {
   const flag =
     s.needsYou > 0
       ? { text: `${s.needsYou} ${s.needsYou === 1 ? "needs" : "need"} you`, tone: "text-warning" }
@@ -451,6 +452,7 @@ function SpecRow({ spec: s, doneWord, current, onOpen }: { spec: Spec; doneWord:
         ]}
       />
       <span className="text-[11px] text-muted-foreground">
+        {number && `${number} · `}
         {s.total === 0
           ? "Spec written · make tickets"
           : `${s.completed} / ${s.total} ${doneWord}${s.running ? ` · ${s.running} running` : ""}`}

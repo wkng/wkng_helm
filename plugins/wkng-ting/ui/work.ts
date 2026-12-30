@@ -10,6 +10,7 @@ const pins = (tickets: Ticket[]) => tickets.map(({ id, revision }) => ({ id, rev
 export function useWork(spec: Spec) {
   const manage = experimental_useRpcMutation({ contract: rpcContract, method: "manageSpec" });
   const run = experimental_useRpcMutation({ contract: rpcContract, method: "runTicket" });
+  const reReview = experimental_useRpcMutation({ contract: rpcContract, method: "reReview" });
   const stop = experimental_useRpcMutation({ contract: rpcContract, method: "stopTicket" });
   const back = experimental_useRpcMutation({ contract: rpcContract, method: "bringBack" });
   const [error, setError] = useState<string | null>(null);
@@ -54,6 +55,11 @@ export function useWork(spec: Spec) {
     /** Approves the text of a ticket that waits for an answer, and that of its spec. */
     approveTicket: (t: Ticket) => attempt(() => approve(spec, [t])),
     startTicket: (t: Ticket) => attempt(() => startTicket(t)),
+    /** Reviews the saved code again. Like starting, the click approves a changed ticket. */
+    reviewTicket: (t: Ticket) => attempt(async () => {
+      await approve(spec, [t]);
+      await reReview.mutate({ project: t.project!, spec: `S-${spec.id}`, ticket: `T-${t.id}` });
+    }),
     stopTicket: (t: Ticket) => attempt(() => stop.mutate({ id: t.id })),
   };
 }

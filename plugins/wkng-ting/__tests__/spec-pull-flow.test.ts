@@ -426,7 +426,7 @@ test("a passed ticket is Done before the merge and releases the next one on the 
   const f = setup(t);
   const add = await f.shared();
   const a = await add("First", "proj_web"), b = await add("Second", "proj_web", a.id), c = await add("Third", "proj_web", a.id);
-  assert.equal((await f.ticket(b.id)).state.line, "Waits for “First”");
+  assert.equal((await f.ticket(b.id)).state.line, `Waits for T-${a.id} “First”`);
   await assert.rejects(f.run(b.id), /Waiting for T-1/);
   await f.run(a.id);
   assert.equal(f.pass(), 100);
@@ -475,7 +475,7 @@ test("changes requested on GitHub take Done back until the fix is approved", asy
   f.hub.requestChanges(100);
   await f.reconcile();
   assert.equal((await f.ticket(a.id)).state.column, "Review");
-  assert.deepEqual((await f.board()).state, { state: "Needs you", line: "“First”: Changes requested" });
+  assert.deepEqual((await f.board()).state, { state: "Needs you", line: `T-${a.id} “First”: Changes requested` });
   await assert.rejects(f.done(a.id), /not passed review/);
   f.hub.land((await f.board()).branch, "Fix");
   await f.reconcile();
@@ -2032,7 +2032,7 @@ test("an answer continues only the ticket that asked, in its own thread, and the
   await f.ended(f.a);
   await f.reconcile();
   const asked = await f.board();
-  assert.deepEqual([asked.state.state, asked.state.line], ["Needs you", "“First”: Which date counts?"]);
+  assert.deepEqual([asked.state.state, asked.state.line], ["Needs you", `T-${f.a} “First”: Which date counts?`]);
   assert.deepEqual([asked.tickets[0]!.state.column, asked.tickets[0]!.state.line, asked.tickets[0]!.state.mark], ["To do", "Which date counts?", "needs you"]);
   assert.equal(f.pushes.length, 1);
   assert.match(f.sent.at(-1)!, /T-1 has a question/);

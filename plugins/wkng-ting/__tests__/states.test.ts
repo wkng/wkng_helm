@@ -33,8 +33,8 @@ const table: [name: string, facts: Partial<SpecFacts>, state: string, line: stri
   ["an unapproved plan", { approved: false }, "Waiting for approval", "Approve the plan to start"],
   ["approved tickets", {}, "Ready to run", "Ready to run"],
   ["a ticket added to finished work", { tickets: [done(1), ticket(2)], pulls: [pull()], finalReview: "passed" }, "Ready to run", "Ready to run"],
-  ["writing code", { tickets: [writing(1), ticket(2)] }, "Running", "Building “Ticket 1”"],
-  ["reviewing", { tickets: [ticket(1, { running: true, run: { phase: "reviewing", rounds: 2, outcome: null } })] }, "Running", "Reviewing “Ticket 1”"],
+  ["writing code", { tickets: [writing(1), ticket(2)] }, "Running", "Building T-1 “Ticket 1”"],
+  ["reviewing", { tickets: [ticket(1, { running: true, run: { phase: "reviewing", rounds: 2, outcome: null } })] }, "Running", "Reviewing T-1 “Ticket 1”"],
   ["a run between two tickets", { session: live }, "Running", "Starting the next ticket"],
   ["a run that waits for a merge while another ticket could start", { strategy: "single", session: live, pulls: [pull()],
     tickets: [done(1), ticket(2, { after: 1, project: "proj_api" }), ticket(3)] }, "Needs you", "Merge PR #55 to continue"],
@@ -44,19 +44,19 @@ const table: [name: string, facts: Partial<SpecFacts>, state: string, line: stri
   ["low on tokens without a run", { lowTokens: { left: 18, resetsAt: null } }, "Ready to run", "Ready to run"],
   ["paused by the user", { session: paused }, "Paused", "You paused it"],
   ["paused while a ticket finishes", { session: paused, tickets: [writing(1), ticket(2)] }, "Paused", "1 ticket still finishing"],
-  ["one failure and nothing running", { tickets: [stuck(1), ticket(2)] }, "Stopped", "“Ticket 1” still had bugs after 5 reviews"],
+  ["one failure and nothing running", { tickets: [stuck(1), ticket(2)] }, "Stopped", "T-1 “Ticket 1” still had bugs after 5 reviews"],
   ["one failure while the rest continues", { tickets: [stuck(1), writing(2)] }, "Running", /Ticket 2/],
   ["one failure in a run that continues", { tickets: [stuck(1), ticket(2)], session: live }, "Running", "Starting the next ticket"],
-  ["old failures while a new run starts its last ticket", { tickets: [stuck(1), stuck(2), writing(3)], session: { ...live, remaining: 0 } }, "Running", "Building “Ticket 3”"],
+  ["old failures while a new run starts its last ticket", { tickets: [stuck(1), stuck(2), writing(3)], session: { ...live, remaining: 0 } }, "Running", "Building T-3 “Ticket 3”"],
   ["two failures in a run that paused", { tickets: [stuck(1), stuck(2), writing(3)], session: { ...live, paused: true } }, "Stopped", /Ticket 1/],
   ["two failures", { tickets: [stuck(1), ended(2, { kind: "fail", reason: "The token expired" }), writing(3)] }, "Stopped", /Ticket 1/],
-  ["a run that crashed", { tickets: [ticket(1, { result: "Interrupted", run: { phase: "implementing", rounds: 0, outcome: null } })] }, "Stopped", "“Ticket 1” was interrupted"],
-  ["stopped by the user", { tickets: [ended(1, { kind: "stopped" })] }, "Stopped", "“Ticket 1” was stopped, code is saved"],
-  ["a question while the rest continues", { tickets: [asking(1), writing(2)] }, "Needs you", "“Ticket 1”: A bug needs your decision."],
+  ["a run that crashed", { tickets: [ticket(1, { result: "Interrupted", run: { phase: "implementing", rounds: 0, outcome: null } })] }, "Stopped", "T-1 “Ticket 1” was interrupted"],
+  ["stopped by the user", { tickets: [ended(1, { kind: "stopped" })] }, "Stopped", "T-1 “Ticket 1” was stopped, code is saved"],
+  ["a question while the rest continues", { tickets: [asking(1), writing(2)] }, "Needs you", "T-1 “Ticket 1”: A bug needs your decision."],
   ["two questions are not two failures", { tickets: [asking(1), asking(2)] }, "Needs you", /decision/],
-  ["an agent that asks, among failures", { tickets: [question(1), stuck(2), stuck(3)] }, "Needs you", "“Ticket 1”: Which date counts?"],
-  ["changes requested on GitHub", { tickets: [ticket(1, { status: "review", pr: PR, syncNote: "Changes requested" })] }, "Needs you", "“Ticket 1”: Changes requested"],
-  ["follow-up commits nobody reviewed", { tickets: [{ ...stuck(1), syncNote: "Awaiting re-review" }] }, "Needs you", "“Ticket 1”: Awaiting re-review"],
+  ["an agent that asks, among failures", { tickets: [question(1), stuck(2), stuck(3)] }, "Needs you", "T-1 “Ticket 1”: Which date counts?"],
+  ["changes requested on GitHub", { tickets: [ticket(1, { status: "review", pr: PR, syncNote: "Changes requested" })] }, "Needs you", "T-1 “Ticket 1”: Changes requested"],
+  ["follow-up commits nobody reviewed", { tickets: [{ ...stuck(1), syncNote: "Awaiting re-review" }] }, "Needs you", "T-1 “Ticket 1”: Awaiting re-review"],
   ["a run that Ting could not continue while a ticket finishes", { tickets: [writing(1), ticket(2)], session: { ...live, paused: true, halted: "blocked", message: "Spec changed." } }, "Needs you", "Spec changed."],
   ["a run that Ting could not continue", { session: { ...live, paused: true, halted: "blocked", message: "Spec changed." } }, "Needs you", "Spec changed."],
   ["a pull request closed without a merge", { tickets: allDone, pulls: [pull({ state: "closed" })] }, "Needs you", "PR #55 was closed without a merge"],
@@ -66,7 +66,7 @@ const table: [name: string, facts: Partial<SpecFacts>, state: string, line: stri
   ["one ticket left after a final review had findings", { tickets: [done(1)], pulls: [pull()], finalReview: "due" }, "Final review", "The ticket is Done. The final review has not run yet"],
   ["a finding closed without a fix", { tickets: allDone, pulls: [pull()], finalReview: "turnedDown" }, "Needs you", /closed without a fix/],
   ["too many final reviews, with a ticket sent back", { tickets: [done(1), ticket(2, { finding: "Wrong total" })], pulls: [pull()], finalReview: { stopped: "Still had problems after 5 final reviews" } }, "Stopped", /5 final reviews/],
-  ["a ticket the final review asks for", { tickets: [done(1), done(2), ticket(3, { status: "todo", finding: "Missing" })], pulls: [pull()] }, "Needs you", "“Ticket 3”: The final review asks for this ticket"],
+  ["a ticket the final review asks for", { tickets: [done(1), done(2), ticket(3, { status: "todo", finding: "Missing" })], pulls: [pull()] }, "Needs you", "T-3 “Ticket 3”: The final review asks for this ticket"],
   ["a failed check", { tickets: allDone, pulls: [pull({ checks: "failing" })], finalReview: "passed" }, "Fixing checks", "Checks failed on PR #55"],
   ["a conflict", { tickets: allDone, pulls: [pull({ conflict: true })], finalReview: "passed" }, "Fixing checks", "PR #55 has conflicts"],
   ["checks that have not finished", { tickets: allDone, pulls: [pull({ checks: "pending" })], finalReview: "passed" }, "Fixing checks", "Waiting for checks on PR #55"],
@@ -76,7 +76,7 @@ const table: [name: string, facts: Partial<SpecFacts>, state: string, line: stri
   ["a check that still fails", { tickets: allDone, pulls: [pull({ checks: "failing", failing: ["test"], fixFailed: true })], finalReview: "passed" }, "Needs you", "Checks still fail on PR #55: test"],
   ["a conflict the agent could not fix", { tickets: allDone, pulls: [pull({ conflict: true, fixFailed: true })], finalReview: "passed" }, "Needs you", "PR #55 still has conflicts"],
   ["a check that still fails, with something to ask about another ticket", { pulls: [pull({ checks: "failing", fixFailed: true, fixTicket: 1 })],
-    tickets: [{ ...stuck(1), syncNote: "Awaiting re-review" }, asking(2)] }, "Needs you", "“Ticket 2”: A bug needs your decision."],
+    tickets: [{ ...stuck(1), syncNote: "Awaiting re-review" }, asking(2)] }, "Needs you", "T-2 “Ticket 2”: A bug needs your decision."],
   ["conflicts nobody knows about", { tickets: allDone, pulls: [pull({ conflict: null })], finalReview: "passed" }, "Fixing checks", "Waiting for GitHub to look for conflicts on PR #55"],
   ["checks Ting may not read", { tickets: allDone, pulls: [pull({ checks: "unreadable" })], finalReview: "passed" }, "Needs you", /can't read the checks on PR #55/],
   ["checks Ting may not read, on a pull request that holds up the rest", { pulls: [pull({ checks: "unreadable" })],
@@ -165,7 +165,7 @@ test("a dependency holds a ticket until it is Done, and one in another repositor
     const all = facts({ tickets: [first, second], pulls: [pull()] });
     return { ticket: ticketState(all, second), spec: specState(all) };
   };
-  assert.equal(view(ticket(1), next).ticket.line, "Waits for “Ticket 1”");
+  assert.equal(view(ticket(1), next).ticket.line, "Waits for T-1 “Ticket 1”");
   assert.deepEqual(view(done(1), next).ticket.waitsFor, null);
   assert.equal(view(done(1), next).spec.state, "Ready to run");
 

@@ -221,11 +221,12 @@ const lineTone: Record<SpecState, string> = {
   Paused: secondary, "Waiting for tokens": secondary, "Ready to run": secondary, Draft: secondary, Merged: secondary, Dropped: secondary,
 };
 
-function StateLine({ spec: { state: s, pullRequests } }: { spec: Spec }) {
+/** The number comes first, in the quiet color of the rest of the row. */
+function StateLine({ spec: { id, state: s, pullRequests }, className }: { spec: Spec; className?: string }) {
   const leftOpen = s.state === "Dropped" && pullRequests.some(p => p.state === "open");
   return (
-    <span className={cn("line-clamp-2 min-w-0 flex-1 text-[13px] leading-4.5 break-words", leftOpen ? "text-warning" : lineTone[s.state])}>
-      <span className="sr-only">{s.state}: </span>{datedLine(s, new Date())}
+    <span className={cn("line-clamp-2 min-w-0 flex-1 text-[13px] leading-4.5 break-words", secondary, className)}>
+      <span className="whitespace-nowrap">S-{id}</span>{" · "}<span className={leftOpen ? "text-warning" : lineTone[s.state]}><span className="sr-only">{s.state}: </span>{datedLine(s, new Date())}</span>
     </span>
   );
 }
@@ -284,7 +285,7 @@ function SpecCard({ spec, open }: { spec: Spec; open: Open }) {
         className={cn("flex w-full flex-col gap-3.5 rounded-lg border border-border bg-popover p-4 text-left hover:bg-accent", focus)}>
         <span className="flex w-full flex-col gap-1">
           <span className="line-clamp-2 text-sm leading-5 font-medium break-words">{spec.title}</span>
-          <StateLine spec={spec} />
+          <StateLine spec={spec} className="line-clamp-3" />
         </span>
         {progress.total > 0 && (
           <span className="flex w-full items-center gap-2.5">

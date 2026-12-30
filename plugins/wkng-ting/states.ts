@@ -71,7 +71,7 @@ export type SpecFacts = Tickets & {
   finalReview: "running" | "passed" | "turnedDown" | "due" | { stopped: string } | null;
 };
 
-const named = (t: StoredTicket) => `“${t.title}”`;
+export const named = (t: Pick<StoredTicket, "id" | "title">) => `T-${t.id} “${t.title}”`;
 const prNumber = (url: string) => Number(url.split("/").pop());
 
 export function eligible(t: TicketFacts) {
@@ -144,6 +144,11 @@ function problem(plan: Tickets, t: TicketFacts): { kind: "person" | "failed" | "
   if (t.status === "review") return { kind: "person", line: "In review" };
   if (outcome?.kind === "approved") return { kind: "person", line: "Approved, not published yet" };
   return t.run && !outcome ? { kind: "failed", line: "Interrupted" } : null;
+}
+
+/** Saved code that only waits for a new review, which can start now. Without a pull request a pass also publishes it, and that has to wait for the tickets before it. */
+export function awaitsReview(plan: Tickets, t: TicketFacts) {
+  return !!t.project && !!t.run?.rounds && problem(plan, t)?.line === "Awaiting re-review" && (!!t.pr || (t.status === "ready" && !waitsFor(plan, t)));
 }
 
 /** What a final review found in a ticket: the problem in one line, and the rest of what it said. */

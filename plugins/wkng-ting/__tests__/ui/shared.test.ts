@@ -31,6 +31,8 @@ test("shared search opens tickets in the current board even for a different targ
     assert.equal(sharedPath("proj_a", hit.spec?.id, hit.id), "proj_a/~backlog/7/T-9");
   }
   assert.equal(searchPlans([plan], "S-7")[0].kind, "spec");
+  assert.deepEqual(searchPlans([plan], "s-7/T-9").map(hit => hit.id), ["T-9"]);
+  assert.deepEqual(searchPlans([plan], "S-8/T-9"), []);
 });
 
 test("unassigned and missing targets cannot launch, runs and PRs use the original groups", () => {
@@ -126,6 +128,8 @@ test("search finds a merged ticket by its number, and says when it was merged", 
     assert.deepEqual(specs, []);
     assert.deepEqual(tickets.map(t => [t.plan.id, t.ticket.id, t.merged]), [[12, 31, { at: "2026-12-11T09:00:00Z" }]]);
   }
+  assert.deepEqual(found(" s-12/T-31 "), { specs: [], tickets: [31] });
+  assert.deepEqual(found("S-13/T-31"), { specs: [], tickets: [] }, "the ticket is in another spec");
   for (const q of ["31", "#31"]) assert.deepEqual(found(q), { specs: [31], tickets: q === "31" ? [31, 131] : [31] }, "the exact number comes first");
   assert.equal(searchBacklog(backlog, "read").tickets[0]!.merged, null);
   const unknown = [{ ...backlog[0]!, pullRequests: [], state: merged }];

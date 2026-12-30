@@ -174,7 +174,7 @@ export function ReviewTab({ input, approve, synced, done, pr, canRetry, canResol
       footerClassName="items-center py-4 pr-5 pl-7"
       footer={
         <>
-          {!done && r?.implementer && r.branch && r.baseCommit && r.rounds.length > 0 && !isActive(r) && r.outcome?.kind !== "pass" && /^S-\d+$/.test(input.spec) && (
+          {!done && r?.implementer && r.branch && r.baseCommit && r.rounds.length > 0 && !isActive(r) && (r.outcome?.kind !== "pass" || synced === "Awaiting re-review") && /^S-\d+$/.test(input.spec) && (
             <Button variant="primary" title={pr ? "Review the committed changes in the existing worktree without pushing." : "Review the committed changes in the existing worktree. A pass publishes them."} disabled={reReview.isPending}
               onClick={() => (approve?.() ?? Promise.resolve()).then(() => reReview.mutate(input)).catch(() => undefined)}>Re-review</Button>
           )}

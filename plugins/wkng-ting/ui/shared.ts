@@ -62,17 +62,26 @@ export function ticketView(plan: Plan, t: Ticket, projects: Projects): TicketDet
     blocking: plan.tickets.filter(b => b.after === t.id).map(b => ref(b)) };
 }
 
+/** The ticket that a full number such as "S-12/T-110" names, as a list; null when the query is not one. */
+function byFullNumber<P extends Plan>(plans: P[], query: string) {
+  const [, spec, ticket] = /^s-(\d{1,9})\/t-(\d{1,9})$/i.exec(query.trim()) ?? [];
+  if (!ticket) return null;
+  return plans.filter(plan => plan.id === Number(spec)).flatMap(plan =>
+    (plan.tickets as P["tickets"][number][]).filter(t => t.id === Number(ticket)).map(t => ({ plan, ticket: t })));
+}
+
 export function searchPlans(plans: Plan[], query: string) {
+  const ticketHit = (plan: Plan, t: Ticket): SearchHit =>
+    ({ kind: "ticket", id: "T-" + t.id, label: "T-" + t.id, title: t.title, spec: { id: "S-" + plan.id, title: plan.title } });
+  const exact = byFullNumber(plans, query);
+  if (exact) return exact.map(({ plan, ticket }) => ticketHit(plan, ticket));
   const hits: SearchHit[] = [];
   for (const plan of plans) {
     const spec = { id: "S-" + plan.id, title: plan.title };
     if (matchesSearch({ id: String(plan.id), title: spec.id + " " + plan.title }, query))
       hits.push({ ...spec, kind: "spec", label: spec.id, spec: null });
-    for (const t of plan.tickets) {
-      const id = "T-" + t.id;
-      if (matchesSearch({ id: String(t.id), title: id + " " + t.title }, query))
-        hits.push({ kind: "ticket", id, label: id, title: t.title, spec });
-    }
+    for (const t of plan.tickets)
+      if (matchesSearch({ id: String(t.id), title: `T-${t.id} ${t.title}` }, query)) hits.push(ticketHit(plan, t));
   }
   return hits;
 }
@@ -100,6 +109,8 @@ export function searchBacklog<P extends Plan>(plans: P[], input: string) {
   const best = <T,>(hits: { hit: T; rank: number | null }[]) =>
     hits.filter(h => h.rank !== null).sort((a, b) => a.rank! - b.rank!).map(h => h.hit);
   if (!query) return { specs: [], tickets: [] };
+  const exact = byFullNumber(plans, query);
+  if (exact) return { specs: [], tickets: exact.map(hit => ({ ...hit, merged: mergedOn(hit.plan, hit.ticket) })) };
   return {
     specs: best(plans.map(plan => ({ hit: plan, rank: rank("S", plan, query) }))),
     tickets: best(plans.flatMap(plan => (plan.tickets as P["tickets"][number][]).map(ticket =>

@@ -31,36 +31,37 @@ function spec(over: Partial<SpecFacts> = {}, page: Partial<Spec> = {}): Spec {
     approved: facts.approved, tickets: facts.tickets.map(t => ({ approved: true, ...t, state: ticketState(facts, t) })), ...page } as unknown as Spec;
 }
 const buttons = (actions: { label: string; primary?: true }[]) => actions.map(a => a.primary ? `*${a.label}` : a.label).join(", ");
+const awaiting = (id: number, over: Part = {}) => ({ ...buggy(id), syncNote: "Awaiting re-review", ...over });
 const heading = ({ label, details }: ReturnType<typeof specHeading>) => [label, ...details].join(" · ");
 const finished = [done(1), done(2)];
 
 test("a spec's page says where it is and offers what can be done about it", () => {
   const rows: [Spec, string, string][] = [
-    [spec({ tickets: [], pulls: [] }), "Draft · no tickets yet", "*Plan in chat"],
-    [spec({ pulls: [] }), "Ready to run · 0 of 2 done", "Open thread, *Run"],
-    [spec({ pulls: [], approved: false }), "Needs you · approve the plan · 0 of 2 done", "Open thread, *Approve and run"],
-    [spec({ tickets: [done(1), writing(2)] }), "Running · 1 of 2 done · PR #55", "Open thread, Pause"],
-    [spec({ tickets: [done(1), asking(2)] }), "Needs you · 1 question · 1 of 2 done · PR #55", "*Answer"],
-    [spec({ tickets: [asking(1), writing(2)] }), "Needs you · 1 question · 0 of 2 done · PR #55", "Pause, *Answer"],
-    [spec({ tickets: [done(1), buggy(2)] }), "Stopped · 1 of 2 done · PR #55", "Open thread, *Retry"],
-    [spec({ tickets: [done(1), writing(2), ticket(3)], session: { ...session, paused: true, halted: "user" } }), "Paused · 1 ticket still finishing · 1 of 3 done · PR #55", "Open thread, *Resume"],
-    [spec({ tickets: finished, pulls: [pull({ state: "merged", mergedAt: at(9, 0) })] }), "Merged · today · 2 tickets · PR #55", "Open thread, Open PR #55"],
-    [spec({ tickets: finished, finalReview: "running" }), "Final review · 2 of 2 done · PR #55", "Open thread, Stop"],
-    [spec({ tickets: [done(1), writing(2, { finding: "T-2: Hides dropped specs" })] }), "Fixing · 1 of 2 done · PR #55", "Open thread, Pause"],
-    [spec({ tickets: [done(1), writing(2)], pulls: [pull({ checks: "failing", failing: ["typecheck"], fixTicket: 2 })] }), "Fixing checks · 1 of 2 done · PR #55", "Open thread, Stop"],
-    [spec({ tickets: [done(1), ticket(2)], session, lowTokens: { left: 18, resetsAt: null } }), "Waiting for tokens · 1 of 2 done · PR #55", "Open thread, Pause"],
-    [spec({ tickets: finished, finalReview: "passed" }), "Ready to merge · 2 of 2 done · PR #55", "Open thread, Code changes, *Open PR #55"],
-    [spec({ tickets: [done(1), ticket(2)], droppedAt: at(9, 0) }), "Dropped · today · 1 of 2 done", "Open thread, Bring back"],
-    [spec({ tickets: finished, pulls: [pull({ state: "closed" })] }), "Needs you · 2 of 2 done", "Open thread, *Open PR #55"],
-    [spec({ tickets: finished, finalReview: "turnedDown" }), "Needs you · 2 of 2 done · PR #55", "Open thread, *Accept without changes"],
-    [spec({ tickets: finished, finalReview: { stopped: "Still had problems" } }), "Stopped · 2 of 2 done · PR #55", "Open thread, *Run final review"],
+    [spec({ tickets: [], pulls: [] }), "Draft · S-1 · no tickets yet", "*Plan in chat"],
+    [spec({ pulls: [] }), "Ready to run · S-1 · 0 of 2 done", "Open thread, *Run"],
+    [spec({ pulls: [], approved: false }), "Needs you · S-1 · approve the plan · 0 of 2 done", "Open thread, *Approve and run"],
+    [spec({ tickets: [done(1), writing(2)] }), "Running · S-1 · 1 of 2 done · PR #55", "Open thread, Pause"],
+    [spec({ tickets: [done(1), asking(2)] }), "Needs you · S-1 · 1 question · 1 of 2 done · PR #55", "*Answer"],
+    [spec({ tickets: [asking(1), writing(2)] }), "Needs you · S-1 · 1 question · 0 of 2 done · PR #55", "Pause, *Answer"],
+    [spec({ tickets: [done(1), buggy(2)] }), "Stopped · S-1 · 1 of 2 done · PR #55", "Open thread, *Retry"],
+    [spec({ tickets: [done(1), writing(2), ticket(3)], session: { ...session, paused: true, halted: "user" } }), "Paused · S-1 · 1 ticket still finishing · 1 of 3 done · PR #55", "Open thread, *Resume"],
+    [spec({ tickets: finished, pulls: [pull({ state: "merged", mergedAt: at(9, 0) })] }), "Merged · S-1 · today · 2 tickets · PR #55", "Open thread, Open PR #55"],
+    [spec({ tickets: finished, finalReview: "running" }), "Final review · S-1 · 2 of 2 done · PR #55", "Open thread, Stop"],
+    [spec({ tickets: [done(1), writing(2, { finding: "T-2: Hides dropped specs" })] }), "Fixing · S-1 · 1 of 2 done · PR #55", "Open thread, Pause"],
+    [spec({ tickets: [done(1), writing(2)], pulls: [pull({ checks: "failing", failing: ["typecheck"], fixTicket: 2 })] }), "Fixing checks · S-1 · 1 of 2 done · PR #55", "Open thread, Stop"],
+    [spec({ tickets: [done(1), ticket(2)], session, lowTokens: { left: 18, resetsAt: null } }), "Waiting for tokens · S-1 · 1 of 2 done · PR #55", "Open thread, Pause"],
+    [spec({ tickets: finished, finalReview: "passed" }), "Ready to merge · S-1 · 2 of 2 done · PR #55", "Open thread, Code changes, *Open PR #55"],
+    [spec({ tickets: [done(1), ticket(2)], droppedAt: at(9, 0) }), "Dropped · S-1 · today · 1 of 2 done", "Open thread, Bring back"],
+    [spec({ tickets: finished, pulls: [pull({ state: "closed" })] }), "Needs you · S-1 · 2 of 2 done", "Open thread, *Open PR #55"],
+    [spec({ tickets: finished, finalReview: "turnedDown" }), "Needs you · S-1 · 2 of 2 done · PR #55", "Open thread, *Accept without changes"],
+    [spec({ tickets: finished, finalReview: { stopped: "Still had problems" } }), "Stopped · S-1 · 2 of 2 done · PR #55", "Open thread, *Run final review"],
   ];
   for (const [s, line, actions] of rows) assert.deepEqual([heading(specHeading(s, now)), buttons(specActions(s))], [line, actions]);
 });
 
 test("a text that changed while its ticket asks something is approved from the spec and the ticket", () => {
   const edited = { ...asking(1), approved: false };
-  for (const [s, title] of [[spec({ tickets: [edited, ticket(2)] }), "“Ticket 1” changed after you approved it"], [spec({ approved: false, tickets: [asking(1), ticket(2)] }), "The spec changed after you approved it"]] as const) {
+  for (const [s, title] of [[spec({ tickets: [edited, ticket(2)] }), "T-1 “Ticket 1” changed after you approved it"], [spec({ approved: false, tickets: [asking(1), ticket(2)] }), "The spec changed after you approved it"]] as const) {
     assert.equal(buttons(specActions(s)), "Answer, *Approve changes");
     assert.equal(buttons(ticketActions(s, s.tickets[0]!)), "Answer in chat, *Approve changes");
     assert.equal(specBanner(s, now)?.title, title);
@@ -116,7 +117,7 @@ test("a button that starts work shows only when it has something to start", () =
   const held = spec({ tickets: [done(1), other, todo, ticket(3, { after: 2 })], session: blocked });
   assert.equal(held.state.state, "Needs you");
   assert.equal(buttons(specActions(held)), "Open thread");
-  assert.deepEqual(specBanner(held, now), { title: "Waiting on prerequisites.", text: "Open “Ticket 2” and choose Edit to make it ready.", action: undefined });
+  assert.deepEqual(specBanner(held, now), { title: "Waiting on prerequisites.", text: "Open T-2 “Ticket 2” and choose Edit to make it ready.", action: undefined });
   const freed = spec({ tickets: [done(1), ticket(2), ticket(3, { after: 2 })], session: blocked });
   assert.equal(buttons(specActions(freed)), "Open thread, *Resume");
   assert.equal(specBanner(freed, now)?.text, undefined);
@@ -134,7 +135,7 @@ test("a paused spec that waits for another repository's pull request names it an
   const waits = (over: Partial<PullFact>) => spec({ tickets: [done(1, { project: "proj_api", repository: "team/api", pr: API, unmerged: API }), ticket(2, { after: 1 })],
     pulls: [pull({ url: API, repository: "team/api", number: 200, ...over })], session: { ...session, paused: true, halted: "user" } });
   for (const [s, title, text] of [
-    [waits({ checks: "pending" }), "“Ticket 2” waits for PR #200 to merge", "Choose Resume, and it starts after the merge."],
+    [waits({ checks: "pending" }), "T-2 “Ticket 2” waits for PR #200 to merge", "Choose Resume, and it starts after the merge."],
     [waits({ checks: "failing", failing: ["typecheck"] }), "1 of 4 checks failed on PR #200", "Typecheck failed. Choose Resume, and the agent fixes it."],
   ] as const) {
     assert.equal(s.state.state, "Paused");
@@ -153,7 +154,7 @@ test("a spec without a planning thread starts one ticket at a time, and stops in
 
 test("a card names the next ticket only while the user picks what to run", () => {
   const lines = (s: Spec) => s.tickets.map(t => cardLine(s, t, now)?.text ?? null);
-  assert.deepEqual(lines(spec({ tickets: [ticket(1), ticket(2), ticket(3, { after: 2 })], pulls: [] })), ["Next", null, "Waits for “Ticket 2”"]);
+  assert.deepEqual(lines(spec({ tickets: [ticket(1), ticket(2), ticket(3, { after: 2 })], pulls: [] })), ["Next", null, "Waits for T-2 “Ticket 2”"]);
   assert.deepEqual(lines(spec({ tickets: [done(1), writing(2), ticket(3)] })), ["Today", "Writing code · 12 min", null]);
   assert.deepEqual(lines(spec({ tickets: finished, finalReview: "running" })), [null, null]);
   assert.deepEqual(lines(spec({ tickets: [done(1), writing(2, { finding: "T-2: Hides dropped specs" })] })), [null, "Fixing: hides dropped specs"]);
@@ -163,7 +164,7 @@ test("a ticket's page says where it is and offers what can be done about it", ()
   const fixing = ticket(2, { running: true, run: run({ phase: "fixing", rounds: 2, bugs: 2 }) });
   const rows: [Part & { id: number }, string, string][] = [
     [ticket(2), "Ready · T-2 · next in line", "*Run"],
-    [ticket(2, { after: 1 }), "Ready · T-2 · waits for “Ticket 1”", ""],
+    [ticket(2, { after: 1 }), "Ready · T-2 · waits for T-1 “Ticket 1”", ""],
     [ticket(2, { status: "todo" }), "To do · T-2", "Edit"],
     [asking(2), "Needs you · T-2 · in To do", "*Answer in chat"],
     [writing(2), "Writing code · 12 min · T-2", "Open thread, Stop"],
@@ -175,6 +176,21 @@ test("a ticket's page says where it is and offers what can be done about it", ()
     const s = spec({ tickets: [writing(1), facts as TicketFacts] });
     const t = s.tickets[1]!;
     assert.deepEqual([heading(ticketHeading(s, t, now)), buttons(ticketActions(s, t))], [line, actions]);
+  }
+});
+
+test("a ticket that waits for a new review offers that first, from its own page and from its spec", () => {
+  const rows: [string, TicketFacts[], string, string][] = [
+    ["code nobody reviewed", [done(1), awaiting(2)], "Open thread, *Re-review", "Open thread, *Re-review T-2"],
+    ["code in a pull request", [done(1), awaiting(2, { status: "review", pr: PR })], "Open thread, Open PR #55, *Re-review", "Open thread, *Re-review T-2"],
+    ["a review that was stopped", [done(1), { ...awaiting(2), run: run({ outcome: { kind: "stopped" }, rounds: 5 }) }], "Open thread, *Retry", "Open thread, *Retry"],
+    ["a run that failed", [done(1), { ...awaiting(2), run: run({ outcome: { kind: "fail", reason: "The token expired" }, rounds: 2 }) }], "Open thread, *Retry", "Open thread, *Retry"],
+    ["bugs after the last review", [done(1), buggy(2)], "Open thread, *Retry", "Open thread, *Retry"],
+    ["code that can't be published before another ticket", [ticket(1), awaiting(2, { after: 1 })], "Open thread, *Open review", "Open thread, *Open T-2"],
+  ];
+  for (const [name, tickets, own, whole] of rows) {
+    const s = spec({ tickets });
+    assert.deepEqual([buttons(ticketActions(s, s.tickets[1]!)), buttons(specActions(s))], [own, whole], name);
   }
 });
 

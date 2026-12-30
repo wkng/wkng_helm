@@ -4,6 +4,7 @@ import { useRef, useState, type ReactNode } from "react";
 import { cn } from "@/lib/utils";
 import { ticketSections } from "../board";
 import { rpcContract } from "../rpc";
+import { startable } from "../states";
 import { DeleteDialog, TicketForm, type Projects } from "./BacklogForms";
 import { CodeView } from "./CodeView";
 import { EvidenceTab } from "./EvidenceTab";
@@ -54,6 +55,7 @@ function TicketPage({ spec, project, projects, alert, t, toSpec, toView }: Props
     switch (action.do) {
       case "run": case "retry": return void work.startTicket(t);
       case "stop": return void work.stopTicket(t);
+      case "reReview": return void work.reviewTicket(t);
       case "approve": return void work.approveTicket(t);
       case "edit": return setOpen("edit");
       case "view": return action.view && toView(action.view);
@@ -63,6 +65,8 @@ function TicketPage({ spec, project, projects, alert, t, toSpec, toView }: Props
 
   const actions = ticketActions(spec, t);
   const items: MenuItem[] = [
+    ...(actions.some(a => a.do === "reReview") && startable(spec, t)
+      ? [{ label: "Retry", text: "Sends the ticket back to its implementer first", choose: () => void work.startTicket(t) }] : []),
     { label: "Edit ticket", text: "Text, project, order and effort", disabled: t.running && "Stop the ticket first", choose: () => setOpen("edit") },
     ...(t.project ? [
       { label: "Reviews", text: "Every round in full", choose: () => toView("review") },

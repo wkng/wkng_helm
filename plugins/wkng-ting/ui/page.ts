@@ -3,7 +3,7 @@
 import type { PluginRpcResult } from "@get-bb/plugin-sdk/app";
 import type { rpcContract } from "../rpc";
 import { bugsIn, latestLines, requestedChanges } from "../run-record.ts";
-import { asks, canBeNext, dayOf, durationOf, eligible, goesOn, mergeBefore, problemIn, progressOf, resumable, startable, timedLine, type SpecState } from "../states.ts";
+import { asks, awaitsReview, canBeNext, dayOf, durationOf, eligible, goesOn, mergeBefore, named, problemIn, progressOf, resumable, startable, timedLine, type SpecState } from "../states.ts";
 import type { TicketView } from "./route.ts";
 import type { Run } from "./run.ts";
 
@@ -15,7 +15,7 @@ export type Tone = "secondary" | "accent" | "success" | "warning" | "danger";
 /** Something the user can do. `primary`: the one that moves the work on. */
 export type Action = { label: string; primary?: true } & (
   | { do: "plan" | "run" | "resume" | "retry" | "pause" | "stop" | "accept" | "finalReview" | "bringBack" | "readReview" | "edit" }
-  | { do: "approve"; ticket: number }
+  | { do: "approve" | "reReview"; ticket: number }
   | { do: "thread"; thread: string }
   | { do: "link"; url: string }
   | { do: "view"; ticket: number; view: TicketView | null }
@@ -56,7 +56,7 @@ export function specHeading(spec: Spec, now: Date): Heading {
     : state === "Dropped" ? [day, `${done} of ${total} done`]
     : [state === "Waiting for approval" ? "approve the plan" : state === "Needs you" && questions ? count(questions, "question")
       : state === "Paused" ? at ? day : line : "", `${done} of ${total} done`, pull];
-  return { label, tone: specTone[state], details: parts.filter((p): p is string => !!p) };
+  return { label, tone: specTone[state], details: [`S-${spec.id}`, ...parts.filter((p): p is string => !!p)] };
 }
 
 /** Whether the user picks how much of the spec to start. Ting reports a longer run in the planning thread, so without one it starts one ticket at a time. */
@@ -83,7 +83,7 @@ function specCode(spec: Spec): Action[] {
 
 /** What changed after the user approved it, for a ticket that waits for an answer. It goes on only with an approved text. */
 function reworded(spec: Spec, t: Ticket) {
-  return !asks(t) || (spec.approved && t.approved) ? null : `${spec.approved ? `“${t.title}”` : "The spec"} changed after you approved it`;
+  return !asks(t) || (spec.approved && t.approved) ? null : `${spec.approved ? named(t) : "The spec"} changed after you approved it`;
 }
 const approveChanges = (t: Ticket): Action => ({ do: "approve", label: "Approve changes", ticket: t.id, primary: true });
 
@@ -121,7 +121,7 @@ export function specActions(spec: Spec): Action[] {
       if (spec.reviewTurnedDown) return [...thread, { do: "accept", label: "Accept without changes", primary: true }];
       if (spec.pullForUser) return [...thread, ...pause, { ...openPull(spec.pullForUser), primary: true }];
       const waits = spec.tickets.find(t => t.state.mark === "needs you");
-      if (waits) return [...thread, ...pause, openTicket(waits)];
+      if (waits) return [...thread, ...pause, awaitsReview(spec, waits) ? { do: "reReview", label: `Re-review T-${waits.id}`, ticket: waits.id, primary: true } : openTicket(waits)];
       return [...thread, ...starts(spec, { do: "resume", label: "Resume", primary: true })];
     }
   }
@@ -149,7 +149,7 @@ function pullBanner(p: Pull, fixing: boolean): Banner {
 function makeReady(spec: Spec) {
   const todo = spec.tickets.filter(t => t.status === "todo");
   const t = todo.find(t => spec.tickets.some(other => eligible(other) && other.state.waitsFor === t.id)) ?? todo[0];
-  return t && `Open “${t.title}” and choose Edit to make it ready.`;
+  return t && `Open ${named(t)} and choose Edit to make it ready.`;
 }
 
 /** A paused spec whose next ticket starts after a merge. While paused, the agent does not fix that pull request either. */
@@ -158,7 +158,7 @@ function heldByPull(spec: Spec, next: Ticket): Banner | null {
   if (!url) return null;
   const p = openPulls(spec).find(p => p.url.toLowerCase() === url.toLowerCase());
   if (!p || !(p.conflict || p.checks === "failing"))
-    return { title: `“${next.title}” waits for PR #${prNumber(url)} to merge`, text: "Choose Resume, and it starts after the merge.", action: openPull(url) };
+    return { title: `${named(next)} waits for PR #${prNumber(url)} to merge`, text: "Choose Resume, and it starts after the merge.", action: openPull(url) };
   const banner = pullBanner(p, false);
   return { ...banner, text: [banner.text, "Choose Resume, and the agent fixes it."].filter(Boolean).join(" ") };
 }
@@ -240,6 +240,7 @@ export function ticketActions(spec: Spec, t: Ticket): Action[] {
   if (spec.state.state === "Dropped") return thread;
   if (reworded(spec, t)) return [...thread.map(a => ({ ...a, label: "Answer in chat" })), approveChanges(t)];
   if (asks(t)) return thread.map(a => ({ ...a, label: "Answer in chat", primary: true }));
+  if (awaitsReview(spec, t)) return [...thread, ...(t.pr ? [openPull(t.pr)] : []), { do: "reReview", label: "Re-review", ticket: t.id, primary: true }];
   if (startable(spec, t)) return [...thread, resumable(t) ? { do: "retry", label: "Retry", primary: true } : { do: "run", label: "Run", primary: true }];
   if (t.state.mark === "needs you" && t.pr) return [...thread, { ...openPull(t.pr), primary: true }];
   if (t.state.mark && t.run) return [...thread, { do: "view", label: "Open review", ticket: t.id, view: "review", primary: true }];
