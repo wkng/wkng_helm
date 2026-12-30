@@ -35,7 +35,7 @@ export type TicketFacts = StoredTicket & Placement & {
   /** What the last run left to look at; null when nothing keeps the ticket from starting. */
   result: string | null;
   /** `since`: when this phase started or the run ended. `bugs`: how many the last review found, when Ting could count them. */
-  run: Pick<RunRecord, "phase" | "outcome"> & { rounds: number; since?: string | null; bugs?: number | null } | null;
+  run: Pick<RunRecord, "phase" | "outcome"> & { rounds: number; since?: string | null; bugs?: number | null; /** The builder's thread can take a new review. */ reviewable?: boolean } | null;
 };
 type Tickets = { strategy: StoredSpec["strategy"]; tickets: TicketFacts[] };
 
@@ -148,7 +148,7 @@ function problem(plan: Tickets, t: TicketFacts): { kind: "person" | "failed" | "
 
 /** Saved code that only waits for a new review, which can start now. Without a pull request a pass also publishes it, and that has to wait for the tickets before it. */
 export function awaitsReview(plan: Tickets, t: TicketFacts) {
-  return !!t.project && !!t.run?.rounds && problem(plan, t)?.line === "Awaiting re-review" && (!!t.pr || (t.status === "ready" && !waitsFor(plan, t)));
+  return !!t.project && !!t.run?.rounds && !!t.run.reviewable && problem(plan, t)?.line === "Awaiting re-review" && (!!t.pr || (t.status === "ready" && !waitsFor(plan, t)));
 }
 
 /** What a final review found in a ticket: the problem in one line, and the rest of what it said. */
@@ -249,14 +249,17 @@ export function pullsToFix(facts: SpecFacts) {
 }
 
 export function specState(facts: SpecFacts): StateOfSpec {
-  const { pull: _, ...state } = decide(facts);
+  const { pull: _, ticket: __, ...state } = decide(facts);
   return state;
 }
 
 /** The pull request a person has to do something about, while the spec needs them for that. */
 export const pullForUser = (facts: SpecFacts) => decide(facts).pull ?? null;
 
-function decide(facts: SpecFacts): StateOfSpec & { pull?: string } {
+/** The ticket that the spec's line names, while the spec needs the user for it. */
+export const ticketForUser = (facts: SpecFacts) => decide(facts).ticket ?? null;
+
+function decide(facts: SpecFacts): StateOfSpec & { pull?: string; ticket?: number } {
   const { tickets, session } = facts;
   const running = tickets.filter(t => t.running);
   const open = facts.pulls.filter(p => p.state !== "merged");
@@ -280,7 +283,7 @@ function decide(facts: SpecFacts): StateOfSpec & { pull?: string } {
   const unfixed = open.filter(p => p.fixFailed && pullProblem(p));
   // What is still wrong with a pull request says more than the state of the ticket that could not fix it.
   const asks = problems.find(p => p.kind === "person" && !unfixed.some(o => o.fixTicket === p.t.id));
-  if (asks) return { state: "Needs you", line: `${named(asks.t)}: ${asks.line}` };
+  if (asks) return { state: "Needs you", line: `${named(asks.t)}: ${asks.line}`, ticket: asks.t.id };
   const closed = open.find(p => p.state === "closed");
   if (closed) return { state: "Needs you", line: `PR #${closed.number} was closed without a merge`, pull: closed.url };
   if (facts.finalReview === "turnedDown") return { state: "Needs you", line: "What the final review asked for was closed without a fix" };

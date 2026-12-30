@@ -6,7 +6,7 @@ import { approvedSpecialists, resolveSpecialists, selectionGuidance, specialistN
 import { changedSince, specManager, type Headline, type Plan } from "./spec-manager.ts";
 import { approval, canSync, createBacklog, inRepository, isMerged, migrations, runId, type PullChecks, type StoredTicket } from "./backlog.ts";
 import { readChecks } from "./checks.ts";
-import { mergeHeldBy, pullForUser, pullNeedsUser, pullsToFix, specState, ticketState, type PullFact, type SpecFacts } from "./states.ts";
+import { mergeHeldBy, pullForUser, pullNeedsUser, pullsToFix, specState, ticketForUser, ticketState, type PullFact, type SpecFacts } from "./states.ts";
 import { createFinalReviews, type FinalReviewer } from "./final-review.ts";
 import { openSpecPull, readSpecPull, openPlanningDraft } from "./shared-pr.ts";
 import { ticketStack } from "./stack.ts";
@@ -235,6 +235,13 @@ export function backlogService(bb: BbPluginApi, ops: {
     if (run.outcome.kind === "changes" || run.outcome.kind === "fail") await notify(t.spec, [t.id], "needs you", `Re-review of T-${t.id} did not pass.`);
   }
 
+  /** Whether the builder's thread can take a new review, now or once it is idle. Ting archives it after a pass. A thread bb can't show counts as gone. */
+  async function canReview(project: string | null, run: RunRecord) {
+    if (!run.implementer || !run.rounds.length) return false;
+    const thread = await bb.sdk.threads.get({ threadId: run.implementer.threadId }).catch(() => null);
+    return thread?.projectId === project && thread.archivedAt == null && thread.status !== "error";
+  }
+
   async function backlog() {
     const projects = new Set(store.list().flatMap(s => s.tickets.flatMap(t => t.project ?? [])));
     const repositories = new Map(await Promise.all([...projects].map(async p => [p, await repositoryOf(p)] as const)));
@@ -249,7 +256,7 @@ export function backlogService(bb: BbPluginApi, ops: {
           : requestedChanges(run.outcome) ? "Changes requested" : run.outcome?.kind === "approved" ? "Approved"
           : run.outcome?.kind === "fail" ? run.outcome.reason
           : run.outcome?.kind === "pass" ? null : run.outcome?.kind ?? "Interrupted";
-        return { ...t, approved: store.isApproved.ticket(t), running, result, repository: t.project && (repositories.get(t.project) ?? null), unmerged: store.unmerged(s, t), run: run ? { phase: run.phase, rounds: run.rounds.length, outcome: run.outcome, thread: run.implementer?.threadId ?? null, since: phaseSince(run), bugs: bugsIn(run.rounds.filter(r => r.finishedAt).at(-1)?.findings ?? null) } : null };
+        return { ...t, approved: store.isApproved.ticket(t), running, result, repository: t.project && (repositories.get(t.project) ?? null), unmerged: store.unmerged(s, t), run: run ? { phase: run.phase, rounds: run.rounds.length, outcome: run.outcome, thread: run.implementer?.threadId ?? null, since: phaseSince(run), bugs: bugsIn(run.rounds.filter(r => r.finishedAt).at(-1)?.findings ?? null), reviewable: !running && t.status !== "done" && await canReview(t.project, run) } : null };
       })),
     })).map(async read => {
       const s = await read;
@@ -259,7 +266,7 @@ export function backlogService(bb: BbPluginApi, ops: {
       const unsolved = facts.finalReview === "turnedDown" || s.tickets.some(t => t.finding && t.status !== "done");
       const unpublished = state.state !== "Ready to merge" ? [] : await Promise.all(s.tickets.map(async t =>
         t.project && await ops.hasUnpublishedEvidence(t.project, runId(t)) ? [t.id] : []));
-      return { ...s, pullRequests: facts.pulls, pullForUser: pullForUser(facts), unpublishedEvidence: unpublished.flat(),
+      return { ...s, pullRequests: facts.pulls, pullForUser: pullForUser(facts), ticketForUser: ticketForUser(facts), unpublishedEvidence: unpublished.flat(),
         finalReview: review && { passed: facts.finalReview === "passed", startedAt: review.startedAt ?? null, report: unsolved ? review.reports.at(-1) ?? null : null }, mergeHeldBy: mergeHeldBy(facts), toFix: pullsToFix(facts).map(p => p.url), reviewTurnedDown: facts.finalReview === "turnedDown", state,
         tickets: s.tickets.map(t => ({ ...t, state: ticketState(s, t) })) };
     }));

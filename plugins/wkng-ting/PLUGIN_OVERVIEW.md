@@ -213,7 +213,7 @@ An agent that needs a decision ends its work with one question. The ticket then 
 it wait. Choose **Answer** and reply in the builder’s thread. That ticket continues with your answer, without another click. If you changed the ticket or its spec meanwhile, choose **Approve changes** first.
 
 **Pause** lets running tickets finish and starts no new ones. **Stop** ends running work at once and keeps its code. **Retry** goes on from
-there, in the same thread and worktree. When saved code only waits for a new review, **Re-review** is the main button on the ticket and its spec, and **Retry** is under ⋯.
+there, in the same thread and worktree. When saved code only waits for a new review, **Re-review** is the main button on the ticket and its spec, as long as the builder’s thread isn’t archived. **Retry** is then under ⋯ on a ticket without a pull request.
 
 ### Final review
 

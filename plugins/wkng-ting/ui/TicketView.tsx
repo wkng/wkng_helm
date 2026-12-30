@@ -197,7 +197,7 @@ function TodaysView({ spec, projects, alert, t, input, view, toTicket }: Props &
       {view === "code" ? <CodeView input={input} canSplit={false} />
         : view === "evidence" ? <EvidenceTab input={input} />
         : view === "run" ? <RunTab input={input} canImplement={false} tracker="ting" effort={t.effort} />
-        : <ReviewTab input={input} approve={() => approve(spec, [t])} synced={status === "review" || status === "done" || note === "Awaiting re-review" ? note : null}
+        : <ReviewTab input={input} approve={() => approve(spec, [t])} reviewable={t.run?.reviewable} synced={status === "review" || status === "done" || note === "Awaiting re-review" ? note : null}
             done={status === "done" && !t.unmerged} pr={null} canRetry={false} canResolve={false} onClose={toTicket} />}
     </div>
   );

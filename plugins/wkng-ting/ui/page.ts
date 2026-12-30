@@ -120,7 +120,7 @@ export function specActions(spec: Spec): Action[] {
       if (asking) return [...pause, { do: "thread", label: "Answer", thread: asking.run!.thread!, primary: true }];
       if (spec.reviewTurnedDown) return [...thread, { do: "accept", label: "Accept without changes", primary: true }];
       if (spec.pullForUser) return [...thread, ...pause, { ...openPull(spec.pullForUser), primary: true }];
-      const waits = spec.tickets.find(t => t.state.mark === "needs you");
+      const waits = spec.tickets.find(t => t.id === spec.ticketForUser) ?? spec.tickets.find(t => t.state.mark === "needs you");
       if (waits) return [...thread, ...pause, awaitsReview(spec, waits) ? { do: "reReview", label: `Re-review T-${waits.id}`, ticket: waits.id, primary: true } : openTicket(waits)];
       return [...thread, ...starts(spec, { do: "resume", label: "Resume", primary: true })];
     }

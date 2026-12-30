@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { pullForUser, specState, ticketState, type PullFact, type SpecFacts, type TicketFacts } from "../../states.ts";
+import { pullForUser, specState, ticketForUser, ticketState, type PullFact, type SpecFacts, type TicketFacts } from "../../states.ts";
 import { cardLine, choosesAmount, selection, specActions, specBanner, specHeading, ticked, ticketActions, ticketEvents, ticketFiles, ticketHeading, ticketReason, type Spec } from "../../ui/page.ts";
 import type { Run } from "../../ui/run.ts";
 
@@ -14,7 +14,7 @@ const ticket = (id: number, over: Part = {}): TicketFacts => ({
   pr: null, repository: "team/web", unmerged: null, running: false, result: null, run: null, ...over,
 });
 type RunPart = NonNullable<TicketFacts["run"]> & { thread?: string };
-const run = (over: Partial<RunPart>) => ({ phase: "done", outcome: null, rounds: 0, since: null, bugs: null, thread: "thr_builder", ...over }) as RunPart;
+const run = (over: Partial<RunPart>) => ({ phase: "done", outcome: null, rounds: 0, since: null, bugs: null, thread: "thr_builder", reviewable: true, ...over }) as RunPart;
 const done = (id: number, over: Part = {}) => ticket(id, { status: "done", pr: PR, unmerged: PR, run: run({ outcome: { kind: "pass", pr: 55 }, rounds: 2, since: at(17, 31) }), ...over });
 const writing = (id: number, over: Part = {}) => ticket(id, { running: true, run: run({ phase: "implementing", since: at(18, 33) }), ...over });
 const ended = (id: number, outcome: RunPart["outcome"], rounds = 0) => ticket(id, { result: "ended", run: run({ outcome, rounds }) });
@@ -26,7 +26,7 @@ const session = { paused: false, halted: null, haltedAt: null, remaining: 1, que
 
 function spec(over: Partial<SpecFacts> = {}, page: Partial<Spec> = {}): Spec {
   const facts: SpecFacts = { strategy: "single", tickets: [ticket(1), ticket(2)], pulls: [pull()], approved: true, droppedAt: null, session: null, lowTokens: null, finalReview: null, ...over };
-  return { id: 1, title: "Dashboard", thread: "thr_plan", manager: facts.session, state: specState(facts), pullForUser: pullForUser(facts), pullRequests: facts.pulls, strategy: "single",
+  return { id: 1, title: "Dashboard", thread: "thr_plan", manager: facts.session, state: specState(facts), pullForUser: pullForUser(facts), ticketForUser: ticketForUser(facts), pullRequests: facts.pulls, strategy: "single",
     reviewTurnedDown: facts.finalReview === "turnedDown", finalReview: null, unpublishedEvidence: [],
     approved: facts.approved, tickets: facts.tickets.map(t => ({ approved: true, ...t, state: ticketState(facts, t) })), ...page } as unknown as Spec;
 }
@@ -183,6 +183,7 @@ test("a ticket that waits for a new review offers that first, from its own page 
   const rows: [string, TicketFacts[], string, string][] = [
     ["code nobody reviewed", [done(1), awaiting(2)], "Open thread, *Re-review", "Open thread, *Re-review T-2"],
     ["code in a pull request", [done(1), awaiting(2, { status: "review", pr: PR })], "Open thread, Open PR #55, *Re-review", "Open thread, *Re-review T-2"],
+    ["code whose builder's thread is archived", [done(1), awaiting(2, { status: "review", pr: PR, run: run({ outcome: { kind: "pass", pr: 55 }, rounds: 1, reviewable: false }) })], "Open thread, *Open PR #55", "Open thread, *Open T-2"],
     ["a review that was stopped", [done(1), { ...awaiting(2), run: run({ outcome: { kind: "stopped" }, rounds: 5 }) }], "Open thread, *Retry", "Open thread, *Retry"],
     ["a run that failed", [done(1), { ...awaiting(2), run: run({ outcome: { kind: "fail", reason: "The token expired" }, rounds: 2 }) }], "Open thread, *Retry", "Open thread, *Retry"],
     ["bugs after the last review", [done(1), buggy(2)], "Open thread, *Retry", "Open thread, *Retry"],
@@ -192,6 +193,12 @@ test("a ticket that waits for a new review offers that first, from its own page 
     const s = spec({ tickets });
     assert.deepEqual([buttons(ticketActions(s, s.tickets[1]!)), buttons(specActions(s))], [own, whole], name);
   }
+});
+
+test("a spec offers the re-review its line names, also when an earlier ticket waits for a merge", () => {
+  const s = spec({ strategy: "stacked", pulls: [], tickets: [ticket(1, { status: "review", pr: PR, syncNote: "Approved" }), awaiting(2, { project: "proj_api" })] });
+  assert.equal(s.state.line, "T-2 “Ticket 2”: Awaiting re-review");
+  assert.equal(buttons(specActions(s)), "Open thread, *Re-review T-2");
 });
 
 const round = (n: number, over: Partial<Run["rounds"][number]>) =>

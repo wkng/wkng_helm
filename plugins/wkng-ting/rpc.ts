@@ -83,12 +83,14 @@ export const rpcContract = defineRpcContract({
         checks: z.enum(["passing", "failing", "pending", "unknown", "unreadable"]), failing: z.array(z.string()), total: z.number().nullable(), conflict: z.boolean().nullable(), fixTicket: z.number().nullable() })),
       /** The PR a person has to do something about, while the spec needs them for that. */
       pullForUser: z.string().nullable(),
+      /** The ticket that the spec's line names, while the spec needs the user for it. */
+      ticketForUser: z.number().nullable(),
       /** `report`: the last one, while something it found is not solved. */
       finalReview: z.object({ passed: z.boolean(), startedAt: z.string().nullable(), report: z.string().nullable() }).nullable(),
       /** The tickets of a spec that is ready to merge whose evidence nobody has published. */
       unpublishedEvidence: z.array(z.number()),
       tickets: z.array(storedTicket.extend({ approved: z.boolean(), running: z.boolean(), result: z.string().nullable(), repository: z.string().nullable(), unmerged: z.string().nullable(),
-        run: runRecordShape.pick({ phase: true, outcome: true }).extend({ rounds: z.number(), since: z.string().nullable(), /** The builder. */ thread: z.string().nullable(), bugs: z.number().nullable() }).nullable(),
+        run: runRecordShape.pick({ phase: true, outcome: true }).extend({ rounds: z.number(), since: z.string().nullable(), /** The builder. */ thread: z.string().nullable(), bugs: z.number().nullable(), /** The builder's thread can take a new review. */ reviewable: z.boolean() }).nullable(),
         state: z.object({ column: z.enum(columns), line: z.string().nullable(), waitsFor: z.number().nullable(), mark: z.enum(marks).nullable(), since: z.string().optional() }) })) })),
     tags: () => ["backlog"],
   },

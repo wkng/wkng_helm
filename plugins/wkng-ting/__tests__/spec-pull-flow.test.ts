@@ -7,6 +7,7 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import { backlogService } from "../backlog-service.ts";
+import { awaitsReview } from "../states.ts";
 import { createGitHub } from "../github.ts";
 import type { Job } from "../run-queue.ts";
 import type { RunRecord } from "../run-record.ts";
@@ -134,6 +135,10 @@ function setup(t: TestContext) {
   /** The final reviewers Ting started. `end` lets one finish with its report, or with a thread that died. */
   const finals: { id: string; prompt: string; parentThreadId?: string; parentNotifications?: string; end(output: string | null): void; output: string; ended: Promise<string> }[] = [];
   const stopped: string[] = [];
+  /** Threads that Ting or the user archived. */
+  const archived = new Set<string>();
+  /** Threads whose last turn died. */
+  const dead = new Set<string>();
   const fetched: { number: number; tip: string; since: string | null }[] = [];
   let edits = false;
   const logged: string[] = [];
@@ -152,8 +157,8 @@ function setup(t: TestContext) {
     sdk: { plugins: { callRpc: async (o: { input: typeof pushes[number] }) => { pushes.push(o.input); throw Error("offline"); } }, threads: { send: async (o: { input: { text: string }[] }) => void sent.push(o.input[0]!.text), 
       get: async (o: { threadId: string; signal?: AbortSignal }) => {
         const final = finals.find(x => x.id === o.threadId);
-        const status = !final ? "idle" : !o.signal ? "active" : await Promise.race([final.ended, new Promise<string>((_, no) => o.signal?.addEventListener("abort", () => no(o.signal!.reason)))]);
-        return { projectId: "proj_web", status, archivedAt: null, environmentId: worktree && o.threadId === "thr_w" ? "env_w" : null };
+        const status = dead.has(o.threadId) ? "error" : !final ? "idle" : !o.signal ? "active" : await Promise.race([final.ended, new Promise<string>((_, no) => o.signal?.addEventListener("abort", () => no(o.signal!.reason)))]);
+        return { projectId: "proj_web", status, archivedAt: archived.has(o.threadId) ? 1 : null, environmentId: worktree && o.threadId === "thr_w" ? "env_w" : null };
       },
       spawn: async (o: { prompt: string; parentThreadId?: string; parentNotifications?: string }) => {
         let finish!: (status: string) => void;
@@ -289,6 +294,7 @@ function setup(t: TestContext) {
       t.mock.timers.enable({ apis: ["Date"], now });
       await service.reconcile();
     },
+    archived, dead,
     reReview(id: number, spec: number) { return service.handlers.reReview({ project: "proj_web", spec: `S-${spec}`, ticket: `T-${id}` }); },
     async plan() {
       const spec = await service.handlers.saveSpec({ title: "Checkout", body: "", strategy: "stacked" });
@@ -482,6 +488,30 @@ test("changes requested on GitHub take Done back until the fix is approved", asy
   await f.reconcile();
   assert.equal((await f.ticket(a.id)).syncNote, "Awaiting re-review");
   assert.equal((await f.ticket(a.id)).state.column, "Review");
+});
+
+test("a re-review is offered only while the builder's thread can take it", async t => {
+  const f = setup(t);
+  const add = await f.shared();
+  const a = await add("First", "proj_web");
+  await f.run(a.id);
+  f.pass();
+  f.hub.requestChanges(100);
+  await f.reconcile();
+  f.hub.land((await f.board()).branch, "Fix");
+  await f.reconcile();
+  const offered = async () => { const board = await f.board(); return awaitsReview(board, board.tickets[0]!); };
+  assert.equal(await offered(), true);
+  // A pass archives it.
+  f.archived.add(f.records.get(`T-${a.id}`)!.implementer!.threadId);
+  assert.equal(await offered(), false);
+  await assert.rejects(f.reReview(a.id, a.spec), /needs an idle implementation thread/);
+  f.archived.clear();
+  f.dead.add("thr_w");
+  assert.equal(await offered(), false);
+  f.dead.clear();
+  await f.reReview(a.id, a.spec);
+  assert.ok(f.jobs.at(-1)!.reviewOnly);
 });
 
 test("a change request stays open when the PR moves on, until a review passes a newer commit", async t => {
