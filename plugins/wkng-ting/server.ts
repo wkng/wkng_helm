@@ -116,6 +116,9 @@ export default async function plugin(bb: BbPluginApi) {
       });
       return String(thread.id);
     }
+    async function send(threadId: string, text: string) {
+      await threads.send({ threadId, mode: "auto", input: [{ type: "text", text, mentions: [] }] });
+    }
     return {
       publication: target.specPr?.stack ? undefined
         : target.tracker.kind === "ting" ? target.specPr ? shared.publication(target.tracker.id, target.repository, target.specPr.branch) : undefined
@@ -153,8 +156,10 @@ export default async function plugin(bb: BbPluginApi) {
           return spawn(`Ting ${runLabel(ticketRun(ticket))} review ${round}`.slice(0, 80), prompt, s.reviewerModel, s.reviewerReasoning, branch, implementerId);
         },
         waitIdle: (threadId, timeoutMs) => waitIdle(threads, threadId, timeoutMs, signal),
-        async send(threadId, text) {
-          await threads.send({ threadId, mode: "auto", input: [{ type: "text", text, mentions: [] }] });
+        send,
+        async continueImplementer(threadId, prompt, from) {
+          started(from);
+          await send(threadId, prompt);
         },
         async output(threadId) {
           return (await readWorker(() => threads.output({ threadId, signal }), signal)).output ?? "";
@@ -742,7 +747,9 @@ export default async function plugin(bb: BbPluginApi) {
       const working = (r.phase === "implementing" || r.phase === "fixing") && r.implementer && running;
       const record = view(r);
       if (!working || !r.implementer) return { ...base, record, live: null };
-      return { ...base, record, live: { files: await touchedFiles(r.implementer.threadId, running.job.from ?? BASE_BRANCH, AbortSignal.timeout(20_000)) } };
+      const { from, carryOn } = running.job;
+      if (carryOn && !from) return { ...base, record, live: { files: [] } }; // its branch is still being looked up
+      return { ...base, record, live: { files: await touchedFiles(r.implementer.threadId, from ?? BASE_BRANCH, AbortSignal.timeout(20_000)) } };
     },
     implement,
     async retry({ project, spec, ticket, notes }) {

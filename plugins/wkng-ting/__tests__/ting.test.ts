@@ -98,6 +98,7 @@ function fake(opts: FakeOpts = {}) {
         calls.push(`spawn impl ${ticket.title} from ${from}`);
         return { threadId: `impl-${++spawned}`, base: `base-of-${from}` };
       },
+      continueImplementer: async (id, _prompt, from) => void calls.push(`continue ${id} from ${from}`),
       spawnReviewer: async (ticket, implementerId, base, round, prompt) => {
         prompts.push(prompt);
         calls.push(`spawn review r${round} from ${base} under ${implementerId}`);
@@ -832,9 +833,14 @@ test("a run that a restart cut off continues with its own implementer, and keeps
   const f = fake();
   assert.deepEqual(await runIssue(f.deps, cfg, one, live(), { carryOn }), { id: one, outcome: "pass", pr: 99, rounds: 2 });
   assert.ok(!f.calls.some(c => c.startsWith("spawn impl")));
-  assert.equal(f.calls.filter(c => c === "send impl-0").length, 1);
+  assert.equal(f.calls.filter(c => c === "continue impl-0 from main").length, 1);
   assert.match(f.prompts[0]!, /Off by one/);
   assert.ok(f.bases.every(base => base === "before"));
+
+  // Its changes are shown against the branch it started from, as before the restart.
+  const later = fake({ branches: [specPr.branch], openPrs: { [specPr.branch]: { number: 41, base: "main", body: "" } } });
+  await runIssue(later.deps, cfg, one, live(), { specPr, carryOn });
+  assert.ok(later.calls.includes("continue impl-0 from ting/spec-7"));
 
   // The last fix still gets its review, and no more than that.
   const last = fake({ verdicts: ["1. Bug\nVERDICT: FAIL", "VERDICT: PASS"] });
