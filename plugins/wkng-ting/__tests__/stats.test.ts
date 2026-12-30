@@ -59,7 +59,7 @@ function setup(t: TestContext) {
   };
   const start = () => backlogService(bb as unknown as BbPluginApi, {
     specialists: async () => ({ mode: "suggest", skills: [] }), implementerEffort: async () => "medium", hasUnpublishedEvidence: async () => false, capacity: () => true,
-    stopManaged: unexpected, stopJob: unexpected, enqueue: unexpected, requireTracker: unexpected, fetchBase: unexpected, logs,
+    stopManaged: unexpected, stopJob: unexpected, enqueue: unexpected, requireTracker: unexpected, fetchBase: unexpected, logs, tokens: { known: () => null, read: async () => null },
     finalReviewer: { settings: unexpected, fetch: unexpected, untouched: unexpected },
     isBusy: (_, x) => x.ticket === busy, readRecord: async (_, x) => records.get(x.ticket) ?? null,
   });

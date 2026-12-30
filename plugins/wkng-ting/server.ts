@@ -27,6 +27,7 @@ import { createRunStore } from "./run-store.ts";
 import { createTrackers, ghAccounts, ghToken, switchAccount, type GithubProject, type TicketKey } from "./trackers.ts";
 import { recoverRuns } from "./recover.ts";
 import { serial } from "./serial.ts";
+import { createTokenReader } from "./tokens.ts";
 import { backlogService } from "./backlog-service.ts";
 import { createSpecThreads } from "./spec-threads.ts";
 import { PROVIDER, workerParent, command, shellGuidance, DEFAULT_GRILL, skillThread, type GrillSkill, type Skill } from "./skill-thread.ts";
@@ -323,6 +324,18 @@ export default async function plugin(bb: BbPluginApi) {
         return await git.isClean(path) && await git.head(path) === commit;
       },
     },
+    tokens: createTokenReader(bb, {
+      async host(project) {
+        const source = (await bb.sdk.projects.get({ projectId: project })).sources.find(src => src.isDefault);
+        if (!source) throw new Error(`Project ${project} has no default source`);
+        return source.hostId;
+      },
+      async models() {
+        const { implementerModel, reviewerModel } = await settings.get();
+        return [implementerModel, reviewerModel];
+      },
+      changed: () => bb.rpc.experimental_invalidate(["backlog"]),
+    }),
     capacity: () => active.size < MAX_ISSUES_CAP && queued().length === 0,
     async stopManaged(id, session) {
       const job = [...queued(), ...[...active.values()].map(a => a.job)].find(j =>
@@ -896,6 +909,8 @@ export default async function plugin(bb: BbPluginApi) {
 
   bb.background.schedule("ticket-sync", "*/5 * * * *", () => shared.reconcile());
   bb.background.schedule("ticket-stats", "*/5 * * * *", () => shared.stats.sync());
+  // A run that waits for tokens goes on within a minute of the reset.
+  bb.background.schedule("tokens", "* * * * *", () => shared.wakeForTokens());
   bb.background.schedule("spec-cleanup", "*/5 * * * *", plans.reconcile);
 
   // bb runs a missed schedule within seconds of starting. Once everything is settled, this process leaves no interrupted runs.

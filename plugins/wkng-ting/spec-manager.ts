@@ -1,5 +1,6 @@
 import { notApproved, unmergedPull, type SavedRun, type StoredSpec } from "./backlog.ts";
-import { asks, canBeNext, eligible, mergeBefore, resumable, startable, type TicketFacts } from "./states.ts";
+import { isLow, type Tokens } from "./tokens.ts";
+import { asks, canBeNext, eligible, isFix, mergeBefore, resumable, startable, type TicketFacts } from "./states.ts";
 
 export type { SavedRun };
 export type Item = TicketFacts;
@@ -13,8 +14,11 @@ type Session = {
   waking: boolean;
   /** Tickets a restart cut off, to carry on before anything new starts. */
   cut: number[];
+  /** The user let it start work with few tokens left. */
+  anyway: boolean;
 };
 
+const LOW_ON_TOKENS = "Waiting for tokens.";
 const COMPLETE = "Run complete. Review the pull requests.";
 
 /** Why this work may not go on: it is no longer what the user approved. */
@@ -29,6 +33,8 @@ export function changedSince(plan: Plan, ids: Iterable<number>) {
 export function specManager(ops: {
   read(id: number): Promise<Plan>;
   capacity(): boolean;
+  /** What is left for the account that would build this ticket. Null: unknown, which holds nothing back. */
+  tokens(ticket: Item): Promise<Tokens | null>;
   launch(ticket: Scope, allowed: () => boolean, session: object): Promise<void>;
   /** Continue a ticket that a restart cut off, or leave it stopped when it is unclear how far it got. */
   carryOn(ticket: Scope, allowed: () => boolean, session: object): Promise<void>;
@@ -43,14 +49,14 @@ export function specManager(ops: {
   const sessions = new Map<number, Session>([...ops.saved()].map(([id, run]) => [id, { ...run, remaining: new Set(run.remaining), started: new Set(run.started),
     followUp: false, draining: false, again: false, waking: !run.paused, cut: [] }]));
   function changed(id: number, s: Session) {
-    if (sessions.get(id) === s) ops.save(id, { limit: s.limit, ask: s.ask, paused: s.paused, halted: s.halted, haltedAt: s.haltedAt, message: s.message, remaining: [...s.remaining], started: [...s.started] });
+    if (sessions.get(id) === s) ops.save(id, { limit: s.limit, ask: s.ask, paused: s.paused, halted: s.halted, haltedAt: s.haltedAt, message: s.message, anyway: s.anyway, remaining: [...s.remaining], started: [...s.started] });
     ops.changed();
   }
   // Reserve the spec before the first asynchronous read so Stop can cancel startup.
   const starting = new Map<number, symbol>();
   function state(id: number) {
     const s = sessions.get(id);
-    return s ? { paused: s.paused, halted: s.halted, haltedAt: s.haltedAt, limit: s.limit, message: s.message, remaining: s.remaining.size, queue: [...s.remaining] } : null;
+    return s ? { paused: s.paused, halted: s.halted, haltedAt: s.haltedAt, limit: s.limit, message: s.message, anyway: s.anyway, remaining: s.remaining.size, queue: [...s.remaining] } : null;
   }
 
   async function advance(id: number, s: Session) {
@@ -139,11 +145,18 @@ export function specManager(ops: {
         }
         if (active.length >= s.limit || !ops.capacity()) return;
         const candidates = plan.tickets.filter(t => s.remaining.has(t.id));
-        const next = candidates.find(t => {
+        const free = candidates.filter(t => {
           if (!t.approved) return false;
           if (plan.strategy === "stacked" && active.some(other => other.project === t.project)) return false;
           return startable(plan, t);
         });
+        const next = await affordable(s, free);
+        if (!live()) return;
+        if (!next && free.length) {
+          // It goes on by itself, so neither the user nor the spec thread is told.
+          if (s.message !== LOW_ON_TOKENS) { s.message = LOW_ON_TOKENS; changed(id, s); }
+          return;
+        }
         if (!next) {
           if (active.length) return;
           if (stuck.length) return await pause(attention);
@@ -182,7 +195,33 @@ export function specManager(ops: {
     }
   }
 
-  async function control(input: { id: number; action: "next" | "start" | "pause" | "stop"; revision: number; limit: number; tickets: Scope[] }) {
+  /** The first of these tickets that the tokens left allow to start. */
+  async function affordable(s: Session, tickets: Item[]) {
+    for (const t of tickets) {
+      const tokens = await tokensFor(s, t);
+      if (s.anyway || !isLow(tokens) || isFix(t)) return t;
+    }
+  }
+
+  async function tokensFor(s: Session, t: Item) {
+    const tokens = await ops.tokens(t);
+    if (tokens && !isLow(tokens)) s.anyway = false; // the limit was reset since the user chose that
+    return tokens;
+  }
+
+  /** Look again whether the runs that wait for tokens can go on, and whether the limit was reset for those that went on anyway. */
+  async function wakeForTokens() {
+    for (const [id, s] of [...sessions]) {
+      if (s.paused || s.waking) continue;
+      if (s.message === LOW_ON_TOKENS) void advance(id, s);
+      else if (s.anyway) {
+        for (const t of (await ops.read(id)).tickets) if (s.anyway && s.remaining.has(t.id)) await tokensFor(s, t);
+        if (!s.anyway) changed(id, s);
+      }
+    }
+  }
+
+  async function control(input: { id: number; action: "next" | "start" | "continue" | "pause" | "stop"; revision: number; limit: number; tickets: Scope[] }) {
     const { id, action, revision, tickets, limit } = input;
     const current = sessions.get(id);
     if (action === "pause" || action === "stop") {
@@ -195,6 +234,13 @@ export function specManager(ops: {
       changed(id, current);
       if (action === "stop") forget(id);
       if (action === "stop") await Promise.all([...current.started].map(ticket => ops.stop(ticket, current)));
+      return null;
+    }
+    if (action === "continue") {
+      if (!current || current.paused) throw Error("This spec is not running. Start it again.");
+      current.anyway = true;
+      changed(id, current);
+      void advance(id, current);
       return null;
     }
     if (starting.has(id)) throw Error("Spec is already starting.");
@@ -216,7 +262,7 @@ export function specManager(ops: {
       throw Error("The spec or a chosen ticket changed, or it is already running. Check them and start again.");
     if (action === "next" && (tickets.length !== 1 || !plan.tickets.some(t => t.id === tickets[0]?.id && canBeNext(plan, t))))
       throw Error("Choose one unblocked ticket.");
-    const s: Session = { followUp: false, ask: action === "next", limit, remaining: new Set(tickets.map(t => t.id)), waking: false, cut: [],
+    const s: Session = { followUp: false, ask: action === "next", limit, remaining: new Set(tickets.map(t => t.id)), waking: false, cut: [], anyway: false,
       // Tickets that are still running, or that wait for an answer, now belong to this run.
       started: new Set(plan.tickets.filter(t => t.running || asks(t)).map(t => t.id)),
       paused: false, halted: null, haltedAt: null, message: "", draining: false, again: false };
@@ -233,7 +279,7 @@ export function specManager(ops: {
   /** Pause a spec whose tickets the user started one by one, so that nothing else starts in it. */
   function pauseAll(id: number) {
     const s: Session = { limit: 1, ask: true, remaining: new Set(), started: new Set(), followUp: false, paused: true, halted: "user", haltedAt: new Date().toISOString(),
-      message: "Paused. Active tickets can finish.", draining: false, again: false, waking: false, cut: [] };
+      message: "Paused. Active tickets can finish.", draining: false, again: false, waking: false, cut: [], anyway: false };
     sessions.set(id, s);
     changed(id, s);
   }
@@ -288,7 +334,7 @@ export function specManager(ops: {
     }
     if (current?.message.startsWith(reason)) return;
     const s: Session = current ?? { limit: 1, ask: true, remaining: new Set(), started: new Set(), followUp: false, paused: true, halted: null, haltedAt: null,
-      message: "", draining: false, again: false, waking: false, cut: [] };
+      message: "", draining: false, again: false, waking: false, cut: [], anyway: false };
     s.started.add(ticket);
     s.halted = "blocked";
     s.message = reason;
@@ -316,5 +362,6 @@ export function specManager(ops: {
   return { control, pauseAll, state, checkSlot, forget, resume, hold, unblock, conclude,
     forgetAll() { for (const id of [...sessions.keys(), ...starting.keys()]) forget(id); },
     refresh() { for (const [id, s] of sessions) if (!s.paused || s.followUp) void advance(id, s); },
+    wakeForTokens,
     dispose() { starting.clear(); sessions.clear(); } };
 }
