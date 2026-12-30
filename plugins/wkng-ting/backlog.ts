@@ -88,7 +88,7 @@ export const migrations = [
   "CREATE TABLE spec_runs (spec INTEGER PRIMARY KEY REFERENCES specs(id) ON DELETE CASCADE, run TEXT NOT NULL)",
   // Tickets Ting started and nobody stopped. After a restart, the unfinished ones were cut off.
   "CREATE TABLE launched_tickets (ticket INTEGER PRIMARY KEY REFERENCES tickets(id) ON DELETE CASCADE)",
-  // Work that started before approval was stored was approved by starting it. Tickets with only a run record follow in approveStarted.
+  // Work that started before approval was stored was approved by starting it. Tickets with only a run record follow when the service resumes.
   `INSERT INTO spec_approvals SELECT id, revision FROM specs
     WHERE id IN (SELECT spec FROM tickets WHERE pr IS NOT NULL OR status IN ('review','done'))`,
   "INSERT INTO ticket_approvals SELECT id, revision FROM tickets WHERE spec IN (SELECT spec FROM spec_approvals)",

@@ -883,10 +883,10 @@ export default async function plugin(bb: BbPluginApi) {
   bb.background.schedule("spec-cleanup", "*/5 * * * *", plans.reconcile);
 
   // bb runs a missed schedule within seconds of starting. Once everything is settled, this process leaves no interrupted runs.
-  let recovered = false;
+  let recovered = false, resumed = false;
   bb.background.schedule("recover-runs", "* * * * *", async () => {
-    if (recovered) return;
-    recovered = await recoverRuns({
+    if (resumed) return;
+    recovered ||= await recoverRuns({
       records: allRuns,
       isBusy: (r) => isBusy(r.project, r),
       async stopWorker(threadId) {
@@ -908,7 +908,9 @@ export default async function plugin(bb: BbPluginApi) {
       },
       log,
     });
-    if (recovered) await shared.resume();
+    if (!recovered) return;
+    resumed = true; // a slow one must not overlap the next tick
+    resumed = await shared.resume();
   });
 
   bb.background.schedule("nightly", "0 2 * * *", async () => {

@@ -28,9 +28,10 @@ function fakeGitHub(repository = "team/web", first = 100) {
   const refs = new Map([["main", commit()]]);
   const pulls: Pull[] = [];
   const reviews: { number: number; user: { id: number }; state: string; commit_id: string; submitted_at: string; author_association?: string }[] = [];
-  let failNext = "";
+  let failNext = "", down = false;
   const view = (p: Pull) => ({ ...p, head: { ...p.head, sha: p.state === "open" ? refs.get(p.head.ref)! : p.head.sha } });
   async function fetch(url: string, init: RequestInit = {}) {
+    if (down) throw new TypeError("fetch failed");
     const method = init.method ?? "GET";
     const path = decodeURIComponent(url.split("/repos/" + repository)[1]!);
     const body = init.body ? JSON.parse(String(init.body)) : null;
@@ -59,7 +60,7 @@ function fakeGitHub(repository = "team/web", first = 100) {
     throw Error("Unexpected " + route);
   }
   return {
-    fetch, pulls, refs, commit, fail(route: string) { failNext = route; },
+    fetch, pulls, refs, commit, fail(route: string) { failNext = route; }, offline(is: boolean) { down = is; },
     /** A person approves the PR's current commit. */
     approve(number: number, author_association = "MEMBER", id = 2) {
       const p = view(pulls.find(p => p.number === number)!);
@@ -176,7 +177,7 @@ function setup(t: TestContext) {
   }
   return { hub, api, db, records, pass, sent, pushes, jobs, work, board, ticket, approve, approvePlan,
     get handlers() { return service.handlers; }, get commands() { return service.commands; },
-    reviewed: (id: number) => service.reviewed(id), reconcile: () => service.reconcile(), stopRuns: () => service.stopRuns(),
+    reviewed: (id: number) => service.reviewed(id), reconcile: () => service.reconcile(), stopRuns: () => service.stopRuns(), resume: () => service.resume(),
     stopRun: (id: number, spec: number, project = "proj_web") => service.stopRun({ project, spec: `S-${spec}`, ticket: `T-${id}` }),
     /** bb or the plugin restarts: the worker is cut off, and Ting settles its record before it resumes. */
     async restart(progress?: Partial<RunRecord>, meanwhile: () => Promise<unknown> = async () => {}) {
@@ -749,6 +750,31 @@ test("a run continues after a restart: the ticket that was cut off in its own th
   await f.restart();
   await f.reconcile();
   assert.equal((await f.queued(3)).length, 3);
+});
+
+test("a run waits for GitHub after a restart and then continues, but not forever", async t => {
+  for (const between of [false, true]) {
+    const f = await planned(t);
+    await f.start();
+    await f.queued(1);
+    if (between) f.pass();
+    f.hub.offline(true);
+    await f.restart();
+    assert.equal(await f.resume(), false);
+    assert.equal((await f.queued(1)).length, 1);
+    f.hub.offline(false);
+    assert.equal(await f.resume(), true);
+    assert.deepEqual(await f.queued(2), ["T-1", between ? "T-2" : "T-1"]);
+    assert.equal(f.jobs[1]!.carryOn?.implementer?.threadId, between ? undefined : "thr_w");
+  }
+  const f = await planned(t);
+  await f.start();
+  await f.queued(1);
+  f.hub.offline(true);
+  await f.restart();
+  let tries = 1;
+  while (!await f.resume()) assert.ok(++tries < 20);
+  assert.equal(tries, 10);
 });
 
 test("a ticket that was still in line starts afresh after a restart, and one whose worker is unknown stays stopped", async t => {

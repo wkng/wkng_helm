@@ -8,7 +8,7 @@ import { specState, ticketState, type PullFact, type SpecFacts } from "./states.
 import { openSpecPull, readSpecPull, openPlanningDraft } from "./shared-pr.ts";
 import { ticketStack } from "./stack.ts";
 import { inspectPull, pullState, type Review } from "./ticket-sync.ts";
-import { createGitHub } from "./github.ts";
+import { createGitHub, githubAnswers } from "./github.ts";
 import { createGit, requireSpecBranch, fetchBranch, githubRepository, originUrl } from "./git.ts";
 import { defaultBranch } from "./remote-files.ts";
 import type { TrackerConfig } from "./rpc.ts";
@@ -434,7 +434,11 @@ export function backlogService(bb: BbPluginApi, ops: {
     await runTicket({ id, revision: t.revision, cutOff: { run } }, managed);
   }
 
-  /** Call once after a restart, when the workers it cut off are settled. */
+  let unanswered = 0;
+  /**
+   * Call after a restart, when the workers it cut off are settled. Returns false while GitHub can't be reached:
+   * call again a minute later. After ten tries the work goes on anyway, so that the failure shows.
+   */
   async function resume() {
     // Work that started before approval was stored. Later work cannot start without an approval.
     for (const plan of store.list()) {
@@ -450,6 +454,14 @@ export function backlogService(bb: BbPluginApi, ops: {
       if (t.status === "ready" && (!run?.outcome || run.outcome.kind === "stopped")) cut.push(id);
       else store.launched.remove(id);
     }
+    const next = new Set([...cut, ...[...store.savedRuns().values()].flatMap(run => run.paused ? [] : run.remaining)]);
+    const project = store.list().flatMap(s => s.tickets).find(t => next.has(t.id) && t.project)?.project;
+    const repository = project && await repositoryOf(project);
+    if (repository && unanswered < 10 && !await githubAnswers(repository)) {
+      unanswered++;
+      bb.log.warn("GitHub can't be reached. Work that the restart cut off waits for it.");
+      return false;
+    }
     for (const id of await manager.resume(cut)) {
       const { spec } = store.ticket(id);
       try {
@@ -463,6 +475,7 @@ export function backlogService(bb: BbPluginApi, ops: {
     // What did not continue is an ordinary stopped ticket from here on.
     for (const id of cut) if (!busy(store.ticket(id))) store.launched.remove(id);
     changed();
+    return true;
   }
 
   /** `bb wkng-ting stop`: nothing continues after a restart either. */

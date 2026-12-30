@@ -200,7 +200,8 @@ Approval holds for the exact revisions you saw. After the spec's text changes, r
 until you start it again. A ticket that was added or changed waits for its own approval, and the rest of the run goes on.
 
 When bb or the plugin restarts, a run continues by itself if nothing changed. A ticket that was cut off goes on in the
-same thread and worktree. If the spec or a ticket changed, the spec needs you and says why. Paused and stopped
+same thread and worktree. If the spec or a ticket changed, the spec needs you and says why. If GitHub
+can't be reached, Ting tries again every minute, up to ten times, before it shows the failure. Paused and stopped
 specs stay that way, and a paused one still finishes its running tickets. A ticket stays stopped if Ting can't tell whether its worker had started. A re-review that was cut off does too.
 
 ### One spec PR with a PR per ticket
