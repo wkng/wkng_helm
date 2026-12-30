@@ -122,7 +122,8 @@ export function specManager(ops: {
           return;
         }
         if (!s.remaining.size) {
-          if (!active.length) await pause(stuck.length ? attention : s.ask ? "Ticket finished. Ask before starting another ticket." : COMPLETE);
+          const asked = plan.tickets.filter(t => t.finding && t.status !== "done").map(t => `T-${t.id}`).join(" and ");
+          if (!active.length) await pause(stuck.length ? attention : asked ? `The final review still asks for ${asked}. The spec is not done until that is handled.` : s.ask ? "Ticket finished. Ask before starting another ticket." : COMPLETE);
           return;
         }
         if (active.length >= s.limit || !ops.capacity()) return;

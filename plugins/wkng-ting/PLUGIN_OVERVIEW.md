@@ -197,7 +197,8 @@ PRs. Deleting tickets until one is left does not skip a review that already star
 spec's thread without waking it. Final reviews run one at a time across all specs and use none of the three slots.
 
 - A problem sends its own ticket back with the finding, to be fixed and reviewed as usual. If that ticket's PR is already merged, or
-  the spec uses a PR per ticket, the fix becomes a new To do ticket instead.
+  the spec uses a PR per ticket, the fix becomes a new To do ticket instead. In a single-PR spec, work after a
+  merge starts from the base branch and gets a new branch and PR.
 - A missing part that belongs to no ticket becomes a new To do ticket. The spec needs you until you approve it. Deleting it or
   marking it Done turns it down.
 - When a request is turned down without new code, the spec needs you until you choose **Accept without changes**. An agent can

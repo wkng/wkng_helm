@@ -1154,6 +1154,54 @@ test("a PR that was pointed at another base branch gets no final review", async 
   assert.match(state.line, /targets other, expected main/);
 });
 
+test("fixes after a merge keep using the new PR, also when the spec was linked to the merged one", async t => {
+  const f = setup(t);
+  const add = await f.shared();
+  const a = await add("API", "proj_api"), b = await add("Form", "proj_web");
+  await f.run(a.id);
+  f.pass();
+  await f.run(b.id);
+  f.pass();
+  await f.reconcile();
+  (await f.reviewers(1)).end(problem(a.id)); // links the spec to PR #200
+  await f.settle();
+  assert.equal(f.jobs.length, 3);
+  f.pass();
+  f.api.squash(200);
+  await f.reconcile();
+  let ended = await f.reviewers(2);
+  for (const [round, finished] of [[2, a.id], [3, 3]] as const) {
+    ended.end(problem(finished));
+    await f.settle();
+    const fix = (await f.board()).tickets.at(-1)!;
+    assert.match(fix.title, new RegExp(`^Fix T-${finished}:`));
+    await f.handlers.saveTicket({ ...withoutState(fix), status: "ready" });
+    await f.run(fix.id);
+    assert.equal(f.pass(), 201);
+    await f.reconcile();
+    ended = await f.reviewers(round + 1);
+  }
+  assert.deepEqual((await f.board()).pullRequests.map(x => x.number).sort(), [100, 200, 201]);
+});
+
+test("a run does not end as done while a ticket the final review asked for is open", async t => {
+  for (const status of ["todo", "ready"] as const) {
+    const f = await finished(t);
+    const both = problem(f.a).replace("## Missing\nNone.", "## Missing\n### Empty basket\nThe spec asks for an empty state.");
+    (await f.reviewers(1)).end(both);
+    await f.queued(3);
+    const added = (await f.board()).tickets[2]!;
+    if (status === "ready") await f.handlers.saveTicket({ ...withoutState(added), status });
+    f.pass();
+    await f.reconcile();
+    await f.settle();
+    assert.deepEqual(f.pushes.map(p => p.title), ["Ting · S-1 needs you", "Ting · S-1 needs you"]);
+    assert.match(f.pushes[1]!.body, /T-3/);
+    assert.doesNotMatch(f.sent.join(), /Run complete/);
+    await f.reviewers(1);
+  }
+});
+
 test("a pass does not hold after the PR is pointed at another base branch", async t => {
   const f = await finished(t);
   (await f.reviewers(1)).end(PASS);
@@ -1353,4 +1401,29 @@ test("the final review covers every repository, also a PR that is already merged
   assert.deepEqual(tickets.map(x => x.status), ["done", "done", "todo"]);
   assert.match(tickets[2]!.title, /Fix T-1/);
   assert.equal(state.state, "Needs you");
+
+  // It starts from the base branch, because the merged PR takes no more commits, and gets a PR of its own.
+  const fix = tickets[2]!.id;
+  await f.handlers.saveTicket({ ...withoutState(tickets[2]!), status: "ready" });
+  await f.run(fix);
+  const target = f.jobs.at(-1)!.resolveTarget!();
+  assert.deepEqual([target.base, target.planningPr, target.docsCommit], ["main", undefined, undefined]);
+  assert.notEqual(target.branch, f.api.pulls[0]!.head.ref);
+  assert.equal(f.pass(), 201);
+  await f.reconcile();
+  const again = await f.reviewers(2);
+  assert.deepEqual(f.fetched.slice(2).map(c => c.number).sort(), [100, 200, 201]);
+
+  // A problem in that fix goes back to its own, open PR.
+  again.end(problem(fix));
+  await f.settle();
+  await f.reconcile();
+  if (f.jobs.length === 3) await f.run(fix);
+  assert.equal(f.jobs.length, 4);
+  assert.deepEqual([f.jobs[3]!.ticket, f.jobs[3]!.resolveTarget!().planningPr, f.jobs[3]!.resolveTarget!().branch], [`T-${fix}`, 201, target.branch]);
+  assert.equal(f.pass(), 201);
+  await f.reconcile();
+  (await f.reviewers(3)).end(PASS);
+  await f.settle();
+  assert.deepEqual((await f.board()).pullRequests.map(x => x.number).sort(), [100, 200, 201]);
 });

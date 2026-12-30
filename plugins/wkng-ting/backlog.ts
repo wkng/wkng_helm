@@ -376,24 +376,27 @@ export function createBacklog(db: Database, busy: (ticket: StoredTicket) => bool
     if (t.pr) return t.pr.toLowerCase().startsWith(prefix) ? Number(t.pr.split("/").pop()) : undefined;
     const plan = list().find(s => s.id === t.spec);
     if (!plan || plan.strategy === "stacked") return;
-    const linked = plan.pulls.find(p => p.repository.toLowerCase() === repo);
-    if (linked) return linked.number;
-    const url = [plan.docsPr, ...plan.tickets.map(other => other.pr)].find(u => u?.toLowerCase().startsWith(prefix));
-    return url ? Number(url.split("/").pop()) : undefined;
+    return currentPull(plan, repository)?.number;
+  }
+  /** The PR that takes a spec's next commits in a repository. A merged one takes no more. */
+  function currentPull(plan: ReturnType<typeof list>[number], repository: string) {
+    const left = pullsOf(plan).filter(p => p.repository.toLowerCase() === repository.toLowerCase() && p.state !== "merged");
+    return left.find(p => p.state === "open") ?? left[0];
   }
   function runBranch(id: number, project: string, repository: string, base: string) {
     const parent = list().find(s => s.id === id)!;
     const repo = repository.toLowerCase();
+    const current = currentPull(parent, repository);
     const linked = parent.pulls.find(p => p.repository.toLowerCase() === repo);
-    if (linked) {
+    if (linked && linked.number === current?.number) {
       if (linked.base !== base) throw new Error("The linked PR targets a different base. Check project settings.");
       return { branch: linked.branch, planningPr: linked.number, docsCommit: linked.anchor };
     }
-    if (parent.pulls.some(p => p.project === project)) throw new Error("The project's linked PR belongs to another repository.");
-    const prefix = `https://github.com/${repo}/pull/`;
-    const url = [parent.docsPr, ...parent.tickets.map(t => t.pr)].find(u => u?.toLowerCase().startsWith(prefix));
-    return { branch: parent.branch, planningPr: url ? Number(url.split("/").pop()) : undefined,
-      docsCommit: url && url === parent.docsPr ? parent.docsCommit ?? undefined : undefined };
+    if (!linked && parent.pulls.some(p => p.project === project)) throw new Error("The project's linked PR belongs to another repository.");
+    // Work after a merge starts from the base again, on a branch and PR of its own.
+    const merged = pullsOf(parent).filter(p => p.repository.toLowerCase() === repo && p.state === "merged").length;
+    return { branch: merged ? `${parent.branch}-${merged + 1}` : parent.branch, planningPr: current?.number,
+      docsCommit: current && current.url === parent.docsPr ? parent.docsCommit ?? undefined : undefined };
   }
   function recordDocs(id: number, revision: number, commit: string, pr: string | null) {
     const plan = list().find(s => s.id === id);
@@ -613,14 +616,17 @@ export function createBacklog(db: Database, busy: (ticket: StoredTicket) => bool
       };
       for (const { ticket: n, text } of problems) {
         const t = plan.tickets.find(other => other.id === n)!;
+        const pull = pulls.find(p => t.pr?.toLowerCase() === `https://github.com/${p.repository}/pull/${p.number}`.toLowerCase());
+        const known = !pull || t.pr!.toLowerCase() === plan.docsPr?.toLowerCase() || plan.pulls.some(p => p.repository === pull.repository && p.number === pull.number);
+        // A spec holds one link per repository. If a merged PR has it, this ticket has to keep its own.
+        const held = !known && plan.pulls.some(p => p.repository.toLowerCase() === pull.repository.toLowerCase());
         // A ticket with its own PR is never reopened, and nothing can be added to a merged PR.
-        if (plan.strategy === "stacked" || !unmerged(plan, t)) {
+        if (plan.strategy === "stacked" || !unmerged(plan, t) || held) {
           add(`Fix T-${n}: ${t.title}`, `The final review of the spec found a problem in the finished work of T-${n}.\n\n${text}`, t.project, "The final review of the whole spec asked for this ticket.");
           continue;
         }
         // The spec's PR may be known only from its tickets, and these are about to lose their link.
-        const pull = pulls.find(p => inRepository(t.pr, p.repository));
-        if (pull && !inRepository(plan.docsPr, pull.repository) && !plan.pulls.some(p => p.repository.toLowerCase() === pull.repository.toLowerCase())) {
+        if (!known) {
           insertPull(pull);
           plan.pulls.push(pull);
         }
