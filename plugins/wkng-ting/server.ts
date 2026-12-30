@@ -771,6 +771,7 @@ export default async function plugin(bb: BbPluginApi) {
       return null;
     },
     async stopRun({ project, spec, ticket }) {
+      if (/^S-\d+$/.test(spec) && /^T-\d+$/.test(ticket)) return shared.stopRun({ project, spec, ticket });
       await stopJob(project, await pageRun(project, spec, ticket));
       return null;
     },

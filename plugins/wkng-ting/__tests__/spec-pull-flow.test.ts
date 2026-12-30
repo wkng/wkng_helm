@@ -177,6 +177,7 @@ function setup(t: TestContext) {
   return { hub, api, db, records, pass, sent, pushes, jobs, work, board, ticket, approve, approvePlan,
     get handlers() { return service.handlers; }, get commands() { return service.commands; },
     reviewed: (id: number) => service.reviewed(id), reconcile: () => service.reconcile(), stopRuns: () => service.stopRuns(),
+    stopRun: (id: number, spec: number, project = "proj_web") => service.stopRun({ project, spec: `S-${spec}`, ticket: `T-${id}` }),
     /** bb or the plugin restarts: the worker is cut off, and Ting settles its record before it resumes. */
     async restart(progress?: Partial<RunRecord>, meanwhile: () => Promise<unknown> = async () => {}) {
       service.manager.dispose();
@@ -788,12 +789,13 @@ test("a paused or stopped spec stays that way after a restart", async t => {
 });
 
 test("a ticket started on its own continues after a restart, unless the user stopped it or the spec changed", async t => {
-  for (const [how, jobs] of [["nothing", 2], ["stopped", 1], ["spec changed", 1]] as const) {
+  for (const [how, jobs] of [["nothing", 2], ["stopped", 1], ["stopped on the run tab", 1], ["spec changed", 1]] as const) {
     const f = setup(t);
     const add = await f.shared();
     const a = await add("First", "proj_web");
     await f.run(a.id);
     if (how === "stopped") await f.handlers.stopTicket({ id: a.id });
+    if (how === "stopped on the run tab") await f.stopRun(a.id, a.spec);
     await f.restart({}, async () => {
       const { id, revision, title } = await f.board();
       if (how === "spec changed") await f.handlers.saveSpec({ id, revision, title, body: "New scope" });

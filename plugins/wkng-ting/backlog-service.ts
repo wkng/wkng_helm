@@ -581,6 +581,15 @@ export function backlogService(bb: BbPluginApi, ops: {
     return null;
   }
 
+  /** Stop from a run's own page, which names the run instead of the ticket. */
+  async function stopRun(key: { project: string; spec: string; ticket: string }) {
+    const t = store.ticket(Number(key.ticket.slice(2)));
+    // The ticket may have been given to another project since that run.
+    if (t.project === key.project && runId(t).spec === key.spec) return stopTicket(t);
+    await ops.stopJob(key.project, key);
+    return null;
+  }
+
   const starting = new Map<number, Promise<string>>();
   async function start(id: number, project: string, skill?: GrillSkill) {
     const spec = store.spec(id);
@@ -884,7 +893,7 @@ ${spec.body}`,
     }),
   };
   return {
-    reconcile, manager, reviewed, resume, stopRuns,
+    reconcile, manager, reviewed, resume, stopRuns, stopRun,
     handlers: {
       manageSpec: manager.control,
       syncTicket: (input: { id: number }) => syncTicket(input), backlog, runTicket: ({ id, revision }: { id: number; revision: number }) => runTicket({ id, revision }), reReview, stopTicket, planSpec, planStep, linkSpecPr,
