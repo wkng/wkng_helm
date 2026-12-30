@@ -179,7 +179,12 @@ function setup(t: TestContext) {
     isBusy: (_, t) => t.ticket === busy,
     token: async () => "token", logs: join(root, "logs"),
     tokens: { known: () => tokens, read: async () => tokens },
-    fetchBase: async (_, repository) => (repository === "team/api" ? api : hub).refs.get("main")!,
+    fetchBase: async (project, repository) => {
+      const tip = (repository === "team/api" ? api : hub).refs.get("main")!;
+      // The fake GitHub's own commits are only numbers, so no checkout can hold them.
+      if (!tip.startsWith("0".repeat(30))) execFileSync("git", ["-C", paths[project as keyof typeof paths], "update-ref", "refs/remotes/origin/main", tip]);
+      return tip;
+    },
     finalReviewer: {
       settings: async () => ({ model: "model", reasoningLevel: "high" }),
       fetch: async c => { fetched.push(c); return { path: "/checkout", base: "base", since: c.since }; },
@@ -2538,6 +2543,7 @@ test("a spec shows its changes when two projects have their own checkout of one 
   const a = await add("Pay", "proj_web");
   const b = await add("Refund", "proj_web2");
   const [main] = commitsIn(f.paths.proj_web, "readme.md");
+  execFileSync("git", ["-C", f.paths.proj_web, "update-ref", "refs/remotes/origin/main", main!]);
   f.paths.proj_web2 = f.paths.proj_web + "-2";
   execFileSync("git", ["clone", "-q", f.paths.proj_web, f.paths.proj_web2]);
   execFileSync("git", ["-C", f.paths.proj_web2, "remote", "set-url", "origin", "https://github.com/team/web.git"]);
@@ -2553,6 +2559,55 @@ test("a spec shows its changes when two projects have their own checkout of one 
   await f.run(b.id);
   f.pass({ base: squashed!, tip: two! });
   assert.deepEqual(await f.specChanges(a.spec), [[a.id, ["pay.ts"]], [b.id, ["refund.ts"]]]);
+});
+
+test("a spec leaves out what main brought in, also when the checkout has not fetched main since", async t => {
+  const f = setup(t);
+  const add = await f.shared();
+  const a = await add("Pay", "proj_web");
+  const git = (...args: string[]) => execFileSync("git", ["-C", f.paths.proj_web, "-c", "user.name=Test", "-c", "user.email=test@example.com", "-c", "commit.gpgsign=false", ...args], { encoding: "utf8" }).trim();
+  const [main, one] = commitsIn(f.paths.proj_web, "readme.md", "pay.ts");
+  f.hub.refs.set("main", main!);
+  git("update-ref", "refs/remotes/origin/main", main!);
+  await f.run(a.id);
+  const { branch } = f.jobs.at(-1)!.resolveTarget!();
+  f.pass({ base: main!, tip: one! });
+  // Someone clicks Update branch on the PR. Its merge commit holds main's new commit.
+  git("checkout", "-q", "--detach", main!);
+  const [newer] = commitsIn(f.paths.proj_web, "unrelated.ts");
+  git("checkout", "-q", "--detach", one!);
+  git("merge", "-q", "--no-edit", newer!);
+  f.hub.refs.set("main", newer!);
+  f.hub.refs.set(branch, git("rev-parse", "HEAD"));
+  assert.deepEqual(await f.specChanges(a.spec), [[a.id, ["pay.ts"]]]);
+});
+
+test("a merged spec shows its changes after the branch it merged into was deleted", async t => {
+  const f = setup(t);
+  const add = await f.shared();
+  const a = await add("Pay", "proj_web");
+  const [main, one] = commitsIn(f.paths.proj_web, "readme.md", "pay.ts");
+  f.hub.refs.set("main", main!);
+  await f.run(a.id);
+  f.hub.squash(f.pass({ base: main!, tip: one! }));
+  f.hub.refs.delete("main");
+  execFileSync("git", ["-C", f.paths.proj_web, "update-ref", "-d", "refs/remotes/origin/main"]);
+  assert.deepEqual(await f.specChanges(a.spec), [[a.id, ["pay.ts"]]]);
+});
+
+test("a Done ticket that the user reopened shows its worktree while it runs", async t => {
+  const f = setup(t);
+  const add = await f.shared();
+  const a = await add("Pay", "proj_web");
+  const [main, one] = commitsIn(f.paths.proj_web, "readme.md", "pay.ts");
+  f.hub.refs.set("main", main!);
+  await f.run(a.id);
+  f.pass({ base: main!, tip: one! });
+  await f.handlers.saveTicket({ ...withoutState(await f.ticket(a.id)), status: "ready" });
+  assert.deepEqual(await f.changes(a.id), ["pay.ts"]);
+  await f.run(a.id);
+  commitsIn(f.startedWorktree(one!), "more.ts");
+  assert.deepEqual(await f.changes(a.id), { kind: "worktree", environmentId: "env_w", base: one });
 });
 
 test("under 20% nothing new starts, and at 20% or when nobody knows it does", async t => {

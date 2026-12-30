@@ -202,6 +202,12 @@ export function heldBy(checkout: string, head: string, commits: string[]): Promi
   });
 }
 
+/** Whether the checkout's copy of the trunk has `commit`. The checkout has the commit itself. */
+export async function trunkHolds(checkout: string, trunk: string, commit: string) {
+  const tip = await refCommit(checkout, `refs/remotes/origin/${trunk}`);
+  return !!tip && (await heldBy(checkout, tip, [commit])).length > 0;
+}
+
 type Options = {
   /** The other tickets' work, which must not show. */
   others: CommitRange[];

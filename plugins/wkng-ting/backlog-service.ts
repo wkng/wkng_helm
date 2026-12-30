@@ -13,7 +13,7 @@ import { inspectPull, pullState, type Review } from "./ticket-sync.ts";
 import { isLow, resetTime, type TokenReader } from "./tokens.ts";
 import { createGitHub, githubAnswers } from "./github.ts";
 import { createGit, requireSpecBranch, fetchBranch, fetchPull, githubRepository, originUrl } from "./git.ts";
-import { combine, heldBy, missingCommits, pullChanges, ticketChanges, worktreeBase } from "./ticket-changes.ts";
+import { combine, heldBy, missingCommits, pullChanges, ticketChanges, trunkHolds, worktreeBase } from "./ticket-changes.ts";
 import { defaultBranch } from "./remote-files.ts";
 import type { ChangesOfSpec, ChangesOfTicket, TrackerConfig } from "./rpc.ts";
 import type { Job } from "./run-queue.ts";
@@ -621,7 +621,8 @@ export function backlogService(bb: BbPluginApi, ops: {
     const plan = store.list().find(s => s.id === t.spec)!;
     if (!t.project) return { kind: "none" };
     const own = store.commitsOf([t.id]);
-    const worktree = t.pr ? null : await worktreeOf(await recordOf(t));
+    // A published ticket that runs again, because it was reopened, has its new work only there.
+    const worktree = t.pr && !busy(t) ? null : await worktreeOf(await recordOf(t));
     if (worktree) {
       const repository = await repositoryOf(t.project);
       const { commits, trunk } = publishedIn(plan, repository ?? "");
@@ -663,9 +664,10 @@ export function backlogService(bb: BbPluginApi, ops: {
       const { commits } = publishedIn(plan, pull.repository);
       if (!await haveCommits(project, pull.repository, checkout, [head], [pull.number], signal))
         throw Error(`Couldn’t fetch PR #${pull.number}. Try again.`);
-      // The trunk can be ahead of both the checkout and the PR.
-      if ((await missingCommits(checkout, [baseCommit])).length)
-        await fetchBranch(checkout, `https://github.com/${pull.repository}.git`, githubToken, trunk, signal);
+      // The trunk can be ahead of the checkout, also when the PR already brought its commits along. A merged PR's trunk can be gone.
+      if ((await missingCommits(checkout, [baseCommit])).length || (!await trunkHolds(checkout, trunk, baseCommit)
+        && await createGitHub(pull.repository, githubToken, signal).branchExists(trunk)))
+        await ops.fetchBase(project, pull.repository, githubToken, trunk);
       const gone = new Set(await missingCommits(checkout, commits.flatMap(c => [c.base, c.tip])));
       const found = await pullChanges(checkout, { head, baseCommit, trunk, ignoreWhitespace, earlier, tickets: plan.tickets.map(t => ({
         // Work that is in no pull request shows once, with the last one.
