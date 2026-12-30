@@ -11,6 +11,9 @@ export type Checks = { checks: "passing" | "pending" | "none" | "unreadable" } |
 const PASSED = ["success", "neutral", "skipped"];
 const PER_PAGE = 100;
 
+/** Any app or token that can report on a commit picks these names, and they end up in prompts. */
+const plainName = (name: string) => name.replace(/[^\p{L}\p{N} ._:/()-]+/gu, " ").replace(/ +/g, " ").trim().slice(0, 80) || "Unnamed check";
+
 export async function readChecks(repository: string, token: string, commit: string): Promise<Checks> {
   const call = githubRest(token, AbortSignal.timeout(30_000), `/repos/${repository}/commits/${commit}`);
   async function all<K extends string, T>(path: string, key: K): Promise<T[]> {
@@ -44,6 +47,6 @@ export async function readChecks(repository: string, token: string, commit: stri
   const failing = [...reports.filter(s => !s.latest_check_runs_count && !PASSED.includes(s.conclusion ?? "")).map(s => s.app?.name ?? "A workflow"),
     ...current.filter(r => !PASSED.includes(r.conclusion ?? "")).map(r => r.name),
     ...statuses.filter(s => s.state !== "success").map(s => s.context)];
-  if (failing.length) return { checks: "failing", failing: [...new Set(failing)].map(name => name.replace(/\s+/g, " ").slice(0, 80)) };
+  if (failing.length) return { checks: "failing", failing: [...new Set(failing.map(plainName))] };
   return { checks: reports.length || current.length || statuses.length ? "passing" : "none" };
 }
