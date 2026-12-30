@@ -30,12 +30,18 @@ export function providerCommands<T extends InstalledSkill & { scope: string }>(s
 export const INTERFACE_SKILL = "interfaces:better-interface";
 
 const specialistName = skillName.refine(name => !name.startsWith("/"), "Omit the leading slash.");
-export const specialistNames = z.array(specialistName).max(5).refine(names => new Set(names).size === names.length, "Choose each specialist once.");
-/** The skills a project lets tickets add to the worker that runs each stage. */
+export const specialistNames = z.array(specialistName).max(5, "A ticket can use at most 5 specialists.").refine(names => new Set(names).size === names.length, "Choose each specialist once.");
+/** How many skills a project can approve as specialists. One that is used in both stages counts once. */
+export const MAX_SPECIALISTS = 20;
+const distinct = (skills: { name: string }[]) => new Set(skills.map(s => s.name)).size;
+export const tooMany = (skills: { name: string }[]) => distinct(skills) > MAX_SPECIALISTS;
+export const TOO_MANY = `A project can use at most ${MAX_SPECIALISTS} extra skills. Turn one off first.`;
+/** The skills a project lets tickets add to the worker that runs each stage. A skill can be in both stages. */
 export const specialistConfig = z.object({
   mode: z.enum(["manual", "suggest", "automatic"]),
-  skills: z.array(z.object({ name: specialistName, stage: z.enum(["implement", "review"]) }).strict()).max(20)
-    .refine(skills => new Set(skills.map(s => s.name)).size === skills.length, "Add each specialist once."),
+  skills: z.array(z.object({ name: specialistName, stage: z.enum(["implement", "review"]) }).strict())
+    .refine(skills => !tooMany(skills), TOO_MANY)
+    .refine(skills => new Set(skills.map(s => `${s.stage} ${s.name}`)).size === skills.length, "Add each specialist once per stage."),
   /** `off` skips INTERFACE_SKILL, also when a ticket names it. Unset or `automatic`: it runs when a ticket names it. */
   interfaceCheck: z.enum(["automatic", "off"]).optional(),
 }).strict();
@@ -52,9 +58,9 @@ export function approvedSpecialists<T extends { name: string }>(skills: T[]) {
 
 export function resolveSpecialists(config: SpecialistConfig | undefined, names: string[]): Specialists {
   // INTERFACE_SKILL is not loaded like the others, see `interfaceCheck`.
-  const chosen = names.filter(name => name !== INTERFACE_SKILL).map(name => {
-    const found = config?.skills.find(s => s.name === name);
-    if (!found) throw Error(`/${name} is not an approved specialist in this project. Edit the ticket or check Ting project skills.`);
+  const chosen = names.filter(name => name !== INTERFACE_SKILL).flatMap(name => {
+    const found = config?.skills.filter(s => s.name === name) ?? [];
+    if (!found.length) throw Error(`/${name} is not an approved specialist in this project. Edit the ticket or check Ting project skills.`);
     return found;
   });
   return {

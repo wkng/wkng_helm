@@ -89,8 +89,10 @@ useful checks, document how to start the app with test data and a test sign-in i
 ### Specialists
 
 A Ting ticket can add specialist skills, such as one for interface polish while building or an
-accessibility check during review. Under **Project skills → Specialists**, approve installed Claude Code
-skills and pick the stage that loads each one. Then choose who assigns them.
+accessibility check during review. Open **Project skills → Choose skills** in the project's settings and turn on installed
+Claude Code skills for building, for review or for both. A project can use up to 20, a ticket up to 5. The skills that run every
+build and every review show as on and are changed under **Claude Code automation**. Then pick under
+**Specialists → Who chooses** who assigns them.
 
 | Mode | Who assigns |
 | --- | --- |
@@ -99,8 +101,13 @@ skills and pick the stage that loads each one. Then choose who assigns them.
 | Automatic | The spec thread assigns them and reports its choices |
 
 Skills in a repository’s `.bb/skills/` work for every provider. Claude Code lists them as
-`bb-global-skills:<name>`. The picker lists skills installed in the project’s default checkout and leaves out
-those reserved for a person to start.
+`bb-global-skills:<name>`. The page lists skills installed in the project’s default checkout, and looks again when you
+return to it. New ones are off and marked New for a week. Those reserved for a person to start cannot be turned on, and a
+chosen skill that was uninstalled shows as missing.
+
+**Use in all projects** copies the choices, including the skills that run every build and review and the interface check, to every
+other project that is set up in Ting. It first shows whose own choices it replaces and changes nothing until you confirm. A
+project leaves out what it cannot use, and keeps its own **Who chooses** setting.
 
 Edit a ticket to override its specialists in any mode. The approved list belongs to the ticket's
 implementation project. In the spec thread, `show-plan` gives guidance for the mode by project, with the approved skills.
@@ -128,7 +135,7 @@ When a ticket changes interface files without naming the skill, the review has a
 changes the verdict. GitHub and legacy markdown tickets cannot name specialists, so they get neither.
 
 If the skill is not installed or the app cannot be opened, the review says so on its `INTERFACE:` line and goes on. To turn the
-check off for a project, set **Project skills → Specialists → Interface check** to Off. Tickets that name it then go on without it,
+check off for a project, turn off `better-interface` for review under **Project skills → Choose skills**. Tickets that name it then go on without it,
 and get no note.
 
 ### Effort

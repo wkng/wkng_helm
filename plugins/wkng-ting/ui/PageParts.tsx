@@ -8,7 +8,7 @@ import type { Action, Heading, Tone } from "./page";
 import { accentText } from "./ui";
 
 export const toneText: Record<Tone, string> = {
-  secondary, accent: accentText, success: "text-success", warning: "text-warning", danger: "text-destructive",
+  plain: "text-foreground", secondary, accent: accentText, success: "text-success", warning: "text-warning", danger: "text-destructive",
 };
 const strong = "text-[var(--ting-text-strong,var(--foreground))]";
 const raised = "bg-[var(--ting-control-active,var(--secondary))]";
@@ -52,7 +52,7 @@ export function PageFrame({ back, title, heading, actions, alert, gap, children 
 }
 
 const button = cn("shrink-0 rounded-md px-4 py-[9px] text-[13px] leading-4 disabled:opacity-50", focus);
-const buttonLook = (primary?: true) => primary
+export const buttonLook = (primary?: true) => primary
   ? cn(button, "bg-primary font-semibold text-primary-foreground hover:bg-primary/90")
   : cn(button, raised, "font-medium text-foreground hover:bg-accent");
 

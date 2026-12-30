@@ -28,7 +28,8 @@ import { serial } from "./serial.ts";
 import { backlogService } from "./backlog-service.ts";
 import { createSpecThreads } from "./spec-threads.ts";
 import { PROVIDER, workerParent, command, shellGuidance, DEFAULT_GRILL, skillThread, type GrillSkill, type Skill } from "./skill-thread.ts";
-import { catalog, providerCommands, executionSchema, resolveSkills, resolveSpecialists, isLoadable, defaultSpecialists, interfaceCheck, noSpecialists, type Role, defaultSkills, skillName } from "./execution-skills.ts";
+import { executionSchema, resolveSkills, resolveSpecialists, defaultSpecialists, interfaceCheck, noSpecialists, type Role, defaultSkills, skillName } from "./execution-skills.ts";
+import { skillsService } from "./skills-service.ts";
 import { efforts } from "./effort.ts";
 import { PRINCIPLES_LABEL, principlesFile } from "./principles.ts";
 import { versionLine } from "./version.ts";
@@ -261,36 +262,13 @@ export default async function plugin(bb: BbPluginApi) {
     runContext, pageRun, ticketRunId, githubProjects, projectTarget,
   } = createTrackers(bb, projectRuns, isBusy, readDraft);
 
-  async function skillCatalog(project: string) {
-    const { skills } = await bb.sdk.skills.list({ projectId: project, environmentId: null });
-    return { defaults: executionSchema.parse(await settings.get()), skills: catalog(providerCommands(skills)) };
-  }
+  const { handlers: skillHandlers, skillCatalog, requireSpecialists } = skillsService(bb, {
+    defaults: async () => executionSchema.parse(await settings.get()), trackerKey, savedTracker, now: () => new Date(),
+  });
 
   async function skillsFor(project: string, roles: Role[]) {
-    const { defaults, skills } = await skillCatalog(project);
+    const { defaults, skills } = await skillCatalog({ project });
     return resolveSkills(defaults, (await savedTracker(project))?.skills, skills, roles, PROVIDER);
-  }
-
-  async function requireSpecialists(project: string, names: string[]) {
-    const workspace = { projectId: project, environmentId: null };
-    const { skills } = await bb.sdk.skills.list(workspace);
-    await Promise.all(names.map(async name => {
-      const skill = providerCommands(skills).find(s => s.name === name && s.providers.includes(PROVIDER));
-      if (!skill) throw Error(`/${name} is unavailable for ${PROVIDER} in this project. Check Ting project skills or enable the skill.`);
-      const { content } = await bb.sdk.skills.getContent({ ...workspace, skillId: skill.id, path: "SKILL.md" });
-      if (!isLoadable(content)) throw Error(`/${name} can only be started by a person, so Ting cannot use it as a specialist.`);
-    }));
-  }
-
-  /** Installed skills a worker may load itself, for the specialist picker. */
-  async function loadableSkills(project: string) {
-    const workspace = { projectId: project, environmentId: null };
-    const { skills } = await bb.sdk.skills.list(workspace);
-    const names = await Promise.all(providerCommands(skills).filter(s => s.providers.includes(PROVIDER)).map(async s => {
-      const { content } = await bb.sdk.skills.getContent({ ...workspace, skillId: s.id, path: "SKILL.md" });
-      return isLoadable(content) ? s.name : null;
-    }));
-    return catalog(names.flatMap(name => name ? [{ name, description: null, providers: [PROVIDER] }] : [])).map(s => s.name);
   }
 
   async function specialistsFor(project: string, names: string[]) {
@@ -304,7 +282,7 @@ export default async function plugin(bb: BbPluginApi) {
     async specialists(project) {
       const config = (await savedTracker(project))?.specialists ?? defaultSpecialists;
       if (!config.skills.length) return { ...config, skills: [] };
-      const { skills } = await skillCatalog(project);
+      const { skills } = await skillCatalog({ project });
       return { ...config, skills: config.skills.map(s => ({ ...s, description: skills.find(i => i.name === s.name)?.description ?? null })) };
     },
     implementerEffort: async () => (await settings.get()).implementerReasoning,
@@ -627,6 +605,7 @@ export default async function plugin(bb: BbPluginApi) {
 
   bb.rpc.register(rpcContract, {
     ...shared.handlers,
+    ...skillHandlers,
     async evidence(key) { return evidence.inspect(await evidenceKey(key)); },
     async captureEvidence(key) { return evidence.capture(await evidenceKey(key)); },
     async publishEvidence(key) { return evidence.publish(await evidenceKey(key), key.digest); },
@@ -721,26 +700,6 @@ export default async function plugin(bb: BbPluginApi) {
       log(`gh active account switched to ${login}`);
       // The tracker form suggests the active account.
       bb.rpc.experimental_invalidate([ghAccountsTag]);
-      return null;
-    },
-    async skillCatalog({ project }) { return { ...await skillCatalog(project), specialists: await loadableSkills(project) }; },
-    async setTracker({ project, tracker }) {
-      await bb.sdk.projects.get({ projectId: project }); // refuses an unknown project
-      const previous = await savedTracker(project);
-      tracker.skills ??= previous?.skills ?? {};
-      const changed = (Object.keys(tracker.skills ?? {}) as Role[]).filter(key => tracker.skills?.[key] !== previous?.skills?.[key]);
-      if (changed.length) {
-        const { defaults, skills } = await skillCatalog(project);
-        resolveSkills(defaults, tracker.skills, skills, changed, PROVIDER);
-      }
-      tracker.specialists ??= previous?.specialists;
-      const known = new Set(previous?.specialists?.skills.map(s => s.name));
-      await requireSpecialists(project, (tracker.specialists?.skills ?? []).map(s => s.name).filter(name => !known.has(name)));
-      // Keep old board links and cleanup available when editing a legacy project's code target.
-      const saved = previous?.kind === "local" && tracker.kind === "ting"
-        ? { ...previous, skills: tracker.skills, specialists: tracker.specialists, code: tracker.code, evidence: tracker.evidence ?? previous.evidence ?? "off" } : tracker;
-      await bb.storage.kv.set(trackerKey(project), saved);
-      bb.rpc.experimental_invalidate([trackersTag, ...boardTag({ project })]);
       return null;
     },
     async specs({ project }, ctx) {
