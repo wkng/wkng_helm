@@ -2627,8 +2627,10 @@ test("a reopened ticket keeps showing its worktree after the run ends, as long a
   assert.deepEqual(await f.changes(a.id), ["pay.ts"], "nothing new");
   writeFileSync(join(path, "draft.ts"), "");
   assert.deepEqual(await f.changes(a.id), shown, "stopped before a commit");
-  commitsIn(path, "draft.ts", "more.ts");
-  for (const outcome of [{ kind: "changes", updated: false, reason: "Which?", question: { text: "Which?", context: "" } }, { kind: "stopped" }, { kind: "changes", updated: true }]) {
+  const commit = commitsIn(path, "draft.ts", "more.ts").at(-1)!;
+  record.rounds = [{ pass: true, commit, startedAt: "2026-12-30T09:00:00Z" }] as unknown as RunRecord["rounds"];
+  // A re-review of a ticket that has a PR approves without pushing.
+  for (const outcome of [{ kind: "approved", commit }, { kind: "changes", updated: false, reason: "Which?", question: { text: "Which?", context: "" } }, { kind: "stopped" }, { kind: "changes", updated: true }]) {
     ends(outcome);
     assert.deepEqual(await f.changes(a.id), shown, JSON.stringify(outcome));
     await f.reconcile();

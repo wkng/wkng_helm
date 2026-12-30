@@ -619,7 +619,8 @@ export function backlogService(bb: BbPluginApi, ops: {
   /** Whether the worktree of a published ticket's last run holds work that is not published. Its agent is not at work. */
   async function hasNewWork(run: RunRecord, path: string, saved: string[]) {
     const git = createGit("", async () => "");
-    const passed = run.outcome?.kind === "pass" || run.outcome?.kind === "approved" ? run.rounds.at(-1)?.commit : null;
+    // An approved re-review pushes nothing. When the PR has its commit, the sync has saved it.
+    const passed = run.outcome?.kind === "pass" ? run.rounds.at(-1)?.commit : null;
     return !await isInAny(path, await git.head(path), [run.baseCommit!, ...saved, ...(passed ? [passed] : [])]) || !await git.isClean(path);
   }
 
