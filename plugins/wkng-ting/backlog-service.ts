@@ -23,6 +23,9 @@ import { scratchSource } from "./scratch-source.ts";
 import { PROVIDER, planningGrill, planningStep, type GrillSkill } from "./skill-thread.ts";
 import { ghToken } from "./trackers.ts";
 
+/** A message the user wrote. A thread or plugin that sends one can also count as "user", so its sender has to be empty too. */
+const fromUser = z.object({ initiator: z.literal("user"), senderThreadId: z.null(), originPluginId: z.null() });
+
 /** Checks show up one by one after a push, so what passes sooner than this may not be all of them. */
 // shortcut: a check that first shows up later than this is missed until then; ask GitHub for the required checks if that happens.
 const SETTLE_MS = 2 * 60_000;
@@ -644,10 +647,17 @@ export function backlogService(bb: BbPluginApi, ops: {
     return read.flatMap(({ t, run }) => run?.implementer && questionOf(run.outcome) ? [{ t, run, thread: run.implementer.threadId }] : []);
   }
 
-  /** The implementer's thread is at work again. While its ticket waits for an answer, that means the user gave one. */
+  /** Whether the user has written in the builder's thread since it asked. Messages from other threads, plugins and bb are no answer. */
+  async function userAnswered({ thread, run }: { thread: string; run: RunRecord }) {
+    // shortcut: the newest 100 messages; page back if a waiting thread ever gets more from others after the user's answer.
+    const asked = await bb.sdk.threads.events.list({ threadId: thread, order: "desc", limit: "100", types: ["client/turn/requested"] });
+    return asked.some(e => e.createdAt > Date.parse(run.finishedAt!) && fromUser.safeParse(e.data).success);
+  }
+
+  /** Call when a thread starts or stops working: the ticket that waits for an answer there goes on if the user gave one. */
   async function answered(threadId: string) {
     const found = (await waitingForAnswer()).find(w => w.thread === threadId);
-    if (found) await goOnAfterAnswer(found);
+    if (found && await userAnswered(found)) await goOnAfterAnswer(found);
   }
 
   async function goOnAfterAnswer({ t, run }: { t: StoredTicket; run: RunRecord }) {
@@ -663,8 +673,7 @@ export function backlogService(bb: BbPluginApi, ops: {
     for (const w of await waitingForAnswer()) {
       const thread = await bb.sdk.threads.get({ threadId: w.thread }).catch(() => null);
       if (!thread || thread.archivedAt != null) continue;
-      const [turn] = await bb.sdk.threads.events.list({ threadId: w.thread, order: "desc", limit: "1", types: ["turn/completed"] });
-      if (thread.status === "active" || (turn && turn.createdAt > Date.parse(w.run.finishedAt!))) await goOnAfterAnswer(w);
+      if (await userAnswered(w)) await goOnAfterAnswer(w);
     }
   }
 

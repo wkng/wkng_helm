@@ -534,6 +534,8 @@ export default async function plugin(bb: BbPluginApi) {
     const id = String(thread.id);
     if (shared.linkedPlan(id)) return bb.rpc.experimental_invalidate(draftTag({ threadId: id }));
     void shared.reconcile(id).catch(e => bb.log.error(String(e)));
+    // The user may have answered while another message kept the thread at work.
+    void shared.answered(id).catch(e => bb.log.error(String(e)));
     if (plans.isPending(id)) return plans.publish(id);
     const d = await readDraft(id);
     if (d?.markdown) return plans.publish(id);

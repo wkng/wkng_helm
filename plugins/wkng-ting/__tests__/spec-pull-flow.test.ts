@@ -142,7 +142,8 @@ function setup(t: TestContext) {
   /** The tickets with evidence that nobody has published. */
   const evidence = new Set<string>();
   /** When the implementer last finished a turn. */
-  let turnAt = 0;
+  /** Turns asked for in the builder's thread, as bb records them. */
+  const turns: { createdAt: number; data: object }[] = [];
   let page: (c: unknown) => Promise<Response>;
   const bb = {
     log: { warn(line: string) { logged.push(line); } },
@@ -164,7 +165,7 @@ function setup(t: TestContext) {
       },
       output: async (o: { threadId: string }) => ({ output: finals.find(x => x.id === o.threadId)!.output }),
       stop: async (o: { threadId: string }) => void stopped.push(o.threadId), archive: async () => {},
-      events: { list: async () => turnAt ? [{ type: "turn/completed", createdAt: turnAt }] : [] },
+      events: { list: async (o: { types: string[] }) => o.types.includes("client/turn/requested") ? [...turns].reverse() : [] },
       queuedMessages: { list: async () => [] } }, environments: { get: async () => ({ path: worktree, isWorktree: true, branchName: "bb/work" }) }, projects: { get: async (o: { projectId: keyof typeof paths }) => ({ sources: [{ isDefault: true, hostId: "host", path: paths[o.projectId] }] }) } },
   };
   const start = () => backlogService(bb as unknown as BbPluginApi, {
@@ -258,7 +259,8 @@ function setup(t: TestContext) {
       busy = null;
     },
     /** The implementer finishes another turn, at a time in ms. */
-    turnAt(at: number) { turnAt = at; },
+    /** A message in the builder's thread: from the user, unless `from` says otherwise. */
+    message(from: object = {}, at = Date.parse("2026-12-30T10:05:00Z")) { turns.push({ createdAt: at, data: { initiator: "user", senderThreadId: null, originPluginId: null, ...from } }); },
     /** The current run ends with findings and leaves its commits in the worktree. */
     changesRequested() {
       const job = jobs.at(-1)!;
@@ -2001,6 +2003,7 @@ test("an answer continues only the ticket that asked, in its own thread, and the
 
   await f.answered("thr_other");
   assert.deepEqual(await f.queued(1), ["T-1"]);
+  f.message();
   await f.answered("thr_T-1");
   await f.answered("thr_T-1");
   assert.deepEqual(await f.queued(2), ["T-1", "T-1"]);
@@ -2023,8 +2026,26 @@ test("a question holds up only its own ticket, and its answer does not wait for 
   const plan = await f.board();
   await f.handlers.manageSpec({ id, revision: plan.revision, action: "start", limit: 1, tickets: plan.tickets.slice(1).map(x => ({ id: x.id, revision: x.revision })) });
   assert.deepEqual(await f.queued(2), ["T-1", "T-3"]);
+  f.message();
   await f.answered("thr_T-1");
   assert.deepEqual(await f.queued(3), ["T-1", "T-3", "T-1"]);
+});
+
+test("only the user's own message answers a question, not one from another thread, a plugin or bb", async t => {
+  for (const from of [{ initiator: "agent", senderThreadId: "thr_other" }, { senderThreadId: "thr_other" }, { originPluginId: "wkng-ting" }, { initiator: "system" }]) {
+    const f = await planned(t);
+    await f.start();
+    await f.queued(1);
+    f.asks();
+    f.message(from);
+    await f.answered("thr_T-1");
+    await f.restart();
+    assert.deepEqual(await f.queued(1), ["T-1"], JSON.stringify(from));
+    assert.equal((await f.board()).state.state, "Needs you");
+    f.message();
+    await f.answered("thr_T-1");
+    assert.deepEqual(await f.queued(2), ["T-1", "T-1"]);
+  }
 });
 
 test("an answer given while bb was restarting still continues the ticket", async t => {
@@ -2033,7 +2054,7 @@ test("an answer given while bb was restarting still continues the ticket", async
     await f.start();
     await f.queued(1);
     f.asks();
-    f.turnAt(Date.parse(at));
+    f.message({}, Date.parse(at));
     await f.restart();
     assert.equal((await f.queued(jobs)).length, jobs, at);
   }
