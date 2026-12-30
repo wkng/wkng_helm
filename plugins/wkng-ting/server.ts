@@ -73,8 +73,7 @@ export default async function plugin(bb: BbPluginApi) {
     return boardTracker((t) => markdownTicket(target.project, target.repository, directory, baseBranch, t, signal));
   }
 
-  /** `started(from)`: the implementer starts from `origin/<from>`. */
-  function buildDeps(target: Job, signal: AbortSignal, record: TingDeps["record"], started: (from: string) => void): TingDeps {
+  function buildDeps(target: Job, signal: AbortSignal, record: TingDeps["record"]): TingDeps {
     const threads = bb.sdk.threads;
     const github = createGitHub(target.repository, target.githubToken, signal);
     const remoteUrl = `https://github.com/${target.repository}.git`;
@@ -116,9 +115,6 @@ export default async function plugin(bb: BbPluginApi) {
       });
       return String(thread.id);
     }
-    async function send(threadId: string, text: string) {
-      await threads.send({ threadId, mode: "auto", input: [{ type: "text", text, mentions: [] }] });
-    }
     return {
       publication: target.specPr?.stack ? undefined
         : target.tracker.kind === "ting" ? target.specPr ? shared.publication(target.tracker.id, target.repository, target.specPr.branch) : undefined
@@ -144,7 +140,6 @@ export default async function plugin(bb: BbPluginApi) {
           const expected = target.specPr?.managed?.expected ?? expectedTip;
           if (expected && base !== expected) throw new Error(`Remote ${from} moved. Expected ${expected}, fetched ${base}.`);
           record(ticketRun(ticket), { type: "base", commit: base });
-          started(from);
           const specThread = target.tracker.kind === "ting" ? target.tracker.specThread : target.specPr?.managed?.threadId;
           const parent = await availableSpecThread(specThread);
           const threadId = await spawn(`Ting ${runLabel(ticketRun(ticket))}: ${ticket.title}`.slice(0, 80),
@@ -156,10 +151,8 @@ export default async function plugin(bb: BbPluginApi) {
           return spawn(`Ting ${runLabel(ticketRun(ticket))} review ${round}`.slice(0, 80), prompt, s.reviewerModel, s.reviewerReasoning, branch, implementerId);
         },
         waitIdle: (threadId, timeoutMs) => waitIdle(threads, threadId, timeoutMs, signal),
-        send,
-        async continueImplementer(threadId, prompt, from) {
-          started(from);
-          await send(threadId, prompt);
+        async send(threadId, text) {
+          await threads.send({ threadId, mode: "auto", input: [{ type: "text", text, mentions: [] }] });
         },
         async output(threadId) {
           return (await readWorker(() => threads.output({ threadId, signal }), signal)).output ?? "";
@@ -207,17 +200,17 @@ export default async function plugin(bb: BbPluginApi) {
   ]);
 
   /**
-   * What a working implementer has changed since its starting branch, committed or not. Read through bb's
+   * What a working implementer has changed since the commit it started from, committed or not. Read through bb's
    * Git plugin, never by running git ourselves: the agent is still writing that worktree,
    * including its git config, so our own git there could be made to run its programs.
    */
-  async function touchedFiles(threadId: string, from: string, signal: AbortSignal) {
+  async function touchedFiles(threadId: string, baseCommit: string, signal: AbortSignal) {
     const thread = await bb.sdk.threads.get({ threadId, signal });
     if (!thread.environmentId) return []; // bb is still creating the worktree
     const res = await bb.sdk.plugins.callRpc({
       pluginId: "bb--git",
       method: "files",
-      input: { environmentId: thread.environmentId, target: { type: "all", mergeBaseBranch: `origin/${from}` }, ignoreWhitespace: false },
+      input: { environmentId: thread.environmentId, target: { type: "all", mergeBaseBranch: baseCommit }, ignoreWhitespace: false },
       outputSchema: gitFiles,
       signal,
     });
@@ -353,7 +346,7 @@ export default async function plugin(bb: BbPluginApi) {
     try {
       const resolve = job.resolveTarget;
       if (resolve) job.specPr = resolve();
-      const deps = buildDeps(job, signal, record, (from) => { job.from = from; });
+      const deps = buildDeps(job, signal, record);
       if (resolve) deps.reservePublication = async () => {
         release ??= await acquire(job.repository, job.spec!, signal);
         return resolve();
@@ -746,10 +739,8 @@ export default async function plugin(bb: BbPluginApi) {
       const running = active.get(jobKey(project, r));
       const working = (r.phase === "implementing" || r.phase === "fixing") && r.implementer && running;
       const record = view(r);
-      if (!working || !r.implementer) return { ...base, record, live: null };
-      const { from, carryOn } = running.job;
-      if (carryOn && !from) return { ...base, record, live: { files: [] } }; // its branch is still being looked up
-      return { ...base, record, live: { files: await touchedFiles(r.implementer.threadId, from ?? BASE_BRANCH, AbortSignal.timeout(20_000)) } };
+      if (!working || !r.implementer || !r.baseCommit) return { ...base, record, live: null };
+      return { ...base, record, live: { files: await touchedFiles(r.implementer.threadId, r.baseCommit, AbortSignal.timeout(20_000)) } };
     },
     implement,
     async retry({ project, spec, ticket, notes }) {

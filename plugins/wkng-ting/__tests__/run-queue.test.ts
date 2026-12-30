@@ -245,7 +245,7 @@ test("shared tickets on the same PR start concurrently up to the global cap", as
   await queue.dispose();
 });
 
-test("a run that finishes an earlier publication keeps its reviews and implementer", async () => {
+test("a run that finishes an earlier publication or continues after a restart keeps its reviews, implementer and base", async () => {
   const saved: RunRecord[] = [];
   const queue = createRunQueue({ async save(r) { saved.push(r); }, async execute() {}, slotsChanged() {}, onError: assert.fail });
   const now = "2026-12-22T00:00:00Z";
@@ -253,7 +253,9 @@ test("a run that finishes an earlier publication keeps its reviews and implement
   for (const e of [{ type: "implementer", threadId: "impl" }, { type: "base", commit: "base" }, { type: "worktree", branch: "bb/x" },
     { type: "review-started", round: 1, threadId: "rev", files: 2 }] as const) earlier = applyEvent(earlier, e, now);
   await queue.enqueue({ ...job("1"), resume: earlier });
-  const { implementer, baseCommit, branch, rounds, outcome } = saved[0]!;
-  assert.deepEqual({ implementer, baseCommit, branch, rounds, outcome },
-    { implementer: earlier.implementer, baseCommit: "base", branch: "bb/x", rounds: earlier.rounds, outcome: null });
+  await queue.enqueue({ ...job("2"), carryOn: earlier });
+  assert.equal(saved.length, 2);
+  for (const { implementer, baseCommit, branch, rounds, outcome } of saved)
+    assert.deepEqual({ implementer, baseCommit, branch, rounds, outcome },
+      { implementer: earlier.implementer, baseCommit: "base", branch: "bb/x", rounds: earlier.rounds, outcome: null });
 });

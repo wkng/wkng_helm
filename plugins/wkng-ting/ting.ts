@@ -149,8 +149,6 @@ export type TingDeps = {
   agents: {
     /** Starts from `origin/<from>`, fetched fresh; `base` is the commit it starts at. */
     spawnImplementer(ticket: Ticket, prompt: string, from: string, expectedTip?: string, anchor?: string): Promise<{ threadId: string; base: string }>;
-    /** Prompts an implementer that a restart cut off. `from` is the branch it started from. */
-    continueImplementer(threadId: string, prompt: string, from: string): Promise<void>;
     spawnReviewer(ticket: Ticket, implementerId: string, baseBranch: string, round: number, prompt: string): Promise<string>;
     /** Resolves when the thread is idle; throws on timeout, error, or abort. */
     waitIdle(threadId: string, timeoutMs: number): Promise<void>;
@@ -471,7 +469,7 @@ async function runIssueSteps(
     let base = impl.base;
     deps.record(n, { type: "implementer", threadId: implId });
     deps.log(`${label} implementer ${implId} ${carryOn ? "continues" : "started"}`);
-    if (carryOn) await agents.continueImplementer(implId, carryOnPrompt(), from);
+    if (carryOn) await agents.send(implId, carryOnPrompt());
     if (!reviewOnly) {
       await settled(implId, cfg.implementerTimeoutMs);
       const missing = specialists.implement.length ? unavailableSpecialist(await agents.output(implId), specialists.implement) : null;
