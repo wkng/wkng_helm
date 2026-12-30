@@ -109,6 +109,17 @@ chosen skill that was uninstalled shows as missing.
 other project that is set up in Ting. It first shows whose own choices it replaces and changes nothing until you confirm. A
 project leaves out what it cannot use, and keeps its own **Who chooses** setting.
 
+##### Going back to an older Ting version
+
+Versions from before the Skills page allow a skill in one stage only, and at most 20 entries per project. A skill that is on for
+both **Building** and **Review** takes two entries. If any project has one, the older version cannot read that project's settings,
+and Ting's project pages fail in every project. **Use in all projects** can copy such a choice to more projects.
+
+- **Before you go back:** open the Skills page of each project and turn off one of the two switches for every skill that has both
+  on. This also brings a project with more than 20 entries back within the limit.
+- **If the pages already fail:** install the newer version again, turn those switches off in the same way, then go back. Install it
+  over the older one. Removing the plugin deletes its settings.
+
 Edit a ticket to override its specialists in any mode. The approved list belongs to the ticket's
 implementation project. In the spec thread, `show-plan` gives guidance for the mode by project, with the approved skills.
 `add-ticket` and `triage-ticket` accept `--specialists name,name`, or `none` to clear.
