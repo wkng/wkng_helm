@@ -1,5 +1,6 @@
 import { reportRules } from "./evidence-files.ts";
 import { defaultSkills, INTERFACE_SKILL, invokeSkill, noSpecialists, type InterfaceCheck } from "./execution-skills.ts";
+import type { StoredSpec, StoredTicket } from "./backlog.ts";
 import { shellGuidance } from "./skill-thread.ts";
 import type { Issue, Ticket } from "./ting.ts";
 
@@ -76,7 +77,7 @@ const listSkills = (names: string[]) => names.map(name => `\`${name}\``).join(",
 export function implementerPrompt(ticket: Ticket, notes?: string, skill = defaultSkills.ticketSkill, specialists = noSpecialists.implement, captureRules = screenshotRules): string {
   const retry = notes?.trim()
     ? `
-An earlier attempt stopped or failed. Follow these notes for this attempt:
+There was earlier work on this ticket. Follow these notes for this attempt:
 
 <notes>
 ${notes.trim()}
@@ -132,10 +133,12 @@ type ReviewContext = {
   interfaceStep?: InterfaceCheck;
   /** The ticket's checklist items, in order. */
   checklist?: string[];
+  /** What the implementer was told besides the ticket. */
+  notes?: string;
 };
 
 /** `base`: the commit the implementer started from; the change is `base..HEAD`. */
-export function reviewerPrompt(ticket: Ticket, branch: string, base: string, round: number, maxRounds: number, skill = defaultSkills.reviewSkill, specialists = noSpecialists.review, { earlier = [], since, principles, interfaceStep, checklist = [] }: ReviewContext = {}): string {
+export function reviewerPrompt(ticket: Ticket, branch: string, base: string, round: number, maxRounds: number, skill = defaultSkills.reviewSkill, specialists = noSpecialists.review, { earlier = [], since, principles, interfaceStep, checklist = [], notes }: ReviewContext = {}): string {
   const from = since ?? base;
   return invokeSkill(skill, `Review against \`${from}\` using the supplied ticket as the spec. You must NOT change, create, delete, stage or commit
 any file, and must not push or call \`gh\`. Read and run checks only.
@@ -228,7 +231,14 @@ ${ticketBlock(ticket)}
 
 <checklist>
 ${checklist.map((item, i) => `${i + 1}. ${item}`).join("\n")}
-</checklist>` : ""}${earlier.length ? `
+</checklist>` : ""}${notes?.trim() ? `
+
+There was earlier work on this ticket, and the implementer got the notes below for this attempt. Check that the change does
+what they ask. Parts of the ticket can already be in the code below \`${base}\`. Look there before you report one as left out.
+
+<notes>
+${notes.trim()}
+</notes>` : ""}${earlier.length ? `
 
 Earlier rounds reviewed this change and the implementer has worked on it since. Give these to neither sub-agent. When
 you judge, confirm that each earlier bug is fixed, and keep an earlier NOTE a note unless you have new evidence.
@@ -237,6 +247,71 @@ Only your notes reach the pull request, so repeat every earlier known gap that i
 <earlier-reviews>
 ${earlier.map(e => `Round ${e.round}:\n${e.findings}`).join("\n\n")}
 </earlier-reviews>` : ""}`);
+}
+
+/** `earlier`: the reports of the final reviews since the last pass, oldest first. */
+export function finalReviewPrompt(spec: StoredSpec & { tickets: StoredTicket[] },
+  changes: { repository: string; number: number; path: string; base: string; tip: string; since: string | null; merged: boolean }[], earlier: string[]): string {
+  return `Review the whole of Ting S-${spec.id} before the user merges it. All its tickets are Done, and each one already passed its own
+review. Look only for these two things:
+
+1. Tickets that clash: work that is right by itself but breaks, contradicts or undoes the work of another ticket.
+2. Parts of the spec that nobody built.
+
+Do not review the tickets again one by one, and do not report style, naming or improvements. You must NOT change, create, delete,
+stage or commit any file, and must not push or call \`gh\`. Read and run checks only. Do not start other reviews. Return your report
+only in your final response. Do not message the parent thread, even if bb suggests it.
+
+The change, one pull request per repository:
+
+${changes.map((c, i) => `- ${c.repository} #${c.number}${c.merged ? " (already merged)" : ""}: \`git --no-pager${i ? ` -C '${c.path}'` : ""} diff ${c.base}...${c.tip}\`${i ? " (read it from there, this worktree does not have it)" : " (this worktree)"}${
+    c.since && c.since !== c.tip ? `\n  The last final review covered everything up to \`${c.since}\`. Look at what changed since, and at what that breaks elsewhere.`
+      : c.since ? "\n  Nothing changed here since the last final review." : ""}`).join("\n")}
+
+Rules:
+
+- Report a clash only if you proved it: run the code or a check that shows the wrong result, or, if it cannot be run here, quote each
+  line that leads to it. It must show up in normal use, lose or expose data, or break something that worked.
+- Report a part as missing only if the spec asks for it, nothing in the change builds it, and no ticket's text leaves it out on purpose.
+  What the spec lists as out of scope or as later work is not missing.
+- ${infrastructureRules}
+- ${checkRules}
+- Keep anything you write outside the worktree. Install dependencies only into ignored paths. Leave \`git status --porcelain\` empty.
+
+Output exactly this. Under each heading write one \`###\` part per finding, or "None.":
+
+## Problems
+### T-<number>: <the problem in one line>
+<What goes wrong, which other ticket it clashes with, the steps, file:line, and your proof. Another agent fixes it from this text alone.>
+
+## Missing
+### <a short title for a new ticket>
+<What to build, where the spec asks for it, and acceptance criteria.>
+
+Name the one ticket that should change to solve a problem. Use only ticket numbers from the list below. Put a problem under Missing only
+if no ticket built that part. Then, as the very last line, exactly one of these. PASS when both parts are empty, FAIL when either has a finding,
+and INTERRUPTED, with the reason as your first line, when you could not finish.
+
+VERDICT: PASS
+VERDICT: FAIL
+VERDICT: INTERRUPTED
+
+<spec>
+${spec.title}
+
+${spec.body}
+</spec>
+
+<tickets>
+${spec.tickets.map(t => `T-${t.id}: ${t.title}\n${t.body}`).join("\n\n")}
+</tickets>${earlier.length ? `
+
+Earlier final reviews found the problems below. Check that each one is solved. A missing part that has no ticket in the list above was
+turned down by the user, and so was a problem whose ticket is Done without a change. Do not report those again.
+
+<earlier-reviews>
+${earlier.map((report, i) => `Review ${i + 1}:\n${report}`).join("\n\n")}
+</earlier-reviews>` : ""}`;
 }
 
 export function carryOnPrompt(): string {

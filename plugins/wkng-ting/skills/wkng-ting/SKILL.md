@@ -82,7 +82,7 @@ To recover a stopped or failed Ready ticket with a linked PR and user approval, 
 with the ticket revision. This starts a new worker and normal review and publication, unless a reviewed commit is still waiting to be published. Then it only publishes that commit.
 In Single PR mode, keep the PR open until the spec is complete. A human marks it ready and merges it.
 
-Use the page to assign a project, mark Ready and implement. Ting marks a ticket Done when it passed review and its code is in the spec's PR. Done does not mean merged. `state` in show-plan says what the spec waits for.
+Use the page to assign a project, mark Ready and implement. Ting marks a ticket Done when it passed review and its code is in the spec's PR. Done does not mean merged. When all tickets of a spec with two or more are Done, Ting runs a final review of the whole spec by itself. It can send a ticket back or add a To do ticket for the user to approve. `state` in show-plan says what the spec waits for.
 The project settings offer Ting or GitHub Issues. Existing markdown projects
 retain a legacy board.
 For a GitHub tracker the page also starts work: **Implement** on a ready ticket (or

@@ -11,7 +11,8 @@ import {
 import { z } from "zod";
 import { MAX_ISSUES_CAP, formatResult, type PendingPublication, type PublicationStore, type SpecPr, githubTracker, boardTracker, runIssue, selectIssues, ticketRun, type TingDeps, type Tracker } from "./ting.ts";
 import { evidenceRules } from "./prompts.ts";
-import { createGit, fetchBranch, requirePlanningDocs } from "./git.ts";
+import { createGit, fetchBranch, fetchPull, requirePlanningDocs } from "./git.ts";
+import { FinalReviewRefused } from "./final-review.ts";
 import { createGitHub } from "./github.ts";
 import { afterDispatch, afterIdle, draft, draftForSpec, grillingLog, makeTickets, openDrafts, specLinks, startDraft, withPublishedSpec, withTickets, writeSpec, type Draft } from "./drafts.ts";
 import { boardTag, draftTag, draftsTag, ghAccountsTag, rpcContract, slotsTag, trackersTag, viewedTag } from "./rpc.ts";
@@ -295,6 +296,33 @@ export default async function plugin(bb: BbPluginApi) {
       if (!config.skills.length) return { ...config, skills: [] };
       const { skills } = await skillCatalog(project);
       return { ...config, skills: config.skills.map(s => ({ ...s, description: skills.find(i => i.name === s.name)?.description ?? null })) };
+    },
+    finalReviewer: {
+      async settings() {
+        const { reviewerModel, reviewerReasoning } = await settings.get();
+        return { model: reviewerModel, reasoningLevel: reviewerReasoning };
+      },
+      async fetch(c, signal) {
+        const source = (await bb.sdk.projects.get({ projectId: c.project, signal })).sources.find(src => src.isDefault);
+        if (!source) throw new Error(`Project ${c.project} has no default source`);
+        const { path } = source;
+        const remoteUrl = `https://github.com/${c.repository}.git`;
+        const git = createGit(remoteUrl, async () => c.githubToken, signal);
+        const trunk = await fetchBranch(path, remoteUrl, c.githubToken, c.base, signal);
+        const tip = await fetchPull(path, remoteUrl, c.githubToken, c.number, signal);
+        if (tip !== c.tip) throw new Error(`PR #${c.number} moved. Expected ${c.tip}, fetched ${tip}.`);
+        // The reviewer starts in an open PR's branch and follows its settings, instructions and skills.
+        const edited = c.merged ? [] : await git.unmergedAgentConfig(path, c.base, tip);
+        if (edited.length)
+          throw new FinalReviewRefused(`PR #${c.number} has unmerged agent configuration (${edited.slice(0, 3).join(", ")}), so an automated review cannot be trusted. Review it by hand, or merge those files first.`);
+        // The base branch already has a merged PR's changes, so that one is compared with the base it merged into.
+        return { path, base: c.merged && c.baseCommit ? c.baseCommit : trunk, since: c.since && await git.isAncestor(path, c.since, tip) ? c.since : null };
+      },
+      async untouched(threadId, commit, signal) {
+        const git = createGit("", async () => "", signal);
+        const { path } = await readWorker(() => threadWorkspace(threadId, signal), signal);
+        return await git.isClean(path) && await git.head(path) === commit;
+      },
     },
     capacity: () => active.size < MAX_ISSUES_CAP && queued().length === 0,
     async stopManaged(id, session) {
@@ -921,7 +949,7 @@ export default async function plugin(bb: BbPluginApi) {
   });
 
   bb.onDispose(() => {
-    shared.manager.dispose();
+    shared.dispose();
     clearInterval(refresh);
     return dispose();
   });

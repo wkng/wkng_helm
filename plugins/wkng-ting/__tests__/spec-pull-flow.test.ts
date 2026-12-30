@@ -110,6 +110,11 @@ function setup(t: TestContext) {
   let busy: string | null = null;
   const sent: string[] = [];
   const pushes: { title: string; body: string }[] = [];
+  /** The final reviewers Ting started. `end` lets one finish with its report, or with a thread that died. */
+  const finals: { id: string; prompt: string; parentThreadId?: string; parentNotifications?: string; end(output: string | null): void; output: string; ended: Promise<string> }[] = [];
+  const stopped: string[] = [];
+  const fetched: { number: number; tip: string; since: string | null }[] = [];
+  let edits = false;
   let migrated = 0;
   let page: (c: unknown) => Promise<Response>;
   const bb = {
@@ -117,12 +122,32 @@ function setup(t: TestContext) {
     http: { route(method: string, path: string, handler: typeof page) { assert.equal(`${method} ${path}`, "POST /approve"); page = handler; } },
     storage: { database: () => db, migrate(_: unknown, sql: string[]) { sql.slice(migrated).forEach(s => db.exec(s)); migrated = sql.length; } },
     rpc: { experimental_invalidate() {} },
-    sdk: { plugins: { callRpc: async (o: { input: typeof pushes[number] }) => { pushes.push(o.input); throw Error("offline"); } }, threads: { send: async (o: { input: { text: string }[] }) => void sent.push(o.input[0]!.text), get: async () => ({ projectId: "proj_web", status: "idle", archivedAt: null }) }, projects: { get: async (o: { projectId: keyof typeof paths }) => ({ sources: [{ isDefault: true, hostId: "host", path: paths[o.projectId] }] }) } },
+    sdk: { plugins: { callRpc: async (o: { input: typeof pushes[number] }) => { pushes.push(o.input); throw Error("offline"); } }, threads: { send: async (o: { input: { text: string }[] }) => void sent.push(o.input[0]!.text), 
+      get: async (o: { threadId: string; signal?: AbortSignal }) => {
+        const final = finals.find(x => x.id === o.threadId);
+        const status = !final ? "idle" : !o.signal ? "active" : await Promise.race([final.ended, new Promise<string>((_, no) => o.signal?.addEventListener("abort", () => no(o.signal!.reason)))]);
+        return { projectId: "proj_web", status, archivedAt: null };
+      },
+      spawn: async (o: { prompt: string; parentThreadId?: string; parentNotifications?: string }) => {
+        let finish!: (status: string) => void;
+        const ended = new Promise<string>(r => { finish = r; });
+        const final = { ...o, id: `thr_final${finals.length + 1}`, output: "", ended, end(output: string | null) { this.output = output ?? ""; finish(output === null ? "error" : "idle"); } };
+        finals.push(final);
+        return { id: final.id };
+      },
+      output: async (o: { threadId: string }) => ({ output: finals.find(x => x.id === o.threadId)!.output }),
+      stop: async (o: { threadId: string }) => void stopped.push(o.threadId), archive: async () => {},
+      queuedMessages: { list: async () => [] } }, projects: { get: async (o: { projectId: keyof typeof paths }) => ({ sources: [{ isDefault: true, hostId: "host", path: paths[o.projectId] }] }) } },
   };
   const start = () => backlogService(bb as unknown as BbPluginApi, {
     specialists: async () => ({ mode: "suggest", skills: [] }), capacity: () => true, stopManaged: async () => stopWorker(), stopJob: async () => stopWorker(),
     isBusy: (_, t) => t.ticket === busy,
     token: async () => "token",
+    finalReviewer: {
+      settings: async () => ({ model: "model", reasoningLevel: "high" }),
+      fetch: async c => { fetched.push(c); return { path: "/checkout", base: "base", since: c.since }; },
+      untouched: async () => !edits,
+    },
     requireTracker: async project => ({ kind: "local", code: { repository: project === "proj_api" ? "team/api" : "team/web", githubUser: "me", baseBranch: "main" } }) as unknown as TrackerConfig,
     readRecord: async (_, t) => records.get(t.ticket) ?? null,
     enqueue: async job => { jobs.push(job); busy = job.ticket; },
@@ -132,7 +157,7 @@ function setup(t: TestContext) {
   function stopWorker(progress: Partial<RunRecord> = {}) {
     if (!busy) return;
     const job = jobs.at(-1)!;
-    records.set(job.ticket, { implementer: { threadId: "thr_w" }, branch: null, baseCommit: "1", queuedAt: 1, notes: job.notes, phase: "done",
+    records.set(job.ticket, { implementer: { threadId: "thr_w" }, branch: null, baseCommit: "1", queuedAt: `run ${jobs.length}`, notes: job.notes, phase: "done",
       outcome: { kind: "stopped" }, rounds: [], ...progress } as unknown as RunRecord);
     busy = null;
   }
@@ -153,7 +178,7 @@ function setup(t: TestContext) {
     target.stack!.remember(saved);
     const pr = await target.stack!.publish(createGitHub("team/web", "token", signal), target.title, saved, signal);
     service.passed(Number(job.ticket.slice(2)), "team/web", pr);
-    records.set(job.ticket, { implementer: { threadId: "thr_w" }, branch: target.branch, baseCommit: parent.parentTip, queuedAt: 1,
+    records.set(job.ticket, { implementer: { threadId: "thr_w" }, branch: target.branch, baseCommit: parent.parentTip, queuedAt: `run ${jobs.length}`,
       outcome: { kind: "pass", pr }, rounds: [{ pass: true, commit: tip, startedAt: "2026-12-01T00:00:00Z" }] } as unknown as RunRecord);
     busy = null;
     return pr;
@@ -164,7 +189,7 @@ function setup(t: TestContext) {
     const target = job.resolveTarget!();
     const { tip, number } = (job.repository === "team/api" ? api : hub).land(target.branch, target.title);
     service.passed(Number(job.ticket.slice(2)), job.repository, number);
-    records.set(job.ticket, { implementer: { threadId: "thr_w" }, branch: target.branch, baseCommit: "1", queuedAt: 1, phase: "done",
+    records.set(job.ticket, { implementer: { threadId: "thr_w" }, branch: target.branch, baseCommit: "1", queuedAt: `run ${jobs.length}`, phase: "done",
       outcome: { kind: "pass", pr: number }, rounds: [{ pass: true, commit: tip, startedAt: "2026-12-01T00:00:00Z" }] } as unknown as RunRecord);
     busy = null;
     return number;
@@ -176,13 +201,21 @@ function setup(t: TestContext) {
     const { id, revision, tickets } = await board();
     await approve({ id, revision, tickets: tickets.filter(t => !ids || ids.includes(t.id)).map(t => ({ id: t.id, revision: t.revision })) });
   }
-  return { hub, api, db, records, pass, sent, pushes, jobs, work, board, ticket, approve, approvePlan,
+  const settle = () => new Promise(r => setTimeout(r, 20));
+  /** The final reviewers so far, once a new one has had time to start. */
+  async function reviewers(count: number) {
+    for (let i = 0; i < 100 && finals.length < count; i++) await new Promise(r => setTimeout(r, 5));
+    await settle();
+    assert.equal(finals.length, count);
+    return finals.at(-1)!;
+  }
+  return { reviewers, settle, stopped, fetched, reviewerEdits() { edits = true; }, hub, api, db, records, pass, sent, pushes, jobs, work, board, ticket, approve, approvePlan,
     get handlers() { return service.handlers; }, get commands() { return service.commands; },
     reviewed: (id: number) => service.reviewed(id), reconcile: () => service.reconcile(), stopRuns: () => service.stopRuns(), resume: () => service.resume(),
     stopRun: (id: number, spec: number, project = "proj_web") => service.stopRun({ project, spec: `S-${spec}`, ticket: `T-${id}` }),
     /** bb or the plugin restarts: the worker is cut off, and Ting settles its record before it resumes. */
     async restart(progress?: Partial<RunRecord>, meanwhile: () => Promise<unknown> = async () => {}) {
-      service.manager.dispose();
+      service.dispose();
       stopWorker(progress);
       service = start();
       await meanwhile();
@@ -191,7 +224,7 @@ function setup(t: TestContext) {
     /** The current run ends with findings and leaves its commits in the worktree. */
     changesRequested() {
       const job = jobs.at(-1)!;
-      records.set(job.ticket, { implementer: { threadId: "thr_w" }, branch: "bb/work", baseCommit: "1", queuedAt: 1,
+      records.set(job.ticket, { implementer: { threadId: "thr_w" }, branch: "bb/work", baseCommit: "1", queuedAt: `run ${jobs.length}`,
         outcome: { kind: "changes", updated: true }, rounds: [{ pass: false }] } as unknown as RunRecord);
       busy = null;
     },
@@ -951,4 +984,298 @@ test("work that started before approval was stored counts as approved, also with
   await f.restart();
   await f.handlers.runTicket({ id: b.id, revision: b.revision });
   assert.equal(f.jobs.length, 1);
+});
+
+const PASS = "## Problems\nNone.\n\n## Missing\nNone.\n\nVERDICT: PASS";
+const problem = (id: number, text = "The total ignores the discount.") => `## Problems\n### T-${id}: Wrong total\n${text}\n\n## Missing\nNone.\n\nVERDICT: FAIL`;
+const gap = "## Problems\nNone.\n\n## Missing\n### Empty basket\nThe spec asks for an empty state.\n\nVERDICT: FAIL";
+
+/** A spec whose two tickets have just become Done, so its final review starts. */
+async function finished(t: TestContext) {
+  const f = await planned(t);
+  await f.start();
+  await f.queued(1);
+  f.pass();
+  await f.reconcile();
+  await f.queued(2);
+  f.pass();
+  await f.reconcile();
+  return f;
+}
+
+test("two Done tickets start exactly one final review, under the spec's thread and without waking it", async t => {
+  const f = await planned(t);
+  await f.start();
+  await f.queued(1);
+  f.pass();
+  await f.reconcile();
+  await f.queued(2);
+  await f.reviewers(0);
+  f.pass();
+  await Promise.all([f.reconcile(), f.reconcile()]);
+  const reviewer = await f.reviewers(1);
+  assert.deepEqual([reviewer.parentThreadId, reviewer.parentNotifications], ["thr_spec", "off"]);
+  assert.deepEqual((await f.board()).state, { state: "Final review", line: "Checking that the 2 tickets work together" });
+  assert.deepEqual([f.sent.length, f.pushes.length], [0, 0]);
+  await f.reconcile();
+  await f.reviewers(1);
+  reviewer.end(PASS);
+  await f.settle();
+  await f.reconcile();
+  await f.reviewers(1);
+  assert.notEqual((await f.board()).state.state, "Final review");
+  assert.deepEqual(f.pushes.map(p => p.title), ["Ting · S-1 is done"]);
+});
+
+test("a spec with one ticket gets no final review", async t => {
+  const f = setup(t);
+  const add = await f.shared();
+  await f.run((await add("Only", "proj_web")).id);
+  f.pass();
+  await f.reconcile();
+  await f.reviewers(0);
+  assert.notEqual((await f.board()).state.state, "Final review");
+});
+
+test("a finding sends only its own ticket back, and the fix gets a new final review", async t => {
+  const f = await finished(t);
+  const first = f.hub.refs.get((await f.board()).branch)!;
+  (await f.reviewers(1)).end(problem(f.a));
+  assert.deepEqual(await f.queued(3), ["T-1", "T-2", "T-1"]);
+  assert.match(f.jobs[2]!.notes!, /ignores the discount/);
+  assert.equal(f.jobs[2]!.specPr?.planningPr, 100);
+  assert.deepEqual((await f.board()).tickets.map(x => x.state.column), ["Running", "Done"]);
+  assert.equal((await f.board()).state.state, "Running");
+  assert.deepEqual(f.pushes, []);
+
+  f.pass();
+  await f.reconcile();
+  const again = await f.reviewers(2);
+  assert.match(again.prompt, /ignores the discount/);
+  assert.equal(f.fetched.at(-1)!.since, first);
+  again.end(PASS);
+  await f.settle();
+  assert.notEqual((await f.board()).state.state, "Final review");
+  assert.equal((await f.queued(3)).length, 3);
+  assert.equal(f.hub.pulls.length, 1);
+});
+
+test("a pass holds only for the commits that were reviewed", async t => {
+  const f = await finished(t);
+  const { branch } = await f.board();
+  const reviewed = f.hub.refs.get(branch);
+  (await f.reviewers(1)).end(PASS);
+  await f.settle();
+  const { tip } = f.hub.land(branch, "A commit pushed by hand");
+  await f.reconcile();
+  const second = await f.reviewers(2);
+  assert.equal((await f.board()).state.state, "Final review");
+  assert.deepEqual([f.fetched.at(-1)!.since, f.fetched.at(-1)!.tip], [reviewed, tip]);
+  // The code moves again while the review runs, so its pass is already out of date.
+  f.hub.land(branch, "Another one");
+  second.end(PASS);
+  await f.settle();
+  await f.reconcile();
+  await f.reviewers(3);
+  assert.equal((await f.board()).state.state, "Final review");
+});
+
+test("a ticket that passes after the final review needs a new one, before GitHub is asked again", async t => {
+  const f = await finished(t);
+  (await f.reviewers(1)).end(PASS);
+  await f.settle();
+  const { id } = await f.board();
+  const c = await f.handlers.saveTicket({ spec: id, title: "Third", body: "", project: "proj_web", status: "ready" });
+  await f.run(c.id);
+  f.pass();
+  assert.equal((await f.board()).state.state, "Final review");
+});
+
+test("a cut-off final reviewer is replaced once, and a second one stops the spec until the user starts it again", async t => {
+  const f = await finished(t);
+  (await f.reviewers(1)).end(null);
+  (await f.reviewers(2)).end("I had a look but gave no verdict");
+  await f.settle();
+  await f.reconcile();
+  await f.reviewers(2);
+  const { state, id, revision } = await f.board();
+  assert.equal(state.state, "Stopped");
+  assert.match(state.line, /interrupted twice/);
+  assert.equal(f.pushes.length, 1);
+  await f.approve({ id, revision, tickets: [] });
+  (await f.reviewers(3)).end(null);
+  (await f.reviewers(4)).end(PASS);
+  await f.settle();
+  assert.notEqual((await f.board()).state.state, "Stopped");
+});
+
+test("a verdict that contradicts its findings or names an unknown ticket never counts", async t => {
+  for (const output of [problem(99), problem(1).replace("FAIL", "PASS"), PASS.replace("PASS", "FAIL"), "VERDICT: PASS"]) {
+    const f = await finished(t);
+    (await f.reviewers(1)).end(output);
+    await f.reviewers(2);
+    assert.equal((await f.board()).state.state, "Final review", output);
+    assert.equal((await f.queued(2)).length, 2);
+  }
+});
+
+test("a final reviewer that changed files is not trusted", async t => {
+  const f = await finished(t);
+  f.reviewerEdits();
+  (await f.reviewers(1)).end(PASS);
+  await f.settle();
+  assert.match((await f.board()).state.line, /changed files/);
+});
+
+test("a missing part becomes a To do ticket for the user, who can also turn it down", async t => {
+  for (const choice of ["build", "delete"] as const) {
+    const f = await finished(t);
+    (await f.reviewers(1)).end(gap);
+    await f.settle();
+    await f.reconcile();
+    const { state, tickets, id } = await f.board();
+    const added = tickets[2]!;
+    assert.deepEqual([tickets.length, added.title, added.status, added.project, added.approved], [3, "Empty basket", "todo", "proj_web", false]);
+    assert.equal(state.state, "Needs you");
+    assert.match(state.line, /Empty basket/);
+    assert.equal(f.pushes.length, 1);
+    await f.reviewers(1);
+    assert.equal((await f.queued(2)).length, 2);
+    if (choice === "delete") {
+      await f.handlers.deleteBacklogItem({ kind: "ticket", spec: id, id: added.id, revision: added.revision });
+      await f.reconcile();
+      await f.reviewers(1);
+      assert.notEqual((await f.board()).state.state, "Final review");
+      continue;
+    }
+    await f.handlers.saveTicket({ ...withoutState(added), status: "ready" });
+    await f.run(added.id);
+    f.pass();
+    await f.reconcile();
+    await f.reviewers(2);
+  }
+});
+
+test("after five final reviews without a pass the spec stops, and the user can go on", async t => {
+  const f = await finished(t);
+  for (let round = 1; round <= 5; round++) {
+    (await f.reviewers(round)).end(problem(f.b));
+    if (round === 5) break;
+    await f.queued(2 + round);
+    f.pass();
+    await f.reconcile();
+  }
+  assert.equal((await f.queued(6)).length, 6);
+  const { state } = await f.board();
+  assert.equal(state.state, "Stopped");
+  assert.match(state.line, /5 final reviews/);
+  assert.equal(f.pushes.length, 1);
+  await f.run(f.b);
+  assert.match(f.jobs.at(-1)!.notes!, /ignores the discount/);
+  f.pass();
+  await f.reconcile();
+  (await f.reviewers(6)).end(PASS);
+  await f.settle();
+  assert.notEqual((await f.board()).state.state, "Stopped");
+});
+
+test("a ticket whose finding was not fixed yet keeps it until its next pass", async t => {
+  const f = await finished(t);
+  (await f.reviewers(1)).end(problem(f.a));
+  await f.queued(3);
+  await f.handlers.stopTicket({ id: f.a });
+  await f.reconcile();
+  await f.reviewers(1);
+  assert.equal((await f.ticket(f.a)).state.line, "Stopped, code is saved");
+  await f.run(f.a);
+  assert.match(f.jobs.at(-1)!.notes!, /ignores the discount/);
+});
+
+test("a GitHub failure before the final review starts is tried again, and shown only when it stays", async t => {
+  const f = await planned(t);
+  await f.start();
+  await f.queued(1);
+  f.pass();
+  await f.reconcile();
+  await f.queued(2);
+  f.pass();
+  f.hub.offline(true);
+  await f.reconcile();
+  await f.reviewers(0);
+  assert.equal((await f.board()).state.state, "Final review");
+  f.hub.offline(false);
+  await f.reconcile();
+  await f.reviewers(1);
+
+  await f.restart();
+  f.hub.offline(true);
+  for (let i = 0; i < 10; i++) {
+    assert.equal((await f.board()).state.state, "Final review");
+    await f.reconcile();
+    await f.settle();
+  }
+  assert.equal((await f.board()).state.state, "Stopped");
+});
+
+test("a final review that a restart cut off is stopped and done again", async t => {
+  const f = await finished(t);
+  await f.reviewers(1);
+  await f.restart();
+  await f.reconcile();
+  const second = await f.reviewers(2);
+  assert.ok(f.stopped.includes("thr_final1"));
+  second.end(PASS);
+  await f.settle();
+  assert.notEqual((await f.board()).state.state, "Final review");
+});
+
+test("stopping a spec stops its final review, and pausing keeps a finding from starting work", async t => {
+  const f = await finished(t);
+  await f.reviewers(1);
+  await f.control("stop");
+  await f.settle();
+  await f.reconcile();
+  await f.reviewers(1);
+  assert.ok(f.stopped.includes("thr_final1"));
+  assert.match((await f.board()).state.line, /final review was stopped/);
+
+  const paused = await finished(t);
+  const reviewer = await paused.reviewers(1);
+  await paused.control("pause");
+  reviewer.end(problem(paused.a));
+  assert.equal((await paused.queued(2)).length, 2);
+  assert.equal((await paused.board()).state.state, "Paused");
+});
+
+test("a finding does not start work on a spec text the user has not approved", async t => {
+  const f = await finished(t);
+  const reviewer = await f.reviewers(1);
+  await f.editSpec("New scope");
+  reviewer.end(problem(f.a));
+  assert.equal((await f.queued(2)).length, 2);
+  const { state } = await f.board();
+  assert.equal(state.state, "Needs you");
+  assert.match(state.line, /not approved/);
+});
+
+test("the final review covers every repository, also a PR that is already merged", async t => {
+  const f = setup(t);
+  const add = await f.shared();
+  const a = await add("API", "proj_api"), b = await add("Form", "proj_web", a.id);
+  await f.run(a.id);
+  f.pass();
+  f.api.squash(200);
+  await f.reconcile();
+  await f.run(b.id);
+  f.pass();
+  await f.reconcile();
+  const reviewer = await f.reviewers(1);
+  assert.deepEqual(f.fetched.map(c => c.number).sort(), [100, 200]);
+  // The merged PR can't take a fix, so that problem becomes a ticket of its own.
+  reviewer.end(problem(a.id));
+  await f.settle();
+  const { tickets, state } = await f.board();
+  assert.deepEqual(tickets.map(x => x.status), ["done", "done", "todo"]);
+  assert.match(tickets[2]!.title, /Fix T-1/);
+  assert.equal(state.state, "Needs you");
 });

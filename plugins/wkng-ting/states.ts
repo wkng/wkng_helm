@@ -36,7 +36,8 @@ export type SpecFacts = Tickets & {
   session: { paused: boolean; halted: "user" | "blocked" | null; remaining: number; queue: number[]; message: string } | null;
   /** Set while too few tokens are left to start a ticket. */
   lowTokens: { left: number; resetsAt: string | null } | null;
-  finalReview: "running" | "passed" | null;
+  /** `stopped`: why it does not go on without the user. `passed` holds only for the commits the PRs have now. */
+  finalReview: "running" | "passed" | { stopped: string } | null;
 };
 
 const named = (t: StoredTicket) => `“${t.title}”`;
@@ -71,7 +72,8 @@ export function mergeBefore(plan: Tickets, t: TicketFacts) {
 
 /** Why a ticket that isn't running does not go on: a person has to act, its run failed, or a person stopped it. */
 function problem(plan: Tickets, t: TicketFacts): { kind: "person" | "failed" | "stopped"; line: string } | null {
-  if (t.running || t.status === "todo" || t.status === "done" || awaitsMerge(plan, t)) return null;
+  if (t.running || t.status === "done" || awaitsMerge(plan, t)) return null;
+  if (t.status === "todo") return t.finding ? { kind: "person", line: "The final review asks for this ticket" } : null;
   const outcome = t.run?.outcome ?? null;
   if (t.status === "ready") {
     if (outcome?.kind === "stopped") return { kind: "stopped", line: "Stopped, code is saved" };
@@ -112,11 +114,11 @@ export function ticketState(plan: Tickets, t: TicketFacts): { column: Column; li
   if (t.running) return at(["publishing-wait", "reconciling", "pushing"].includes(t.run?.phase ?? "") ? "Review" : step, activity(t).line);
   if (t.status === "done") return at("Done", null);
   const stop = problem(plan, t);
-  if (stop) return at(stop.kind === "stopped" ? "Ready" : step, stop.line);
+  if (stop) return at(t.status === "todo" ? "To do" : stop.kind === "stopped" ? "Ready" : step, stop.line);
   if (awaitsMerge(plan, t)) return at("Review", `Waiting for PR #${prNumber(t.pr!)} to merge`);
   const waiting = waits && (waits.pr ? `Waits for PR #${prNumber(waits.pr)} to merge` : `Waits for ${named(waits.ticket)}`);
   if (t.status === "todo") return at("To do", waiting);
-  return at("Ready", waiting ?? (t.project ? null : "Choose a project"));
+  return at("Ready", waiting ?? (!t.project ? "Choose a project" : t.finding ? "Has a finding from the final review" : null));
 }
 
 /** What is wrong with a pull request, as far as GitHub has told. */
@@ -175,6 +177,8 @@ export function specState(facts: SpecFacts): { state: SpecState; line: string } 
       : line === "Interrupted" ? `${named(t)} was interrupted`
       : line.startsWith("Still had bugs") ? `${named(t)} s${line.slice(1)}` : `${named(t)}: ${line}` };
   }
+  if (facts.finalReview && typeof facts.finalReview === "object" && !running.length)
+    return { state: "Stopped", line: facts.finalReview.stopped };
   if (session?.halted === "user" && !finished)
     return { state: "Paused", line: running.length ? `${running.length} ${running.length === 1 ? "ticket" : "tickets"} still finishing` : "You paused it" };
   if (facts.lowTokens && live) {

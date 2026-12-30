@@ -4,7 +4,7 @@ import { eligible, mergeBefore, runnable, type TicketFacts } from "./states.ts";
 export type { SavedRun };
 /** `approved`: the user approved this exact revision. */
 export type Item = TicketFacts & { approved: boolean };
-export type Plan = StoredSpec & { approved: boolean; tickets: Item[] };
+export type Plan = StoredSpec & { approved: boolean; tickets: Item[]; /** Every ticket is Done and the final review comes next. */ finalReviewNext?: boolean };
 type Scope = { id: number; revision: number };
 type Session = {
   limit: number; remaining: Set<number>; started: Set<number>;
@@ -114,6 +114,13 @@ export function specManager(ops: {
         const attention = `${stuck.map(t => `T-${t.id}`).join(" and ")} need${stuck.length === 1 ? "s" : ""} attention. Check the run and review.`;
         // One stuck ticket holds back only what depends on it. Two suggest a shared cause, so stop spending.
         if (stuck.length > 1) return await pause(attention, running);
+        if (!s.remaining.size && !active.length && plan.finalReviewNext) {
+          // The run is not over yet, so nobody is told that it is.
+          s.paused = true;
+          s.message = "All tickets are Done. The final review comes next.";
+          changed(id, s);
+          return;
+        }
         if (!s.remaining.size) {
           if (!active.length) await pause(stuck.length ? attention : s.ask ? "Ticket finished. Ask before starting another ticket." : COMPLETE);
           return;
@@ -262,7 +269,14 @@ export function specManager(ops: {
     s.message = "";
     changed(id, s);
   }
-  return { control, state, checkSlot, forget, resume, hold, unblock,
+  /** Say how the work after the last ticket went, on a run that has ended. */
+  function conclude(id: number, message: string) {
+    const s = sessions.get(id);
+    if (!s?.paused || s.halted) return;
+    s.message = message;
+    changed(id, s);
+  }
+  return { control, state, checkSlot, forget, resume, hold, unblock, conclude,
     forgetAll() { for (const id of [...sessions.keys(), ...starting.keys()]) forget(id); },
     refresh() { for (const [id, s] of sessions) if (!s.paused || s.followUp) void advance(id, s); },
     dispose() { starting.clear(); sessions.clear(); } };

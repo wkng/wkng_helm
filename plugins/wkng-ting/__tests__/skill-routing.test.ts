@@ -33,7 +33,8 @@ function fixture(approved: Approved = { mode: "suggest", skills: [] }) {
   };
   const unexpected = async (): Promise<never> => { throw new Error("Planning must not touch workers or code trackers"); };
   const shared = backlogService(bb as unknown as BbPluginApi, {
-    specialists: async () => approved, capacity: () => true, stopManaged: unexpected, isBusy: () => false, requireTracker: unexpected, readRecord: async () => null, enqueue: unexpected, stopJob: unexpected,
+    specialists: async () => approved, finalReviewer: { settings: async () => ({ model: "model", reasoningLevel: "high" }), fetch: async () => { throw Error("unused"); }, untouched: async () => true },
+    capacity: () => true, stopManaged: unexpected, isBusy: () => false, requireTracker: unexpected, readRecord: async () => null, enqueue: unexpected, stopJob: unexpected,
   });
   return { ...shared, sent, pushes, busy: () => { status = "active"; } };
 }

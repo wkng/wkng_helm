@@ -5,6 +5,7 @@ import { approvedSpecialists, resolveSpecialists, selectionGuidance, specialistN
 import { changedSince, specManager, type Plan } from "./spec-manager.ts";
 import { approval, canSync, createBacklog, inRepository, isMerged, migrations, runId, type StoredTicket } from "./backlog.ts";
 import { specState, ticketState, type PullFact, type SpecFacts } from "./states.ts";
+import { createFinalReviews, type FinalReviewer } from "./final-review.ts";
 import { openSpecPull, readSpecPull, openPlanningDraft } from "./shared-pr.ts";
 import { ticketStack } from "./stack.ts";
 import { inspectPull, pullState, type Review } from "./ticket-sync.ts";
@@ -42,11 +43,17 @@ export function backlogService(bb: BbPluginApi, ops: {
   enqueue(job: Job): Promise<void>;
   stopJob(project: string, ticket: RunTicket): Promise<void>;
   token?: typeof ghToken;
+  finalReviewer: FinalReviewer;
 }) {
   const db = bb.storage.database();
   bb.storage.migrate(db, migrations);
   const busy = (t: StoredTicket) => !!t.project && ops.isBusy(t.project, runId(t));
   const store = createBacklog(db, busy);
+  /** The ticket's run, unless a final review sent the ticket back since. That run says nothing about the work that is left. */
+  async function recordOf(t: StoredTicket) {
+    const run = t.project ? await ops.readRecord(t.project, runId(t)) : null;
+    return run && t.oldRun === run.queuedAt ? null : run;
+  }
   const changed = () => bb.rpc.experimental_invalidate(["backlog"]);
   function saveSpec(input: Parameters<typeof store.saveSpec>[0], mode?: Parameters<typeof store.saveSpec>[1]) {
     const saved = store.saveSpec(input, mode);
@@ -95,7 +102,7 @@ export function backlogService(bb: BbPluginApi, ops: {
     async read(id): Promise<Plan> {
       const plan = (await backlog()).find(s => s.id === id);
       if (!plan?.thread) throw Error("Link a spec thread before starting.");
-      return plan;
+      return { ...plan, finalReviewNext: finals.due(store.list().find(s => s.id === id)!) };
     },
     async launch(ticket, allowed, session) {
       const t = store.ticket(ticket.id);
@@ -108,6 +115,43 @@ export function backlogService(bb: BbPluginApi, ops: {
     report, notify,
   });
 
+  const finals = createFinalReviews(bb, store, {
+    ...ops.finalReviewer, busy, changed, needsUser: concludeFinal,
+    async destination(pull, id) {
+      const project = pull.project ?? await planningProject(store.spec(id));
+      if (!project) throw Error(`Choose a project for ${pull.repository}.`);
+      const { code, githubToken } = await destination(project);
+      if (code.repository.toLowerCase() !== pull.repository.toLowerCase()) throw Error("The project uses another repository.");
+      return { project, githubToken };
+    },
+    async oldRuns(tickets) {
+      const runs = await Promise.all(tickets.map(async t => [t.id, t.project ? (await ops.readRecord(t.project, runId(t)))?.queuedAt : undefined] as const));
+      return new Map(runs.flatMap(([id, queuedAt]) => queuedAt ? [[id, queuedAt] as const] : []));
+    },
+    async passed(id) {
+      const text = "The final review passed. Review the pull requests.";
+      manager.conclude(id, text);
+      await report(id, [], text).catch(error => bb.log.warn(`S-${id} report: ${error}`));
+      await notify(id, [], "is done", text);
+    },
+    async found(id, tickets) {
+      const session = manager.state(id);
+      if (session?.halted === "user") return; // a paused spec starts nothing new
+      const { revision, thread } = store.spec(id);
+      try {
+        if (thread) await manager.control({ id, revision, action: "start", limit: session?.limit ?? 1, tickets: tickets.map(t => ({ id: t, revision: store.ticket(t).revision })) });
+        else for (const t of tickets) await runTicket({ id: t, revision: store.ticket(t).revision });
+      } catch (error) {
+        await manager.hold(id, tickets[0]!, error instanceof Error ? error.message : String(error));
+      }
+    },
+  });
+  async function concludeFinal(id: number, reason: string) {
+    manager.conclude(id, reason);
+    await report(id, [], reason).catch(error => bb.log.warn(`S-${id} report: ${error}`));
+    await notify(id, [], "needs you", reason);
+  }
+
   const bigDecisions = (id: number) => "Also read the implementer summary and review notes of each ticket that finished since your last update, and look for big decisions: choices made without the user, or left open, that change what people can see or do, access, stored data, cost or the agreed scope, or that are hard to undo. Naming, layout details and code structure are not big. For each new one, ask the user in this thread with your recommendation, and ping them once with " +
     `bb push-notifications send --title 'Ting · S-${id} big decision' --body 'T-N: the question in one plain sentence' --thread "$BB_THREAD_ID". ` +
     "Leave customer data and secrets out of the ping. Keep the approved run going meanwhile, unless the next ticket builds on the answer. Do not ping for a question that Ting already stopped on.";
@@ -117,7 +161,7 @@ export function backlogService(bb: BbPluginApi, ops: {
     if (!spec.thread) return;
     const lines = await Promise.all(ids.map(async n => {
       const t = store.ticket(n);
-      const run = t.project ? await ops.readRecord(t.project, runId(t)) : null;
+      const run = await recordOf(t);
       return [`T-${n}`, reportStatus(t, busy(t), run), t.pr, run?.implementer?.threadId].filter(Boolean).join(" ");
     }));
     const text = [`Ting manager S-${id}. ${reason}`, ...lines,
@@ -131,7 +175,7 @@ export function backlogService(bb: BbPluginApi, ops: {
     try {
       const stuck = await Promise.all(ids.map(async n => {
         const t = store.ticket(n);
-        const run = t.project && t.status === "ready" && !busy(t) ? await ops.readRecord(t.project, runId(t)) : null;
+        const run = t.status === "ready" && !busy(t) ? await recordOf(t) : null;
         return run?.outcome ? [`T-${n}: ${reportStatus(t, false, run)}`] : [];
       }));
       const { channels } = await bb.sdk.plugins.callRpc({
@@ -163,7 +207,7 @@ export function backlogService(bb: BbPluginApi, ops: {
     const active = new Set(plans.flatMap(s => s.tickets.filter(busy).map(t => t.id)));
     return Promise.all(plans.map(async s => ({
       ...s, approved: store.isApproved.spec(s), manager: manager.state(s.id), planningProject: await planningProject(s), tickets: await Promise.all(s.tickets.map(async t => {
-        const run = t.project && await ops.readRecord(t.project, runId(t));
+        const run = await recordOf(t);
         const running = active.has(t.id);
         const result = running && run ? run.phase : isMerged(t) ? null : t.syncNote ? t.syncNote : !run ? null
           : requestedChanges(run.outcome) ? "Changes requested" : run.outcome?.kind === "approved" ? "Approved"
@@ -179,11 +223,11 @@ export function backlogService(bb: BbPluginApi, ops: {
     }));
   }
 
-  /** What Ting does not know yet is said as unknown: checks, conflicts, tokens and the final review have no source so far. */
+  /** What Ting does not know yet is said as unknown: checks, conflicts and tokens have no source so far. */
   function factsOf(s: ReturnType<typeof store.list>[number]): Omit<SpecFacts, "strategy" | "tickets"> {
     return {
       pulls: store.pullsOf(s).map((p): PullFact => ({ ...p, checks: "unknown", conflict: false, fixFailed: false })),
-      approved: store.isApproved.spec(s), dropped: false, session: manager.state(s.id), lowTokens: null, finalReview: null,
+      approved: store.isApproved.spec(s), dropped: false, session: manager.state(s.id), lowTokens: null, finalReview: finals.fact(s),
     };
   }
 
@@ -210,7 +254,7 @@ export function backlogService(bb: BbPluginApi, ops: {
     const t = store.ticket(id);
     if (!t.project || !canSync(t)) throw Error("Sync needs an assigned ticket that is Ready, in Review or not merged yet.");
     if (busy(t)) return "Run active. Ting will sync after review.";
-    const run = await ops.readRecord(t.project, runId(t));
+    const run = await recordOf(t);
     if (!run?.implementer || !run.branch || !run.baseCommit) throw Error("No implementation to sync.");
     if (caller && caller !== run.implementer.threadId && caller !== store.spec(t.spec).thread)
       throw Error("Sync from the implementation or spec thread.");
@@ -312,9 +356,9 @@ export function backlogService(bb: BbPluginApi, ops: {
         try {
           const { code, githubToken } = await destination(project);
           if (code.repository.toLowerCase() !== p.repository.toLowerCase()) throw Error("The project uses another repository.");
-          const state = await pullState(p.repository, githubToken, p.number);
-          if (state === p.state) continue;
-          store.savePullState(p.repository, p.number, state);
+          const { state, head } = await pullState(p.repository, githubToken, p.number);
+          if (state === p.state && head === p.head) continue;
+          store.savePullState(p.repository, p.number, state, head);
           changed();
           manager.refresh();
         } catch (e) {
@@ -328,7 +372,7 @@ export function backlogService(bb: BbPluginApi, ops: {
     for (const t of store.list().flatMap(s => s.tickets)) {
       if ((ticketId && t.id !== ticketId) || !t.project || busy(t) || !canSync(t)) continue;
       try {
-        const run = await ops.readRecord(t.project, runId(t));
+        const run = await recordOf(t);
         if (!run?.implementer || (threadId && run.implementer.threadId !== threadId)) continue;
         if (!t.pr && !requestedChanges(run.outcome) && run.outcome?.kind !== "approved") continue;
         await syncTicket(t);
@@ -337,7 +381,10 @@ export function backlogService(bb: BbPluginApi, ops: {
       }
     }
     manager.refresh();
-    if (!threadId) await syncPulls(ticketId);
+    if (threadId) return;
+    await syncPulls(ticketId);
+    // A review takes many minutes, so nothing waits for it here.
+    void finals.check().catch(error => bb.log.error(`Final review: ${error}`));
   }
 
   // Check again immediately before queue admission, after every asynchronous lookup.
@@ -406,7 +453,7 @@ export function backlogService(bb: BbPluginApi, ops: {
     };
     const specPr = resolveTarget();
     const resume = interrupted ? await ops.readRecord(project, runId(current)) ?? undefined : undefined;
-    if (managed && (!managed.allowed() || !specThread || (!cutOff && await ops.readRecord(project, runId(current)))))
+    if (managed && (!managed.allowed() || !specThread || (!cutOff && await recordOf(current))))
       throw Error("Ticket already attempted or automatic run paused.");
     if (managed && (!managed.allowed() || store.ticket(id).revision !== revision)) throw Error("Run changed before launch.");
     checkSlot(parent);
@@ -415,7 +462,7 @@ export function backlogService(bb: BbPluginApi, ops: {
     await ops.enqueue({
       manager: managed?.session, resume, carryOn: !interrupted && cutOff?.run?.implementer ? cutOff.run : undefined,
       project, githubToken, repository: code.repository, tracker: { kind: "ting", item: ticket, id, specThread },
-      pullRequests: "spec", specPr, resolveTarget, notes: retry?.notes ?? cutOff?.run?.notes ?? null, spec: ticket.spec, ticket: ticket.ticket,
+      pullRequests: "spec", specPr, resolveTarget, notes: cutOff?.run?.notes ?? ([findingNotes(current), retry?.notes].filter(Boolean).join("\n\n") || null), spec: ticket.spec, ticket: ticket.ticket,
     }).catch(error => {
       if (!busy(current)) store.launched.remove(id);
       throw error;
@@ -425,10 +472,15 @@ export function backlogService(bb: BbPluginApi, ops: {
     return null;
   }
 
+  /** What a worker has to know about the finding it fixes. A ticket that the final review asked for says it all in its own text. */
+  function findingNotes(t: StoredTicket) {
+    return t.finding && t.oldRun != null ? `This ticket was finished before, and its code is already on your branch. The final review of the whole spec then found the problem below. Fix only that.\n\n${t.finding}` : null;
+  }
+
   /** Continue a ticket that a restart cut off, in the thread and worktree it already has. */
   async function carryOn(id: number, managed?: { allowed(): boolean; session: object }) {
     const t = store.ticket(id);
-    const run = t.project ? await ops.readRecord(t.project, runId(t)) : null;
+    const run = await recordOf(t);
     if (!store.launched.list().includes(id)) return; // stopped meanwhile
     // bb may have started a worker without Ting hearing its thread ID. Another one could do the work twice.
     if (run?.baseCommit && !run.implementer) return;
@@ -459,7 +511,7 @@ export function backlogService(bb: BbPluginApi, ops: {
     for (const id of store.launched.list()) {
       const t = store.ticket(id);
       if (busy(t)) continue;
-      const run = t.project ? await ops.readRecord(t.project, runId(t)) : null;
+      const run = await recordOf(t);
       if (t.status === "ready" && (!run?.outcome || run.outcome.kind === "stopped")) cut.push(id);
       else store.launched.remove(id);
     }
@@ -483,6 +535,12 @@ export function backlogService(bb: BbPluginApi, ops: {
   function stopRuns() {
     manager.forgetAll();
     store.launched.clear();
+    finals.stopAll();
+  }
+
+  async function manageSpec(input: Parameters<typeof manager.control>[0]) {
+    if (input.action === "stop") finals.stop(input.id);
+    return manager.control(input);
   }
 
   // Approval has no RPC method or command, because `bb plugin rpc call` lets an agent call any method. A browser
@@ -496,6 +554,7 @@ export function backlogService(bb: BbPluginApi, ops: {
     } catch (error) {
       return Response.json({ error: error instanceof Error ? error.message : String(error) }, { status: 409 });
     }
+    finals.approved(input.data.id);
     // The page starts the work itself. A live run that did so too would start the same ticket twice.
     changed();
     return Response.json({});
@@ -555,7 +614,7 @@ export function backlogService(bb: BbPluginApi, ops: {
     store.requireApproved(t.id);
     if (t.project !== key.project || id.spec !== key.spec || id.ticket !== key.ticket)
       throw new Error("Ticket assignment changed. Reopen this ticket.");
-    const previous = await ops.readRecord(t.project, id);
+    const previous = await recordOf(t);
     if (!previous?.implementer || !previous.branch || !previous.baseCommit || !previous.rounds.length || busy(t))
       throw new Error("No completed implementation is available for re-review.");
     const thread = await bb.sdk.threads.get({ threadId: previous.implementer.threadId });
@@ -581,7 +640,7 @@ export function backlogService(bb: BbPluginApi, ops: {
       tracker: { kind: "ting", id: t.id, specThread: plan.thread, item: {
         ...id, kind: "ting", title: t.title, text: t.body, specText: plan.body,
       } },
-      pullRequests: "spec", specPr, resolveTarget, trunk: base, notes: null, reviewOnly: previous });
+      pullRequests: "spec", specPr, resolveTarget, trunk: base, notes: findingNotes(t), reviewOnly: previous });
     manager.unblock(t.spec);
     changed();
     return null;
@@ -723,7 +782,7 @@ ${spec.body}`,
           const [id, revision] = pair.split(":").map(Number);
           return { id: id!, revision: revision! };
         }) ?? [];
-        await manager.control({ id: spec.id, action, revision: options.revision ?? 0, limit: options.parallel ?? 1, tickets });
+        await manageSpec({ id: spec.id, action, revision: options.revision ?? 0, limit: options.parallel ?? 1, tickets });
         return { exitCode: 0, stdout: `S-${spec.id} · ${options.mode} requested` };
       },
     }),
@@ -908,9 +967,10 @@ ${spec.body}`,
     }),
   };
   return {
+    dispose() { finals.dispose(); manager.dispose(); },
     reconcile, manager, reviewed, resume, stopRuns, stopRun,
     handlers: {
-      manageSpec: manager.control,
+      manageSpec,
       syncTicket: (input: { id: number }) => syncTicket(input), backlog, runTicket: ({ id, revision }: { id: number; revision: number }) => runTicket({ id, revision }), reReview, stopTicket, planSpec, planStep, linkSpecPr,
       async deleteBacklogItem(target: Parameters<typeof store.remove>[0]) {
         const id = target.kind === "spec" ? target.id : target.spec;
@@ -918,6 +978,7 @@ ${spec.body}`,
         if (starting.has(id) || publishing.has(id) || (thread && dispatching.has(thread)))
           throw new Error("Wait for the planning operation to finish before deleting.");
         store.remove(target);
+        if (target.kind === "spec") finals.stop(id);
         if (target.kind === "spec") manager.forget(id);
         if (thread && target.kind === "spec") legacyProjects.delete(thread);
         changed();

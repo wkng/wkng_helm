@@ -17,7 +17,11 @@ const editable = z.object({ ...fields, id: id.optional(), revision: id.optional(
 export const specInput = editable.extend({ strategy: z.enum(["single", "stacked"]).optional(), planningProject: assignment.project.optional() });
 // Omitted specialists keep the saved choice, so older callers cannot clear it.
 export const ticketInput = editable.extend({ ...assignment, specialists: specialistNames.optional() });
-export const storedTicket = z.object({ ...fields, ...saved, ...assignment, specialists: z.array(z.string()), syncNote: z.string().nullish(), syncedHead: z.string().nullish(), pr: z.string().nullable() });
+export const storedTicket = z.object({ ...fields, ...saved, ...assignment, specialists: z.array(z.string()), syncNote: z.string().nullish(), syncedHead: z.string().nullish(), pr: z.string().nullable(),
+  /** What a final review found that this ticket still has to solve. */
+  finding: z.string().nullish(),
+  /** `queuedAt` of the run that was finished before that review. It says nothing about the work that is left. */
+  oldRun: z.string().nullish() });
 export const specPull = z.object({
   spec: id, project: z.string(), repository: z.string(), number: id, branch: z.string(), base: z.string(), anchor: z.string(),
 });
@@ -92,6 +96,12 @@ export const migrations = [
   `INSERT INTO spec_approvals SELECT id, revision FROM specs
     WHERE id IN (SELECT spec FROM tickets WHERE pr IS NOT NULL OR status IN ('review','done'))`,
   "INSERT INTO ticket_approvals SELECT id, revision FROM tickets WHERE spec IN (SELECT spec FROM spec_approvals)",
+  // The PR's latest commit as far as Ting knows. NULL after Ting or a merge moved the branch, until GitHub is asked again.
+  "ALTER TABLE pull_states ADD COLUMN head TEXT",
+  "ALTER TABLE tickets ADD COLUMN finding TEXT",
+  "ALTER TABLE tickets ADD COLUMN oldRun TEXT",
+  // A spec's final review as JSON.
+  "CREATE TABLE final_reviews (spec INTEGER PRIMARY KEY REFERENCES specs(id) ON DELETE CASCADE, review TEXT NOT NULL)",
 ];
 
 /** A spec's run as it is stored. `ask`: the user chose one ticket. `remaining`: tickets it has yet to start. */
@@ -100,6 +110,26 @@ export const savedRun = z.object({
   paused: z.boolean(), halted: z.enum(["user", "blocked"]).nullable(), message: z.string(),
 });
 export type SavedRun = z.infer<typeof savedRun>;
+/** Commits by the URL of their PR, in lower case. */
+const commits = z.record(z.string(), z.string());
+/** The final review of a spec. `findings` is a review that found problems or missing parts. */
+export const finalReview = z.object({
+  status: z.enum(["running", "passed", "findings", "stopped"]),
+  /** Reviews in a row without a pass. */
+  failed: z.number(),
+  /** What the last completed review covered. */
+  reviewed: commits,
+  /** What the last review that started covers. */
+  started: commits,
+  /** The reports of the reviews in a row without a pass, oldest first. */
+  reports: z.array(z.string()),
+  thread: z.string().nullable(),
+  /** Why it stopped. */
+  reason: z.string().nullable(),
+});
+export type FinalReview = z.infer<typeof finalReview>;
+/** Problems by ticket, and parts of the spec that no ticket covers. */
+export type FinalFindings = { problems: { ticket: number; text: string }[]; missing: { title: string; body: string }[] };
 /** What the user saw and approved. */
 export const approval = z.object({ ...saved, tickets: z.array(z.object(saved)) });
 export type Approval = z.infer<typeof approval>;
@@ -245,8 +275,8 @@ export function createBacklog(db: Database, busy: (ticket: StoredTicket) => bool
     db.exec("SAVEPOINT saveTicket");
     try {
       const row = id
-        ? db.prepare("UPDATE tickets SET title=?,body=?,project=?,status=?,[after]=?,specialists=COALESCE(?,specialists),revision=revision+1 WHERE spec=? AND id=? AND revision=? RETURNING *")
-            .get(title, body, project, status, after, extra, parent, id, revision ?? null)
+        ? db.prepare("UPDATE tickets SET title=?,body=?,project=?,status=?,[after]=?,specialists=COALESCE(?,specialists),finding=CASE WHEN ?='done' THEN NULL ELSE finding END,revision=revision+1 WHERE spec=? AND id=? AND revision=? RETURNING *")
+            .get(title, body, project, status, after, extra, status, parent, id, revision ?? null)
         : db.prepare("INSERT INTO tickets(id,title,body,project,status,[after],spec,specialists) VALUES((SELECT nextTicket FROM backlog_ids),?,?,?,?,?,?,COALESCE(?,'[]')) RETURNING *")
             .get(title, body, project, status, after, parent, extra);
       if (!row) throw new Error("Ticket changed. Reload before editing.");
@@ -284,6 +314,7 @@ export function createBacklog(db: Database, busy: (ticket: StoredTicket) => bool
           db.prepare(`DELETE FROM ${table} WHERE ticket IN (SELECT id FROM tickets WHERE spec=?)`).run(target.id);
         db.prepare("DELETE FROM spec_approvals WHERE spec=?").run(target.id);
         db.prepare("DELETE FROM spec_runs WHERE spec=?").run(target.id);
+        db.prepare("DELETE FROM final_reviews WHERE spec=?").run(target.id);
         db.prepare("DELETE FROM stack_layers WHERE spec=?").run(target.id);
         db.prepare("DELETE FROM spec_pulls WHERE spec=?").run(target.id);
         db.prepare("DELETE FROM scratch_imports WHERE spec=?").run(target.id);
@@ -486,8 +517,9 @@ export function createBacklog(db: Database, busy: (ticket: StoredTicket) => bool
     const done = note === "Merged" || note === SPEC_PR_OPEN || (note === "Approved" && spec(t.spec).strategy === "single");
     const status = !pr ? t.status : done ? "done" : "review";
     if (t.syncNote === note && t.syncedHead === head && t.status === status && t.pr === pr) return false;
-    db.prepare("UPDATE tickets SET status=?, pr=?, syncNote=?, syncedHead=?, revision=revision+1 WHERE id=? AND revision=?")
-      .run(status, pr, note, head, t.id, t.revision);
+    db.prepare("UPDATE tickets SET status=?, pr=?, syncNote=?, syncedHead=?, finding=CASE WHEN ?='done' THEN NULL ELSE finding END, revision=revision+1 WHERE id=? AND revision=?")
+      .run(status, pr, note, head, status, t.id, t.revision);
+    if (status === "done" && t.status !== "done") forgetHeads(t.spec);
     keepApproval(t);
     return true;
   }
@@ -495,18 +527,24 @@ export function createBacklog(db: Database, busy: (ticket: StoredTicket) => bool
   function keepApproval(t: Pick<StoredTicket, "id" | "revision">) {
     db.prepare("UPDATE ticket_approvals SET revision=revision+1 WHERE ticket=? AND revision=?").run(t.id, t.revision);
   }
+  /** The spec's code moved, so what GitHub last said about its commits is out of date. */
+  function forgetHeads(spec: number) {
+    for (const p of specPulls(list().find(s => s.id === spec)!))
+      db.prepare("UPDATE pull_states SET head=NULL WHERE repository=? AND number=?").run(p.repository, p.number);
+  }
   function passed(id: number, repo: string, pr: number) {
     db.exec("BEGIN IMMEDIATE");
     try {
       const before = ticket(id);
       const parent = spec(before.spec);
-      const result = storedRow.parse(db.prepare("UPDATE tickets SET status=?, syncNote=NULL, syncedHead=NULL, pr=?, revision=revision+1 WHERE id=? RETURNING *")
+      const result = storedRow.parse(db.prepare("UPDATE tickets SET status=?, syncNote=NULL, syncedHead=NULL, finding=NULL, oldRun=NULL, pr=?, revision=revision+1 WHERE id=? RETURNING *")
         .get(parent.strategy === "stacked" ? "review" : "done", `https://github.com/${repo}/pull/${pr}`, id));
       if (parent.strategy === "stacked") {
         db.prepare("INSERT INTO stack_layers(spec,repository,project,number,branch) VALUES(?,?,?,?,?)")
           .run(parent.id, repo, result.project, pr, `${parent.branch}-t${id}`);
       }
       forget(id);
+      forgetHeads(before.spec);
       keepApproval(before);
       db.exec("COMMIT");
       return result;
@@ -534,9 +572,9 @@ export function createBacklog(db: Database, busy: (ticket: StoredTicket) => bool
   /** The PRs that ship a spec, with what GitHub last said about them. */
   function pullsOf(plan: ReturnType<typeof list>[number]) {
     return specPulls(plan).map(p => {
-      const row = db.prepare("SELECT state FROM pull_states WHERE repository=? AND number=?").get(p.repository, p.number);
-      const saved = row == null ? p.state : z.object({ state: z.enum(["open", "merged", "closed"]) }).parse(row).state;
-      return { ...p, state: p.state === "merged" ? p.state : saved };
+      const row = db.prepare("SELECT state, head FROM pull_states WHERE repository=? AND number=?").get(p.repository, p.number);
+      const saved = row == null ? { state: p.state, head: null } : z.object({ state: z.enum(["open", "merged", "closed"]), head: z.string().nullable() }).parse(row);
+      return { ...p, state: p.state === "merged" ? p.state : saved.state, head: saved.head };
     });
   }
   /** The PR that ships a Done ticket's work, while it is not merged. A ticket's own PR may only lead into the spec PR. */
@@ -546,8 +584,59 @@ export function createBacklog(db: Database, busy: (ticket: StoredTicket) => bool
     const own = pulls.find(p => p.url.toLowerCase() === t.pr!.toLowerCase());
     return (own ? [own] : pulls.filter(p => inRepository(t.pr, p.repository))).find(p => p.state !== "merged")?.url ?? null;
   }
-  function savePullState(repository: string, number: number, state: "open" | "merged" | "closed") {
-    db.prepare("INSERT INTO pull_states(repository,number,state) VALUES(?,?,?) ON CONFLICT DO UPDATE SET state=excluded.state").run(repository, number, state);
+  function savePullState(repository: string, number: number, state: "open" | "merged" | "closed", head: string) {
+    db.prepare("INSERT INTO pull_states(repository,number,state,head) VALUES(?,?,?,?) ON CONFLICT DO UPDATE SET state=excluded.state, head=excluded.head").run(repository, number, state, head);
+  }
+  function finalReviewOf(id: number): FinalReview | null {
+    const row = db.prepare("SELECT review FROM final_reviews WHERE spec=?").get(id);
+    return row == null ? null : finalReview.parse(JSON.parse(z.object({ review: z.string() }).parse(row).review));
+  }
+  function saveFinalReview(id: number, review: FinalReview) {
+    db.prepare("INSERT INTO final_reviews(spec,review) VALUES(?,?) ON CONFLICT DO UPDATE SET review=excluded.review").run(id, JSON.stringify(review));
+  }
+  /**
+   * Save a completed final review together with what follows from it. A ticket whose work can still change goes back
+   * to Ready. Everything else becomes a new To do ticket. `oldRuns`: when each ticket's last run was queued.
+   * Returns the tickets that went back and the new ones.
+   */
+  function finishFinalReview(id: number, review: FinalReview, { problems, missing }: FinalFindings, pulls: SpecPull[], oldRuns: Map<number, string>) {
+    db.exec("BEGIN IMMEDIATE");
+    try {
+      const plan = list().find(s => s.id === id)!;
+      const back: number[] = [], added: number[] = [];
+      const add = (title: string, body: string, project: string | null, finding: string) => {
+        const t = saveTicket({ spec: id, title: title.slice(0, 200), body: body.slice(0, 60000), project, status: "todo" });
+        db.prepare("UPDATE tickets SET finding=? WHERE id=?").run(finding, t.id);
+        added.push(t.id);
+      };
+      for (const { ticket: n, text } of problems) {
+        const t = plan.tickets.find(other => other.id === n)!;
+        // A ticket with its own PR is never reopened, and nothing can be added to a merged PR.
+        if (plan.strategy === "stacked" || !unmerged(plan, t)) {
+          add(`Fix T-${n}: ${t.title}`, `The final review of the spec found a problem in the finished work of T-${n}.\n\n${text}`, t.project, "The final review of the whole spec asked for this ticket.");
+          continue;
+        }
+        // The spec's PR may be known only from its tickets, and these are about to lose their link.
+        const pull = pulls.find(p => inRepository(t.pr, p.repository));
+        if (pull && !inRepository(plan.docsPr, pull.repository) && !plan.pulls.some(p => p.repository.toLowerCase() === pull.repository.toLowerCase())) {
+          insertPull(pull);
+          plan.pulls.push(pull);
+        }
+        db.prepare("UPDATE tickets SET status='ready', pr=NULL, syncNote=NULL, syncedHead=NULL, finding=?, oldRun=?, revision=revision+1 WHERE id=?")
+          .run(text, oldRuns.get(n) ?? "", n);
+        keepApproval(t);
+        back.push(n);
+      }
+      const projects = new Set(plan.tickets.map(t => t.project));
+      for (const { title, body } of missing)
+        add(title, body, projects.size === 1 ? [...projects][0]! : null, "The final review of the whole spec asked for this ticket.");
+      saveFinalReview(id, review);
+      db.exec("COMMIT");
+      return { back, added };
+    } catch (error) {
+      db.exec("ROLLBACK");
+      throw error;
+    }
   }
   const revisionRow = z.object({ revision: id });
   const approvedSpec = (id: number) => {
@@ -596,7 +685,7 @@ export function createBacklog(db: Database, busy: (ticket: StoredTicket) => bool
     clear() { db.exec("DELETE FROM launched_tickets"); },
     list: () => z.array(z.object({ ticket: id })).parse(db.prepare("SELECT ticket FROM launched_tickets ORDER BY ticket").all()).map(row => row.ticket),
   };
-  return { approve, approvedSpec, isApproved, requireApproved, saveRun, savedRuns, launched, pullsOf, unmerged, savePullState, needsSpecPull, recordSpecPull, syncLayer, sync, codePull, stackPlan, pending, remember, forget, linkPull, runBranch, remove, recordDocs, linkedPlan, list, spec, ticket, createPlan, saveSpec, saveTicket, prepareRun, passed, attach, forThread };
+  return { finalReviewOf, saveFinalReview, finishFinalReview, approve, approvedSpec, isApproved, requireApproved, saveRun, savedRuns, launched, pullsOf, unmerged, savePullState, needsSpecPull, recordSpecPull, syncLayer, sync, codePull, stackPlan, pending, remember, forget, linkPull, runBranch, remove, recordDocs, linkedPlan, list, spec, ticket, createPlan, saveSpec, saveTicket, prepareRun, passed, attach, forThread };
 }
 
 export function exportPlan(spec: StoredSpec & { tickets: StoredTicket[] }) {

@@ -156,22 +156,33 @@ function authEnv(token: string): Record<string, string> {
  */
 export async function fetchBranch(repoPath: string, remoteUrl: string, token: string, branch: string, signal?: AbortSignal): Promise<string> {
   if (!/^[\w][\w./-]*$/.test(branch) || branch.includes("..")) throw new Error("fetch: unexpected branch name");
+  return fetchRef(repoPath, remoteUrl, token, { from: `refs/heads/${branch}`, name: branch, to: `refs/remotes/origin/${branch}` }, signal);
+}
+
+/** Where `fetchPull` leaves a PR's latest commit in the checkout. */
+export const pullRef = (number: number) => `refs/remotes/origin/ting-pull/${number}`;
+
+/** Like `fetchBranch`, for the latest commit of a PR. GitHub keeps it after the PR's branch is deleted. */
+export function fetchPull(repoPath: string, remoteUrl: string, token: string, number: number, signal?: AbortSignal): Promise<string> {
+  return fetchRef(repoPath, remoteUrl, token, { from: `refs/pull/${number}/head`, name: `PR #${number}`, to: pullRef(number) }, signal);
+}
+
+async function fetchRef(repoPath: string, remoteUrl: string, token: string, { from, name, to: ref }: { from: string; name: string; to: string }, signal?: AbortSignal): Promise<string> {
   const objects = join((await git(repoPath, ["rev-parse", "--path-format=absolute", "--git-common-dir"])).trim(), "objects");
   const bare = await mkdtemp(join(tmpdir(), "ting-fetch-"));
   try {
     await runGit(["init", "--bare", "-q", bare]);
     await writeFile(join(bare, "objects", "info", "alternates"), `${objects}\n`);
     try {
-      await runGit(["--git-dir", bare, "fetch", "--quiet", "--no-tags", remoteUrl, `+refs/heads/${branch}:refs/heads/fetched`], authEnv(token), signal);
+      await runGit(["--git-dir", bare, "fetch", "--quiet", "--no-tags", remoteUrl, `+${from}:refs/heads/fetched`], authEnv(token), signal);
     } catch (error) {
       // Only git's own "no such ref" means the branch is missing; auth and network failures say what they are.
       if (error instanceof GitError && /couldn't find remote ref/i.test(error.stderr)) {
-        throw new Error(`${branch} is not on GitHub (${githubRepository(remoteUrl) ?? remoteUrl}). Push it, then retry.`);
+        throw new Error(`${name} is not on GitHub (${githubRepository(remoteUrl) ?? remoteUrl}). Push it, then retry.`);
       }
       throw error;
     }
     const tip = (await runGit(["--git-dir", bare, "rev-parse", "--verify", "refs/heads/fetched^{commit}"])).trim();
-    const ref = `refs/remotes/origin/${branch}`;
     await git(repoPath, ["fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "--no-recurse-submodules", bare, `+refs/heads/fetched:${ref}`]);
     const now = (await git(repoPath, ["rev-parse", "--verify", `${ref}^{commit}`])).trim();
     if (now !== tip) throw new Error(`fetch: ${ref} is ${now}, expected ${tip}`);

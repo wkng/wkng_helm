@@ -48,6 +48,7 @@ export async function inspectPull(repository: string, token: string, number: num
 }
 
 export async function pullState(repository: string, token: string, number: number) {
-  const pr = await githubRest(token, AbortSignal.timeout(30000), `/repos/${repository}`)<Pick<Pull, "state" | "merged">>("GET", `/pulls/${number}`);
-  return pr.merged ? "merged" : pr.state === "open" ? "open" : "closed";
+  const pr = await githubRest(token, AbortSignal.timeout(30000), `/repos/${repository}`)<Pick<Pull, "state" | "merged" | "head" | "base">>("GET", `/pulls/${number}`);
+  return { state: pr.merged ? "merged" as const : pr.state === "open" ? "open" as const : "closed" as const,
+    head: pr.head.sha, branch: pr.head.ref, base: pr.base.ref, baseCommit: pr.base.sha };
 }

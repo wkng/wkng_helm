@@ -344,7 +344,10 @@ function Workflow({ spec }: { spec: Spec }) {
   const elsewhere = next ? undefined : tickets.map(t => mergeBefore(spec, t)).find(Boolean);
   const merge = ahead ? `T-${ahead.id} has an open PR. It must merge before the next ticket.`
     : elsewhere && `Merge PR #${elsewhere.split("/").pop()} to continue.`;
-  if ((!spec.thread && !elsewhere) || (!session && !next && !merge)) return null;
+  const reviewing = spec.state.state === "Final review";
+  // Nothing is left to start, so what stopped is the final review.
+  const reviewStopped = spec.state.state === "Stopped" && spec.tickets.every(t => t.status === "done");
+  if (!reviewing && !reviewStopped && ((!spec.thread && !elsewhere) || (!session && !next && !merge))) return null;
   const control = (action: "start" | "next" | "pause" | "stop") => {
     const selection = action === "next" && next ? [next] : action === "start" ? tickets : [];
     setRefused(null);
@@ -354,12 +357,18 @@ function Workflow({ spec }: { spec: Spec }) {
       tickets: selection.map(({ id, revision }) => ({ id, revision })) }).then(() => choose(false)).catch(() => undefined),
       reason => setRefused(reason instanceof Error ? reason : Error(String(reason))));
   };
+  const reviewAgain = () => {
+    setRefused(null);
+    // Approving the spec as it is lets a stopped final review go on.
+    void approve(spec, []).catch(reason => setRefused(reason instanceof Error ? reason : Error(String(reason))));
+  };
   return <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
     {session && !session.paused ? <>
       <span className="flex-1">{session.message || "Spec running"} · {session.remaining} left to start · {session.limit} at a time</span>
       <Button size="sm" variant="secondary" disabled={request.isPending} onClick={() => control("pause")}>Pause</Button>
     </> : <>
-      <span className="flex-1">{spec.state.state === "Needs you" ? spec.state.line : session?.message || merge || "Ticket by ticket"}</span>
+      <span className="flex-1">{spec.state.state === "Needs you" || reviewing || reviewStopped ? spec.state.line : session?.message || merge || (spec.state.state === "Stopped" ? spec.state.line : "Ticket by ticket")}</span>
+      {reviewStopped && <Button size="sm" variant="secondary" onClick={reviewAgain}>Run final review</Button>}
       {!active && next && !choosing && <Button size="sm" variant="secondary" onClick={() => choose(true)}>Start spec</Button>}
       {choosing && next && !active && <div className="flex w-full flex-wrap items-center gap-2 rounded-lg border border-border p-3">
         <p className="w-full font-medium text-foreground">How should this spec run?</p>
@@ -372,7 +381,7 @@ function Workflow({ spec }: { spec: Spec }) {
         <Button size="sm" variant="ghost" onClick={() => choose(false)}>Cancel</Button>
       </div>}
     </>}
-    {session && (!session.paused || active) && <Button size="sm" variant="ghost" disabled={request.isPending} onClick={() => control("stop")}>Stop spec</Button>}
+    {(reviewing || (session && (!session.paused || active))) && <Button size="sm" variant="ghost" disabled={request.isPending} onClick={() => control("stop")}>Stop spec</Button>}
     {error && <p className="w-full text-destructive" role="alert">{error.message}</p>}
   </div>;
 }

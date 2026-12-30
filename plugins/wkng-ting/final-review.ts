@@ -1,0 +1,308 @@
+// The review of a whole spec once all its tickets are Done. It looks only for tickets that clash and for parts that
+// nobody built. Tickets get their own reviews in ting.ts.
+import { experimental_BbHttpError, type BbPluginApi } from "@get-bb/plugin-sdk";
+import type { createBacklog, FinalFindings, FinalReview, StoredTicket } from "./backlog.ts";
+import { finalReviewPrompt } from "./prompts.ts";
+import { MAX_REVIEW_ROUNDS } from "./run-record.ts";
+import { PROVIDER, workerParent } from "./skill-thread.ts";
+import { pullState } from "./ticket-sync.ts";
+import { readWorker, waitIdle, WorkerEnded } from "./worker-status.ts";
+import { pullRef } from "./git.ts";
+
+const TIMEOUT_MS = 45 * 60_000;
+/** A check runs every five minutes, so this is most of an hour without GitHub. */
+const MAX_TRIES = 10;
+
+/** One of the spec's PRs. `tip`: its latest commit. `since`: the one the last final review covered. */
+export type Change = {
+  project: string; repository: string; githubToken: string; number: number; merged: boolean;
+  branch: string; base: string; baseCommit: string | undefined; tip: string; since: string | null;
+};
+/** Where the reviewer can read a change. `since` is null when the whole change needs a review. */
+export type FetchedChange = { path: string; base: string; since: string | null };
+
+export type FinalReviewer = {
+  settings(): Promise<{ model: string; reasoningLevel: string }>;
+  /** Bring the change into its project's checkout. Throws `FinalReviewRefused` when no review of it can be trusted. */
+  fetch(change: Change, signal: AbortSignal): Promise<FetchedChange>;
+  /** Whether the reviewer's worktree is still exactly at `commit`. */
+  untouched(threadId: string, commit: string, signal: AbortSignal): Promise<boolean>;
+};
+
+/** Trying again does not help. */
+export class FinalReviewRefused extends Error {}
+
+/**
+ * The findings in a report, or null when it has no valid verdict. A report that contradicts its verdict or names a
+ * ticket outside the spec is not valid: a problem must never pass or reach the wrong ticket.
+ */
+export function parseFinalReview(output: string, tickets: number[]): FinalFindings | { interrupted: string } | null {
+  const lines = output.trimEnd().split("\n");
+  const verdict = /^VERDICT:\s*(PASS|FAIL|INTERRUPTED)$/i.exec(lines.pop()!.replace(/[*`]/g, "").trim())?.[1]!.toUpperCase();
+  if (!verdict) return null;
+  if (verdict === "INTERRUPTED") return { interrupted: lines.find(l => l.trim())?.trim().slice(0, 300) ?? "No reason given" };
+  const sections = new Map<string, { heading: string; text: string[] }[]>();
+  let section: { heading: string; text: string[] }[] | undefined, fenced = false;
+  for (const line of lines) {
+    if (/^\s*(```|~~~)/.test(line)) fenced = !fenced;
+    const heading = fenced ? null : /^(##|###)\s+(.+?)\s*$/.exec(line);
+    if (heading?.[1] === "##") sections.set(heading[2]!.toLowerCase(), section = []);
+    else if (heading && section) section.push({ heading: heading[2]!, text: [] });
+    else section?.at(-1)?.text.push(line);
+  }
+  const problems = sections.get("problems"), missing = sections.get("missing");
+  if (!problems || !missing || (verdict === "PASS") !== !(problems.length + missing.length)) return null;
+  const byTicket = new Map<number, string[]>();
+  for (const { heading, text } of problems) {
+    const ticket = Number(/^T-(\d+)\b/.exec(heading)?.[1]);
+    if (!tickets.includes(ticket)) return null;
+    byTicket.set(ticket, [...(byTicket.get(ticket) ?? []), `${heading}\n${text.join("\n")}`.trim()]);
+  }
+  return {
+    problems: [...byTicket].map(([ticket, texts]) => ({ ticket, text: texts.join("\n\n") })),
+    missing: missing.map(({ heading, text }) => ({ title: heading, body: text.join("\n").trim() })),
+  };
+}
+
+export function createFinalReviews(bb: BbPluginApi, store: ReturnType<typeof createBacklog>, ops: FinalReviewer & {
+  busy(t: StoredTicket): boolean;
+  /** The project a PR belongs to, with a token for its repository. */
+  destination(pull: { project: string | null; repository: string }, planningThread: number): Promise<{ project: string; githubToken: string }>;
+  /** When each ticket's last run was queued. */
+  oldRuns(tickets: StoredTicket[]): Promise<Map<number, string>>;
+  changed(): void;
+  passed(spec: number): Promise<void>;
+  /** Tickets went back to Ready with a finding. */
+  found(spec: number, tickets: number[]): Promise<void>;
+  /** The spec does not go on without the user. */
+  needsUser(spec: number, reason: string): Promise<void>;
+}) {
+  type Plan = ReturnType<typeof store.list>[number];
+  const plan = (id: number) => store.list().find(s => s.id === id);
+  let current: { spec: number; controller: AbortController } | null = null;
+  let draining = false, again = false, disposed = false;
+  const tries = new Map<number, number>();
+
+  /** The latest commit of each PR, or null while one is unknown. */
+  function heads(s: Plan) {
+    const pulls = store.pullsOf(s);
+    return pulls.every(p => p.head) ? Object.fromEntries(pulls.map(p => [p.url.toLowerCase(), p.head!])) : null;
+  }
+  const same = (a: Record<string, string>, b: Record<string, string> | null) =>
+    !!b && Object.keys(a).length === Object.keys(b).length && Object.entries(a).every(([url, commit]) => b[url] === commit);
+
+  const finished = (s: Plan) => s.tickets.length > 1 && s.tickets.every(t => t.status === "done" && !ops.busy(t));
+  /**
+   * The code is what the last review covered. If that review had findings, the code would have changed with their
+   * fixes, so here the user turned them down by marking the tickets Done or deleting them.
+   */
+  const settled = (s: Plan, r: FinalReview | null) => !!r && (r.status === "passed" || r.status === "findings") && same(r.reviewed, heads(s));
+  /** Why the review does not go on without the user. */
+  function halted(s: Plan, r: FinalReview | null) {
+    if (!r || r.status === "running") return null;
+    if (r.failed >= MAX_REVIEW_ROUNDS) return `Still had problems after ${r.failed} final reviews`;
+    return r.status === "stopped" && finished(s) && same(r.started, heads(s)) ? r.reason : null;
+  }
+  /** All tickets are Done and their code has not been reviewed together yet. */
+  function due(s: Plan) {
+    const pulls = store.pullsOf(s);
+    return finished(s) && pulls.some(p => p.state === "open") && !pulls.some(p => p.state === "closed") && !settled(s, store.finalReviewOf(s.id));
+  }
+
+  function fact(s: Plan): "running" | "passed" | { stopped: string } | null {
+    const r = store.finalReviewOf(s.id);
+    if (r?.status === "running") return "running";
+    if (finished(s) && settled(s, r)) return "passed";
+    const stopped = halted(s, r);
+    return stopped ? { stopped } : null;
+  }
+
+  // shortcut: one final review at a time over all specs; run one per spec if they start to wait for each other.
+  async function check() {
+    if (draining) { again = true; return; }
+    draining = true;
+    try {
+      do {
+        again = false;
+        for (const { id } of store.list()) {
+          if (disposed) return;
+          const s = plan(id);
+          if (s && due(s) && !halted(s, store.finalReviewOf(id))) await review(id);
+        }
+      } while (again && !disposed);
+    } finally {
+      draining = false;
+    }
+  }
+
+  const none: FinalReview = { status: "stopped", failed: 0, reviewed: {}, started: {}, reports: [], thread: null, reason: null };
+
+  async function review(id: number) {
+    const controller = new AbortController();
+    const { signal } = controller;
+    current = { spec: id, controller };
+    let started = false;
+    try {
+      const ready = await prepare(id, signal);
+      if (!ready) return;
+      started = true;
+      const { s, row, changes, fetched } = ready;
+      const found = await verdict(s, row, changes, fetched, signal);
+      await conclude(s, row, changes, found);
+    } catch (error) {
+      if (disposed) return; // the next start finds the review unfinished and does it again
+      const s = plan(id);
+      if (!s) return;
+      const reason = error instanceof Error ? error.message.split("\n")[0]! : String(error);
+      const row = store.finalReviewOf(id) ?? none;
+      bb.log.warn(`S-${id} final review: ${reason}`);
+      if (!signal.aborted && !started && !(error instanceof FinalReviewRefused)) {
+        // Nothing was started yet, so the next check can safely try again.
+        tries.set(id, (tries.get(id) ?? 0) + 1);
+        if (tries.get(id)! < MAX_TRIES) return;
+      }
+      tries.delete(id);
+      const text = signal.aborted ? "The final review was stopped" : `The final review could not finish: ${reason}`;
+      store.saveFinalReview(id, { ...row, status: "stopped", started: started ? row.started : heads(s) ?? {}, thread: null, reason: text });
+      ops.changed();
+      if (!signal.aborted) await ops.needsUser(id, text);
+    } finally {
+      current = null;
+    }
+  }
+
+  /** Ask GitHub what there is to review and fetch it. Null when nothing is due after all. */
+  async function prepare(id: number, signal: AbortSignal) {
+    const before = store.finalReviewOf(id);
+    // A restart cut this one off. Its reviewer may still be working.
+    if (before?.status === "running" && before.thread) await end(before.thread);
+    const pulls = store.pullsOf(plan(id)!);
+    const read = await Promise.all(pulls.map(async p => {
+      const { project, githubToken } = await ops.destination(p, id);
+      const { state, head, branch, base, baseCommit } = await pullState(p.repository, githubToken, p.number);
+      store.savePullState(p.repository, p.number, state, head);
+      return { url: p.url.toLowerCase(), project, githubToken, repository: p.repository, number: p.number, merged: state === "merged", branch, base, baseCommit, tip: head };
+    }));
+    signal.throwIfAborted();
+    const s = plan(id);
+    if (!s || !due(s)) return null;
+    const last = before ?? none;
+    // The reviewer's own worktree starts from an open PR, so that one comes first.
+    const changes = read.map(({ url, ...c }) => ({ ...c, since: last.reviewed[url] ?? null })).sort((a, b) => Number(a.merged) - Number(b.merged));
+    const fetched: FetchedChange[] = [];
+    for (const c of changes) fetched.push(await ops.fetch(c, signal));
+    signal.throwIfAborted();
+    tries.delete(id);
+    const row: FinalReview = { ...last, status: "running", started: Object.fromEntries(read.map(c => [c.url, c.tip])), thread: null, reason: null };
+    store.saveFinalReview(id, row);
+    ops.changed();
+    return { s, row, changes, fetched };
+  }
+
+  async function verdict(s: Plan, row: FinalReview, changes: Change[], fetched: FetchedChange[], signal: AbortSignal) {
+    const prompt = finalReviewPrompt(s, changes.map((c, i) => ({ ...c, ...fetched[i]! })), row.reports);
+    const tickets = s.tickets.map(t => t.id);
+    // A reviewer changes nothing, so one that was cut off can safely be replaced. Once.
+    const found = await reviewOnce(s, row, changes[0]!, prompt, tickets, signal) ?? await reviewOnce(s, row, changes[0]!, prompt, tickets, signal);
+    if (!found) throw new Error("It was interrupted twice. The reviewers returned no valid verdict.");
+    return found;
+  }
+
+  /** One fresh reviewer's findings, or null when it was cut off before giving a valid verdict. */
+  async function reviewOnce(s: Plan, row: FinalReview, at: Change, prompt: string, tickets: number[], signal: AbortSignal) {
+    const { threads } = bb.sdk;
+    const source = (await bb.sdk.projects.get({ projectId: at.project })).sources.find(x => x.isDefault);
+    if (!source) throw new Error(`Project ${at.project} has no default source`);
+    const parent = s.thread && await threads.get({ threadId: s.thread }).then(t => t.archivedAt == null, () => false) ? s.thread : undefined;
+    const { model, reasoningLevel } = await ops.settings();
+    signal.throwIfAborted();
+    const thread = await threads.spawn({
+      projectId: at.project, providerId: PROVIDER, model, reasoningLevel, permissionMode: "auto",
+      title: `Ting S-${s.id} final review ${row.failed + 1}`, prompt, ...workerParent(parent),
+      environment: { type: "host", hostId: source.hostId, workspace: { type: "managed-worktree", baseBranch: { kind: "named", name: pullRef(at.number) } } },
+    });
+    const threadId = String(thread.id);
+    let idle = false;
+    try {
+      if (!disposed) store.saveFinalReview(s.id, { ...row, thread: threadId });
+      await waitIdle(threads, threadId, TIMEOUT_MS, signal);
+      idle = true;
+      const output = (await readWorker(() => threads.output({ threadId, signal }), signal)).output ?? "";
+      if (!await ops.untouched(threadId, at.tip, signal)) throw new Error("The reviewer changed files, so its verdict does not count.");
+      signal.throwIfAborted();
+      const found = parseFinalReview(output, tickets);
+      if (found && "interrupted" in found) throw new Error(found.interrupted);
+      return found && { ...found, output };
+    } catch (error) {
+      if (!(error instanceof WorkerEnded)) throw error;
+      idle = true;
+      return null;
+    } finally {
+      if (idle) await threads.archive({ threadId }).catch(error => bb.log.warn(`Could not archive ${threadId}: ${error}`));
+      else await end(threadId).catch(error => bb.log.warn(`Could not stop ${threadId}: ${error}`));
+    }
+  }
+
+  async function end(threadId: string) {
+    try {
+      const { status } = await bb.sdk.threads.get({ threadId });
+      if (status !== "idle" && status !== "error") await bb.sdk.threads.stop({ threadId });
+      await bb.sdk.threads.archive({ threadId });
+    } catch (error) {
+      if (!(error instanceof experimental_BbHttpError && error.status === 404)) throw error; // deleted meanwhile
+    }
+  }
+
+  async function conclude(before: Plan, row: FinalReview, changes: Change[], { output, ...found }: FinalFindings & { output: string }) {
+    const { id } = before;
+    const oldRuns = await ops.oldRuns(before.tickets);
+    const s = plan(id);
+    if (!s) return;
+    const reviewed = row.started;
+    if (!found.problems.length && !found.missing.length) {
+      store.saveFinalReview(id, { ...row, status: "passed", failed: 0, reviewed, reports: [], thread: null });
+      ops.changed();
+      if (finished(s) && settled(s, store.finalReviewOf(id))) await ops.passed(id);
+      return;
+    }
+    // Work went on meanwhile, so these findings can be out of date. The review runs again when all tickets are Done.
+    if (!finished(s) || found.problems.some(p => !s.tickets.some(t => t.id === p.ticket))) {
+      store.saveFinalReview(id, { ...row, status: "stopped", started: {}, thread: null });
+      return ops.changed();
+    }
+    const failed = row.failed + 1;
+    const { back, added } = store.finishFinalReview(id, { ...row, status: "findings", failed, reviewed, reports: [...row.reports, output], thread: null }, found,
+      changes.map(c => ({ spec: id, project: c.project, repository: c.repository, number: c.number, branch: c.branch, base: c.base, anchor: c.tip })), oldRuns);
+    ops.changed();
+    const stopped = halted(plan(id)!, store.finalReviewOf(id));
+    if (stopped) return ops.needsUser(id, stopped);
+    if (back.length) await ops.found(id, back);
+    if (added.length) await ops.needsUser(id, `The final review asks for ${added.map(t => `T-${t}`).join(" and ")}. Approve or delete ${added.length === 1 ? "it" : "them"}.`);
+  }
+
+  function stop(id: number) {
+    if (current?.spec === id) return current.controller.abort();
+    const s = plan(id);
+    if (!s || !due(s) || halted(s, store.finalReviewOf(id))) return;
+    store.saveFinalReview(id, { ...(store.finalReviewOf(id) ?? none), status: "stopped", started: heads(s) ?? {}, reason: "The final review was stopped" });
+    ops.changed();
+  }
+
+  return {
+    check, fact, due,
+    /** The user approved work in this spec, so a review that had stopped may go on. */
+    approved(id: number) {
+      const r = store.finalReviewOf(id);
+      if (!r || (r.status !== "stopped" && r.failed < MAX_REVIEW_ROUNDS)) return;
+      store.saveFinalReview(id, { ...r, failed: r.failed >= MAX_REVIEW_ROUNDS ? 0 : r.failed, started: {}, reason: null });
+      void check();
+    },
+    /** The user stops the spec. The review starts again with new code, or when the user asks for it. */
+    stop,
+    stopAll() { for (const s of store.list()) stop(s.id); },
+    dispose() {
+      disposed = true;
+      current?.controller.abort();
+    },
+  };
+}

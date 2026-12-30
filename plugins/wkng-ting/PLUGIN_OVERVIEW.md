@@ -190,6 +190,22 @@ If publishing is interrupted after a passing review, **Retry** finishes it: Ting
 reached GitHub and does only the rest, without implementing again. Editing the ticket's text or project,
 or marking it Done, drops the reviewed commit and Retry starts over. On a GitHub issue, Retry with notes also starts over.
 
+### Final review
+
+When every ticket in a spec with two or more tickets is Done, one fresh reviewer reads the spec and the whole change in all its
+PRs. It looks only for tickets that clash and parts of the spec nobody built, and changes nothing. It runs in a thread under the
+spec's thread without waking it. Final reviews run one at a time across all specs and use none of the three slots.
+
+- A problem sends its own ticket back with the finding, to be fixed and reviewed as usual. If that ticket's PR is already merged, or
+  the spec uses a PR per ticket, the fix becomes a new To do ticket instead.
+- A missing part that belongs to no ticket becomes a new To do ticket. The spec needs you until you approve it. Deleting it or
+  marking it Done turns it down.
+- A pass counts only for the commits it reviewed. After new code the review runs again and looks at what changed.
+- A reviewer that is cut off is replaced once. After that, after five final reviews without a pass, or when you choose
+  **Stop spec**, the spec stops. **Run final review** or **Start spec** lets it go on.
+
+Pausing a spec lets a final review finish but starts no fixes.
+
 ### Approval and restarts
 
 Only a click on the Ting page approves work. **Start spec** approves the spec and the tickets it starts. **Implement**, **Retry**
