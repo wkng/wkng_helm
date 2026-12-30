@@ -97,6 +97,12 @@ export function startable(plan: Tickets, t: TicketFacts) {
   return (eligible(t) || resumable(t)) && !waitsFor(plan, t);
 }
 
+/** This ticket can be chosen as the next one: it starts now, or as soon as the running ticket it waits for is Done. */
+export function canBeNext(plan: Tickets, t: TicketFacts) {
+  const waits = waitsFor(plan, t);
+  return (eligible(t) || resumable(t)) && (!waits || waits.ticket.running);
+}
+
 /** Reviewed work in its own pull request, which a person has to merge into the spec's. */
 const awaitsMerge = (plan: Tickets, t: StoredTicket) =>
   plan.strategy === "stacked" && t.status === "review" && !!t.pr && (!t.syncNote || t.syncNote === "Approved");

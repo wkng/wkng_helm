@@ -3,7 +3,7 @@
 import type { PluginRpcResult } from "@get-bb/plugin-sdk/app";
 import type { rpcContract } from "../rpc";
 import { bugsIn, latestLines, requestedChanges } from "../run-record.ts";
-import { asks, dayOf, durationOf, eligible, goesOn, problemIn, progressOf, resumable, startable, timedLine, type SpecState } from "../states.ts";
+import { asks, canBeNext, dayOf, durationOf, eligible, goesOn, problemIn, progressOf, resumable, startable, timedLine, type SpecState } from "../states.ts";
 import type { TicketView } from "./route.ts";
 import type { Run } from "./run.ts";
 
@@ -67,9 +67,12 @@ export const nextTicket = (spec: Spec) => spec.tickets.find(t => startable(spec,
 /** The tickets that an action starts. `whole`: everything that is left, and not only the next ticket. */
 export function selection(spec: Spec, action: "run" | "resume" | "retry", whole: boolean) {
   if (action === "retry") return spec.tickets.filter(t => resumable(t) || (eligible(t) && spec.manager?.queue.includes(t.id)));
-  const next = nextTicket(spec);
+  const next = nextTicket(spec) ?? spec.tickets.find(t => canBeNext(spec, t));
   return whole ? spec.tickets.filter(t => eligible(t) || resumable(t)) : next ? [next] : [];
 }
+
+/** The button that starts work, while there is a ticket to start. */
+const starts = (spec: Spec, action: Action & { do: "run" | "resume" }): Action[] => selection(spec, action.do, false).length ? [action] : [];
 
 /** A spec whose tickets share one pull request shows it from any of them. */
 function specCode(spec: Spec): Action[] {
@@ -84,6 +87,8 @@ function reworded(spec: Spec, t: Ticket) {
 }
 const approveChanges = (t: Ticket): Action => ({ do: "approve", label: "Approve changes", ticket: t.id, primary: true });
 
+const openTicket = (t: Ticket): Action => ({ do: "view", label: `Open T-${t.id}`, ticket: t.id, view: null, primary: true });
+
 export function specActions(spec: Spec): Action[] {
   const thread = openThread(spec.thread);
   const running = spec.tickets.some(t => t.running);
@@ -94,11 +99,15 @@ export function specActions(spec: Spec): Action[] {
   switch (spec.state.state) {
     case "Draft": return spec.tickets.length && spec.thread ? thread
       : [spec.thread ? { do: "thread", label: "Plan in chat", thread: spec.thread, primary: true } : { do: "plan", label: "Plan in chat", primary: true }];
-    case "Ready to run": return [...thread, { do: "run", label: "Run", primary: true }];
-    case "Waiting for approval": return [...thread, { do: "run", label: "Approve and run", primary: true }];
-    case "Paused": return [...thread, ...(isDone(spec) ? [] : [{ do: "resume", label: "Resume", primary: true } as const])];
+    case "Ready to run": return [...thread, ...starts(spec, { do: "run", label: "Run", primary: true })];
+    case "Waiting for approval": return [...thread, ...starts(spec, { do: "run", label: "Approve and run", primary: true })];
+    case "Paused": return [...thread, ...starts(spec, { do: "resume", label: "Resume", primary: true })];
     case "Running": case "Waiting for tokens": return [...thread, ...pause];
-    case "Stopped": return [...thread, isDone(spec) ? { do: "finalReview", label: "Run final review", primary: true } : { do: "retry", label: "Retry", primary: true }];
+    case "Stopped": {
+      if (isDone(spec)) return [...thread, { do: "finalReview", label: "Run final review", primary: true }];
+      if (selection(spec, "retry", true).length) return [...thread, { do: "retry", label: "Retry", primary: true }];
+      return [...thread, ...spec.tickets.filter(t => t.state.mark === "stopped").slice(0, 1).map(openTicket)];
+    }
     case "Final review": return [...thread, stop];
     case "Fixing checks": return [...thread, ...(running || pause.length ? [stop] : [])];
     case "Ready to merge": return [...thread, ...specCode(spec), ...openPulls(spec).map(p => ({ ...openPull(p.url), primary: true as const }))];
@@ -112,7 +121,7 @@ export function specActions(spec: Spec): Action[] {
       if (spec.reviewTurnedDown) return [...thread, { do: "accept", label: "Accept without changes", primary: true }];
       if (spec.pullForUser) return [...thread, ...pause, { ...openPull(spec.pullForUser), primary: true }];
       const waits = spec.tickets.find(t => t.state.mark === "needs you");
-      if (waits) return [...thread, ...pause, { do: "view", label: `Open T-${waits.id}`, ticket: waits.id, view: null, primary: true }];
+      if (waits) return [...thread, ...pause, openTicket(waits)];
       return [...thread, ...(selection(spec, "resume", true).length ? [{ do: "resume", label: "Resume", primary: true } as const] : [])];
     }
   }
@@ -165,6 +174,9 @@ export function specBanner(spec: Spec, now: Date): Banner | null {
       return left ? { title: `PR #${left.number} is still open`, text: "Close it on GitHub if you won’t use the code.", action: openPull(left.url) } : null;
     }
     case "Stopped": return isDone(spec) ? { title: line } : null;
+    case "Ready to run": case "Waiting for approval": case "Paused":
+      return isDone(spec) || spec.tickets.some(t => t.running) || selection(spec, "run", false).length ? null
+        : { title: "No ticket can start yet", text: "Open a ticket and choose Edit to make it ready." };
     // The card of a ticket that asks something shows its question.
     case "Needs you": {
       const changed = spec.tickets.map(t => reworded(spec, t)).find(Boolean);

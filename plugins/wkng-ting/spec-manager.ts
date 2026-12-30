@@ -1,5 +1,5 @@
 import { notApproved, unmergedPull, type SavedRun, type StoredSpec } from "./backlog.ts";
-import { asks, eligible, mergeBefore, resumable, startable, type TicketFacts } from "./states.ts";
+import { asks, canBeNext, eligible, mergeBefore, resumable, startable, type TicketFacts } from "./states.ts";
 
 export type { SavedRun };
 /** `approved`: the user approved this exact revision. */
@@ -215,7 +215,7 @@ export function specManager(ops: {
         !tickets.length ||
         tickets.some(t => !plan.tickets.some(item => item.id === t.id && item.revision === t.revision && (eligible(item) || resumable(item)))))
       throw Error("The spec or a chosen ticket changed, or it is already running. Check them and start again.");
-    if (action === "next" && (tickets.length !== 1 || !plan.tickets.some(t => t.id === tickets[0]?.id && startable(plan, t))))
+    if (action === "next" && (tickets.length !== 1 || !plan.tickets.some(t => t.id === tickets[0]?.id && canBeNext(plan, t))))
       throw Error("Choose one unblocked ticket.");
     const s: Session = { followUp: false, ask: action === "next", limit, remaining: new Set(tickets.map(t => t.id)), waking: false, cut: [],
       // Tickets that are still running, or that wait for an answer, now belong to this run.

@@ -141,7 +141,6 @@ function setup(t: TestContext) {
   let migrated = 0;
   /** The tickets with evidence that nobody has published. */
   const evidence = new Set<string>();
-  /** When the implementer last finished a turn. */
   /** Turns asked for in the builder's thread, as bb records them. */
   const turns: { createdAt: number; data: object }[] = [];
   let page: (c: unknown) => Promise<Response>;
@@ -1022,6 +1021,20 @@ test("changing the spec stops new starts until the user approves the new text, a
   await f.approvePlan([]);
   const { id, revision } = await f.board();
   await f.handlers.manageSpec({ id, revision, action: "next", limit: 1, tickets: [{ id: f.b, revision: (await f.ticket(f.b)).revision }] });
+  assert.deepEqual(await f.queued(2), ["T-1", "T-2"]);
+});
+
+test("a paused spec can be resumed with the ticket that waits for the running one, which then starts by itself", async t => {
+  const f = await planned(t);
+  await f.start();
+  await f.queued(1);
+  await f.control("pause");
+  const { id, revision } = await f.board();
+  await f.handlers.manageSpec({ id, revision, action: "next", limit: 3, tickets: [{ id: f.b, revision: (await f.ticket(f.b)).revision }] });
+  assert.equal((await f.board()).state.state, "Running");
+  assert.deepEqual(await f.queued(1), ["T-1"]);
+  f.pass();
+  await f.reconcile();
   assert.deepEqual(await f.queued(2), ["T-1", "T-2"]);
 });
 

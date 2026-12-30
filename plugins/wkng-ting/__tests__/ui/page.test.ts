@@ -94,6 +94,24 @@ test("one ticket or the whole spec starts what is left, and a retry only what st
   assert.deepEqual(ids({ ...plan, manager: { ...session, queue: [3], limit: 3 } }, "retry", true), [2, 3]);
 });
 
+test("a button that starts work shows only when it has something to start", () => {
+  const todo = ticket(2, { status: "todo" });
+  const paused = { ...session, paused: true, halted: "user" as const };
+  const waiting = spec({ tickets: [writing(1), ticket(2, { after: 1 }), ticket(3, { after: 2 })], session: paused });
+  assert.equal(buttons(specActions(waiting)), "Open thread, *Resume");
+  assert.deepEqual(selection(waiting, "resume", false).map(t => t.id), [2]);
+  const nothing = "No ticket can start yet";
+  const rows: [Spec, string, string | undefined][] = [
+    [spec({ tickets: [ticket(1, { status: "todo" }), todo], pulls: [], approved: false }), "Open thread", nothing],
+    [spec({ tickets: [done(1), todo] }), "Open thread", nothing],
+    [spec({ tickets: [todo, ticket(3, { after: 2 })], pulls: [] }), "Open thread", nothing],
+    [spec({ tickets: [done(1), todo], session: paused }), "Open thread", nothing],
+    [spec({ tickets: [writing(1), todo], session: paused }), "Open thread", undefined],
+    [spec({ tickets: [done(1), ended(2, { kind: "changes", updated: true }, 5)].map((t, i) => i ? { ...t, status: "review" as const, pr: PR, syncNote: "Changes requested" } : t) }), "Open thread, *Open T-2", undefined],
+  ];
+  for (const [s, actions, title] of rows) assert.deepEqual([s.state.state, buttons(specActions(s)), specBanner(s, now)?.title], [s.state.state, actions, title]);
+});
+
 test("a spec without a planning thread starts one ticket at a time, and stops instead of pausing", () => {
   const alone = { thread: null };
   assert.deepEqual([true, false], [spec(), spec({}, alone)].map(choosesAmount));
