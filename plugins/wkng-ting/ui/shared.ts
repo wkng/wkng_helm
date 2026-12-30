@@ -1,8 +1,8 @@
 import { countTickets, matchesSearch, storiesOf, type SpecDetail, type SpecSummary, type TicketDetail, type TicketRow, type SearchHit } from "../board.ts";
 import { dependencyReady, isMerged, type StoredSpec } from "../backlog.ts";
-import { ticketState, type SpecState, type TicketFacts as Ticket } from "../states.ts";
+import { ticketState, type StateOfSpec, type TicketFacts as Ticket } from "../states.ts";
 
-export type Plan = StoredSpec & { tickets: Ticket[]; state: { state: SpecState; line: string } };
+export type Plan = StoredSpec & { tickets: Ticket[]; state: StateOfSpec; pullRequests: { url: string; mergedAt: string | null }[] };
 type Projects = readonly { id: string; name: string }[];
 
 export function projectPlans(plans: Plan[], project: string, allProjects: boolean) {
@@ -75,4 +75,39 @@ export function searchPlans(plans: Plan[], query: string) {
     }
   }
   return hits;
+}
+
+/** 0: its number, 1: its name, 2: its text, null: no match. */
+function rank(prefix: "S" | "T", item: { id: number; title: string; body: string }, query: string) {
+  const number = /^(?:([st])-|#)?(\d{1,9})$/.exec(query);
+  if (number && Number(number[2]) === item.id && (!number[1] || number[1] === prefix.toLowerCase())) return 0;
+  const words = query.split(/\s+/);
+  const has = (text: string) => words.every(w => text.toLowerCase().includes(w));
+  const name = `${prefix}-${item.id} ${item.title}`;
+  return has(name) ? 1 : has(`${name}\n${item.body}`) ? 2 : null;
+}
+
+/** When a ticket's code was merged; null while it is not. `at` is missing when Ting does not know the day. */
+function mergedOn(plan: Plan, t: Ticket) {
+  if (!isMerged(t)) return null;
+  const pull = plan.pullRequests.find(p => p.url.toLowerCase() === t.pr?.toLowerCase());
+  return { at: pull?.mergedAt ?? (plan.state.state === "Merged" ? plan.state.at : undefined) };
+}
+
+/** Specs and tickets by number, name or text, whatever their state. The best matches come first. */
+export function searchBacklog<P extends Plan>(plans: P[], input: string) {
+  const query = input.trim().toLowerCase();
+  const best = <T,>(hits: { hit: T; rank: number | null }[]) =>
+    hits.filter(h => h.rank !== null).sort((a, b) => a.rank! - b.rank!).map(h => h.hit);
+  if (!query) return { specs: [], tickets: [] };
+  return {
+    specs: best(plans.map(plan => ({ hit: plan, rank: rank("S", plan, query) }))),
+    tickets: best(plans.flatMap(plan => (plan.tickets as P["tickets"][number][]).map(ticket =>
+      ({ hit: { plan, ticket, merged: mergedOn(plan, ticket) }, rank: rank("T", ticket, query) })))),
+  };
+}
+
+/** The project a spec belongs to; null when none of its projects exists any more. */
+export function homeProject(plan: Plan, projects: Projects) {
+  return [plan.planningProject, ...plan.tickets.map(t => t.project)].find(id => projects.some(p => p.id === id)) ?? null;
 }

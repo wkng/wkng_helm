@@ -15,6 +15,8 @@ const paper = {
   border: "#232323",
   borderStrong: "#2C2C2C",
   text: "#EDEDED",
+  textStrong: "#F4F4F4",
+  textSecondary: "#A8A8A8",
   textMuted: "#7A7A7A",
   textFaint: "#5E5E5E",
   primary: "#EDEDED",
@@ -26,6 +28,9 @@ const paper = {
   accentStrong: "#3C315B",
   onAccent: "#E2DFFE",
   success: "#4CC38A",
+  onSuccess: "#0F1F17",
+  todo: "#9A9A9A",
+  segment: "#4A4A4A",
   warning: "#F59A4D",
   danger: "#F0706A",
 };
@@ -73,6 +78,12 @@ const dark: Record<string, string> = {
   "--ting-accent-divider": paper.accentDivider,
   "--ting-accent-strong": paper.accentStrong,
   "--ting-on-accent": paper.onAccent,
+  // The list and board of all specs.
+  "--ting-text-strong": paper.textStrong,
+  "--ting-text-secondary": paper.textSecondary,
+  "--ting-on-success": paper.onSuccess,
+  "--ting-todo": paper.todo,
+  "--ting-segment": paper.segment,
   // The designs' shadows are tuned for the dark surfaces; light mode keeps bb's flat look.
   "--ting-primary-shadow": "inset 0 1px 0 #ffffffb3, 0 1px 2px #00000080",
   "--ting-control-shadow": "inset 0 1px 0 #ffffff0a",

@@ -140,8 +140,9 @@ Review those tickets by hand, or merge the configuration first.
 
 ## Shared backlog
 
-Open Ting and choose **New spec**. From a GitHub Issues board, choose **Shared Ting backlog** first.
-Specs and tickets live in the plugin’s SQLite database on this bb server. The sidebar and search show specs planned in the
+Ting opens on the specs of all projects, as a list or a board, grouped by what they need. Its search also finds tickets, and merged and
+dropped work. Choose **New spec** to start one.
+Specs and tickets live in the plugin’s SQLite database on this bb server. Inside a spec, the sidebar and its search show specs planned in the
 selected project or with tickets targeting it. Choose **All projects** to see the shared backlog.
 **Edit spec** changes the default project for future tickets. Existing assignments stay intact. Use **Export Markdown** on a spec to copy
 its plan and tickets before uninstalling Ting, which removes plugin data.
@@ -308,7 +309,7 @@ Keep the PR open until the spec is complete. A human marks it ready and merges i
 - An optional nightly run at 02:00, switched on per project.
 - In the plugin's settings, the gh accounts logged in on this Mac, with the active one marked and
   a button to make another active (`gh auth switch`, for the whole Mac).
-- A **Ting** page: pick a bb project (it opens on the project you were last working in), then its specs in the
+- A **Ting** page: it opens on the shared backlog. Pick a bb project in the sidebar for its GitHub Issues or markdown board, with its specs in the
   sidebar under Active / Drafts (managed markdown threads and unfinished GitHub ideas) / Done (every ticket merged or closed),
   with a search over the tracker's specs and tickets by title or number, each spec's tickets grouped by what needs you (a PR's size, or "too big, split?" past 50 files; running work against Ting's 3 slots), and a ticket's details,
   blockers and PR beside them. These boards read GitHub issues (a spec is an issue with sub-issues) or legacy markdown files in the
@@ -369,7 +370,7 @@ deployment credentials and CI approval gates in the target project accordingly.
 
 ## Setup
 
-Open the Ting page, pick a project and choose Ting or GitHub Issues in settings.
+Open the Ting page, pick a project in the sidebar and choose Ting or GitHub Issues in settings.
 Set the repository and gh account. GitHub access uses your `gh` login for that account, read fresh each run;
 the token stays on the server and is never given to an agent.
 

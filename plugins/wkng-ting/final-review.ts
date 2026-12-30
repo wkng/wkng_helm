@@ -190,8 +190,8 @@ export function createFinalReviews(bb: BbPluginApi, store: ReturnType<typeof cre
     const pulls = store.pullsOf(plan(id)!);
     const read = await Promise.all(pulls.map(async p => {
       const { project, githubToken, base: expected } = await ops.destination(p, id);
-      const { state, head, branch, base, baseCommit } = await pullState(p.repository, githubToken, p.number);
-      store.savePullState(p.repository, p.number, state, head, base);
+      const { state, head, branch, base, baseCommit, mergedAt } = await pullState(p.repository, githubToken, p.number);
+      store.savePullState(p.repository, p.number, state, head, base, mergedAt);
       return { key: reviewKey(p.url, base), expected, project, githubToken, repository: p.repository, number: p.number, merged: state === "merged", branch, base, baseCommit, tip: head };
     }));
     signal.throwIfAborted();

@@ -9,7 +9,7 @@ import { evidenceMode, evidenceView } from "./evidence-model.ts";
 import { ticketCode } from "./code.ts";
 import { ghAccount } from "./gh-accounts.ts";
 import { runRecordShape } from "./run-record.ts";
-import { columns, specStates } from "./states.ts";
+import { columns, marks, specStates } from "./states.ts";
 
 const relativeDir = z
   .string()
@@ -71,15 +71,15 @@ export const rpcContract = defineRpcContract({
   /** The gh accounts logged in on this Mac; the active one is what gh and git over HTTPS use. */
   backlog: {
     input: z.null(),
-    output: z.array(storedSpec.extend({ manager: z.object({ paused: z.boolean(), halted: z.enum(["user", "blocked"]).nullable(), limit: z.number(), message: z.string(), remaining: z.number() }).nullable(), pulls: z.array(specPull),
-      state: z.object({ state: z.enum(specStates), line: z.string() }),
+    output: z.array(storedSpec.extend({ manager: z.object({ paused: z.boolean(), halted: z.enum(["user", "blocked"]).nullable(), haltedAt: z.string().nullable(), limit: z.number(), message: z.string(), remaining: z.number() }).nullable(), pulls: z.array(specPull),
+      state: z.object({ state: z.enum(specStates), line: z.string(), at: z.string().optional() }),
       /** What the final review asked for was closed without a fix, so the user has to accept that. */
       reviewTurnedDown: z.boolean(),
       /** The PRs that ship the spec. `pulls` holds only the ones linked to it. */
-      pullRequests: z.array(z.object({ url: z.string(), repository: z.string(), number: z.number(), state: z.enum(["open", "merged", "closed"]) })),
+      pullRequests: z.array(z.object({ url: z.string(), repository: z.string(), number: z.number(), state: z.enum(["open", "merged", "closed"]), mergedAt: z.string().nullable() })),
       tickets: z.array(storedTicket.extend({ running: z.boolean(), result: z.string().nullable(), repository: z.string().nullable(), unmerged: z.string().nullable(),
         run: runRecordShape.pick({ phase: true, outcome: true }).extend({ rounds: z.number() }).nullable(),
-        state: z.object({ column: z.enum(columns), line: z.string().nullable(), waitsFor: z.number().nullable() }) })) })),
+        state: z.object({ column: z.enum(columns), line: z.string().nullable(), waitsFor: z.number().nullable(), mark: z.enum(marks).nullable() }) })) })),
     tags: () => ["backlog"],
   },
   manageSpec: { input: z.object({

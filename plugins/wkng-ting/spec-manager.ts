@@ -9,7 +9,7 @@ export type Headline = "needs you" | "is done" | "is ready to merge";
 type Scope = { id: number; revision: number };
 type Session = {
   limit: number; remaining: Set<number>; started: Set<number>;
-  followUp: boolean; ask: boolean; paused: boolean; halted: "user" | "blocked" | null; message: string; draining: boolean; again: boolean;
+  followUp: boolean; ask: boolean; paused: boolean; halted: "user" | "blocked" | null; haltedAt: string | null; message: string; draining: boolean; again: boolean;
   /** Read back after a restart. It starts nothing until the workers that were cut off are settled. */
   waking: boolean;
   /** Tickets a restart cut off, to carry on before anything new starts. */
@@ -44,14 +44,14 @@ export function specManager(ops: {
   const sessions = new Map<number, Session>([...ops.saved()].map(([id, run]) => [id, { ...run, remaining: new Set(run.remaining), started: new Set(run.started),
     followUp: false, draining: false, again: false, waking: !run.paused, cut: [] }]));
   function changed(id: number, s: Session) {
-    if (sessions.get(id) === s) ops.save(id, { limit: s.limit, ask: s.ask, paused: s.paused, halted: s.halted, message: s.message, remaining: [...s.remaining], started: [...s.started] });
+    if (sessions.get(id) === s) ops.save(id, { limit: s.limit, ask: s.ask, paused: s.paused, halted: s.halted, haltedAt: s.haltedAt, message: s.message, remaining: [...s.remaining], started: [...s.started] });
     ops.changed();
   }
   // Reserve the spec before the first asynchronous read so Stop can cancel startup.
   const starting = new Map<number, symbol>();
   function state(id: number) {
     const s = sessions.get(id);
-    return s ? { paused: s.paused, halted: s.halted, limit: s.limit, message: s.message, remaining: s.remaining.size, queue: [...s.remaining] } : null;
+    return s ? { paused: s.paused, halted: s.halted, haltedAt: s.haltedAt, limit: s.limit, message: s.message, remaining: s.remaining.size, queue: [...s.remaining] } : null;
   }
 
   async function advance(id: number, s: Session) {
@@ -179,6 +179,7 @@ export function specManager(ops: {
       starting.delete(id);
       if (!current) return null;
       current.paused = true;
+      if (current.halted !== "user") current.haltedAt = new Date().toISOString();
       current.halted = "user";
       current.message = "Paused. Active tickets can finish.";
       changed(id, current);
@@ -206,7 +207,7 @@ export function specManager(ops: {
     if (action === "next" && (tickets.length !== 1 || !plan.tickets.some(t => t.id === tickets[0]?.id && runnable(plan, t))))
       throw Error("Choose one unblocked ticket.");
     const s: Session = { followUp: false, ask: action === "next", limit, remaining: new Set(tickets.map(t => t.id)), waking: false, cut: [], started: new Set<number>(),
-      paused: false, halted: null, message: "", draining: false, again: false };
+      paused: false, halted: null, haltedAt: null, message: "", draining: false, again: false };
     sessions.set(id, s);
     changed(id, s);
     void advance(id, s);
@@ -259,7 +260,7 @@ export function specManager(ops: {
   async function hold(id: number, ticket: number, reason: string) {
     const current = sessions.get(id);
     if (current && (!current.paused || current.message.startsWith(reason))) return;
-    const s: Session = current ?? { limit: 1, ask: true, remaining: new Set(), started: new Set(), followUp: false, paused: true, halted: null,
+    const s: Session = current ?? { limit: 1, ask: true, remaining: new Set(), started: new Set(), followUp: false, paused: true, halted: null, haltedAt: null,
       message: "", draining: false, again: false, waking: false, cut: [] };
     s.started.add(ticket);
     s.halted = "blocked";

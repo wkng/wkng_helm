@@ -12,8 +12,10 @@ import type { Job } from "../run-queue.ts";
 import type { RunRecord } from "../run-record.ts";
 import type { TrackerConfig } from "../rpc.ts";
 
-type Pull = { number: number; state: string; merged: boolean; draft: boolean; title: string; body: string; user: { id: number };
+type Pull = { number: number; state: string; merged: boolean; merged_at?: string; draft: boolean; title: string; body: string; user: { id: number };
   base: { ref: string }; head: { ref: string; sha: string; repo: { full_name: string } } };
+
+const MERGED_AT = "2026-12-22T09:00:00Z";
 
 /** The few GitHub endpoints the flow uses. Commits are numbered, and each one contains its parents. */
 function fakeGitHub(repository = "team/web", first = 100) {
@@ -102,7 +104,7 @@ function fakeGitHub(repository = "team/web", first = 100) {
     },
     squash(number: number) {
       const p = pulls.find(p => p.number === number)!;
-      Object.assign(p, { state: "closed", merged: true, head: { ...p.head, sha: refs.get(p.head.ref)! } });
+      Object.assign(p, { state: "closed", merged: true, merged_at: MERGED_AT, head: { ...p.head, sha: refs.get(p.head.ref)! } });
       refs.set(p.base.ref, commit(refs.get(p.base.ref)!));
       refs.delete(p.head.ref);
     },
@@ -426,7 +428,7 @@ test("a passed ticket is Done before the merge and releases the next one on the 
   assert.equal((await f.board()).state.state, "Final review");
   f.hub.squash(100);
   await f.reconcile();
-  assert.deepEqual((await f.board()).state, { state: "Merged", line: "Merged" });
+  assert.deepEqual((await f.board()).state, { state: "Merged", line: "Merged", at: MERGED_AT });
 });
 
 test("a ticket that depends on another repository starts only after that merge, and the spec is merged when both are", async t => {
@@ -1865,4 +1867,70 @@ test("with a pull request per ticket, a failed check on the spec's PR goes to th
   await f.settle();
   assert.deepEqual((await f.board()).state, { state: "Needs you", line: "Checks still fail on PR #100: test" });
   assert.equal(f.jobs.length, 2);
+});
+
+test("a merged spec and its tickets say when GitHub merged them, also when that was before Ting kept the date", async t => {
+  const f = setup(t);
+  const add = await f.shared();
+  const a = await add("First", "proj_web");
+  await f.run(a.id);
+  f.pass();
+  assert.deepEqual((await f.board()).pullRequests.map(p => p.mergedAt), [null]);
+  f.hub.squash(100);
+  await f.reconcile();
+  const merged = await f.board();
+  assert.equal(merged.state.at, MERGED_AT);
+  assert.equal(merged.tickets[0]!.state.mark, "done");
+  assert.equal(merged.pullRequests[0]!.mergedAt, MERGED_AT);
+
+  f.db.exec("UPDATE pull_states SET mergedAt=NULL");
+  assert.deepEqual((await f.board()).state, { state: "Merged", line: "Merged" });
+  await f.restart();
+  await f.reconcile();
+  assert.equal((await f.board()).state.at, MERGED_AT);
+});
+
+test("a merge date GitHub does not give is asked for once, not on every sync", async t => {
+  const f = setup(t);
+  const add = await f.shared();
+  const a = await add("First", "proj_web");
+  await f.run(a.id);
+  f.pass();
+  f.hub.squash(100);
+  delete f.hub.pulls[0]!.merged_at;
+  await f.reconcile();
+  let asked = 0;
+  f.hub.before(async () => { asked++; });
+  await f.restart();
+  await f.reconcile();
+  assert.ok(asked > 0);
+  asked = 0;
+  await f.reconcile();
+  assert.equal(asked, 0);
+});
+
+test("a paused spec remembers when it was paused after a restart", async t => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.parse("2026-12-29T09:00:00Z") });
+  const f = setup(t);
+  const add = await f.shared();
+  await add("First", "proj_web");
+  await add("Second", "proj_web");
+  f.db.exec("UPDATE specs SET thread='thr_plan'");
+  await f.approvePlan();
+  const { id, revision, tickets } = await f.board();
+  await f.handlers.manageSpec({ id, revision, action: "start", limit: 1, tickets: tickets.map(t => ({ id: t.id, revision: t.revision })) });
+  await f.settle();
+  f.pass();
+  await f.handlers.manageSpec({ id, revision, action: "pause", limit: 1, tickets: [] });
+  t.mock.timers.setTime(Date.parse("2026-12-30T09:00:00Z"));
+  await f.restart();
+  assert.deepEqual((await f.board()).state, { state: "Paused", line: "You paused it", at: "2026-12-29T09:00:00.000Z" });
+});
+
+test("a dropped spec stays on the board as Dropped, with the day it was dropped", async t => {
+  const f = setup(t);
+  await f.plan();
+  // Nothing in Ting drops a spec yet.
+  f.db.exec("UPDATE specs SET droppedAt='2026-12-18T09:00:00Z'");
+  assert.deepEqual((await f.board()).state, { state: "Dropped", line: "Dropped", at: "2026-12-18T09:00:00Z" });
 });

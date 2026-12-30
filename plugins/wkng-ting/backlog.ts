@@ -26,7 +26,9 @@ export const specPull = z.object({
   spec: id, project: z.string(), repository: z.string(), number: id, branch: z.string(), base: z.string(), anchor: z.string(),
 });
 export type SpecPull = z.infer<typeof specPull>;
-export const storedSpec = z.object({ ...fields, ...saved, strategy: z.enum(["single", "stacked"]), docsCommit: z.string().nullable(), docsPr: z.string().nullable(), thread: z.string().nullable(), planningProject: z.string().nullable(), branch: z.string() });
+export const storedSpec = z.object({ ...fields, ...saved, strategy: z.enum(["single", "stacked"]), docsCommit: z.string().nullable(), docsPr: z.string().nullable(), thread: z.string().nullable(), planningProject: z.string().nullable(), branch: z.string(),
+  /** When the user dropped the spec. */
+  droppedAt: z.string().nullish() });
 export type StoredTicket = z.infer<typeof storedTicket>;
 export type StoredSpec = z.infer<typeof storedSpec>;
 
@@ -108,6 +110,10 @@ export const migrations = [
   "ALTER TABLE pull_states ADD COLUMN checks TEXT",
   // What Ting did about it, as JSON. It outlives the commit.
   "ALTER TABLE pull_states ADD COLUMN followUp TEXT",
+  // When GitHub merged the PR. NULL for one that merged before Ting kept this, until GitHub is asked again.
+  "ALTER TABLE pull_states ADD COLUMN mergedAt TEXT",
+  // shortcut: only read so far, so nothing in Ting drops a spec yet. The Drop action sets it.
+  "ALTER TABLE specs ADD COLUMN droppedAt TEXT",
 ];
 
 /** Holds only for this commit and base branch. */
@@ -137,6 +143,8 @@ const noFollowUp: FollowUp = { fix: null, told: null, announced: null };
 export const savedRun = z.object({
   limit: z.number(), ask: z.boolean(), remaining: z.array(id), started: z.array(id),
   paused: z.boolean(), halted: z.enum(["user", "blocked"]).nullable(), message: z.string(),
+  /** Missing in a run that was saved before Ting kept it. */
+  haltedAt: z.string().nullable().default(null),
 });
 export type SavedRun = z.infer<typeof savedRun>;
 /** Commits by `reviewKey`. */
@@ -167,7 +175,7 @@ export type FinalFindings = { problems: { ticket: number; text: string }[]; miss
 export const approval = z.object({ ...saved, tickets: z.array(z.object(saved)) });
 export type Approval = z.infer<typeof approval>;
 
-const pullRow = z.object({ state: z.enum(["open", "merged", "closed"]), head: z.string().nullable(), target: z.string().nullable(), checks: z.string().nullable(), followUp: z.string().nullable() });
+const pullRow = z.object({ state: z.enum(["open", "merged", "closed"]), head: z.string().nullable(), target: z.string().nullable(), checks: z.string().nullable(), followUp: z.string().nullable(), mergedAt: z.string().nullable() });
 
 // SQLite holds the list as JSON text.
 const storedRow = z.object({ specialists: z.string() }).loose()
@@ -612,10 +620,10 @@ export function createBacklog(db: Database, busy: (ticket: StoredTicket) => bool
   /** The PRs that ship a spec, with what GitHub last said about them. */
   function pullsOf(plan: ReturnType<typeof list>[number]) {
     return specPulls(plan).map(p => {
-      const row = db.prepare("SELECT state, head, target, checks, followUp FROM pull_states WHERE repository=? AND number=?").get(p.repository, p.number);
-      const saved = row == null ? { state: p.state, head: null, target: null, checks: null, followUp: null } : pullRow.parse(row);
+      const row = db.prepare("SELECT state, head, target, checks, followUp, mergedAt FROM pull_states WHERE repository=? AND number=?").get(p.repository, p.number);
+      const saved = row == null ? { state: p.state, head: null, target: null, checks: null, followUp: null, mergedAt: null } : pullRow.parse(row);
       const known = saved.checks && pullChecks.parse(JSON.parse(saved.checks));
-      return { ...p, state: p.state === "merged" ? p.state : saved.state, head: saved.head, target: saved.target,
+      return { ...p, state: p.state === "merged" ? p.state : saved.state, head: saved.head, target: saved.target, mergedAt: saved.mergedAt,
         known: known && known.head === saved.head && known.target === saved.target ? known : null,
         followUp: saved.followUp ? followUp.parse(JSON.parse(saved.followUp)) : noFollowUp };
     });
@@ -627,8 +635,8 @@ export function createBacklog(db: Database, busy: (ticket: StoredTicket) => bool
     const own = pulls.find(p => p.url.toLowerCase() === t.pr!.toLowerCase());
     return (own ? [own] : pulls.filter(p => inRepository(t.pr, p.repository))).find(p => p.state !== "merged")?.url ?? null;
   }
-  function savePullState(repository: string, number: number, state: "open" | "merged" | "closed", head: string, target: string) {
-    db.prepare("INSERT INTO pull_states(repository,number,state,head,target) VALUES(?,?,?,?,?) ON CONFLICT DO UPDATE SET state=excluded.state, head=excluded.head, target=excluded.target").run(repository, number, state, head, target);
+  function savePullState(repository: string, number: number, state: "open" | "merged" | "closed", head: string, target: string, mergedAt: string | null) {
+    db.prepare("INSERT INTO pull_states(repository,number,state,head,target,mergedAt) VALUES(?,?,?,?,?,?) ON CONFLICT DO UPDATE SET state=excluded.state, head=excluded.head, target=excluded.target, mergedAt=excluded.mergedAt").run(repository, number, state, head, target, mergedAt);
   }
   function savePullChecks(repository: string, number: number, checks: PullChecks) {
     db.prepare("UPDATE pull_states SET checks=? WHERE repository=? AND number=?").run(JSON.stringify(checks), repository, number);

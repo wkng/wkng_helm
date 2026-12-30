@@ -4,6 +4,7 @@ import { cn } from "@/lib/utils";
 import { rpcContract } from "../rpc";
 import { BoardLoading, ReadStatus } from "./Loading";
 import { useProject } from "./useProject";
+import { Overview } from "./Overview";
 import { sharedPath } from "./shared";
 import { SharedBoard, type SharedProps } from "./SharedBoard";
 import { sharedView, PANEL_PATH, routePath, type Route } from "./route";
@@ -21,7 +22,9 @@ export function SpecPage({ subPath }: PluginNavPanelProps) {
   const { route, projects, project, error } = useProject(subPath);
   return (
     <TingRoot className="h-full bg-background text-foreground">
-      {project ? (
+      {!route.project ? (
+        <Overview />
+      ) : project ? (
         sharedView(subPath, project.tracker?.kind)
           ? <SharedBoard key={subPath.split("/").slice(0, 3).join("/")} path={subPath} project={project.id} projects={projects ?? []}>
               {shared => <Spec shared={shared} list={undefined} route={{ project: project.id, spec: shared.data.id, ticket: shared.panel?.detail.id ?? null }} />}
@@ -32,7 +35,7 @@ export function SpecPage({ subPath }: PluginNavPanelProps) {
       ) : !projects ? (
         <BoardLoading>Loading projects…</BoardLoading>
       ) : (
-        <Empty>{route.project ? "That project no longer exists." : "Pick a project on the left."}</Empty>
+        <Empty>That project no longer exists.</Empty>
       )}
     </TingRoot>
   );

@@ -9,7 +9,7 @@ import { SpecSkeleton, SpinnerGlyph } from "./Loading";
 import { useProject } from "./useProject";
 import { projectPlans, searchPlans, summary, sharedPath, type Plan } from "./shared";
 import { PANEL_PATH, routePath, sharedView } from "./route";
-import { TingRoot, ProgressBar, SearchGlyph, accentText } from "./ui";
+import { Chevron, TingRoot, ProgressBar, SearchGlyph, accentText } from "./ui";
 
 type Spec = PluginRpcResult<(typeof rpcContract)["specs"]>["specs"][number];
 
@@ -20,14 +20,18 @@ export function SpecSidebar({ subPath }: PluginNavPanelProps) {
   const selectId = useId();
   const shared = sharedView(subPath, project?.tracker?.kind);
 
-  useEffect(() => {
-    if (!route.project && project) {
-      navigate.toPluginPanel(PANEL_PATH, { subPath: project.id, replace: true });
-    }
-  }, [route.project, project, navigate]);
+  if (!route.project) return <ProjectList projects={projects} error={error} />;
 
   return (
     <TingRoot className="flex h-full flex-col gap-3.5 bg-sidebar px-3 py-4 text-sidebar-foreground">
+      <button
+        type="button"
+        onClick={() => navigate.toPluginPanel(PANEL_PATH, { subPath: "" })}
+        className="flex items-center gap-1.5 self-start rounded-sm px-1 text-[13px] leading-4 text-muted-foreground hover:text-foreground"
+      >
+        <Chevron open={false} className="rotate-180" />
+        All specs
+      </button>
       <div className="flex items-center gap-1.5">
       <div className="relative flex min-w-0 flex-1 items-center gap-2 rounded-md border border-border bg-popover py-2 pr-2.5 pl-3 focus-within:border-ring">
         <span aria-hidden className="flex size-4 shrink-0 items-center justify-center rounded-[4px] bg-[var(--ting-accent-strong,var(--muted))]">
@@ -96,6 +100,33 @@ export function SpecSidebar({ subPath }: PluginNavPanelProps) {
           )}
         </Fragment>
       )}
+    </TingRoot>
+  );
+}
+
+/** Beside the list of all specs: each project's GitHub Issues, markdown board or settings. */
+function ProjectList({ projects, error }: Pick<ReturnType<typeof useProject>, "projects" | "error">) {
+  const navigate = useBbNavigate();
+  const target = (p: NonNullable<typeof projects>[number]) =>
+    p.tracker?.kind === "github" ? { name: "GitHub Issues", subPath: p.id }
+    : p.tracker?.kind === "local" ? { name: "Markdown board", subPath: p.id + "/~legacy" }
+    : { name: p.tracker ? "Settings" : "Set up", subPath: routePath({ project: p.id, spec: null, ticket: null, settings: true }) };
+  return (
+    <TingRoot className="flex h-full flex-col gap-2 bg-sidebar px-3 py-4 text-sidebar-foreground">
+      <h2 className="px-3 text-[13px] leading-4 font-medium text-muted-foreground">Projects</h2>
+      {error && <p role="alert" className="px-3 text-xs text-destructive">{error.message}</p>}
+      <nav aria-label="Projects" className="flex min-h-0 flex-col gap-1 overflow-y-auto">
+        {projects?.map(p => {
+          const { name, subPath } = target(p);
+          return (
+            <button key={p.id} type="button" onClick={() => navigate.toPluginPanel(PANEL_PATH, { subPath })}
+              className={cn(rowClass(false), "gap-0.5 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring")}>
+              <span className="truncate text-[13px] font-medium">{p.name}</span>
+              <span className="text-[11px] text-muted-foreground">{name}</span>
+            </button>
+          );
+        })}
+      </nav>
     </TingRoot>
   );
 }

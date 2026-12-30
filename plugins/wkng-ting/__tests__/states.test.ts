@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { SPEC_PR_OPEN } from "../backlog.ts";
-import { specState, ticketState, type PullFact, type SpecFacts, type TicketFacts } from "../states.ts";
+import { datedLine, groupSpecs, progressOf, specState, ticketState, type PullFact, type SpecFacts, type SpecState, type TicketFacts } from "../states.ts";
 
 const ticket = (id: number, over: Partial<TicketFacts> = {}): TicketFacts => ({
   id, spec: 7, revision: 1, title: `Ticket ${id}`, body: "", status: "ready", project: "proj_web", after: null,
@@ -16,13 +16,13 @@ const ended = (id: number, outcome: NonNullable<TicketFacts["run"]>["outcome"], 
 const stuck = (id: number) => ended(id, { kind: "changes", updated: true }, 5);
 const asking = (id: number) => ended(id, { kind: "changes", updated: false, reason: "A bug needs your decision." });
 const pull = (over: Partial<PullFact> = {}): PullFact => ({
-  url: PR, repository: "team/web", number: 55, project: "proj_web", state: "open", checks: "passing", failing: [], conflict: false, fixFailed: false, fixTicket: null, ...over,
+  url: PR, repository: "team/web", number: 55, project: "proj_web", state: "open", checks: "passing", failing: [], conflict: false, fixFailed: false, fixTicket: null, mergedAt: null, ...over,
 });
 const facts = (over: Partial<SpecFacts> = {}): SpecFacts => ({
-  strategy: "single", tickets: [ticket(1), ticket(2)], pulls: [], approved: true, dropped: false,
+  strategy: "single", tickets: [ticket(1), ticket(2)], pulls: [], approved: true, droppedAt: null,
   session: null, lowTokens: null, finalReview: null, ...over,
 });
-const live = { paused: false, halted: null, remaining: 1, queue: [2], message: "" };
+const live = { paused: false, halted: null, haltedAt: null, remaining: 1, queue: [2], message: "" };
 const paused = { ...live, paused: true, halted: "user" as const };
 const allDone = [done(1), done(2)];
 
@@ -89,8 +89,8 @@ const table: [name: string, facts: Partial<SpecFacts>, state: string, line: stri
     pulls: [pull({ state: "merged" }), pull({ url: API_PR, repository: "team/api", number: 9, checks: "passing" })] }, "Ready to merge", "PR #9 is ready to merge"],
   ["all pull requests merged", { tickets: allDone, pulls: [pull({ state: "merged" }), pull({ url: API_PR, number: 9, state: "merged" })] }, "Merged", "Merged"],
   ["merged with a ticket left", { tickets: [done(1, { syncNote: "Merged" }), ticket(2)], pulls: [pull({ state: "merged" })] }, "Ready to run", "Ready to run"],
-  ["dropped with an open pull request", { tickets: allDone, dropped: true, pulls: [pull()] }, "Dropped", "PR #55 is still open"],
-  ["dropped", { dropped: true }, "Dropped", "Dropped"],
+  ["dropped with an open pull request", { tickets: allDone, droppedAt: "2026-12-18T09:00:00Z", pulls: [pull()] }, "Dropped", "PR #55 is still open"],
+  ["dropped", { droppedAt: "2026-12-18T09:00:00Z" }, "Dropped", "Dropped"],
 ];
 
 test("every spec state and its line", () => {
@@ -105,8 +105,8 @@ test("every spec state and its line", () => {
 test("when several states apply, the first in the spec's order wins", () => {
   // Every fact at once, then the winner's own cause taken away, one step at a time.
   const steps: [string, Partial<SpecFacts>][] = [
-    ["Dropped", { dropped: true, tickets: allDone, pulls: [pull({ state: "merged" })], session: { ...live, paused: true, halted: "blocked", message: "Spec changed." } }],
-    ["Merged", { dropped: false }],
+    ["Dropped", { droppedAt: "2026-12-18T09:00:00Z", tickets: allDone, pulls: [pull({ state: "merged" })], session: { ...live, paused: true, halted: "blocked", message: "Spec changed." } }],
+    ["Merged", { droppedAt: null }],
     ["Needs you", { pulls: [pull({ checks: "failing" })], tickets: [asking(1), stuck(2), stuck(3), writing(4), ticket(5)], session: paused, lowTokens: { left: 5, resetsAt: null } }],
     ["Stopped", { tickets: [stuck(2), stuck(3), writing(4), ticket(5)] }],
     ["Paused", { tickets: [stuck(2), writing(4), ticket(5)] }],
@@ -182,4 +182,49 @@ test("with a pull request per ticket, an unmerged one holds the rest of its proj
   assert.deepEqual(specState(plan), { state: "Needs you", line: "Merge PR #55 to continue" });
   const owner = { ...plan, tickets: [done(1, { syncNote: SPEC_PR_OPEN }), ticket(2)] };
   assert.equal(specState(owner).state, "Ready to run");
+});
+
+test("specs are grouped by what they need, without empty groups, and finished ones are folded with the newest first", () => {
+  const spec = (id: number, state: SpecState, at?: string) => ({ id, state: { state, line: "", ...(at && { at }) } });
+  const groups = groupSpecs([
+    spec(1, "Dropped", "2026-12-02T09:00:00Z"), spec(2, "Merged"), spec(3, "Merged", "2026-12-22T09:00:00Z"), spec(4, "Merged", "2026-12-26T09:00:00Z"),
+    spec(5, "Draft"), spec(6, "Ready to run"), spec(7, "Paused"), spec(8, "Final review"), spec(9, "Fixing checks"), spec(10, "Waiting for tokens"),
+    spec(11, "Running"), spec(12, "Ready to merge"), spec(13, "Waiting for approval"), spec(14, "Needs you"),
+  ]);
+  assert.deepEqual(groups.map(g => [g.group, g.folded, g.specs.map(s => s.id)]), [
+    ["Needs you", false, [13, 14]],
+    ["Ready to merge", false, [12]],
+    ["Running", false, [8, 9, 10, 11]],
+    ["Stopped", false, [7]],
+    ["To do", false, [5, 6]],
+    ["Merged", true, [4, 3, 2]],
+    ["Dropped", true, [1]],
+  ]);
+});
+
+test("progress counts what is Done and marks what runs, needs you or stopped", () => {
+  const plan = facts({ tickets: [ticket(1), stuck(2), asking(3), writing(4), done(5), ticket(6, { status: "todo" }), done(7)], pulls: [pull()] });
+  const tickets = plan.tickets.map(t => ({ state: ticketState(plan, t) }));
+  assert.deepEqual(progressOf(tickets), { done: 2, total: 7, marks: ["done", "done", "running", "needs you", "stopped", null, null] });
+  assert.deepEqual(progressOf([]), { done: 0, total: 0, marks: [] });
+});
+
+test("a finished or paused spec says when that was", () => {
+  const now = new Date(2026, 11, 30, 10);
+  const day = (d: number, year = 2026) => new Date(year, 11, d, 23).toISOString();
+  const merged = (...at: (string | null)[]) => specState(facts({ tickets: allDone, pulls: at.map((mergedAt, i) => pull({ url: i ? API_PR : PR, number: i ? 9 : 55, state: "merged", mergedAt })) }));
+  const rows: [ReturnType<typeof specState>, string][] = [
+    [merged(day(30)), "Merged today"],
+    [merged(day(29)), "Merged yesterday"],
+    [merged(day(19), day(26)), "Merged 26 Dec"],
+    [merged(day(26, 2025)), "Merged 26 Dec 2025"],
+    [merged(day(19), null), "Merged"],
+    [specState(facts({ droppedAt: day(18) })), "Dropped 18 Dec"],
+    [specState(facts({ droppedAt: day(30), pulls: [pull()] })), "Dropped today · PR #55 is still open"],
+    [specState(facts({ session: { ...paused, haltedAt: day(29) } })), "You paused it yesterday"],
+    [specState(facts({ session: paused })), "You paused it"],
+    [specState(facts({ session: { ...paused, haltedAt: day(29) }, tickets: [writing(1), ticket(2)] })), "1 ticket still finishing"],
+    [specState(facts()), "Ready to run"],
+  ];
+  for (const [state, line] of rows) assert.equal(datedLine(state, now), line);
 });

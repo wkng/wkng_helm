@@ -3,13 +3,13 @@ import { statusText } from "../../ui/status.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { specDetail, ticketDetail, isDone } from "../../board.ts";
-import { projectPlans, searchPlans, sharedPath, specView, summary, ticketView, type Plan } from "../../ui/shared.ts";
+import { homeProject, projectPlans, searchBacklog, searchPlans, sharedPath, specView, summary, ticketView, type Plan } from "../../ui/shared.ts";
 
 const projects = [{ id: "proj_a", name: "One" }, { id: "proj_b", name: "Two" }];
 const first = { id: 8, revision: 1, title: "Build API", body: "", status: "ready" as const, after: null,
   project: "proj_a", spec: 7, specialists: [], pr: null, repository: null, unmerged: null, running: false, result: null, run: null };
 const second = { ...first, id: 9, title: "Ship UI", project: "proj_b", after: 8 };
-const plan: Plan = { strategy: "single", docsCommit: null, docsPr: null, id: 7, branch: "test", title: "Release", body: "", thread: null, planningProject: null, revision: 1, tickets: [first, second], state: { state: "Ready to run", line: "" } };
+const plan: Plan = { strategy: "single", docsCommit: null, docsPr: null, id: 7, branch: "test", title: "Release", body: "", thread: null, planningProject: null, revision: 1, tickets: [first, second], state: { state: "Ready to run", line: "" }, pullRequests: [] };
 const merged = { state: "Merged" as const, line: "Merged" };
 
 test("original spec and ticket views preserve cross-project links and readiness", () => {
@@ -105,4 +105,44 @@ test("a Done ticket names the PR that has to merge, and still releases the next 
   const elsewhere = { ...plan, tickets: [{ ...t, unmerged: t.pr }, second] };
   assert.deepEqual(specView(elsewhere, projects).tickets.map(statusText), ["Approved · waiting for PR #53 to merge", "waits on T-8"]);
   assert.equal(ticketView(elsewhere, second, projects).blockedBy[0].state, "open");
+});
+
+const shipped = { ...first, id: 31, title: "Archive finished specs", project: "proj_a", body: "Keep the threads", status: "done" as const,
+  pr: "https://github.com/o/r/pull/55", syncNote: "Merged" };
+const backlog: Plan[] = [
+  { ...plan, id: 12, title: "Thread badges", tickets: [shipped], state: { state: "Merged", line: "Merged", at: "2026-12-12T09:00:00Z" },
+    pullRequests: [{ url: "https://github.com/O/r/pull/55", mergedAt: "2026-12-11T09:00:00Z" }] },
+  { ...plan, id: 13, title: "Calendar sync", body: "Copies threads to a calendar", tickets: [{ ...first, id: 131, title: "Read 31 days" }], state: { state: "Dropped", line: "Dropped" } },
+  { ...plan, id: 31, title: "Nightly run", tickets: [] },
+];
+const found = (query: string) => {
+  const { specs, tickets } = searchBacklog(backlog, query);
+  return { specs: specs.map(s => s.id), tickets: tickets.map(t => t.ticket.id) };
+};
+
+test("search finds a merged ticket by its number, and says when it was merged", () => {
+  for (const q of ["T-31", "t-31", " T-31 "]) {
+    const { specs, tickets } = searchBacklog(backlog, q);
+    assert.deepEqual(specs, []);
+    assert.deepEqual(tickets.map(t => [t.plan.id, t.ticket.id, t.merged]), [[12, 31, { at: "2026-12-11T09:00:00Z" }]]);
+  }
+  for (const q of ["31", "#31"]) assert.deepEqual(found(q), { specs: [31], tickets: q === "31" ? [31, 131] : [31] }, "the exact number comes first");
+  assert.equal(searchBacklog(backlog, "read").tickets[0]!.merged, null);
+  const unknown = [{ ...backlog[0]!, pullRequests: [], state: merged }];
+  assert.deepEqual(searchBacklog(unknown, "T-31").tickets[0]!.merged, { at: undefined }, "merged, on a day Ting does not know");
+});
+
+test("search finds specs and tickets by name or text, also merged and dropped ones, with names first", () => {
+  assert.deepEqual(found("S-13"), { specs: [13], tickets: [] });
+  assert.deepEqual(found("finished ARCHIVE"), { specs: [], tickets: [31] });
+  assert.deepEqual(found("thread"), { specs: [12, 13], tickets: [31] });
+  assert.deepEqual(found("calendar"), { specs: [13], tickets: [] });
+  assert.deepEqual(found("  "), { specs: [], tickets: [] });
+});
+
+test("a spec opens in its own project, or in one that still exists", () => {
+  assert.equal(homeProject({ ...plan, planningProject: "proj_b" }, projects), "proj_b");
+  assert.equal(homeProject(plan, projects), "proj_a");
+  assert.equal(homeProject({ ...plan, planningProject: "proj_gone", tickets: [second] }, projects), "proj_b");
+  assert.equal(homeProject({ ...plan, tickets: [] }, projects), null);
 });

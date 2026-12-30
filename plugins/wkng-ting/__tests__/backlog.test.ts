@@ -410,3 +410,18 @@ test("a Markdown export of a spec with no tickets states 0/0 tickets done right 
   const { store } = setup();
   assert.equal(exportPlan(store.list()[0]), "# S-1 · Checkout\n\n0/0 tickets done\n\nShared design");
 });
+
+test("upgrading keeps saved runs and pull requests from before Ting kept their dates", () => {
+  const db = new DatabaseSync(":memory:");
+  const old = migrations.slice(0, migrations.findIndex(sql => sql.includes("ADD COLUMN mergedAt")));
+  for (const sql of old) db.exec(sql);
+  db.exec("INSERT INTO specs(title,body) VALUES ('Merged','')");
+  db.exec("INSERT INTO tickets(spec,title,body,status,pr,syncNote) VALUES (1,'First','','done','https://github.com/team/web/pull/7','Merged')");
+  db.exec("INSERT INTO pull_states(repository,number,state,head,target) VALUES ('team/web',7,'merged','head','main')");
+  const run = { limit: 1, ask: false, paused: true, halted: "user" as const, message: "Paused", remaining: [], started: [1] };
+  createBacklog(db).saveRun(1, run as unknown as Parameters<ReturnType<typeof createBacklog>["saveRun"]>[1]);
+  for (const sql of migrations.slice(old.length)) db.exec(sql);
+  const store = createBacklog(db);
+  assert.deepEqual(store.pullsOf(store.list()[0]!).map(p => [p.state, p.mergedAt]), [["merged", null]]);
+  assert.deepEqual([...store.savedRuns().values()].map(r => [r.halted, r.haltedAt]), [["user", null]]);
+});

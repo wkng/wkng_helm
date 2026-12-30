@@ -10,6 +10,26 @@ export const specStates = ["Dropped", "Merged", "Needs you", "Stopped", "Paused"
   "Fixing checks", "Final review", "Ready to merge", "Waiting for approval", "Ready to run", "Draft"] as const;
 export type SpecState = (typeof specStates)[number];
 
+/** How specs are grouped, in the order they are shown. */
+export const specGroups = ["Needs you", "Ready to merge", "Running", "Stopped", "To do", "Merged", "Dropped"] as const;
+export type SpecGroup = (typeof specGroups)[number];
+const groupOf: Record<SpecState, SpecGroup> = {
+  "Needs you": "Needs you", "Waiting for approval": "Needs you",
+  "Ready to merge": "Ready to merge",
+  // A run that waits for tokens goes on by itself.
+  Running: "Running", "Fixing checks": "Running", "Final review": "Running", "Waiting for tokens": "Running",
+  Stopped: "Stopped", Paused: "Stopped",
+  "Ready to run": "To do", Draft: "To do",
+  Merged: "Merged", Dropped: "Dropped",
+};
+
+/** `at`: when it was merged, dropped or paused, as far as Ting knows. */
+export type StateOfSpec = { state: SpecState; line: string; at?: string };
+
+/** What a ticket adds to its spec's progress, in the order it is shown. */
+export const marks = ["done", "running", "needs you", "stopped"] as const;
+export type Mark = (typeof marks)[number];
+
 export type TicketFacts = StoredTicket & Placement & {
   running: boolean;
   /** What the last run left to look at; null when nothing keeps the ticket from starting. */
@@ -31,15 +51,17 @@ export type PullFact = {
   fixFailed: boolean;
   /** The ticket that had to fix it. */
   fixTicket: number | null;
+  /** Null for one that is not merged, and while Ting has not asked GitHub when it was. */
+  mergedAt: string | null;
 };
 
 export type SpecFacts = Tickets & {
   /** The pull requests that ship the spec, one or more per repository. */
   pulls: PullFact[];
   approved: boolean;
-  dropped: boolean;
+  droppedAt: string | null;
   /** `halted`: who stopped new starts. `blocked` means that `message` says what a person has to decide. `queue`: tickets the run has yet to start. */
-  session: { paused: boolean; halted: "user" | "blocked" | null; remaining: number; queue: number[]; message: string } | null;
+  session: { paused: boolean; halted: "user" | "blocked" | null; haltedAt: string | null; remaining: number; queue: number[]; message: string } | null;
   /** Set while too few tokens are left to start a ticket. */
   lowTokens: { left: number; resetsAt: string | null } | null;
   /** `stopped`: why it does not go on without the user. `due`: one ran before and the code needs another. `turnedDown`: its findings were closed without a fix. `passed` holds only for the commits the PRs have now. */
@@ -112,16 +134,16 @@ function activity(t: TicketFacts) {
   }
 }
 
-export function ticketState(plan: Tickets, t: TicketFacts): { column: Column; line: string | null; waitsFor: number | null } {
+export function ticketState(plan: Tickets, t: TicketFacts): { column: Column; line: string | null; waitsFor: number | null; mark: Mark | null } {
   // Stuck work stays in the step where it got stuck.
   const step = t.run?.rounds || t.status === "review" ? "Review" : "Running";
   const waits = waitsFor(plan, t);
-  const at = (column: Column, line: string | null) => ({ column, line, waitsFor: waits?.ticket.id ?? null });
-  if (t.running) return at(["publishing-wait", "reconciling", "pushing"].includes(t.run?.phase ?? "") ? "Review" : step, activity(t).line);
-  if (t.status === "done") return at("Done", null);
+  const at = (column: Column, line: string | null, mark: Mark | null = null) => ({ column, line, waitsFor: waits?.ticket.id ?? null, mark });
+  if (t.running) return at(["publishing-wait", "reconciling", "pushing"].includes(t.run?.phase ?? "") ? "Review" : step, activity(t).line, "running");
+  if (t.status === "done") return at("Done", null, "done");
   const stop = problem(plan, t);
-  if (stop) return at(t.status === "todo" ? "To do" : stop.kind === "stopped" ? "Ready" : step, stop.line);
-  if (awaitsMerge(plan, t)) return at("Review", `Waiting for PR #${prNumber(t.pr!)} to merge`);
+  if (stop) return at(t.status === "todo" ? "To do" : stop.kind === "stopped" ? "Ready" : step, stop.line, stop.kind === "person" ? "needs you" : "stopped");
+  if (awaitsMerge(plan, t)) return at("Review", `Waiting for PR #${prNumber(t.pr!)} to merge`, "needs you");
   const waiting = waits && (waits.pr ? `Waits for PR #${prNumber(waits.pr)} to merge` : `Waits for ${named(waits.ticket)}`);
   if (t.status === "todo") return at("To do", waiting);
   return at("Ready", waiting ?? (!t.project ? "Choose a project" : t.finding ? "Has a finding from the final review" : null));
@@ -178,7 +200,7 @@ export function pullsToFix(facts: SpecFacts) {
   return next.filter(p => !!p && p.state === "open" && !p.fixFailed && !!pullProblem(p)) as PullFact[];
 }
 
-export function specState(facts: SpecFacts): { state: SpecState; line: string } {
+export function specState(facts: SpecFacts): StateOfSpec {
   const { tickets, session } = facts;
   const running = tickets.filter(t => t.running);
   const open = facts.pulls.filter(p => p.state !== "merged");
@@ -187,12 +209,17 @@ export function specState(facts: SpecFacts): { state: SpecState; line: string } 
   const live = isLive(facts);
   const problems = tickets.flatMap(t => { const p = problem(facts, t); return p ? [{ ...p, t }] : []; });
 
-  if (facts.dropped) {
+  if (facts.droppedAt) {
     const left = open.find(p => p.state === "open");
-    return { state: "Dropped", line: left ? `PR #${left.number} is still open` : "Dropped" };
+    return { state: "Dropped", line: left ? `PR #${left.number} is still open` : "Dropped", at: facts.droppedAt };
   }
   // Tickets finished by hand can leave a spec without any pull request, and then nothing is left to merge.
-  if (finished && !open.length) return { state: "Merged", line: "Merged" };
+  if (finished && !open.length) {
+    const dates = facts.pulls.map(p => p.mergedAt);
+    // The spec was merged with its last pull request, so one unknown date leaves that unknown.
+    const last = dates.every(date => date !== null) ? dates.sort((a, b) => Date.parse(a) - Date.parse(b)).at(-1) : undefined;
+    return { state: "Merged", line: "Merged", ...(last && { at: last }) };
+  }
 
   const unfixed = open.filter(p => p.fixFailed && pullProblem(p));
   // What is still wrong with a pull request says more than the state of the ticket that could not fix it.
@@ -220,7 +247,8 @@ export function specState(facts: SpecFacts): { state: SpecState; line: string } 
   if (facts.finalReview && typeof facts.finalReview === "object" && !running.length)
     return { state: "Stopped", line: facts.finalReview.stopped };
   if (session?.halted === "user" && !finished)
-    return { state: "Paused", line: running.length ? `${running.length} ${running.length === 1 ? "ticket" : "tickets"} still finishing` : "You paused it" };
+    return running.length ? { state: "Paused", line: `${running.length} ${running.length === 1 ? "ticket" : "tickets"} still finishing` }
+      : { state: "Paused", line: "You paused it", ...(session.haltedAt && { at: session.haltedAt }) };
   if (facts.lowTokens && live) {
     const { left, resetsAt } = facts.lowTokens;
     const time = resetsAt && new Date(resetsAt).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" });
@@ -244,4 +272,38 @@ export function specState(facts: SpecFacts): { state: SpecState; line: string } 
   if (tickets.length && !facts.approved) return { state: "Waiting for approval", line: "Approve the plan to start" };
   if (tickets.some(t => t.status !== "todo")) return { state: "Ready to run", line: "Ready to run" };
   return { state: "Draft", line: tickets.length ? "No ticket is ready yet" : "Draft, no tickets yet" };
+}
+
+/** The groups that have specs. Finished ones are folded, with the newest first. */
+export function groupSpecs<T extends { id: number; state: StateOfSpec }>(specs: T[]) {
+  return specGroups.map(group => {
+    const own = specs.filter(s => groupOf[s.state.state] === group);
+    const folded = group === "Merged" || group === "Dropped";
+    const time = (s: T) => s.state.at ? Date.parse(s.state.at) : 0;
+    return { group, folded, specs: folded ? own.sort((a, b) => time(b) - time(a) || b.id - a.id) : own };
+  }).filter(g => g.specs.length > 0);
+}
+
+/** How far a spec is, with one mark per ticket. A ticket that has not started has none. */
+export function progressOf(tickets: { state: { mark: Mark | null } }[]) {
+  const all = tickets.map(t => t.state.mark);
+  return { done: all.filter(m => m === "done").length, total: all.length,
+    marks: [...marks, null].flatMap(mark => all.filter(m => m === mark)) };
+}
+
+/** "today", "yesterday" or "26 Dec", in the local time of whoever reads it. */
+export function dayOf(at: string, now: Date) {
+  const date = new Date(at);
+  const midnight = (d: Date) => new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
+  const days = Math.round((midnight(now) - midnight(date)) / 86_400_000);
+  if (days === 0 || days === 1) return days ? "yesterday" : "today";
+  const month = date.toLocaleDateString("en-GB", { month: "short" });
+  return `${date.getDate()} ${month}${date.getFullYear() === now.getFullYear() ? "" : ` ${date.getFullYear()}`}`;
+}
+
+/** The line on a spec, with the day it was merged, dropped or paused. */
+export function datedLine({ state, line, at }: StateOfSpec, now: Date) {
+  if (!at) return line;
+  const day = dayOf(at, now);
+  return state === "Dropped" && line !== "Dropped" ? `Dropped ${day} · ${line}` : `${line} ${day}`;
 }

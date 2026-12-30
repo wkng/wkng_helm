@@ -242,9 +242,9 @@ export function backlogService(bb: BbPluginApi, ops: {
       return !!fix && (!t || t.status === "done" || (!t.running && (requestedChanges(t.run?.outcome ?? null) || t.run?.outcome?.kind === "fail")));
     }
     return {
-      pulls: store.pullsOf(s).map(({ url, repository, number, project, state, known, followUp }): PullFact => ({ url, repository, number, project, state,
+      pulls: store.pullsOf(s).map(({ url, repository, number, project, state, known, followUp, mergedAt }): PullFact => ({ url, repository, number, project, state, mergedAt,
         checks: known?.checks ?? "unknown", failing: known?.failing ?? [], conflict: known ? known.conflict : null, fixFailed: tried(followUp), fixTicket: followUp.fix?.ticket ?? null })),
-      approved: store.isApproved.spec(s), dropped: false, session: manager.state(s.id), lowTokens: null, finalReview: finals.fact(s),
+      approved: store.isApproved.spec(s), droppedAt: s.droppedAt ?? null, session: manager.state(s.id), lowTokens: null, finalReview: finals.fact(s),
     };
   }
 
@@ -363,24 +363,27 @@ export function backlogService(bb: BbPluginApi, ops: {
     return requestedChanges(outcome) ? "Awaiting re-review" : "In review";
   }
 
+  // A PR that merged before Ting kept the date is asked about once per start. GitHub may no longer have it.
+  const askedForDate = new Set<string>();
   /** Ask GitHub about the PRs that ship a spec. A ticket does not always know its spec's PR. */
   async function syncPulls(ticketId?: number) {
     for (const plan of store.list()) {
       if (ticketId && !plan.tickets.some(t => t.id === ticketId)) continue;
       for (const p of store.pullsOf(plan)) {
         const project = p.project ?? await planningProject(plan);
-        if (p.state === "merged" || !project) continue;
+        if (!project || (p.state === "merged" && (p.mergedAt || askedForDate.has(p.url)))) continue;
+        if (p.state === "merged") askedForDate.add(p.url);
         try {
           const { code, githubToken } = await destination(project);
           if (code.repository.toLowerCase() !== p.repository.toLowerCase()) throw Error("The project uses another repository.");
           const asked = revisions(plan.id);
-          const { state, head, base, branch, conflict } = await pullState(p.repository, githubToken, p.number);
+          const { state, head, base, branch, conflict, mergedAt } = await pullState(p.repository, githubToken, p.number);
           const checks = state === "open" ? await checksOf(p, githubToken, { head, target: base, branch, conflict }) : null;
           const ended = await endedFix(plan, p.followUp.fix?.ticket);
           // A ticket that was published meanwhile moved the PR, so this answer can be about an older commit.
           if (revisions(plan.id) !== asked) continue;
-          if (!p.followUp.fix && state === p.state && head === p.head && base === p.target && (!checks || JSON.stringify(checks) === JSON.stringify(p.known))) continue;
-          store.savePullState(p.repository, p.number, state, head, base);
+          if (!p.followUp.fix && state === p.state && head === p.head && base === p.target && mergedAt === p.mergedAt && (!checks || JSON.stringify(checks) === JSON.stringify(p.known))) continue;
+          store.savePullState(p.repository, p.number, state, head, base, mergedAt);
           if (checks) store.savePullChecks(p.repository, p.number, checks);
           if (checks?.checks === "passing" && checks.conflict === false) store.endFix(plan.id, p.url, ended);
           changed();
