@@ -276,10 +276,18 @@ export function specManager(ops: {
       }
     }
   }
-  /** Say why a ticket that was started on its own did not continue. A run that is still going keeps its own message. */
+  /** Per spec, what `hold` told the user about tickets of a run that is still going. */
+  const told = new Map<number, Set<string>>();
+  /** Say why a ticket that was started on its own did not continue. A run that is still going keeps its own message, so there the user is only notified, once. */
   async function hold(id: number, ticket: number, reason: string) {
     const current = sessions.get(id);
-    if (current && (!current.paused || current.message.startsWith(reason))) return;
+    if (current && !current.paused) {
+      const known = told.get(id) ?? new Set();
+      if (known.has(`${ticket} ${reason}`)) return;
+      told.set(id, known.add(`${ticket} ${reason}`));
+      return ops.notify(id, [], "needs you", reason);
+    }
+    if (current?.message.startsWith(reason)) return;
     const s: Session = current ?? { limit: 1, ask: true, remaining: new Set(), started: new Set(), followUp: false, paused: true, halted: null, haltedAt: null,
       message: "", draining: false, again: false, waking: false, cut: [] };
     s.started.add(ticket);
@@ -288,10 +296,11 @@ export function specManager(ops: {
     sessions.set(id, s);
     changed(id, s);
     await ops.report(id, [ticket], reason).catch(() => undefined);
-    await ops.notify(id, [ticket], "needs you", reason);
+    await ops.notify(id, [], "needs you", reason);
   }
   /** The user started a ticket of this spec again, so what blocked its run before is out of date. */
   function unblock(id: number) {
+    told.delete(id);
     const s = sessions.get(id);
     if (s?.halted !== "blocked") return;
     s.halted = null;

@@ -51,6 +51,8 @@ export function useWork(spec: Spec) {
     bringBack: () => attempt(() => back.mutate({ id: spec.id })),
     /** Lets a stopped final review go on, or accepts findings that were closed without a fix. */
     approveReview: () => attempt(() => approve(spec, [])),
+    /** Approves the text of a ticket that waits for an answer, and that of its spec. */
+    approveTicket: (t: Ticket) => attempt(() => approve(spec, [t])),
     startTicket: (t: Ticket) => attempt(() => startTicket(t)),
     stopTicket: (t: Ticket) => attempt(() => stop.mutate({ id: t.id })),
   };

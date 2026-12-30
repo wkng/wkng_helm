@@ -54,6 +54,7 @@ function TicketPage({ spec, project, projects, alert, t, toSpec, toView }: Props
     switch (action.do) {
       case "run": case "retry": return void work.startTicket(t);
       case "stop": return void work.stopTicket(t);
+      case "approve": return void work.approveTicket(t);
       case "edit": return setOpen("edit");
       case "view": return action.view && toView(action.view);
     }
@@ -70,7 +71,7 @@ function TicketPage({ spec, project, projects, alert, t, toSpec, toView }: Props
     ] : []),
     { label: "Delete", text: "Removes the ticket for good", danger: true, disabled: t.running && "Stop the ticket first", choose: () => setOpen("delete") },
   ];
-  const reason = ticketReason(t, run);
+  const reason = ticketReason(t, run, spec);
   const sections = ticketSections(t.body);
   const text = sections ? sections.whatToBuild : t.body.trim();
   const criteria = sections?.criteria.map(c => c.text) ?? [];

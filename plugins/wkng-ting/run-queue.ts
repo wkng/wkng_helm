@@ -10,6 +10,8 @@ export const jobKey = (project: string, t: RunTicket) => `${project}:${runKey(t)
 type Operations = {
   save(record: RunRecord): Promise<void>;
   execute(job: Job, signal: AbortSignal): Promise<void>;
+  /** Ends the work in a builder's thread, if there is any. */
+  stopWorker?(threadId: string): Promise<void>;
   notifyStopped?(threadId: string, ticket: string): Promise<void>;
   completed?(job: Job): void;
   slotsChanged(): void;
@@ -110,6 +112,9 @@ export function createRunQueue(ops: Operations) {
     if (!entry) return active.get(key)?.controller.abort(reason);
     // Reserve the key until the stopped record is durable, including during an initial save.
     return entry.stopping ??= entry.saved.then(async (r) => {
+      // The user's answer already set this builder to work, before its run got a slot.
+      const builder = entry.job.carryOn?.implementer;
+      if (builder) await ops.stopWorker?.(builder.threadId);
       await ops.save(applyEvent(r, { type: "done", outcome: { kind: "stopped" } }, new Date().toISOString()));
       const managed = entry.job.specPr?.managed;
       if (managed && !reason) await ops.notifyStopped?.(managed.threadId, entry.job.ticket);

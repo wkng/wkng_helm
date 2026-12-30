@@ -227,6 +227,7 @@ export default async function plugin(bb: BbPluginApi) {
       bb.rpc.experimental_invalidate(boardTag(r));
     },
     execute: executeJob,
+    stopWorker,
     completed(job) {
       if (job.tracker.kind === "ting") {
         const { id } = job.tracker;
@@ -240,6 +241,15 @@ export default async function plugin(bb: BbPluginApi) {
     slotsChanged: () => bb.rpc.experimental_invalidate([slotsTag, "backlog"]),
     onError: (error) => log(`Run failed: ${String(error)}`),
   });
+
+  async function stopWorker(threadId: string) {
+    try {
+      const { status } = await bb.sdk.threads.get({ threadId });
+      if (status !== "idle" && status !== "error") await bb.sdk.threads.stop({ threadId });
+    } catch (error) {
+      if (!(error instanceof experimental_BbHttpError && error.status === 404)) throw error;
+    }
+  }
 
   function specPrFor(target: Target, spec: { id: string; title: string } | null): SpecPr | null {
     if (target.pullRequests !== "spec" || spec === null) return null;
@@ -927,14 +937,7 @@ export default async function plugin(bb: BbPluginApi) {
     recovered ||= await recoverRuns({
       records: allRuns,
       isBusy: (r) => isBusy(r.project, r),
-      async stopWorker(threadId) {
-        try {
-          const { status } = await bb.sdk.threads.get({ threadId });
-          if (status !== "idle" && status !== "error") await bb.sdk.threads.stop({ threadId });
-        } catch (error) {
-          if (!(error instanceof experimental_BbHttpError && error.status === 404)) throw error;
-        }
-      },
+      stopWorker,
       async releaseIssue(r) {
         const tracker = await savedTracker(r.project);
         if (tracker?.kind !== "github") return;

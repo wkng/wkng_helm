@@ -557,9 +557,9 @@ export function backlogService(bb: BbPluginApi, ops: {
 
   /**
    * `cutOff`: a restart interrupted this ticket, and `run` is what it had done. `answered`: the run that stopped on a
-   * question, whose implementer is at work again. Without these or `retry`, unfinished work goes on where it was.
+   * question, whose implementer has the user's answer. Without these or `retry`, unfinished work goes on where it was.
    */
-  async function launchTicket({ id, revision, retry, cutOff, answered }: { id: number; revision: number; retry?: { project: string; spec: number; notes: string }; cutOff?: { run: RunRecord | null }; answered?: RunRecord },
+  async function launchTicket({ id, revision, retry, cutOff, answered }: { id: number; revision: number; retry?: { project: string; spec: number; notes: string }; cutOff?: { run: RunRecord | null }; answered?: Job["carryOn"] },
     managed?: { allowed(): boolean; session: object }) {
     store.requireApproved(id);
     // An answered ticket was running all along, so it does not wait for a slot in its spec.
@@ -610,7 +610,7 @@ export function backlogService(bb: BbPluginApi, ops: {
     if (managed && (!managed.allowed() || !specThread || (!cutOff && last && !canGoOn(last.outcome))))
       throw Error("Ticket already attempted or automatic run paused.");
     const carryOn = interrupted ? undefined
-      : answered ? { ...answered, after: "answer" as const }
+      : answered ? answered
       : cutOff ? cutOff.run?.implementer ? { ...cutOff.run, after: "restart" as const } : undefined
       : retry ? undefined : await unfinished(project, last);
     if (managed && (!managed.allowed() || store.ticket(id).revision !== revision)) throw Error("Run changed before launch.");
@@ -660,17 +660,24 @@ export function backlogService(bb: BbPluginApi, ops: {
     if (found && await userAnswered(found)) await goOnAfterAnswer(found);
   }
 
+  const isApproved = (t: StoredTicket) => store.isApproved.spec(store.spec(t.spec)) && store.isApproved.ticket(t);
+  // shortcut: forgotten on a restart, and then only the reviewer reads the new text; store it if builders miss changes that way.
+  /** Tickets whose text the user changed and approved while they waited for an answer. Their builders have only read the old one. */
+  const reworded = new Set<number>();
+
   async function goOnAfterAnswer({ t, run }: { t: StoredTicket; run: RunRecord }) {
     try {
-      await runTicket({ id: t.id, revision: t.revision, answered: run });
+      if (!isApproved(t)) throw Error(`T-${t.id} or its spec changed after you approved it. Open T-${t.id} in Ting and choose Approve changes to go on with your answer.`);
+      await runTicket({ id: t.id, revision: t.revision, answered: { ...run, after: reworded.has(t.id) ? "retry" : "answer" } });
+      reworded.delete(t.id);
     } catch (error) {
       if (!busy(t)) await manager.hold(t.spec, t.id, error instanceof Error ? error.message : String(error));
     }
   }
 
-  /** Answers that came in while Ting was not there to hear them. */
-  async function missedAnswers() {
-    for (const w of await waitingForAnswer()) {
+  /** Answers that came in while Ting was not there to hear them, or while the text they belong to was not approved. */
+  async function missedAnswers(waiting: Awaited<ReturnType<typeof waitingForAnswer>>) {
+    for (const w of waiting) {
       const thread = await bb.sdk.threads.get({ threadId: w.thread }).catch(() => null);
       if (!thread || thread.archivedAt != null) continue;
       if (await userAnswered(w)) await goOnAfterAnswer(w);
@@ -733,7 +740,7 @@ export function backlogService(bb: BbPluginApi, ops: {
     }
     // What did not continue is an ordinary stopped ticket from here on.
     for (const id of cut) if (!busy(store.ticket(id))) store.launched.remove(id);
-    await missedAnswers();
+    await missedAnswers(await waitingForAnswer());
     changed();
     return true;
   }
@@ -769,6 +776,7 @@ export function backlogService(bb: BbPluginApi, ops: {
     if (!c.req.header("origin")) return Response.json({ error: "Only the Ting page can approve." }, { status: 403 });
     const input = approval.safeParse(await c.req.json().catch(() => null));
     if (!input.success) return Response.json({ error: "Name the spec and tickets to approve." }, { status: 400 });
+    const held = (await waitingForAnswer()).filter(w => w.t.spec === input.data.id && !isApproved(w.t));
     try {
       store.approve(input.data);
     } catch (error) {
@@ -777,6 +785,9 @@ export function backlogService(bb: BbPluginApi, ops: {
     finals.approved(input.data.id);
     // The page starts the work itself. A live run that did so too would start the same ticket twice.
     changed();
+    const goOn = held.filter(w => isApproved(w.t));
+    for (const { t } of goOn) reworded.add(t.id);
+    void missedAnswers(goOn).catch(error => bb.log.error(`Answer after approval: ${error}`));
     return Response.json({});
   });
 

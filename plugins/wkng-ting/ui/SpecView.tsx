@@ -45,6 +45,7 @@ export function SpecView({ spec, project, projects, alert }: { spec: Spec; proje
       case "pause": return void work.pause();
       case "stop": return void work.stop();
       case "bringBack": return void work.bringBack();
+      case "approve": return void work.approveTicket(spec.tickets.find(t => t.id === action.ticket)!);
       case "accept": case "finalReview": return void work.approveReview();
       case "plan": return void planWith(DEFAULT_GRILL);
       case "readReview": return setDialog("review");

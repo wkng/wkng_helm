@@ -259,3 +259,22 @@ test("a run that finishes an earlier publication or continues after a restart ke
     assert.deepEqual({ implementer, baseCommit, branch, rounds, effort, outcome },
       { implementer: earlier.implementer, effort: "max", baseCommit: "base", branch: "bb/x", rounds: earlier.rounds, outcome: null });
 });
+
+test("stopping an answered ticket that waits in line stops its builder before the run is saved as stopped", async () => {
+  const events: string[] = [];
+  let release!: () => void;
+  const working = new Promise<void>(resolve => { release = resolve; });
+  const queue = createRunQueue({
+    async save(r) { if (r.outcome) events.push(`${r.ticket} ${r.outcome.kind}`); },
+    async execute(job) { if (job.ticket === "4") assert.fail("unexpected start"); await working; },
+    async stopWorker(threadId) { events.push(`stop ${threadId}`); },
+    slotsChanged() {},
+    onError: assert.fail,
+  });
+  for (const id of ["1", "2", "3"]) await queue.enqueue(job(id));
+  const asked = { ...queuedRecord("proj_test", job("4"), null, "2026-12-30T10:00:00Z"), implementer: { threadId: "thr_4", startedAt: "2026-12-30T10:00:00Z" } } as RunRecord;
+  await queue.enqueue({ ...job("4"), carryOn: { ...asked, after: "answer" } });
+  await queue.stopJob("proj_test", job("4"));
+  assert.deepEqual(events, ["stop thr_4", "4 stopped"]);
+  release();
+});

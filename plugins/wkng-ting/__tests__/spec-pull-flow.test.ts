@@ -258,7 +258,6 @@ function setup(t: TestContext) {
         outcome: { kind: "changes", updated: false, reason: text, question: { text, context: "" } }, rounds: [] } as unknown as RunRecord);
       busy = null;
     },
-    /** The implementer finishes another turn, at a time in ms. */
     /** A message in the builder's thread: from the user, unless `from` says otherwise. */
     message(from: object = {}, at = Date.parse("2026-12-30T10:05:00Z")) { turns.push({ createdAt: at, data: { initiator: "user", senderThreadId: null, originPluginId: null, ...from } }); },
     /** The current run ends with findings and leaves its commits in the worktree. */
@@ -2045,6 +2044,43 @@ test("only the user's own message answers a question, not one from another threa
     f.message();
     await f.answered("thr_T-1");
     assert.deepEqual(await f.queued(2), ["T-1", "T-1"]);
+  }
+});
+
+test("a ticket that was edited while it waits for an answer goes on once the user approves the new text", async t => {
+  for (const [edited, first] of [["ticket", "answer"], ["ticket", "approve"], ["spec", "answer"], ["spec", "approve"]] as const) {
+    const f = await planned(t);
+    await f.start();
+    await f.queued(1);
+    f.asks();
+    await f.ended(f.a);
+    await f.reconcile();
+    if (edited === "ticket") {
+      const { running: _, result: __, ...ticket } = await f.ticket(f.a);
+      await f.handlers.saveTicket({ ...ticket, body: "Count the order date" });
+    } else {
+      const { id, revision, title } = await f.board();
+      await f.handlers.saveSpec({ id, revision, title, body: "Count the order date" });
+    }
+    await f.settle();
+    if (first === "approve") {
+      await f.approvePlan([f.a]);
+      await f.settle();
+    }
+    assert.equal(f.jobs.length, 1);
+    f.message();
+    const told = f.pushes.length;
+    await f.answered("thr_T-1");
+    await f.answered("thr_T-1");
+    if (first === "answer") {
+      assert.equal(f.jobs.length, 1);
+      assert.equal(f.pushes.length, told + 1);
+      assert.match(f.pushes.at(-1)!.body, /changed after you approved it/);
+      await f.approvePlan([f.a]);
+    }
+    assert.deepEqual(await f.queued(2), ["T-1", "T-1"], `${edited} ${first}`);
+    // The builder reads the new text, in its own thread.
+    assert.deepEqual([f.jobs[1]!.carryOn?.after, f.jobs[1]!.carryOn?.implementer?.threadId], ["retry", "thr_T-1"]);
   }
 });
 

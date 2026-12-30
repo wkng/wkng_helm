@@ -28,7 +28,7 @@ function spec(over: Partial<SpecFacts> = {}, page: Partial<Spec> = {}): Spec {
   const facts: SpecFacts = { strategy: "single", tickets: [ticket(1), ticket(2)], pulls: [pull()], approved: true, droppedAt: null, session: null, lowTokens: null, finalReview: null, ...over };
   return { id: 1, title: "Dashboard", thread: "thr_plan", manager: facts.session, state: specState(facts), pullForUser: pullForUser(facts), pullRequests: facts.pulls, strategy: "single",
     reviewTurnedDown: facts.finalReview === "turnedDown", finalReview: null, unpublishedEvidence: [],
-    tickets: facts.tickets.map(t => ({ ...t, state: ticketState(facts, t) })), ...page } as unknown as Spec;
+    approved: facts.approved, tickets: facts.tickets.map(t => ({ approved: true, ...t, state: ticketState(facts, t) })), ...page } as unknown as Spec;
 }
 const buttons = (actions: { label: string; primary?: true }[]) => actions.map(a => a.primary ? `*${a.label}` : a.label).join(", ");
 const heading = ({ label, details }: ReturnType<typeof specHeading>) => [label, ...details].join(" · ");
@@ -56,6 +56,16 @@ test("a spec's page says where it is and offers what can be done about it", () =
     [spec({ tickets: finished, finalReview: { stopped: "Still had problems" } }), "Stopped · 2 of 2 done · PR #55", "Open thread, *Run final review"],
   ];
   for (const [s, line, actions] of rows) assert.deepEqual([heading(specHeading(s, now)), buttons(specActions(s))], [line, actions]);
+});
+
+test("a text that changed while its ticket asks something is approved from the spec and the ticket", () => {
+  const edited = { ...asking(1), approved: false };
+  for (const [s, title] of [[spec({ tickets: [edited, ticket(2)] }), "“Ticket 1” changed after you approved it"], [spec({ approved: false, tickets: [asking(1), ticket(2)] }), "The spec changed after you approved it"]] as const) {
+    assert.equal(buttons(specActions(s)), "Answer, *Approve changes");
+    assert.equal(buttons(ticketActions(s, s.tickets[0]!)), "Answer in chat, *Approve changes");
+    assert.equal(specBanner(s, now)?.title, title);
+    assert.match(ticketReason(s.tickets[0]!, null, s)!.text, /^The spec names two\. .*changed after you approved it/);
+  }
 });
 
 test("the banner explains what Ting does with the whole spec", () => {
@@ -142,7 +152,7 @@ test("work from before the final review is not read as the work that is left", (
   const facts = ticket(1, { finding: "T-1: Hides dropped specs\nSteps", oldRun: at(17, 0) });
   const found = events(facts, record({ rounds: [round(1, { pass: true, findings: "" })] }));
   assert.deepEqual(found.map(e => e[1]), ["The final review sent it back", "Review 1 passed", "Built"]);
-  assert.deepEqual(ticketReason(spec({ tickets: [facts] }).tickets[0]!, null), { title: "The final review found a problem: hides dropped specs", text: "Steps" });
+  assert.deepEqual(ticketReason(spec({ tickets: [facts] }).tickets[0]!, null, spec()), { title: "The final review found a problem: hides dropped specs", text: "Steps" });
 });
 
 test("a checklist item is ticked only when a review confirmed that same item", () => {
@@ -156,7 +166,7 @@ test("a checklist item is ticked only when a review confirmed that same item", (
 });
 
 test("a stopped ticket says why and that its code is kept", () => {
-  const reason = (facts: TicketFacts, r: Run) => ticketReason(spec({ tickets: [facts] }).tickets[0]!, r);
+  const reason = (facts: TicketFacts, r: Run) => ticketReason(spec({ tickets: [facts] }).tickets[0]!, r, spec());
   const outcome = buggy(1).run!.outcome;
   assert.deepEqual(reason(buggy(1), record({ outcome, rounds: [round(5, { summary: "Each search takes 2 seconds." })] })),
     { title: "Still had bugs after 5 reviews", text: "Each search takes 2 seconds. The code is saved, and Retry continues from here." });

@@ -387,7 +387,8 @@ async function runIssueSteps(
   const label = runLabel(n);
   const specialists = cfg.specialists ?? noSpecialists;
   let rounds = 0;
-  let implId: string | undefined;
+  // An answered implementer is already at work, so a stop has to reach it from the start.
+  let implId: string | undefined = carryOn?.threadId;
   let revId: string | undefined;
   // A manual review borrows an idle implementer; it is only ours to stop once we give it work.
   let implIsOurs = !reviewOnly;

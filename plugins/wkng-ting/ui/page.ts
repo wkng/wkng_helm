@@ -15,6 +15,7 @@ export type Tone = "secondary" | "accent" | "success" | "warning" | "danger";
 /** Something the user can do. `primary`: the one that moves the work on. */
 export type Action = { label: string; primary?: true } & (
   | { do: "plan" | "run" | "resume" | "retry" | "pause" | "stop" | "accept" | "finalReview" | "bringBack" | "readReview" | "edit" }
+  | { do: "approve"; ticket: number }
   | { do: "thread"; thread: string }
   | { do: "link"; url: string }
   | { do: "view"; ticket: number; view: TicketView | null }
@@ -77,6 +78,12 @@ function specCode(spec: Spec): Action[] {
   return t ? [{ do: "view", label: "Code changes", ticket: t.id, view: "code" }] : [];
 }
 
+/** What changed after the user approved it, for a ticket that waits for an answer. It goes on only with an approved text. */
+function reworded(spec: Spec, t: Ticket) {
+  return !asks(t) || (spec.approved && t.approved) ? null : `${spec.approved ? `“${t.title}”` : "The spec"} changed after you approved it`;
+}
+const approveChanges = (t: Ticket): Action => ({ do: "approve", label: "Approve changes", ticket: t.id, primary: true });
+
 export function specActions(spec: Spec): Action[] {
   const thread = openThread(spec.thread);
   const running = spec.tickets.some(t => t.running);
@@ -98,6 +105,8 @@ export function specActions(spec: Spec): Action[] {
     case "Merged": return [...thread, ...spec.pullRequests.filter(p => p.state === "merged").map(p => openPull(p.url))];
     case "Dropped": return [...thread, { do: "bringBack", label: "Bring back" }];
     case "Needs you": {
+      const changed = spec.tickets.find(t => reworded(spec, t));
+      if (changed) return [...pause, ...openThread(changed.run?.thread).map(a => ({ ...a, label: "Answer" })), approveChanges(changed)];
       const asking = spec.tickets.find(t => asks(t) && t.run?.thread);
       if (asking) return [...pause, { do: "thread", label: "Answer", thread: asking.run!.thread!, primary: true }];
       if (spec.reviewTurnedDown) return [...thread, { do: "accept", label: "Accept without changes", primary: true }];
@@ -157,7 +166,11 @@ export function specBanner(spec: Spec, now: Date): Banner | null {
     }
     case "Stopped": return isDone(spec) ? { title: line } : null;
     // The card of a ticket that asks something shows its question.
-    case "Needs you": return spec.tickets.some(asks) ? null : { title: line, action: report };
+    case "Needs you": {
+      const changed = spec.tickets.map(t => reworded(spec, t)).find(Boolean);
+      if (changed) return { title: changed, text: "Approve the new text, and the ticket goes on with your answer." };
+      return spec.tickets.some(asks) ? null : { title: line, action: report };
+    }
     default: return null;
   }
 }
@@ -192,6 +205,7 @@ export function ticketActions(spec: Spec, t: Ticket): Action[] {
   if (t.running) return [...thread, { do: "stop", label: "Stop" }];
   if (t.status === "done") return [...thread, ...(t.pr ? [openPull(t.pr)] : [])];
   if (spec.state.state === "Dropped") return thread;
+  if (reworded(spec, t)) return [...thread.map(a => ({ ...a, label: "Answer in chat" })), approveChanges(t)];
   if (asks(t)) return thread.map(a => ({ ...a, label: "Answer in chat", primary: true }));
   if (startable(spec, t)) return [...thread, resumable(t) ? { do: "retry", label: "Retry", primary: true } : { do: "run", label: "Run", primary: true }];
   if (t.state.mark === "needs you" && t.pr) return [...thread, { ...openPull(t.pr), primary: true }];
@@ -200,9 +214,10 @@ export function ticketActions(spec: Spec, t: Ticket): Action[] {
 }
 
 /** Why a ticket stands still, or what it was sent back for. */
-export function ticketReason(t: Ticket, run: Run | null): { title: string; text: string } | null {
+export function ticketReason(t: Ticket, run: Run | null, spec: Spec): { title: string; text: string } | null {
   const question = asks(t);
-  if (question) return { title: question.text, text: question.context };
+  const changed = reworded(spec, t);
+  if (question) return { title: question.text, text: [question.context, changed && `${changed}. Approve the new text, and the ticket goes on with your answer.`].filter(Boolean).join(" ") };
   const kept = "The code is saved, and Retry continues from here.";
   const last = run?.rounds.filter(r => r.finishedAt).at(-1);
   if (t.state.mark === "stopped" && t.state.line) {
