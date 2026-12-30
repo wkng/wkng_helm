@@ -906,6 +906,8 @@ const DISPUTE = "Done.\n\nBUG 1: fixed, counts from one\nBUG 2: wrong, the ticke
 test("a bug the implementer calls wrong is a false alarm only when the next review agrees and doesn't list it again", async () => {
   for (const [next, agreed] of [
     ["FALSE ALARMS: R1-2\nVERDICT: PASS", true],
+    // Notes say why a finding is no bug, so an ID there doesn't list it again.
+    ["## Bugs\nNone.\n\n## Notes\n- R1-2: not a bug, the ticket does ask for this date.\n\nFALSE ALARMS: R1-2\nVERDICT: PASS", true],
     ["FALSE ALARMS: none\nVERDICT: PASS", false],
     ["## Bugs\n1. R1-2 The date is still wrong\n\nFALSE ALARMS: R1-2\nVERDICT: FAIL", false],
     // It stopped before it could check.

@@ -123,10 +123,14 @@ export function canGoOn(outcome: RunRecord["outcome"]) {
   return !outcome || outcome.kind === "stopped" || outcome.kind === "fail" || (outcome.kind === "changes" && !outcome.question);
 }
 
+/** What a review says under its Bugs heading. */
+export function bugSection(findings: string | null) {
+  return /^#+[ \t]*Bugs\b.*\n([\s\S]*?)(?=^#+[ \t]|$(?![\s\S]))/im.exec(findings ?? "")?.[1];
+}
+
 /** How many bugs a review lists under its Bugs heading; null when it has no such list. */
 export function bugsIn(findings: string | null) {
-  const list = /^#+[ \t]*Bugs\b.*\n([\s\S]*?)(?=^#+[ \t]|$(?![\s\S]))/im.exec(findings ?? "")?.[1];
-  return list?.match(/^\d+[.)][ \t]/gm)?.length ?? null;
+  return bugSection(findings)?.match(/^\d+[.)][ \t]/gm)?.length ?? null;
 }
 
 /** When what the run is doing now started, or when it ended. */

@@ -1,5 +1,5 @@
 // What an implementer answers to the bugs in a review, and whether the next review agrees. Only for Ting tickets.
-import type { BugAnswer, Judgement, RunRecord } from "./run-record.ts";
+import { bugSection, type BugAnswer, type Judgement, type RunRecord } from "./run-record.ts";
 
 const REASON_CHARS = 300;
 const ANSWER = /^[\s>*`-]*BUG[ \t]+#?(\d+)[ \t]*:[*`\s]*(fixed|wrong)\b[*`]*[ \t]*(?:[,.:;–—-]+[ \t]*)?(.*?)[*`\s]*$/gim;
@@ -20,9 +20,10 @@ export function parseAnswers(output: string, bugs: number): BugAnswer[] {
 
 /** `agreed`: the IDs a review confirms as wrong, or undefined when it did not say. A bug that it lists again still stands. */
 export function judge(claims: Claim[], agreed: string[] | undefined, findings: string): Judgement[] {
+  const bugs = bugSection(findings) ?? "";
   return claims.flatMap(({ round, bug }) => {
     const id = claimId({ round, bug });
-    const listed = new RegExp(`\\b${id}\\b`, "i").test(findings);
+    const listed = new RegExp(`\\b${id}\\b`, "i").test(bugs);
     return listed || agreed ? [{ round, bug, agreed: !listed && agreed!.includes(id) }] : [];
   });
 }
