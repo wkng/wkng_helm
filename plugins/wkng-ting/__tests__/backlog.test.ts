@@ -121,8 +121,9 @@ test("upgrading makes only the tickets that wait for a merge Done, and keeps eve
     [1, "Changes", "review", pr, "Changes requested"], [1, "Moved on", "review", pr, "In review"], [1, "By hand", "review", null, null], [1, "Merged", "done", pr, "Merged"],
     [2, "Not merged into the spec PR", "review", pr, "Approved"], [2, "Never synced", "review", pr, null]] as const;
   for (const row of [...waiting, ...others]) add.run(...row);
-  const tickets = db.prepare("SELECT * FROM tickets ORDER BY id");
-  const specs = db.prepare("SELECT * FROM specs ORDER BY id");
+  // Named columns: whether a prepared SELECT * picks up columns added later depends on the Node version.
+  const existing = (table: string) => db.prepare(`SELECT ${db.prepare(`PRAGMA table_info(${table})`).all().map(c => c.name).join()} FROM ${table} ORDER BY id`);
+  const tickets = existing("tickets"), specs = existing("specs");
   const before = { tickets: tickets.all(), specs: specs.all() };
   for (const sql of migrations.slice(old.length)) db.exec(sql);
   assert.deepEqual(specs.all(), before.specs);
