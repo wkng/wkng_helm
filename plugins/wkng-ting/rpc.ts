@@ -1,7 +1,7 @@
 import { executionSchema, skillName, specialistConfig } from "./execution-skills.ts";
 // RPC contract between the Ting page (app.tsx) and the server. The app imports only its type.
 import { defineRpcContract } from "@get-bb/plugin-sdk";
-import { specPull, deletion, linkedPlanShape, specInput, ticketInput as sharedTicketInput, storedSpec, storedTicket } from "./backlog.ts";
+import { approvedText, specPull, deletion, linkedPlanShape, specInput, ticketInput as sharedTicketInput, storedSpec, storedTicket } from "./backlog.ts";
 import { draft, grillSkill, grillingEntry } from "./drafts.ts";
 import { z } from "zod";
 import { searchHit, specDetail, specSummary, ticketDetail } from "./board.ts";
@@ -79,7 +79,7 @@ export const rpcContract = defineRpcContract({
   /** The gh accounts logged in on this Mac; the active one is what gh and git over HTTPS use. */
   backlog: {
     input: z.null(),
-    output: z.array(storedSpec.extend({ /** The user approved this exact text. */ approved: z.boolean(), manager: z.object({ paused: z.boolean(), halted: z.enum(["user", "blocked"]).nullable(), haltedAt: z.string().nullable(), limit: z.number(), message: z.string(), remaining: z.number(), /** The tickets it has yet to start. */ queue: z.array(z.number()) }).nullable(), pulls: z.array(specPull),
+    output: z.array(storedSpec.extend({ /** The user approved this exact text. */ approved: z.boolean(), /** The text the user approved, once the spec says something else. */ oldText: approvedText.nullable(), manager: z.object({ paused: z.boolean(), halted: z.enum(["user", "blocked"]).nullable(), haltedAt: z.string().nullable(), limit: z.number(), message: z.string(), remaining: z.number(), /** The tickets it has yet to start. */ queue: z.array(z.number()) }).nullable(), pulls: z.array(specPull),
       state: z.object({ state: z.enum(specStates), line: z.string(), at: z.string().optional() }),
       /** What the final review asked for was closed without a fix, so the user has to accept that. */
       reviewTurnedDown: z.boolean(),

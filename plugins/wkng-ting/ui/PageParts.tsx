@@ -24,7 +24,7 @@ export function Back({ label, onClick }: { label: string; onClick(): void }) {
 }
 
 export function PageFrame({ back, title, heading, actions, alert, gap, children }: {
-  back: ReactNode; title: string; heading: Heading; actions: ReactNode; alert?: ReactNode;
+  back: ReactNode; title: string; heading?: Heading; actions?: ReactNode; alert?: ReactNode;
   /** Between the header and what follows, on a wide screen. */
   gap: string; children: ReactNode;
 }) {
@@ -36,10 +36,10 @@ export function PageFrame({ back, title, heading, actions, alert, gap, children 
           <div className="flex flex-col items-start gap-5 @min-[1000px]:flex-row @min-[1000px]:justify-between @min-[1000px]:gap-10">
             <div className="flex min-w-0 flex-col gap-2">
               <h1 className={cn("text-[32px] leading-9.5 font-semibold tracking-[-0.028em] wrap-anywhere", strong)}>{title}</h1>
-              <p className={cn("text-[14px] leading-5", secondary)}>
+              {heading && <p className={cn("text-[14px] leading-5", secondary)}>
                 <span className={cn("font-medium", toneText[heading.tone])}>{heading.label}</span>
                 {heading.details.map(detail => ` · ${detail}`)}
-              </p>
+              </p>}
             </div>
             {actions && <div className="relative flex w-full flex-wrap items-center gap-2.5 @min-[1000px]:w-auto @min-[1000px]:shrink-0">{actions}</div>}
           </div>
@@ -60,7 +60,7 @@ export const buttonLook = (primary?: true) => primary
 export function ActionButton({ action, busy, act, className }: { action: Action; busy: boolean; act(action: Action): void; className?: string }) {
   const navigate = useBbNavigate();
   if (action.do === "link") return <UrlLink href={action.url} className={className ?? buttonLook(action.primary)}>{action.label}</UrlLink>;
-  const opens = action.do === "thread" || action.do === "view" || action.do === "readReview" || action.do === "edit";
+  const opens = action.do === "thread" || action.do === "view" || action.do === "readReview" || action.do === "edit" || action.do === "changes";
   return (
     <button type="button" disabled={busy && !opens} className={className ?? buttonLook(action.primary)}
       onClick={() => action.do === "thread" ? navigate.toThread(action.thread) : act(action)}>

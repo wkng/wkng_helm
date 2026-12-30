@@ -6,7 +6,7 @@ import { approvedSpecialists, resolveSpecialists, selectionGuidance, specialistN
 import { changedSince, specManager, type Headline, type Plan } from "./spec-manager.ts";
 import { approval, canSync, createBacklog, inRepository, isMerged, migrations, runId, type PullChecks, type StoredTicket } from "./backlog.ts";
 import { readChecks } from "./checks.ts";
-import { mergeHeldBy, pullForUser, pullNeedsUser, pullsToFix, specState, ticketForUser, ticketState, type PullFact, type SpecFacts } from "./states.ts";
+import { isMergedSpec, mergeHeldBy, pullForUser, pullNeedsUser, pullsToFix, specState, ticketForUser, ticketState, type PullFact, type SpecFacts } from "./states.ts";
 import { createFinalReviews, type FinalReviewer } from "./final-review.ts";
 import { openSpecPull, readSpecPull, openPlanningDraft } from "./shared-pr.ts";
 import { ticketStack } from "./stack.ts";
@@ -79,6 +79,10 @@ export function backlogService(bb: BbPluginApi, ops: {
     return saved;
   }
   function saveTicket(input: Parameters<typeof store.saveTicket>[0]) {
+    if (!input.id) {
+      const plan = store.list().find(s => s.id === input.spec);
+      if (plan && isMergedSpec({ tickets: plan.tickets, pulls: store.pullsOf(plan) })) throw new Error(`S-${plan.id} is merged. Start a new spec for more work.`);
+    }
     const saved = store.saveTicket(input);
     manager.refresh();
     changed();
@@ -249,7 +253,7 @@ export function backlogService(bb: BbPluginApi, ops: {
     const plans = store.list();
     const active = new Set(plans.flatMap(s => s.tickets.filter(busy).map(t => t.id)));
     return Promise.all(plans.map(async s => ({
-      ...s, approved: store.isApproved.spec(s), manager: manager.state(s.id), planningProject: await planningProject(s), tickets: await Promise.all(s.tickets.map(async t => {
+      ...s, approved: store.isApproved.spec(s), oldText: store.oldText(s), manager: manager.state(s.id), planningProject: await planningProject(s), tickets: await Promise.all(s.tickets.map(async t => {
         const run = await recordOf(t);
         const running = active.has(t.id);
         const result = running && run ? run.phase : isMerged(t) ? null : t.syncNote ? t.syncNote : !run ? null
@@ -282,8 +286,22 @@ export function backlogService(bb: BbPluginApi, ops: {
     return {
       pulls: store.pullsOf(s).map(({ url, repository, number, project, state, known, followUp, mergedAt }): PullFact => ({ url, repository, number, project, state, mergedAt,
         checks: known?.checks ?? "unknown", failing: known?.failing ?? [], total: known?.total ?? null, conflict: known ? known.conflict : null, fixFailed: tried(followUp), fixTicket: followUp.fix?.ticket ?? null })),
-      approved: store.isApproved.spec(s), droppedAt: s.droppedAt ?? null, session: manager.state(s.id), lowTokens: null, finalReview: finals.fact(s),
+      approved: store.isApproved.spec(s), reworded: !!store.oldText(s), droppedAt: s.droppedAt ?? null, session: manager.state(s.id), lowTokens: null, finalReview: finals.fact(s),
     };
+  }
+
+  /** What a thread that becomes a spec has to know about code in its folder. A spec only takes the text. */
+  async function uncommittedWarning(threadId: string) {
+    try {
+      const { environmentId } = await bb.sdk.threads.get({ threadId });
+      const env = environmentId ? await bb.sdk.environments.get({ environmentId }) : null;
+      if (!env?.path || !env.isGitRepo || await createGit("", async () => "").isClean(env.path)) return null;
+      return "Warning: this thread has code changes that are not committed. They will not be part of the spec, because its tickets start from the project's base branch. Tell the user.";
+    } catch (error) {
+      // The spec must not fail on this, for example when the thread's folder is on another machine.
+      bb.log.warn(`Could not look for uncommitted code in ${threadId}: ${error instanceof Error ? error.message : String(error)}`);
+      return "Warning: Ting could not check this thread for code changes that are not committed. Any it has will not be part of the spec. Tell the user.";
+    }
   }
 
   /** Null while the project has no repository set. Starting a ticket there reports that. */
@@ -674,7 +692,7 @@ export function backlogService(bb: BbPluginApi, ops: {
 
   async function goOnAfterAnswer({ t, run }: { t: StoredTicket; run: RunRecord }) {
     try {
-      if (!isApproved(t)) throw Error(`T-${t.id} or its spec changed after you approved it. Open T-${t.id} in Ting and choose Approve changes to go on with your answer.`);
+      if (!isApproved(t)) throw Error(`T-${t.id} or its spec changed after you approved it. Open T-${t.id} in Ting and approve it to go on with your answer.`);
       await runTicket({ id: t.id, revision: t.revision, answered: { ...run, after: reworded.has(t.id) ? "retry" : "answer" } });
       reworded.delete(t.id);
     } catch (error) {
@@ -783,13 +801,18 @@ export function backlogService(bb: BbPluginApi, ops: {
     if (!c.req.header("origin")) return Response.json({ error: "Only the Ting page can approve." }, { status: 403 });
     const input = approval.safeParse(await c.req.json().catch(() => null));
     if (!input.success) return Response.json({ error: "Name the spec and tickets to approve." }, { status: 400 });
-    const held = (await waitingForAnswer()).filter(w => w.t.spec === input.data.id && !isApproved(w.t));
+    const { id } = input.data;
+    const before = store.list().find(s => s.id === id);
+    const news = !!before && (!store.isApproved.spec(before) || input.data.tickets.some(t => !store.isApproved.ticket(t)));
+    const held = (await waitingForAnswer()).filter(w => w.t.spec === id && !isApproved(w.t));
     try {
       store.approve(input.data);
     } catch (error) {
       return Response.json({ error: error instanceof Error ? error.message : String(error) }, { status: 409 });
     }
-    finals.approved(input.data.id);
+    finals.approved(id);
+    // A run that stood still because of the old text no longer has to say so.
+    if (news) manager.unblock(id);
     // The page starts the work itself. A live run that did so too would start the same ticket twice.
     changed();
     const goOn = held.filter(w => isApproved(w.t));
@@ -1099,9 +1122,10 @@ ${spec.body}`,
       },
       async run(input, ctx) {
         if (!ctx.threadId) throw new Error("Run create-plan in a bb thread.");
+        const warning = await uncommittedWarning(ctx.threadId);
         const spec = store.createPlan(ctx.threadId, { ...input.options, strategy: input.options.stacked ? "stacked" : "single" }, ctx.projectId ?? null);
         changed();
-        return { exitCode: 0, stdout: `Created S-${spec.id}` };
+        return { exitCode: 0, stdout: [`Created S-${spec.id}`, ...(warning ? [warning] : [])].join("\n") };
       },
     }),
     "show-plan": cliCommand({

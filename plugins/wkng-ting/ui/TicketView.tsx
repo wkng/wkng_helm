@@ -15,7 +15,6 @@ import { PANEL_PATH, type TicketView as View } from "./route";
 import { effortText } from "./run";
 import { ReviewTab, RunTab, useRun } from "./RunTabs";
 import { sharedPath, ticketView } from "./shared";
-import { approve } from "./approve";
 import { useNow, useWork } from "./work";
 
 type Props = { spec: Spec; project: string; projects: Projects; alert: ReactNode };
@@ -56,12 +55,12 @@ function TicketPage({ spec, project, projects, alert, t, toSpec, toView }: Props
       case "run": case "retry": return void work.startTicket(t);
       case "stop": return void work.stopTicket(t);
       case "reReview": return void work.reviewTicket(t);
-      case "approve": return void work.approveTicket(t);
+      case "approve": return void work.approve(action.tickets);
       case "edit": return setOpen("edit");
       case "view": return action.view && toView(action.view);
     }
   }
-  if (open === "edit") return <TicketForm spec={spec} ticket={t} project={project} projects={projects} onClose={() => setOpen(null)} />;
+  if (open === "edit") return <TicketForm spec={spec} ticket={t} projects={projects} onClose={() => setOpen(null)} />;
 
   const actions = ticketActions(spec, t);
   const items: MenuItem[] = [
@@ -197,7 +196,7 @@ function TodaysView({ spec, projects, alert, t, input, view, toTicket }: Props &
       {view === "code" ? <CodeView input={input} canSplit={false} />
         : view === "evidence" ? <EvidenceTab input={input} />
         : view === "run" ? <RunTab input={input} canImplement={false} tracker="ting" effort={t.effort} />
-        : <ReviewTab input={input} approve={() => approve(spec, [t])} reviewable={t.run?.reviewable} synced={status === "review" || status === "done" || note === "Awaiting re-review" ? note : null}
+        : <ReviewTab input={input} reviewable={t.run?.reviewable} synced={status === "review" || status === "done" || note === "Awaiting re-review" ? note : null}
             done={status === "done" && !t.unmerged} pr={null} canRetry={false} canResolve={false} onClose={toTicket} />}
     </div>
   );

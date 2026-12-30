@@ -121,6 +121,10 @@ export const migrations = [
   "ALTER TABLE tickets ADD COLUMN effort TEXT",
   // NULL for a ticket from before Ting kept it.
   "ALTER TABLE tickets ADD COLUMN createdAt TEXT",
+  // The spec's text as the user approved it, to show what changed since. NULL when it had already changed before Ting kept this.
+  "ALTER TABLE spec_approvals ADD COLUMN title TEXT",
+  "ALTER TABLE spec_approvals ADD COLUMN body TEXT",
+  `UPDATE spec_approvals SET (title, body) = (SELECT title, body FROM specs WHERE id=spec AND specs.revision=spec_approvals.revision)`,
 ];
 
 /** Holds only for this commit and base branch. */
@@ -259,8 +263,10 @@ export function specPulls(plan: StoredSpec & { pulls: SpecPull[]; tickets: Store
   return [...found.values()];
 }
 
+export const approvedText = z.object({ title: z.string().nullable(), body: z.string().nullable() });
+
 export const notApproved = (what: string, spec: number) =>
-  `${what} is not approved. Only the user can approve it, on the Ting page: open S-${spec}, then choose Run.`;
+  `${what} is not approved. Only the user can approve it, on the Ting page: open S-${spec}, then choose Approve.`;
 
 export function createBacklog(db: Database, busy: (ticket: StoredTicket) => boolean = () => false) {
   function spec(id: number) {
@@ -298,6 +304,8 @@ export function createBacklog(db: Database, busy: (ticket: StoredTicket) => bool
       : db.prepare("INSERT INTO specs(id,title,body,needsSpec,planningProject,strategy) VALUES((SELECT nextSpec FROM backlog_ids),?,?,?,?,?) RETURNING *")
           .get(title, body, Number(mode === "idea"), planningProject ?? null, strategy);
     if (!row) throw new Error("Spec changed. Reload before editing.");
+    // Approval is about the text, which a new default project leaves as it was.
+    if (id) db.prepare("UPDATE spec_approvals SET revision=revision+1 WHERE spec=? AND revision=? AND title=? AND body=?").run(id, revision!, title, body);
     return storedSpec.parse(row);
   }
   function saveTicket(input: z.input<typeof ticketInput>) {
@@ -786,6 +794,13 @@ export function createBacklog(db: Database, busy: (ticket: StoredTicket) => bool
     const row = db.prepare("SELECT revision FROM spec_approvals WHERE spec=?").get(id);
     return row == null ? null : revisionRow.parse(row).revision;
   };
+  /** The text the user approved, once the spec says something else. Its parts are null when Ting never kept them. */
+  function oldText(s: Pick<StoredSpec, "id" | "revision" | "title" | "body">) {
+    const row = db.prepare("SELECT title, body FROM spec_approvals WHERE spec=? AND revision<>?").get(s.id, s.revision);
+    if (row == null) return null;
+    const old = approvedText.parse(row);
+    return old.title === s.title && old.body === s.body ? null : old;
+  }
   const isApproved = {
     spec: (s: Pick<StoredSpec, "id" | "revision">) => approvedSpec(s.id) === s.revision,
     ticket(t: Pick<StoredTicket, "id" | "revision">) {
@@ -799,7 +814,8 @@ export function createBacklog(db: Database, busy: (ticket: StoredTicket) => bool
       const plan = list().find(s => s.id === input.id);
       if (!plan || plan.revision !== input.revision || input.tickets.some(a => !plan.tickets.some(t => t.id === a.id && t.revision === a.revision)))
         throw new Error("The plan changed. Read it again before approving.");
-      db.prepare("INSERT INTO spec_approvals(spec,revision) VALUES(?,?) ON CONFLICT DO UPDATE SET revision=excluded.revision").run(plan.id, plan.revision);
+      db.prepare("INSERT INTO spec_approvals(spec,revision,title,body) VALUES(?,?,?,?) ON CONFLICT DO UPDATE SET revision=excluded.revision, title=excluded.title, body=excluded.body")
+        .run(plan.id, plan.revision, plan.title, plan.body);
       for (const t of input.tickets)
         db.prepare("INSERT INTO ticket_approvals(ticket,revision) VALUES(?,?) ON CONFLICT DO UPDATE SET revision=excluded.revision").run(t.id, t.revision);
       db.exec("COMMIT");
@@ -832,7 +848,7 @@ export function createBacklog(db: Database, busy: (ticket: StoredTicket) => bool
   function bringBack(id: number) {
     if (!db.prepare("UPDATE specs SET droppedAt=NULL WHERE id=? AND droppedAt IS NOT NULL RETURNING id").get(id)) throw new Error("This spec is not dropped.");
   }
-  return { bringBack, closedFindings, acceptFindings, finalReviewOf, saveFinalReview, finishFinalReview, approve, approvedSpec, isApproved, requireApproved, saveRun, savedRuns, launched, pullsOf, unmerged, savePullState, savePullChecks, saveFollowUp, startFix, endFix, fixNotes, needsSpecPull, recordSpecPull, syncLayer, sync, codePull, stackPlan, pending, remember, forget, linkPull, runBranch, remove, recordDocs, linkedPlan, list, spec, ticket, createPlan, saveSpec, saveTicket, prepareRun, passed, attach, forThread };
+  return { bringBack, closedFindings, acceptFindings, finalReviewOf, saveFinalReview, finishFinalReview, approve, approvedSpec, oldText, isApproved, requireApproved, saveRun, savedRuns, launched, pullsOf, unmerged, savePullState, savePullChecks, saveFollowUp, startFix, endFix, fixNotes, needsSpecPull, recordSpecPull, syncLayer, sync, codePull, stackPlan, pending, remember, forget, linkPull, runBranch, remove, recordDocs, linkedPlan, list, spec, ticket, createPlan, saveSpec, saveTicket, prepareRun, passed, attach, forThread };
 }
 
 export function exportPlan(spec: StoredSpec & { tickets: StoredTicket[] }) {

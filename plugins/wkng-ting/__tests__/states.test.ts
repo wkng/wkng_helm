@@ -5,7 +5,7 @@ import { datedLine, timedLine, groupSpecs, progressOf, specState, ticketState, t
 
 const ticket = (id: number, over: Partial<TicketFacts> = {}): TicketFacts => ({
   id, spec: 7, revision: 1, title: `Ticket ${id}`, body: "", status: "ready", project: "proj_web", after: null,
-  specialists: [], effort: null, pr: null, running: false, result: null, run: null, repository: null, unmerged: null, ...over,
+  specialists: [], effort: null, pr: null, running: false, approved: true, result: null, run: null, repository: null, unmerged: null, ...over,
 });
 const PR = "https://github.com/team/web/pull/55";
 const API_PR = "https://github.com/team/api/pull/9";
@@ -20,7 +20,7 @@ const pull = (over: Partial<PullFact> = {}): PullFact => ({
   url: PR, repository: "team/web", number: 55, project: "proj_web", state: "open", checks: "passing", failing: [], total: null, conflict: false, fixFailed: false, fixTicket: null, mergedAt: null, ...over,
 });
 const facts = (over: Partial<SpecFacts> = {}): SpecFacts => ({
-  strategy: "single", tickets: [ticket(1), ticket(2)], pulls: [], approved: true, droppedAt: null,
+  strategy: "single", tickets: [ticket(1), ticket(2)], pulls: [], approved: true, reworded: false, droppedAt: null,
   session: null, lowTokens: null, finalReview: null, ...over,
 });
 const live = { paused: false, halted: null, haltedAt: null, remaining: 1, queue: [2], message: "" };
@@ -32,6 +32,10 @@ const table: [name: string, facts: Partial<SpecFacts>, state: string, line: stri
   ["tickets that are not ready", { tickets: [ticket(1, { status: "todo" })] }, "Draft", "No ticket is ready yet"],
   ["an unapproved plan", { approved: false }, "Waiting for approval", "Approve the plan to start"],
   ["approved tickets", {}, "Ready to run", "Ready to run"],
+  ["a text that changed after approval", { approved: false, reworded: true, tickets: [done(1), writing(2)] }, "Needs you", "The spec changed after you approved it"],
+  ["a text that changed when everything was built", { approved: false, reworded: true, tickets: [done(1)], pulls: [pull()] }, "Ready to merge", "PR #55 is ready to merge"],
+  ["a new ticket nobody approved, added to finished work", { tickets: [done(1), ticket(2, { approved: false })], pulls: [pull()], finalReview: "passed" }, "Ready to run", "Approve T-2 “Ticket 2” to run it"],
+  ["two new tickets nobody approved", { tickets: [ticket(1, { approved: false }), ticket(2, { approved: false })] }, "Ready to run", "Approve 2 tickets to run them"],
   ["a ticket added to finished work", { tickets: [done(1), ticket(2)], pulls: [pull()], finalReview: "passed" }, "Ready to run", "Ready to run"],
   ["writing code", { tickets: [writing(1), ticket(2)] }, "Running", "Building T-1 “Ticket 1”"],
   ["reviewing", { tickets: [ticket(1, { running: true, run: { phase: "reviewing", rounds: 2, outcome: null } })] }, "Running", "Reviewing T-1 “Ticket 1”"],

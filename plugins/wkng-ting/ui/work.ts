@@ -3,7 +3,7 @@ import { experimental_useRpcMutation } from "@get-bb/plugin-sdk/app";
 import { useEffect, useState } from "react";
 import { MAX_PARALLEL, rpcContract } from "../rpc";
 import { approve } from "./approve";
-import type { Spec, Ticket } from "./page";
+import { goesOnWith, type Spec, type Ticket } from "./page";
 
 const pins = (tickets: Ticket[]) => tickets.map(({ id, revision }) => ({ id, revision }));
 
@@ -29,10 +29,12 @@ export function useWork(spec: Spec) {
   }
   const control = (action: "next" | "start" | "pause" | "stop", tickets: Ticket[]) =>
     manage.mutate({ id: spec.id, revision: spec.revision, action, limit: MAX_PARALLEL, tickets: pins(tickets) });
-  // Until there is an approval page, starting is what approves the plan.
-  const startTicket = async (t: Ticket) => {
-    await approve(spec, [t]);
-    await run.mutate({ id: t.id, revision: t.revision });
+  const startTicket = (t: Ticket) => run.mutate({ id: t.id, revision: t.revision });
+  /** Approves the spec's text and these tickets. Only a run that was already going, and stood still for this, goes on. */
+  const approveTickets = async (ids: number[]) => {
+    const left = goesOnWith(spec, ids);
+    await approve(spec, spec.tickets.filter(t => ids.includes(t.id)));
+    if (left.length) await control("start", left);
   };
   const start = (action: "next" | "start") => (tickets: Ticket[]) => attempt(async () => {
     // Ting reports a run of a spec in its planning thread. Without one, it starts tickets one by one.
@@ -40,7 +42,6 @@ export function useWork(spec: Spec) {
       for (const t of tickets) await startTicket(t);
       return;
     }
-    await approve(spec, tickets);
     await control(action, tickets);
   });
   return {
@@ -52,14 +53,10 @@ export function useWork(spec: Spec) {
     bringBack: () => attempt(() => back.mutate({ id: spec.id })),
     /** Lets a stopped final review go on, or accepts findings that were closed without a fix. */
     approveReview: () => attempt(() => approve(spec, [])),
-    /** Approves the text of a ticket that waits for an answer, and that of its spec. */
-    approveTicket: (t: Ticket) => attempt(() => approve(spec, [t])),
+    approve: (ids: number[]) => attempt(() => approveTickets(ids)),
     startTicket: (t: Ticket) => attempt(() => startTicket(t)),
-    /** Reviews the saved code again. Like starting, the click approves a changed ticket. */
-    reviewTicket: (t: Ticket) => attempt(async () => {
-      await approve(spec, [t]);
-      await reReview.mutate({ project: t.project!, spec: `S-${spec.id}`, ticket: `T-${t.id}` });
-    }),
+    /** Reviews the saved code again. */
+    reviewTicket: (t: Ticket) => attempt(() => reReview.mutate({ project: t.project!, spec: `S-${spec.id}`, ticket: `T-${t.id}` })),
     stopTicket: (t: Ticket) => attempt(() => stop.mutate({ id: t.id })),
   };
 }

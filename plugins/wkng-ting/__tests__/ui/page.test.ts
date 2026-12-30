@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { pullForUser, specState, ticketForUser, ticketState, type PullFact, type SpecFacts, type TicketFacts } from "../../states.ts";
-import { cardLine, choosesAmount, selection, specActions, specBanner, specHeading, ticked, ticketActions, ticketEvents, ticketFiles, ticketHeading, ticketReason, type Spec } from "../../ui/page.ts";
+import { cardLine, choosesAmount, clash, goesOnWith, selection, specActions, specBanner, specHeading, ticked, ticketActions, ticketEvents, ticketFiles, ticketHeading, ticketReason, type Spec } from "../../ui/page.ts";
 import type { Run } from "../../ui/run.ts";
 
 const now = new Date(2026, 11, 30, 18, 45);
@@ -11,7 +11,7 @@ const PR = "https://github.com/team/web/pull/55";
 type Part = Partial<TicketFacts> & { title?: string };
 const ticket = (id: number, over: Part = {}): TicketFacts => ({
   id, spec: 1, title: `Ticket ${id}`, body: "", revision: 1, after: null, project: "proj_web", status: "ready", specialists: [], effort: null,
-  pr: null, repository: "team/web", unmerged: null, running: false, result: null, run: null, ...over,
+  pr: null, repository: "team/web", unmerged: null, running: false, approved: true, result: null, run: null, ...over,
 });
 type RunPart = NonNullable<TicketFacts["run"]> & { thread?: string };
 const run = (over: Partial<RunPart>) => ({ phase: "done", outcome: null, rounds: 0, since: null, bugs: null, thread: "thr_builder", reviewable: true, ...over }) as RunPart;
@@ -25,10 +25,10 @@ const pull = (over: Partial<PullFact> = {}): PullFact => ({ url: PR, repository:
 const session = { paused: false, halted: null, haltedAt: null, remaining: 1, queue: [2], message: "" };
 
 function spec(over: Partial<SpecFacts> = {}, page: Partial<Spec> = {}): Spec {
-  const facts: SpecFacts = { strategy: "single", tickets: [ticket(1), ticket(2)], pulls: [pull()], approved: true, droppedAt: null, session: null, lowTokens: null, finalReview: null, ...over };
+  const facts: SpecFacts = { strategy: "single", tickets: [ticket(1), ticket(2)], pulls: [pull()], approved: true, reworded: false, droppedAt: null, session: null, lowTokens: null, finalReview: null, ...over };
   return { id: 1, title: "Dashboard", thread: "thr_plan", manager: facts.session, state: specState(facts), pullForUser: pullForUser(facts), ticketForUser: ticketForUser(facts), pullRequests: facts.pulls, strategy: "single",
     reviewTurnedDown: facts.finalReview === "turnedDown", finalReview: null, unpublishedEvidence: [],
-    approved: facts.approved, tickets: facts.tickets.map(t => ({ approved: true, ...t, state: ticketState(facts, t) })), ...page } as unknown as Spec;
+    approved: facts.approved, oldText: facts.reworded ? { title: "Dashboard", body: "Old" } : null, tickets: facts.tickets.map(t => ({ ...t, state: ticketState(facts, t) })), ...page } as unknown as Spec;
 }
 const buttons = (actions: { label: string; primary?: true }[]) => actions.map(a => a.primary ? `*${a.label}` : a.label).join(", ");
 const awaiting = (id: number, over: Part = {}) => ({ ...buggy(id), syncNote: "Awaiting re-review", ...over });
@@ -39,7 +39,12 @@ test("a spec's page says where it is and offers what can be done about it", () =
   const rows: [Spec, string, string][] = [
     [spec({ tickets: [], pulls: [] }), "Draft · S-1 · no tickets yet", "*Plan in chat"],
     [spec({ pulls: [] }), "Ready to run · S-1 · 0 of 2 done", "Open thread, *Run"],
-    [spec({ pulls: [], approved: false }), "Needs you · S-1 · approve the plan · 0 of 2 done", "Open thread, *Approve and run"],
+    [spec({ pulls: [], approved: false }), "Needs you · S-1 · read and approve · 2 tickets", "Open thread, Edit, *Approve"],
+    [spec({ approved: false, reworded: true, tickets: [done(1), writing(2), ticket(3)] }), "Needs you · S-1 · 1 of 3 done · PR #55", "Open thread, *Continue with the new text"],
+    [spec({ tickets: [done(1), ticket(2, { approved: false })] }), "Ready to run · S-1 · 1 of 2 done · PR #55", "Open thread, *Approve T-2"],
+    [spec({ tickets: [ticket(1), ticket(2, { approved: false }), ticket(3, { approved: false })], pulls: [] }), "Ready to run · S-1 · 0 of 3 done", "Open thread, Run, *Approve 2 tickets"],
+    [spec({ tickets: [writing(1), ticket(2, { approved: false })], pulls: [] }), "Running · S-1 · 0 of 2 done", "Open thread, Pause, *Approve T-2"],
+    [spec({ tickets: [done(1), { ...buggy(2), approved: false }] }), "Stopped · S-1 · 1 of 2 done · PR #55", "Open thread, *Approve T-2"],
     [spec({ tickets: [done(1), writing(2)] }), "Running · S-1 · 1 of 2 done · PR #55", "Open thread, Pause"],
     [spec({ tickets: [done(1), asking(2)] }), "Needs you · S-1 · 1 question · 1 of 2 done · PR #55", "*Answer"],
     [spec({ tickets: [asking(1), writing(2)] }), "Needs you · S-1 · 1 question · 0 of 2 done · PR #55", "Pause, *Answer"],
@@ -61,8 +66,9 @@ test("a spec's page says where it is and offers what can be done about it", () =
 
 test("a text that changed while its ticket asks something is approved from the spec and the ticket", () => {
   const edited = { ...asking(1), approved: false };
-  for (const [s, title] of [[spec({ tickets: [edited, ticket(2)] }), "T-1 “Ticket 1” changed after you approved it"], [spec({ approved: false, tickets: [asking(1), ticket(2)] }), "The spec changed after you approved it"]] as const) {
-    assert.equal(buttons(specActions(s)), "Answer, *Approve changes");
+  const again = "*Continue with the new text";
+  for (const [s, title] of [[spec({ tickets: [edited, ticket(2)] }), "T-1 “Ticket 1” changed after you approved it"], [spec({ approved: false, reworded: true, tickets: [asking(1), ticket(2)] }), "The spec changed"]] as const) {
+    assert.equal(buttons(specActions(s)), s.approved ? "Answer, *Approve changes" : `Answer, ${again}`);
     assert.equal(buttons(ticketActions(s, s.tickets[0]!)), "Answer in chat, *Approve changes");
     assert.equal(specBanner(s, now)?.title, title);
     assert.match(ticketReason(s.tickets[0]!, null, s)!.text, /^The spec names two\. .*changed after you approved it/);
@@ -103,7 +109,7 @@ test("a button that starts work shows only when it has something to start", () =
   assert.deepEqual(selection(waiting, "resume", false).map(t => t.id), [2]);
   const nothing = "No ticket can start yet";
   const rows: [Spec, string, string | undefined][] = [
-    [spec({ tickets: [ticket(1, { status: "todo" }), todo], pulls: [], approved: false }), "Open thread", nothing],
+    [spec({ tickets: [ticket(1, { status: "todo" }), todo], pulls: [], approved: false }), "Open thread, Edit, *Approve", undefined],
     [spec({ tickets: [done(1), todo] }), "Open thread", nothing],
     [spec({ tickets: [todo, ticket(3, { after: 2 })], pulls: [] }), "Open thread", nothing],
     [spec({ tickets: [done(1), todo], session: paused }), "Open thread", nothing],
@@ -254,4 +260,36 @@ test("a ticket counts its own files, and never shows zero for unknown", () => {
   assert.equal(files(writing(1), record({}), 0), null);
   assert.deepEqual(files(done(1), record({ rounds: [round(1, {})] }), null), ["Code changes", 7]);
   assert.equal(files(ticket(1), null, null), null);
+});
+
+test("nothing that is not approved is offered to start", () => {
+  const ids = (s: Spec) => selection(s, "run", true).map(t => t.id);
+  const some = spec({ tickets: [ticket(1), ticket(2, { approved: false })] });
+  assert.deepEqual(ids(some), [1]);
+  assert.deepEqual(ids(spec({ approved: false })), []);
+  assert.deepEqual([some.tickets[1]!, spec({ approved: false }).tickets[0]!].map((t, i) => buttons(ticketActions(i ? spec({ approved: false }) : some, t))), ["*Approve", "Edit"]);
+  const stuck = spec({ tickets: [{ ...buggy(1), approved: false }] });
+  const waits = spec({ tickets: [ticket(1), ticket(2, { after: 1, approved: false })] });
+  assert.equal(buttons(ticketActions(waits, waits.tickets[1]!)), "*Approve");
+  assert.equal(buttons(ticketActions(stuck, stuck.tickets[0]!)), "Open thread, *Approve");
+});
+
+test("a changed spec says what still runs, and continuing starts what its run had left", () => {
+  const blocked = { ...session, paused: true, halted: "blocked" as const, message: "The spec changed.", queue: [2, 3, 4] };
+  const tickets = [writing(1), ticket(2), ticket(3, { approved: false }), ticket(4, { status: "todo" })];
+  const s = spec({ approved: false, reworded: true, tickets, session: blocked });
+  assert.deepEqual(specBanner(s, now), { title: "The spec changed", text: "No new tickets start until you continue. 1 running ticket finishes with the old text.", action: { do: "changes", label: "See what changed" } });
+  assert.deepEqual(goesOnWith(s, []).map(t => t.id), [2]);
+  assert.deepEqual(goesOnWith(s, [3]).map(t => t.id), [2, 3]);
+  // The user paused this one, so continuing with the text does not start it again.
+  assert.deepEqual(goesOnWith(spec({ approved: false, reworded: true, tickets, session: { ...blocked, halted: "user" } }), []), []);
+});
+
+test("an open form notices only a change that saving would undo", () => {
+  const opened = ticket(1, { body: "Mine" });
+  assert.equal(clash(opened, { ...opened, revision: 2, syncNote: "Approved" }), false);
+  assert.equal(clash(opened, { ...opened, revision: 2, specialists: [] }), false);
+  for (const theirs of [{ title: "Theirs" }, { body: "Theirs" }, { project: null }, { after: 2 }, { status: "todo" }, { effort: "high" }, { specialists: ["a"] }] as Part[])
+    assert.equal(clash(opened, { ...opened, revision: 2, ...theirs }), true, JSON.stringify(theirs));
+  assert.equal(clash({ title: "A", body: "B", planningProject: null }, { title: "A", body: "C", planningProject: null }), true);
 });

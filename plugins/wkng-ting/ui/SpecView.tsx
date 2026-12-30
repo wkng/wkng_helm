@@ -6,17 +6,18 @@ import { exportPlan } from "../backlog";
 import { rpcContract } from "../rpc";
 import { DEFAULT_GRILL } from "../skill-thread";
 import { columns, type Column } from "../states";
-import { DeleteDialog, field, SpecForm, TicketForm, type Projects } from "./BacklogForms";
+import { DeleteDialog, EditSpec, field, TicketForm, type Projects } from "./BacklogForms";
 import { focus, secondary, StateIcon } from "./Overview";
-import { cardLine, choosesAmount, selection, specActions, specBanner, specHeading, type Action, type Spec, type Ticket } from "./page";
+import { cardLine, choosesAmount, rewordedSpec, selection, specActions, specBanner, specHeading, type Action, type Spec, type Ticket } from "./page";
 import { ActionButton, Back, MoreMenu, PageFrame, Segmented, toneText, useReturnFocus, type MenuItem } from "./PageParts";
+import { ApprovalPage, SpecChanges, TicketsLeft } from "./PlanPages";
 import { PANEL_PATH } from "./route";
 import { sharedPath, specView } from "./shared";
 import { SpecTab } from "./SpecDetails";
 import { Button, keepEscape } from "./ui";
 import { useNow, useWork } from "./work";
 
-type Open = "edit" | "addTicket" | "text" | null;
+type Open = "edit" | "addTicket" | "text" | "changes" | null;
 type Dialog = "review" | "delete" | "export" | "link" | null;
 
 export function SpecView({ spec, project, projects, alert }: { spec: Spec; project: string; projects: Projects; alert: ReactNode }) {
@@ -45,7 +46,10 @@ export function SpecView({ spec, project, projects, alert }: { spec: Spec; proje
       case "pause": return void work.pause();
       case "stop": return void work.stop();
       case "bringBack": return void work.bringBack();
-      case "approve": return void work.approveTicket(spec.tickets.find(t => t.id === action.ticket)!);
+      case "approve": return void work.approve(action.tickets);
+      case "continue": setOpen(null); return void work.approve([]);
+      case "edit": return setOpen("edit");
+      case "changes": return setOpen("changes");
       case "reReview": return void work.reviewTicket(spec.tickets.find(t => t.id === action.ticket)!);
       case "accept": case "finalReview": return void work.approveReview();
       case "plan": return void planWith(DEFAULT_GRILL);
@@ -54,8 +58,8 @@ export function SpecView({ spec, project, projects, alert }: { spec: Spec; proje
     }
   }
 
-  if (open === "edit") return <SpecForm spec={spec} project={project} projects={projects} onSaved={toSpec} onCancel={toSpec} />;
-  if (open === "addTicket") return <TicketForm spec={spec} project={project} projects={projects} onClose={toSpec} />;
+  if (open === "edit") return <EditSpec spec={spec} projects={projects} onClose={toSpec} />;
+  if (open === "addTicket") return <TicketForm spec={spec} projects={projects} onClose={toSpec} />;
   if (open === "text") return (
     <div className="flex h-full flex-col gap-6 overflow-y-auto px-4 pt-6 pb-12 xl:px-10">
       <Back label={spec.title} onClick={toSpec} />
@@ -63,8 +67,11 @@ export function SpecView({ spec, project, projects, alert }: { spec: Spec; proje
     </div>
   );
 
-  const heading = specHeading(spec, now);
   const actions = specActions(spec);
+  if (open === "changes" && spec.oldText) return <SpecChanges spec={spec} old={spec.oldText} onBack={toSpec}
+    actions={actions.filter(a => a.do === "continue").map(a => <ActionButton key={a.label} action={a} busy={work.busy} act={act} />)} />;
+
+  const heading = specHeading(spec, now);
   const banner = specBanner(spec, now);
   const running = spec.tickets.some(t => t.running);
   const over = spec.state.state === "Merged" || spec.state.state === "Dropped";
@@ -72,7 +79,7 @@ export function SpecView({ spec, project, projects, alert }: { spec: Spec; proje
   const pulls = [...new Set([...spec.pullRequests.map(p => p.url), ...spec.pulls.map(p => `https://github.com/${p.repository}/pull/${p.number}`), ...(spec.docsPr ? [spec.docsPr] : [])])];
   const otherGrill = DEFAULT_GRILL === "grill-me" ? "grill-with-docs" : "grill-me";
   const items: MenuItem[] = [
-    { label: "Edit spec", text: "Name and text", choose: () => setOpen("edit") },
+    ...(actions.some(a => a.do === "edit") ? [] : [{ label: "Edit spec", text: "Name and text", choose: () => setOpen("edit") }]),
     ...(over ? [] : [{ label: "Add a ticket", text: spec.pullRequests.some(p => p.state === "open") ? "Joins this pull request" : "Becomes part of this spec", choose: () => setOpen("addTicket") }]),
     { label: "Read spec", text: "The whole text, with its stories", choose: () => setOpen("text") },
     ...((running || (spec.manager && !spec.manager.paused)) && !actions.some(a => a.do === "stop")
@@ -115,7 +122,9 @@ export function SpecView({ spec, project, projects, alert }: { spec: Spec; proje
           {banner.action && <ActionButton action={banner.action} busy={work.busy} act={act} className={cn("shrink-0 rounded-sm text-[13px] leading-4 font-medium hover:underline", focus)} />}
         </section>
       )}
-      {spec.tickets.length > 0 ? <Steps spec={spec} now={now} open={toTicket} /> : !over && (
+      {spec.state.state === "Waiting for approval" ? <ApprovalPage spec={spec} openTicket={toTicket} openText={() => setOpen("text")} />
+        : rewordedSpec(spec) && !over ? <TicketsLeft spec={spec} openTicket={toTicket} add={() => setOpen("addTicket")} />
+        : spec.tickets.length > 0 ? <Steps spec={spec} now={now} open={toTicket} /> : !over && (
         <div className="flex max-w-115 flex-col gap-2 pt-2">
           <h2 className="text-xl leading-7 font-semibold tracking-[-0.01em]">No tickets yet</h2>
           <p className={cn("text-[14px] leading-5.5", secondary)}>Plan it in chat. The agent asks what’s unclear, then the tickets show up here.</p>

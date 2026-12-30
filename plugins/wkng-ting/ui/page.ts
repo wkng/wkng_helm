@@ -3,7 +3,7 @@
 import type { PluginRpcResult } from "@get-bb/plugin-sdk/app";
 import type { rpcContract } from "../rpc";
 import { bugsIn, latestLines, requestedChanges } from "../run-record.ts";
-import { asks, awaitsReview, canBeNext, dayOf, durationOf, eligible, goesOn, mergeBefore, named, problemIn, progressOf, resumable, startable, timedLine, type SpecState } from "../states.ts";
+import { asks, awaitsReview, canBeNext, dayOf, durationOf, eligible, goesOn, mergeBefore, named, problemIn, progressOf, resumable, startable, timedLine, toApprove, type SpecState } from "../states.ts";
 import type { TicketView } from "./route.ts";
 import type { Run } from "./run.ts";
 
@@ -14,8 +14,9 @@ export type Tone = "plain" | "secondary" | "accent" | "success" | "warning" | "d
 
 /** Something the user can do. `primary`: the one that moves the work on. */
 export type Action = { label: string; primary?: true } & (
-  | { do: "plan" | "run" | "resume" | "retry" | "pause" | "stop" | "accept" | "finalReview" | "bringBack" | "readReview" | "edit" }
-  | { do: "approve" | "reReview"; ticket: number }
+  | { do: "plan" | "run" | "resume" | "retry" | "pause" | "stop" | "accept" | "finalReview" | "bringBack" | "readReview" | "edit" | "continue" | "changes" }
+  | { do: "approve"; tickets: number[] }
+  | { do: "reReview"; ticket: number }
   | { do: "thread"; thread: string }
   | { do: "link"; url: string }
   | { do: "view"; ticket: number; view: TicketView | null }
@@ -53,23 +54,40 @@ export function specHeading(spec: Spec, now: Date): Heading {
   const pull = pulls.length ? `${pulls.length > 1 ? "PRs" : "PR"} ${inWords(pulls)}` : "";
   const parts = !total ? ["no tickets yet"]
     : state === "Merged" ? [day, count(total, "ticket"), pull]
+    : state === "Waiting for approval" ? ["read and approve", count(total, "ticket")]
     : state === "Dropped" ? [day, `${done} of ${total} done`]
-    : [state === "Waiting for approval" ? "approve the plan" : state === "Needs you" && questions ? count(questions, "question")
+    : [state === "Needs you" && questions ? count(questions, "question")
       : state === "Paused" ? at ? day : line : "", `${done} of ${total} done`, pull];
   return { label, tone: specTone[state], details: [`S-${spec.id}`, ...parts.filter((p): p is string => !!p)] };
 }
 
 /** Whether the user picks how much of the spec to start. Ting reports a longer run in the planning thread, so without one it starts one ticket at a time. */
-export const choosesAmount = (spec: Spec) => !!spec.thread && !isDone(spec) && ["Ready to run", "Waiting for approval", "Paused"].includes(spec.state.state);
+export const choosesAmount = (spec: Spec) => !!spec.thread && !isDone(spec) && ["Ready to run", "Paused"].includes(spec.state.state) && selection(spec, "run", false).length > 0;
 
-export const nextTicket = (spec: Spec) => spec.tickets.find(t => startable(spec, t));
+const approvedTickets = (spec: Spec) => spec.approved ? spec.tickets.filter(t => t.approved) : [];
+export const nextTicket = (spec: Spec) => approvedTickets(spec).find(t => startable(spec, t));
 
-/** The tickets that an action starts. `whole`: everything that is left, and not only the next ticket. */
+/** The tickets that an action starts, which the user has approved. `whole`: everything that is left, and not only the next ticket. */
 export function selection(spec: Spec, action: "run" | "resume" | "retry", whole: boolean) {
-  if (action === "retry") return spec.tickets.filter(t => resumable(t) || (eligible(t) && spec.manager?.queue.includes(t.id)));
-  const next = nextTicket(spec) ?? spec.tickets.find(t => canBeNext(spec, t));
-  return whole ? spec.tickets.filter(t => eligible(t) || resumable(t)) : next ? [next] : [];
+  const tickets = approvedTickets(spec);
+  if (action === "retry") return tickets.filter(t => resumable(t) || (eligible(t) && spec.manager?.queue.includes(t.id)));
+  const next = nextTicket(spec) ?? tickets.find(t => canBeNext(spec, t));
+  return whole ? tickets.filter(t => eligible(t) || resumable(t)) : next ? [next] : [];
 }
+
+/** What a run that stood still for an approval goes on with, once the user approves the spec's text and `approving`. */
+export function goesOnWith(spec: Spec, approving: number[]) {
+  if (!spec.thread || spec.manager?.halted !== "blocked") return [];
+  return spec.tickets.filter(t => spec.manager!.queue.includes(t.id) && (t.approved || approving.includes(t.id)) && (eligible(t) || resumable(t)));
+}
+
+/** What only waits for the user's approval. It is the main button, unless a page has another. */
+function approvals(spec: Spec): Action[] {
+  if (!spec.approved) return [{ do: "approve", label: "Approve", tickets: spec.tickets.map(t => t.id), primary: true }];
+  const open = toApprove(spec.tickets).filter(t => !asks(t));
+  return open.length ? [{ do: "approve", label: open.length === 1 ? `Approve T-${open[0]!.id}` : `Approve ${open.length} tickets`, tickets: open.map(t => t.id), primary: true }] : [];
+}
+const secondary = ({ primary: _, ...action }: Action) => action as Action;
 
 /** The button that starts work, while there is a ticket to start. */
 const starts = (spec: Spec, action: Action & { do: "run" | "resume" }): Action[] => selection(spec, action.do, false).length ? [action] : [];
@@ -81,11 +99,14 @@ function specCode(spec: Spec): Action[] {
   return t ? [{ do: "view", label: "Code changes", ticket: t.id, view: "code" }] : [];
 }
 
+/** The user approved an earlier text, so nothing new starts until they continue with this one. */
+export const rewordedSpec = (spec: Spec) => spec.oldText !== null && !isDone(spec);
+
 /** What changed after the user approved it, for a ticket that waits for an answer. It goes on only with an approved text. */
 function reworded(spec: Spec, t: Ticket) {
   return !asks(t) || (spec.approved && t.approved) ? null : `${spec.approved ? named(t) : "The spec"} changed after you approved it`;
 }
-const approveChanges = (t: Ticket): Action => ({ do: "approve", label: "Approve changes", ticket: t.id, primary: true });
+const approveChanges = (t: Ticket): Action => ({ do: "approve", label: "Approve changes", tickets: [t.id], primary: true });
 
 const openTicket = (t: Ticket): Action => ({ do: "view", label: `Open T-${t.id}`, ticket: t.id, view: null, primary: true });
 
@@ -96,16 +117,19 @@ export function specActions(spec: Spec): Action[] {
   // Without a planning thread nothing starts by itself, so there is nothing to pause.
   const pause: Action[] = running || (spec.manager && !spec.manager.paused) ? [spec.thread ? { do: "pause", label: "Pause" } : stop] : [];
   if (beingFixed(spec)) return [...thread, stop];
+  const approve = approvals(spec);
+  const start = (action: Action & { do: "run" | "resume" }) => [...starts(spec, action).map(a => approve.length ? secondary(a) : a), ...approve];
   switch (spec.state.state) {
     case "Draft": return spec.tickets.length && spec.thread ? thread
       : [spec.thread ? { do: "thread", label: "Plan in chat", thread: spec.thread, primary: true } : { do: "plan", label: "Plan in chat", primary: true }];
-    case "Ready to run": return [...thread, ...starts(spec, { do: "run", label: "Run", primary: true })];
-    case "Waiting for approval": return [...thread, ...starts(spec, { do: "run", label: "Approve and run", primary: true })];
-    case "Paused": return [...thread, ...starts(spec, { do: "resume", label: "Resume", primary: true })];
-    case "Running": case "Waiting for tokens": return [...thread, ...pause];
+    case "Ready to run": return [...thread, ...start({ do: "run", label: "Run", primary: true })];
+    case "Waiting for approval": return [...thread, { do: "edit", label: "Edit" }, ...approve];
+    case "Paused": return [...thread, ...start({ do: "resume", label: "Resume", primary: true })];
+    case "Running": case "Waiting for tokens": return [...thread, ...pause, ...approve];
     case "Stopped": {
       if (isDone(spec)) return [...thread, { do: "finalReview", label: "Run final review", primary: true }];
       if (selection(spec, "retry", true).some(t => canBeNext(spec, t))) return [...thread, { do: "retry", label: "Retry", primary: true }];
+      if (approve.length) return [...thread, ...approve];
       return [...thread, ...spec.tickets.filter(t => t.state.mark === "stopped").slice(0, 1).map(openTicket)];
     }
     case "Final review": return [...thread, stop];
@@ -114,6 +138,8 @@ export function specActions(spec: Spec): Action[] {
     case "Merged": return [...thread, ...spec.pullRequests.filter(p => p.state === "merged").map(p => openPull(p.url))];
     case "Dropped": return [...thread, { do: "bringBack", label: "Bring back" }];
     case "Needs you": {
+      const asked = spec.tickets.find(t => asks(t) && t.run?.thread);
+      if (rewordedSpec(spec)) return [...(asked ? [{ do: "thread" as const, label: "Answer", thread: asked.run!.thread! }] : thread), { do: "continue", label: "Continue with the new text", primary: true }];
       const changed = spec.tickets.find(t => reworded(spec, t));
       if (changed) return [...pause, ...openThread(changed.run?.thread).map(a => ({ ...a, label: "Answer" })), approveChanges(changed)];
       const asking = spec.tickets.find(t => asks(t) && t.run?.thread);
@@ -121,8 +147,9 @@ export function specActions(spec: Spec): Action[] {
       if (spec.reviewTurnedDown) return [...thread, { do: "accept", label: "Accept without changes", primary: true }];
       if (spec.pullForUser) return [...thread, ...pause, { ...openPull(spec.pullForUser), primary: true }];
       const waits = spec.tickets.find(t => t.id === spec.ticketForUser) ?? spec.tickets.find(t => t.state.mark === "needs you");
+      if (waits && !(spec.approved && waits.approved) && awaitsReview(spec, waits)) return [...thread, ...pause, ...approve];
       if (waits) return [...thread, ...pause, awaitsReview(spec, waits) ? { do: "reReview", label: `Re-review T-${waits.id}`, ticket: waits.id, primary: true } : openTicket(waits)];
-      return [...thread, ...starts(spec, { do: "resume", label: "Resume", primary: true })];
+      return [...thread, ...start({ do: "resume", label: "Resume", primary: true })];
     }
   }
 }
@@ -192,14 +219,18 @@ export function specBanner(spec: Spec, now: Date): Banner | null {
       return left ? { title: `PR #${left.number} is still open`, text: "Close it on GitHub if you won’t use the code.", action: openPull(left.url) } : null;
     }
     case "Stopped": return isDone(spec) ? { title: line } : null;
-    case "Ready to run": case "Waiting for approval": case "Paused": {
+    case "Ready to run": case "Paused": {
       const [next] = selection(spec, "run", false);
       if (state === "Paused" && next) return heldByPull(spec, next);
-      return isDone(spec) || spec.tickets.some(t => t.running) || next ? null
+      return isDone(spec) || spec.tickets.some(t => t.running) || next || approvals(spec).length ? null
         : { title: "No ticket can start yet", text: makeReady(spec) ?? "Open a ticket and choose Edit to make it ready." };
     }
     // The card of a ticket that asks something shows its question.
     case "Needs you": {
+      if (rewordedSpec(spec)) {
+        const running = spec.tickets.filter(t => t.running).length;
+        return { title: "The spec changed", text: `No new tickets start until you continue.${running ? ` ${count(running, "running ticket")} ${running === 1 ? "finishes" : "finish"} with the old text.` : ""}`, action: { do: "changes", label: "See what changed" } };
+      }
       const changed = spec.tickets.map(t => reworded(spec, t)).find(Boolean);
       if (changed) return { title: changed, text: "Approve the new text, and the ticket goes on with your answer." };
       return spec.tickets.some(asks) ? null : { title: line, action: report, ...(!specActions(spec).some(a => a.primary) && { text: makeReady(spec) }) };
@@ -230,7 +261,7 @@ export function ticketHeading(spec: Spec, t: Ticket, now: Date): Heading {
   if (mark === "done") return { label: "Done", tone: "success", details: [...(t.pr ? [`in PR #${prNumber(t.pr)}`] : []), id] };
   if (mark === "stopped") return { label: "Stopped", tone: "danger", details: [`in ${column}`, id] };
   if (mark === "needs you") return { label: "Needs you", tone: "warning", details: [id, `in ${column}`] };
-  return { label: column, tone: "secondary", details: [id, ...(line ? [goesOn(line)] : nextTicket(spec)?.id === t.id ? ["next in line"] : [])] };
+  return { label: column, tone: "secondary", details: [id, ...(line ? [goesOn(line)] : nextTicket(spec)?.id === t.id ? ["next in line"] : !spec.approved && column === "Ready" ? ["the spec’s text needs your approval"] : [])] };
 }
 
 export function ticketActions(spec: Spec, t: Ticket): Action[] {
@@ -240,7 +271,13 @@ export function ticketActions(spec: Spec, t: Ticket): Action[] {
   if (spec.state.state === "Dropped") return thread;
   if (reworded(spec, t)) return [...thread.map(a => ({ ...a, label: "Answer in chat" })), approveChanges(t)];
   if (asks(t)) return thread.map(a => ({ ...a, label: "Answer in chat", primary: true }));
-  if (awaitsReview(spec, t)) return [...thread, ...(t.pr ? [openPull(t.pr)] : []), { do: "reReview", label: "Re-review", ticket: t.id, primary: true }];
+  const review = awaitsReview(spec, t);
+  if (review || startable(spec, t) || toApprove([t]).length) {
+    // The spec's own page is where the user approves its text.
+    if (!spec.approved) return [...thread, { do: "edit", label: "Edit" }];
+    if (!t.approved) return [...thread, { do: "approve", label: "Approve", tickets: [t.id], primary: true }];
+  }
+  if (review) return [...thread, ...(t.pr ? [openPull(t.pr)] : []), { do: "reReview", label: "Re-review", ticket: t.id, primary: true }];
   if (startable(spec, t)) return [...thread, resumable(t) ? { do: "retry", label: "Retry", primary: true } : { do: "run", label: "Run", primary: true }];
   if (t.state.mark === "needs you" && t.pr) return [...thread, { ...openPull(t.pr), primary: true }];
   if (t.state.mark && t.run) return [...thread, { do: "view", label: "Open review", ticket: t.id, view: "review", primary: true }];
@@ -264,6 +301,13 @@ export function ticketReason(t: Ticket, run: Run | null, spec: Spec): { title: s
     return { title: `The final review found a problem: ${goesOn(title)}`, text };
   }
   return t.state.mark === "needs you" && t.state.line ? { title: t.state.line, text: "" } : null;
+}
+
+type Editable = Pick<Ticket, "title" | "body"> & Partial<Pick<Ticket, "project" | "after" | "status" | "effort" | "specialists">> & { planningProject?: string | null };
+/** Whether someone changed what an open form edits, so that saving it would undo their work. Ting's own notes on a ticket are not in the form. */
+export function clash<T extends Editable>(opened: T, now: T) {
+  const parts = (x: Editable) => JSON.stringify([x.title, x.body, x.planningProject, x.project, x.after, x.status, x.effort, x.specialists]);
+  return parts(opened) !== parts(now);
 }
 
 /** For each item of the checklist, whether a review confirmed it. False also means that nobody knows. */

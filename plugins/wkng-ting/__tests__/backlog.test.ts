@@ -438,3 +438,16 @@ test("upgrading keeps saved runs and pull requests from before Ting kept their d
   assert.deepEqual(store.pullsOf(store.list()[0]!).map(p => [p.state, p.mergedAt]), [["merged", null]]);
   assert.deepEqual([...store.savedRuns().values()].map(r => [r.halted, r.haltedAt]), [["user", null]]);
 });
+
+test("upgrading keeps the approved text of a spec, and leaves it unknown when the text had already changed", () => {
+  const db = new DatabaseSync(":memory:");
+  const old = migrations.slice(0, migrations.findIndex(sql => sql.includes("spec_approvals ADD COLUMN title")));
+  for (const sql of old) db.exec(sql);
+  db.exec("INSERT INTO specs(id,title,body,revision) VALUES (1,'Same','Scope',2), (2,'Changed','New scope',3)");
+  db.exec("INSERT INTO spec_approvals(spec,revision) VALUES (1,2), (2,2)");
+  for (const sql of migrations.slice(old.length)) db.exec(sql);
+  const store = createBacklog(db);
+  assert.equal(store.oldText(store.spec(1)), null);
+  assert.deepEqual(store.oldText(store.spec(2)), { title: null, body: null });
+  assert.deepEqual(store.oldText(store.saveSpec({ ...store.spec(1), body: "Other" })), { title: "Same", body: "Scope" });
+});

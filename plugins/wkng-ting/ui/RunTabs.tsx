@@ -151,7 +151,7 @@ function StepMark({ line }: { line: string }) {
 }
 
 /** `canResolve`: a failed markdown ticket, whose work may have landed some other way. */
-export function ReviewTab({ input, approve, reviewable, synced, done, pr, canRetry, canResolve, onClose }: { input: Key; approve?: () => Promise<void>; /** The builder's thread can take a new review. */ reviewable?: boolean; synced?: string | null; done: boolean; pr: PullRequest | null; canRetry: boolean; canResolve: boolean; onClose: () => void }) {
+export function ReviewTab({ input, reviewable, synced, done, pr, canRetry, canResolve, onClose }: { input: Key; /** The builder's thread can take a new review. */ reviewable?: boolean; synced?: string | null; done: boolean; pr: PullRequest | null; canRetry: boolean; canResolve: boolean; onClose: () => void }) {
   const { data, error, isLoading } = useRun(input);
   const navigate = useBbNavigate();
   const sync = experimental_useRpcMutation({ contract: rpcContract, method: "syncTicket" });
@@ -176,7 +176,7 @@ export function ReviewTab({ input, approve, reviewable, synced, done, pr, canRet
         <>
           {reviewable && !done && r?.implementer && r.branch && r.baseCommit && r.rounds.length > 0 && !isActive(r) && (r.outcome?.kind !== "pass" || synced === "Awaiting re-review") && /^S-\d+$/.test(input.spec) && (
             <Button variant="primary" title={pr ? "Review the committed changes in the existing worktree without pushing." : "Review the committed changes in the existing worktree. A pass publishes them."} disabled={reReview.isPending}
-              onClick={() => (approve?.() ?? Promise.resolve()).then(() => reReview.mutate(input)).catch(() => undefined)}>Re-review</Button>
+              onClick={() => reReview.mutate(input).catch(() => undefined)}>Re-review</Button>
           )}
           {retryable && (
             <Button

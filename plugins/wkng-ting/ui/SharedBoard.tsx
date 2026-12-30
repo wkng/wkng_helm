@@ -1,21 +1,18 @@
-import { experimental_useRpcQuery, useBbNavigate } from "@get-bb/plugin-sdk/app";
+import { experimental_useRpcQuery } from "@get-bb/plugin-sdk/app";
 import { rpcContract } from "../rpc";
-import { field, SpecForm, type Projects } from "./BacklogForms";
+import { field, NewSpec, type Projects } from "./BacklogForms";
 import { BoardLoading } from "./Loading";
-import { PANEL_PATH, sharedRoute } from "./route";
+import { sharedRoute } from "./route";
 import { setupPrompt } from "./setup-prompt";
-import { sharedPath } from "./shared";
 import { SpecView } from "./SpecView";
 import { TicketView } from "./TicketView";
 
 /** Ting's own specs: a new one, the page of one, or the page of one of its tickets. */
 export function SharedBoard({ project, projects, path }: { project: string; projects: Projects; path: string }) {
   const { data, error } = experimental_useRpcQuery({ contract: rpcContract, method: "backlog", input: null });
-  const navigate = useBbNavigate();
   const route = sharedRoute(path);
-  const open = (id?: number, home = project) => navigate.toPluginPanel(PANEL_PATH, { subPath: sharedPath(home, id ? String(id) : null) });
   const current = projects.find(p => p.id === project);
-  if (route.spec === "new") return <SpecForm project={project} projects={projects} onSaved={open} onCancel={() => open()} />;
+  if (route.spec === "new") return <NewSpec project={project} projects={projects} />;
   if (!data && !error) return <BoardLoading>Loading specs…</BoardLoading>;
   const spec = data?.find(s => String(s.id) === route.spec);
   const alert = error && <p role="alert" className="text-sm text-destructive">{error.message}</p>;

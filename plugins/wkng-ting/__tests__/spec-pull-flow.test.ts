@@ -1,7 +1,7 @@
 import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -170,7 +170,7 @@ function setup(t: TestContext) {
       output: async (o: { threadId: string }) => ({ output: finals.find(x => x.id === o.threadId)!.output }),
       stop: async (o: { threadId: string }) => void stopped.push(o.threadId), archive: async () => {},
       events: { list: async (o: { types: string[] }) => o.types.includes("client/turn/requested") ? [...turns].reverse() : [] },
-      queuedMessages: { list: async () => [] } }, environments: { get: async () => ({ path: worktree, isWorktree: true, branchName: "bb/work" }) }, projects: { get: async (o: { projectId: keyof typeof paths }) => ({ sources: [{ isDefault: true, hostId: "host", path: paths[o.projectId] }] }) } },
+      queuedMessages: { list: async () => [] } }, environments: { get: async () => ({ path: worktree, isGitRepo: true, isWorktree: true, branchName: "bb/work" }) }, projects: { get: async (o: { projectId: keyof typeof paths }) => ({ sources: [{ isDefault: true, hostId: "host", path: paths[o.projectId] }] }) } },
   };
   const start = () => backlogService(bb as unknown as BbPluginApi, {
     specialists: async () => ({ mode: "suggest", skills: [] }), implementerEffort: async () => "medium", hasUnpublishedEvidence: async (_, t) => evidence.has(t.ticket), capacity: () => true, stopManaged: async () => stopWorker(), stopJob: async () => stopWorker(),
@@ -279,6 +279,12 @@ function setup(t: TestContext) {
       const [baseCommit, commit] = ["Base", "Reviewed", "Newer"].map(message => { git("commit", "-q", "--allow-empty", "-m", message); return git("rev-parse", "HEAD"); });
       this.changesRequested();
       Object.assign(records.get(jobs.at(-1)!.ticket)!, { baseCommit, rounds: [{ pass: false, commit }] });
+    },
+    /** The worktree of "thr_w" has a file that is not committed. */
+    uncommitted() {
+      worktree = join(root, "uncommitted");
+      execFileSync("git", ["init", "-q", worktree]);
+      writeFileSync(join(worktree, "draft.ts"), "");
     },
     /** The current run ends without a commit. */
     failed() {
@@ -1516,8 +1522,7 @@ test("a finding does not start work on a spec text the user has not approved", a
   reviewer.end(problem(f.a));
   assert.equal((await f.queued(2)).length, 2);
   const { state } = await f.board();
-  assert.equal(state.state, "Needs you");
-  assert.match(state.line, /not approved/);
+  assert.deepEqual(state, { state: "Needs you", line: "The spec changed after you approved it" });
 });
 
 test("the final review covers every repository, also a PR that is already merged", async t => {
@@ -2246,4 +2251,91 @@ test("the board tells how many checks there are, and which tickets still have ev
   await f.reconcileLater();
   const ready = await f.board();
   assert.deepEqual([ready.state.state, ready.pullRequests[0]!.total, ready.unpublishedEvidence], ["Ready to merge", 2, [1]]);
+});
+
+const pinned = (tickets: { id: number; revision: number }[]) => tickets.map(({ id, revision }) => ({ id, revision }));
+
+test("a changed spec text needs the user, keeps what they approved to compare with, and goes on only once they continue", async t => {
+  const f = await planned(t);
+  assert.equal((await f.board()).oldText, null);
+  await f.start();
+  await f.queued(1);
+  await f.editSpec("New scope");
+  await f.queued(1);
+  const changed = await f.board();
+  assert.deepEqual([changed.state, changed.oldText], [{ state: "Needs you", line: "The spec changed after you approved it" }, { title: "Checkout", body: "Scope" }]);
+  assert.equal(changed.tickets[0]!.running, true);
+  f.pass();
+  await f.reconcile();
+  assert.equal((await f.ticket(f.a)).state.column, "Done");
+  assert.deepEqual(await f.queued(1), ["T-1"]);
+
+  await f.approvePlan([]);
+  const { id, revision, state, oldText, manager, tickets } = await f.board();
+  assert.deepEqual([state.state, oldText, manager?.queue], ["Ready to run", null, [f.b]]);
+  assert.deepEqual(await f.queued(1), ["T-1"]);
+  await f.handlers.manageSpec({ id, revision, action: "start", limit: 1, tickets: pinned(tickets.filter(x => x.id === f.b)) });
+  assert.deepEqual(await f.queued(2), ["T-1", "T-2"]);
+});
+
+test("saving a spec without changing its text keeps the approval", async t => {
+  const f = await planned(t);
+  await f.approvePlan();
+  await f.editSpec("Scope");
+  const { approved, state } = await f.board();
+  assert.deepEqual([approved, state.state], [true, "Ready to run"]);
+});
+
+test("a ticket that changed during a run joins it again once the user approves it", async t => {
+  const f = await planned(t);
+  await f.start();
+  await f.queued(1);
+  await f.editTicket(f.b, "More work");
+  await f.approvePlan([f.b]);
+  assert.deepEqual(await f.queued(1), ["T-1"]);
+  f.pass();
+  await f.reconcile();
+  assert.deepEqual(await f.queued(2), ["T-1", "T-2"]);
+});
+
+test("a ticket added to a spec that is ready to merge must be approved, and the spec waits until it is Done", async t => {
+  const f = await single(t);
+  assert.deepEqual(await f.sync(), READY);
+  const { id } = await f.board();
+  const added = await f.handlers.saveTicket({ spec: id, title: "One more", body: "", project: "proj_web", status: "ready" });
+  assert.deepEqual((await f.board()).state, { state: "Ready to run", line: `Approve T-${added.id} “One more” to run it` });
+  await assert.rejects(f.handlers.runTicket({ id: added.id, revision: added.revision }), /not approved/);
+  assert.equal(f.jobs.length, 1);
+
+  await f.approvePlan([added.id]);
+  assert.deepEqual([(await f.board()).state, f.jobs.length], [{ state: "Ready to run", line: "Ready to run" }, 1]);
+  await f.handlers.runTicket({ id: added.id, revision: added.revision });
+  assert.equal((await f.board()).state.state, "Running");
+  await assert.rejects(f.handlers.saveTicket({ ...withoutState(await f.ticket(added.id)), body: "Other work" }), /Stop this ticket/);
+  f.pass();
+  await f.reconcileLater();
+  const final = await f.reviewers(1);
+  assert.equal((await f.board()).state.state, "Final review");
+  final.end("PASS\n\nSUMMARY: Works together.");
+});
+
+test("a merged spec takes no more tickets, from the page or from an agent", async t => {
+  const f = await single(t);
+  f.hub.squash(100);
+  await f.sync();
+  const { id, state, tickets } = await f.board();
+  assert.equal(state.state, "Merged");
+  await assert.rejects(f.handlers.saveTicket({ spec: id, title: "Too late", body: "", project: "proj_web", status: "ready" }), /S-1 is merged/);
+  const args = { positionals: {}, passthrough: [], help: "" };
+  await assert.rejects(async () => f.commands["suggest-ticket"].run({ ...args, options: { spec: id, title: "Too late", body: "" } } as never, {} as never), /S-1 is merged/);
+  assert.equal((await f.board()).tickets.length, tickets.length);
+});
+
+test("a thread with uncommitted code that becomes a spec is told that the code does not come along", async t => {
+  const f = setup(t);
+  const create = async (threadId: string) => (await f.commands["create-plan"].run(
+    { positionals: {}, passthrough: [], help: "", options: { title: "Checkout", body: "" } } as never, { threadId, projectId: "proj_web" } as never)).stdout;
+  assert.equal(await create("thr_other"), "Created S-1");
+  f.uncommitted();
+  assert.match((await create("thr_w"))!, /^Created S-2\n.*not committed.*will not be part of the spec/);
 });

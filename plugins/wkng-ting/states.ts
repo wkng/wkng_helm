@@ -32,6 +32,8 @@ export type Mark = (typeof marks)[number];
 
 export type TicketFacts = StoredTicket & Placement & {
   running: boolean;
+  /** The user approved this exact revision. */
+  approved: boolean;
   /** What the last run left to look at; null when nothing keeps the ticket from starting. */
   result: string | null;
   /** `since`: when this phase started or the run ended. `bugs`: how many the last review found, when Ting could count them. */
@@ -62,6 +64,8 @@ export type SpecFacts = Tickets & {
   /** The pull requests that ship the spec, one or more per repository. */
   pulls: PullFact[];
   approved: boolean;
+  /** The user approved an earlier text of the spec, and has not continued with this one. */
+  reworded: boolean;
   droppedAt: string | null;
   /** `halted`: who stopped new starts. `blocked` means that `message` says what a person has to decide. `queue`: tickets the run has yet to start. */
   session: { paused: boolean; halted: "user" | "blocked" | null; haltedAt: string | null; remaining: number; queue: number[]; message: string } | null;
@@ -81,6 +85,9 @@ export function eligible(t: TicketFacts) {
 export function runnable(plan: Tickets, t: TicketFacts) {
   return eligible(t) && !waitsFor(plan, t);
 }
+
+/** Tickets that only the user's approval keeps from being started. */
+export const toApprove = <T extends TicketFacts>(tickets: T[]) => tickets.filter(t => t.status === "ready" && !t.running && !t.approved);
 
 /** What the agent on this ticket asks the user, until the answer continues the ticket. */
 export function asks(t: TicketFacts) {
@@ -194,7 +201,7 @@ export function ticketState(plan: Tickets, t: TicketFacts): StateOfTicket {
   if (awaitsMerge(plan, t)) return at("Review", `Waiting for PR #${prNumber(t.pr!)} to merge`, "needs you");
   const waiting = waits && (waits.pr ? `Waits for PR #${prNumber(waits.pr)} to merge` : `Waits for ${named(waits.ticket)}`);
   if (t.status === "todo") return at("To do", waiting);
-  return at("Ready", waiting ?? (!t.project ? "Choose a project" : t.finding ? "Has a finding from the final review" : null));
+  return at("Ready", waiting ?? (!t.project ? "Choose a project" : t.finding ? "Has a finding from the final review" : t.approved ? null : "Not approved yet"));
 }
 
 /** What is wrong with a pull request, as far as GitHub has told. */
@@ -220,7 +227,9 @@ export function pullNeedsUser(p: PullFact) {
   return isUnreadable(p) ? `Ting can't read the checks on PR #${p.number}. Give its GitHub account access to checks and commit statuses in ${p.repository}` : null;
 }
 
-const isFinished = (facts: Tickets) => facts.tickets.length > 0 && facts.tickets.every(t => t.status === "done");
+const isFinished = (facts: { tickets: StoredTicket[] }) => facts.tickets.length > 0 && facts.tickets.every(t => t.status === "done");
+/** Everything is built and merged, so nothing can be added anymore. Tickets finished by hand can leave a spec without any pull request, and then nothing is left to merge. */
+export const isMergedSpec = (facts: { tickets: StoredTicket[]; pulls: Pick<PullFact, "state">[] }) => isFinished(facts) && facts.pulls.every(p => p.state === "merged");
 const isLive = ({ session }: Pick<SpecFacts, "session">) => !!session && !session.paused && session.remaining > 0;
 
 /** The pull request that holds up everything that is left, once nothing else can run. A live run starts only its own tickets. */
@@ -272,8 +281,7 @@ function decide(facts: SpecFacts): StateOfSpec & { pull?: string; ticket?: numbe
     const left = open.find(p => p.state === "open");
     return { state: "Dropped", line: left ? `PR #${left.number} is still open` : "Dropped", at: facts.droppedAt };
   }
-  // Tickets finished by hand can leave a spec without any pull request, and then nothing is left to merge.
-  if (finished && !open.length) {
+  if (isMergedSpec(facts)) {
     const dates = facts.pulls.map(p => p.mergedAt);
     // The spec was merged with its last pull request, so one unknown date leaves that unknown.
     const last = dates.every(date => date !== null) ? dates.sort((a, b) => Date.parse(a) - Date.parse(b)).at(-1) : undefined;
@@ -284,6 +292,7 @@ function decide(facts: SpecFacts): StateOfSpec & { pull?: string; ticket?: numbe
   // What is still wrong with a pull request says more than the state of the ticket that could not fix it.
   const asks = problems.find(p => p.kind === "person" && !unfixed.some(o => o.fixTicket === p.t.id));
   if (asks) return { state: "Needs you", line: `${named(asks.t)}: ${asks.line}`, ticket: asks.t.id };
+  if (facts.reworded && !finished) return { state: "Needs you", line: "The spec changed after you approved it" };
   const closed = open.find(p => p.state === "closed");
   if (closed) return { state: "Needs you", line: `PR #${closed.number} was closed without a merge`, pull: closed.url };
   if (facts.finalReview === "turnedDown") return { state: "Needs you", line: "What the final review asked for was closed without a fix" };
@@ -329,6 +338,8 @@ function decide(facts: SpecFacts): StateOfSpec & { pull?: string; ticket?: numbe
       : `PRs ${open.map(p => `#${p.number}`).join(" and ")} are ready to merge` };
   }
   if (tickets.length && !facts.approved) return { state: "Waiting for approval", line: "Approve the plan to start" };
+  const waiting = toApprove(tickets);
+  if (waiting.length) return { state: "Ready to run", line: waiting.length === 1 ? `Approve ${named(waiting[0]!)} to run it` : `Approve ${waiting.length} tickets to run them` };
   if (tickets.some(t => t.status !== "todo")) return { state: "Ready to run", line: "Ready to run" };
   return { state: "Draft", line: tickets.length ? "No ticket is ready yet" : "Draft, no tickets yet" };
 }

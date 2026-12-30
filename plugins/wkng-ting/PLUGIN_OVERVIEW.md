@@ -170,7 +170,8 @@ Review those tickets by hand, or merge the configuration first.
 ## Shared backlog
 
 Ting opens on the specs of all projects, as a list or a board, grouped by what they need. Its search also finds tickets, and merged and
-dropped work. Choose **New spec** to start one.
+dropped work. Choose **New spec** and describe what you want. That opens a planning thread. Any other bb thread can become a spec too: write “make this a Ting spec” there.
+Code in that thread that is not committed does not come along, and the agent is told to warn you.
 
 A spec opens on its tickets in five steps: To do, Ready, Running, Review and Done. Its buttons follow what it is doing, and **⋯** holds
 the rest, such as editing it or adding a ticket. A ticket opens on its own page: what to build, its checklist, what happened, evidence
@@ -179,10 +180,11 @@ spec and to the builder on a ticket.
 
 Specs and tickets live in the plugin’s SQLite database on this bb server. Inside a spec, the sidebar and its search show specs planned in the
 selected project or with tickets targeting it. Choose **All projects** to see the shared backlog.
-**Edit spec** changes the default project for future tickets. Existing assignments stay intact. Use **Export Markdown** on a spec to copy
+**Edit spec** changes its name, its text and the project for new tickets. If someone else changes the same spec or ticket while you edit, Ting shows
+their change and keeps your text until you choose. A running ticket can't be edited. Existing assignments stay intact. Use **Export Markdown** on a spec to copy
 its plan and tickets before uninstalling Ting, which removes plugin data.
 
-- Write the spec directly or choose **Plan in chat** for a persistent planning thread in a separate worktree.
+- Start from **New spec**, or choose **Plan in chat** on a spec without a thread for a persistent planning thread in a separate worktree.
   When the thread is idle, an idea offers **Write spec**. A saved spec offers **Make tickets**.
   Both use the same conversation and retain the skills’ approval steps. Once tickets exist the
   header shows progress and **Open in Ting**.
@@ -272,12 +274,13 @@ a private repository. Without that access the spec needs you and says so. Ting n
 
 ### Approval and restarts
 
-Only a click on the Ting page approves work. **Run**, **Resume** and **Retry** on a spec approve its text and the tickets they start. **Run** and **Retry** on a ticket,
-and **Re-review** approve that ticket and the spec's text. Commands and RPC calls can start approved work, but never approve it.
+Only a click on the Ting page approves work. A new spec opens on a page with its text and its tickets, and **Approve** covers both. It starts nothing.
+**Run** then starts one ticket or the whole spec. Commands and RPC calls can start approved work, but never approve it.
 bb cannot tell a program on this Mac that imitates a browser from the page itself.
 
 Approval holds for the exact revisions you saw. After the spec's text changes, running tickets finish and nothing new starts
-until you start it again. A ticket that was added or changed waits for its own approval, and the rest of the run goes on.
+until you choose **Continue with the new text**. **See what changed** compares it with the text you approved. A ticket that was added or changed waits for its own
+**Approve**, and the rest of the run goes on. You can add tickets until the spec is merged. A spec that was ready to merge then goes back to Ready to run.
 
 When bb or the plugin restarts, a run continues by itself if nothing changed. A ticket that was cut off goes on in the
 same thread and worktree. If the spec or a ticket changed, the spec needs you and says why. If GitHub
@@ -286,7 +289,7 @@ specs stay that way, and a paused one still finishes its running tickets. A tick
 
 ### One spec PR with a PR per ticket
 
-Choose **Spec PR + ticket PRs** in New idea or New spec, or use `bb wkng-ting create-plan --stacked`.
+Choose **Spec PR + ticket PRs** in New idea, or use `bb wkng-ting create-plan --stacked`.
 Single PR remains the default.
 
 Each repository gets one draft spec PR into the configured base. A planning PR or linked PR is used

@@ -2,8 +2,7 @@ import { notApproved, unmergedPull, type SavedRun, type StoredSpec } from "./bac
 import { asks, canBeNext, eligible, mergeBefore, resumable, startable, type TicketFacts } from "./states.ts";
 
 export type { SavedRun };
-/** `approved`: the user approved this exact revision. */
-export type Item = TicketFacts & { approved: boolean };
+export type Item = TicketFacts;
 export type Plan = StoredSpec & { approved: boolean; tickets: Item[]; /** Every ticket is Done and the final review comes next. */ finalReviewNext?: boolean; /** Every ticket is Done, and Ting still follows the pull requests until they can be merged. */ checksNext?: boolean; /** Why the pull request that has to merge next can't be merged yet. */ mergeHeldBy?: string | null; /** Findings of the final review were closed without being solved, and the user has not accepted that. */ reviewTurnedDown?: boolean };
 export type Headline = "needs you" | "is done" | "is ready to merge";
 type Scope = { id: number; revision: number };
@@ -20,9 +19,9 @@ const COMPLETE = "Run complete. Review the pull requests.";
 
 /** Why this work may not go on: it is no longer what the user approved. */
 export function changedSince(plan: Plan, ids: Iterable<number>) {
-  if (!plan.approved) return "The spec changed after you approved it. Review the new text, then start it again to continue.";
+  if (!plan.approved) return "The spec changed after you approved it. Open it in Ting and choose Continue with the new text.";
   const changed = [...ids].filter(id => !plan.tickets.find(t => t.id === id)?.approved).map(id => `T-${id}`);
-  return changed.length ? `${changed.join(" and ")} changed after you approved ${changed.length === 1 ? "it" : "them"}. Review and start again to continue.` : null;
+  return changed.length ? `${changed.join(" and ")} changed after you approved ${changed.length === 1 ? "it" : "them"}. Approve ${changed.length === 1 ? "it" : "them"} in Ting to continue.` : null;
 }
 
 // A run used to end with the plugin session, so that a reload never started work nobody had seen. Approval now

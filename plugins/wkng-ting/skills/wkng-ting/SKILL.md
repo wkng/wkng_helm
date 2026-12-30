@@ -118,7 +118,8 @@ Use **Set up skills and import .scratch** on the shared board for the project-sp
 private content and ambiguous blockers. Ask before sharing data across the bb server.
 Only after approval run the printed `--apply` command. Preserve the source and verify the S- and T- IDs.
 
-For a new spec in an unlinked bb thread, use `bb wkng-ting create-plan --title … --body …`.
+For a new spec in an unlinked bb thread, for example when the user says "make this a Ting spec", use `bb wkng-ting create-plan --title … --body …`.
+If it warns about uncommitted code, tell the user that the code does not come along.
 For a single dependency use `add-ticket --after N` with the numeric part of the prerequisite ID.
 For multiple blockers record all IDs in the body and leave the ticket in To do until reviewed.
 
@@ -148,7 +149,8 @@ Default to asking. Planning approval alone never starts work.
 
 Only the user can approve, on the Ting page. No command can. `show-plan` gives `approved` for the spec and for each ticket.
 Until both are true, `spec-workflow`, `review-ticket` and `retry-ticket` are refused. Ask the user to open the spec in Ting
-and choose **Run**, which approves the tickets it starts, or **Run** on one ticket. Any change to the spec or a ticket needs approval again.
+and choose **Approve**, which covers the spec and its tickets and starts nothing. A ticket added or changed later needs its own **Approve**. After a
+change to the spec's text nothing new starts until the user chooses **Continue with the new text**. Tickets can be added until the spec is merged.
 
 Starting a workflow checks the approved revisions and dependencies and queues the first ticket at once.
 Check the dependency graph before requesting it, then end the turn.

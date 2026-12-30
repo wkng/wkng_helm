@@ -119,6 +119,17 @@ export function specSections(body: string): SpecSections | null {
   };
 }
 
+/** A spec in short, for the page where the user approves it. The full text is one click away. */
+export function specBrief(body: string): { lead: string; decided: string[]; notIncluded: string[] } {
+  const { found } = splitSections(body, { problem: /^problem/, solution: /^solution/, decided: /^(implementation )?decisions|^what we decided/, outOfScope: /^out of scope|^not included/ });
+  const lines = (text = "") => {
+    const prose = text.split("\n").filter(line => !/^\s*(#{1,6}\s|\|)/.test(line)).join("\n");
+    const items = listItems(prose).map(item => item.text);
+    return items.length ? items : prose.split(/\n\s*\n/).map(part => part.trim()).filter(Boolean);
+  };
+  return { lead: found.solution?.text ?? found.problem?.text ?? (found.decided || found.outOfScope ? "" : body.trim()), decided: lines(found.decided?.text), notIncluded: lines(found.outOfScope?.text) };
+}
+
 const joinSections = (...parts: string[]) => parts.filter(Boolean).join("\n\n");
 
 /**
@@ -159,18 +170,46 @@ export function ticketSections(body: string): TicketSections | null {
   // The Links card shows the parent and the blockers.
   const { found, rest } = splitSections(body, { whatToBuild: /^what to build/, accept: /^acceptance criteria/, parent: /^parent/, blockedBy: /^blocked by/ });
   if (!found.whatToBuild && !found.accept) return null;
+  const { criteria, other } = checklist(found.accept?.text ?? "");
+  return {
+    whatToBuild: found.whatToBuild?.text ?? null, criteria,
+    rest: joinSections(other.length ? `## Acceptance notes\n${other.join("\n")}` : "", rest),
+  };
+}
+
+/** The checklist items in a section, and the lines that are something else. */
+function checklist(text: string) {
   const criteria: Criterion[] = [];
   const other: string[] = [];
-  for (const line of (found.accept?.text ?? "").split("\n")) {
+  for (const line of text.split("\n")) {
     const item = /^\s{0,3}[-*+]\s+\[([ xX])\]\s+(.*)$/.exec(line);
     if (item) criteria.push({ text: item[2].trim(), done: item[1] !== " " });
     else if (/^\s+\S/.test(line) && criteria.length) criteria[criteria.length - 1].text += ` ${line.trim()}`; // indented: continues the item
     else if (line.trim()) other.push(line);
   }
-  return {
-    whatToBuild: found.whatToBuild?.text ?? null, criteria,
-    rest: joinSections(other.length ? `## Acceptance notes\n${other.join("\n")}` : "", rest),
-  };
+  return { criteria, other };
+}
+
+/** The two fields a ticket is edited in. `doneWhen` has one item per line. */
+export type TicketFields = { build: string; doneWhen: string };
+const buildHeading = /^#{1,3}\s+what to build\s*#*\s*$/im;
+
+/** Everything but the checklist is in `build`, so that nothing in the text stays out of sight. */
+export function ticketFields(body: string): TicketFields {
+  const { found, rest } = splitSections(body, { accept: /^acceptance criteria/ });
+  const { criteria, other } = checklist(found.accept?.text ?? "");
+  const only = criteria.length > 0 && !other.length;
+  return { build: (only ? rest : body).replace(buildHeading, "").trim(), doneWhen: only ? criteria.map(c => c.text).join("\n") : "" };
+}
+
+/** `body` with the user's edits to its fields. Items that were ticked and are still there stay ticked. */
+export function withTicketFields(body: string, { build, doneWhen }: TicketFields) {
+  const old = ticketFields(body);
+  if (build === old.build && doneWhen === old.doneWhen) return body;
+  const ticks = new Set(checklist(splitSections(body, { accept: /^acceptance criteria/ }).found.accept?.text ?? "").criteria.flatMap(c => c.done ? [c.text] : []));
+  const items = doneWhen.split("\n").map(line => line.trim()).filter(Boolean).map(text => `- [${ticks.has(text) ? "x" : " "}] ${text}`);
+  if (!items.length && !buildHeading.test(body)) return build.trim();
+  return joinSections(`## What to build\n\n${build.trim()}`, items.length ? `## Acceptance criteria\n\n${items.join("\n")}` : "");
 }
 
 /** One line of a ticket's history (design B3). `detail` is the label, the spec ("#14") or the PR ("#23"); `by` is a login, "you", or null. */
