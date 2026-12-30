@@ -4,7 +4,7 @@ import { eligible, mergeBefore, runnable, type TicketFacts } from "./states.ts";
 export type { SavedRun };
 /** `approved`: the user approved this exact revision. */
 export type Item = TicketFacts & { approved: boolean };
-export type Plan = StoredSpec & { approved: boolean; tickets: Item[]; /** Every ticket is Done and the final review comes next. */ finalReviewNext?: boolean };
+export type Plan = StoredSpec & { approved: boolean; tickets: Item[]; /** Every ticket is Done and the final review comes next. */ finalReviewNext?: boolean; /** Findings of the final review were closed without being solved, and the user has not accepted that. */ reviewTurnedDown?: boolean };
 type Scope = { id: number; revision: number };
 type Session = {
   limit: number; remaining: Set<number>; started: Set<number>;
@@ -123,7 +123,8 @@ export function specManager(ops: {
         }
         if (!s.remaining.size) {
           const asked = plan.tickets.filter(t => t.finding && t.status !== "done").map(t => `T-${t.id}`).join(" and ");
-          if (!active.length) await pause(stuck.length ? attention : asked ? `The final review still asks for ${asked}. The spec is not done until that is handled.` : s.ask ? "Ticket finished. Ask before starting another ticket." : COMPLETE);
+          if (!active.length) await pause(stuck.length ? attention : asked ? `The final review still asks for ${asked}. The spec is not done until that is handled.`
+            : plan.reviewTurnedDown ? "What the final review asked for was closed without a fix. Accept that in Ting, or build it." : s.ask ? "Ticket finished. Ask before starting another ticket." : COMPLETE);
           return;
         }
         if (active.length >= s.limit || !ops.capacity()) return;

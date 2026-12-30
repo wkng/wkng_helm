@@ -210,7 +210,7 @@ function setup(t: TestContext) {
     assert.equal(finals.length, count);
     return finals.at(-1)!;
   }
-  return { reviewers, settle, logged, stopped, fetched, reviewerEdits() { edits = true; }, hub, api, db, records, pass, sent, pushes, jobs, work, board, ticket, approve, approvePlan,
+  return { reviewers, finals, settle, logged, stopped, fetched, reviewerEdits() { edits = true; }, hub, api, db, records, pass, sent, pushes, jobs, work, board, ticket, approve, approvePlan,
     get handlers() { return service.handlers; }, get commands() { return service.commands; },
     reviewed: (id: number) => service.reviewed(id), reconcile: () => service.reconcile(), stopRuns: () => service.stopRuns(), resume: () => service.resume(),
     stopRun: (id: number, spec: number, project = "proj_web") => service.stopRun({ project, spec: `S-${spec}`, ticket: `T-${id}` }),
@@ -1224,11 +1224,44 @@ test("deleting tickets until one is left does not skip a final review that had f
   await f.handlers.deleteBacklogItem({ kind: "ticket", spec: id, id: f.b, revision: (await f.ticket(f.b)).revision });
   f.hub.land(branch, "A commit pushed by hand");
   await f.reconcile();
+  await f.reviewers(1);
+  const { state, revision } = await f.board();
+  assert.equal(state.state, "Needs you");
+  await f.approve({ id, revision, tickets: [] });
   const again = await f.reviewers(2);
   assert.equal((await f.board()).state.state, "Final review");
   again.end(PASS);
   await f.settle();
   assert.notEqual((await f.board()).state.state, "Final review");
+});
+
+test("a request closed while another ticket is fixed still needs the user, and only what they accept is settled", async t => {
+  for (const close of ["delete", "done"] as const) {
+    const f = await finished(t);
+    (await f.reviewers(1)).end(problem(f.a).replace("## Missing\nNone.", "## Missing\n### Empty basket\nThe spec asks for an empty state."));
+    await f.queued(3);
+    const { id, tickets } = await f.board();
+    const added = tickets[2]!;
+    if (close === "delete") await f.handlers.deleteBacklogItem({ kind: "ticket", spec: id, id: added.id, revision: added.revision });
+    else await f.handlers.saveTicket({ ...withoutState(added), status: "done" });
+    f.pass();
+    await f.reconcile();
+    await f.settle();
+    await f.reviewers(1);
+    const { state, revision, reviewTurnedDown } = await f.board();
+    assert.deepEqual([state.state, reviewTurnedDown], ["Needs you", true]);
+    assert.ok(!f.pushes.some(p => p.title.endsWith("is done")));
+
+    // The new code still needs its review, which hears about this one request and no other.
+    await f.approve({ id, revision, tickets: [] });
+    const accepted = /<accepted>([\s\S]*)<\/accepted>/.exec((await f.reviewers(2)).prompt)?.[1] ?? "";
+    assert.match(accepted, /Empty basket/);
+    assert.doesNotMatch(accepted, /ignores the discount/);
+    f.finals[1]!.end(PASS);
+    await f.settle();
+    assert.equal((await f.board()).reviewTurnedDown, false);
+    assert.equal(f.pushes.at(-1)!.title, "Ting · S-1 is done");
+  }
 });
 
 test("marking a sent-back ticket Done does not pass the final review", async t => {
@@ -1413,6 +1446,8 @@ test("the final review covers every repository, also a PR that is already merged
   await f.reconcile();
   const again = await f.reviewers(2);
   assert.deepEqual(f.fetched.slice(2).map(c => c.number).sort(), [100, 200, 201]);
+  assert.match(again.prompt, /ignores the discount/);
+  assert.doesNotMatch(again.prompt, /turned down|accepted/);
 
   // A problem in that fix goes back to its own, open PR.
   again.end(problem(fix));

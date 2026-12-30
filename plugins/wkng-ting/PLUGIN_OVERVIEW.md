@@ -201,8 +201,8 @@ spec's thread without waking it. Final reviews run one at a time across all spec
   merge starts from the base branch and gets a new branch and PR.
 - A missing part that belongs to no ticket becomes a new To do ticket. The spec needs you until you approve it. Deleting it or
   marking it Done turns it down.
-- When a request is turned down without new code, the spec needs you until you choose **Accept without changes**. An agent can
-  close a ticket, but cannot accept that.
+- When a request is turned down, the spec needs you until you choose **Accept without changes**, also after other new code. An agent can
+  close a ticket, but cannot accept that. The next reviewer is told only about what you accepted.
 - A pass counts only for the commits and base branch it reviewed. After new code the review runs again and looks at what changed.
   A PR that targets another base branch than the project's settings stops the spec.
 - A reviewer that is cut off is replaced once. After that, after five final reviews without a pass, or when you choose

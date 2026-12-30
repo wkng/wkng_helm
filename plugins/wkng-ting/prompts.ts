@@ -249,9 +249,9 @@ ${earlier.map(e => `Round ${e.round}:\n${e.findings}`).join("\n\n")}
 </earlier-reviews>` : ""}`);
 }
 
-/** `earlier`: the reports of the final reviews since the last pass, oldest first. */
+/** `earlier`: the reports of the final reviews since the last pass, oldest first. `accepted`: findings the user left as they are. */
 export function finalReviewPrompt(spec: StoredSpec & { tickets: StoredTicket[] },
-  changes: { repository: string; number: number; path: string; base: string; tip: string; since: string | null; merged: boolean }[], earlier: string[]): string {
+  changes: { repository: string; number: number; path: string; base: string; tip: string; since: string | null; merged: boolean }[], earlier: string[], accepted: string[]): string {
   return `Review the whole of Ting S-${spec.id} before the user merges it. All its tickets are Done, and each one already passed its own
 review. Look only for these two things:
 
@@ -306,12 +306,17 @@ ${spec.body}
 ${spec.tickets.map(t => `T-${t.id}: ${t.title}\n${t.body}`).join("\n\n")}
 </tickets>${earlier.length ? `
 
-Earlier final reviews found the problems below. Check that each one is solved. A missing part that has no ticket in the list above was
-turned down by the user, and so was a problem whose ticket is Done without a change. Do not report those again.
+Earlier final reviews found the problems below. Check that each one is solved.
 
 <earlier-reviews>
 ${earlier.map((report, i) => `Review ${i + 1}:\n${report}`).join("\n\n")}
-</earlier-reviews>` : ""}`;
+</earlier-reviews>` : ""}${accepted.length ? `
+
+The user accepted the findings below as they are. Do not report those again.
+
+<accepted>
+${accepted.join("\n\n")}
+</accepted>` : ""}`;
 }
 
 export function carryOnPrompt(): string {

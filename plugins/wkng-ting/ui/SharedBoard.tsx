@@ -359,7 +359,7 @@ function Workflow({ spec }: { spec: Spec }) {
   };
   const approveReview = () => {
     setRefused(null);
-    // Approving the spec as it is lets a stopped final review go on, or accepts findings closed without new code.
+    // Approving the spec as it is lets a stopped final review go on, or accepts findings closed without a fix.
     void approve(spec, []).catch(reason => setRefused(reason instanceof Error ? reason : Error(String(reason))));
   };
   return <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">

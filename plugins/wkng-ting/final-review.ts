@@ -102,12 +102,10 @@ export function createFinalReviews(bb: BbPluginApi, store: ReturnType<typeof cre
   const finished = (s: Plan) => (s.tickets.length > 1 || (s.tickets.length === 1 && !!store.finalReviewOf(s.id))) && s.tickets.every(t => t.status === "done" && !ops.busy(t));
   /** The code is what the last review passed. */
   const settled = (s: Plan, r: FinalReview | null) => r?.status === "passed" && same(r.reviewed, heads(s));
-  /**
-   * The last review had findings, and their tickets were marked Done or deleted without new code. Agents can do that
-   * too, so only the user can accept it.
-   */
-  const turnedDown = (s: Plan, r: FinalReview | null) => r?.status === "findings" && same(r.reviewed, heads(s))
-    && finished(s);
+  /** The last review had findings, and no code changed since. */
+  const unchanged = (s: Plan, r: FinalReview | null) => r?.status === "findings" && same(r.reviewed, heads(s));
+  /** Findings were closed without being solved. Agents can do that too, so only the user can accept it. */
+  const turnedDown = (s: Plan, r: FinalReview | null) => finished(s) && (unchanged(s, r) || store.closedFindings(s).length > 0);
   /** Why the review does not go on without the user. */
   function halted(s: Plan, r: FinalReview | null) {
     if (!r || r.status === "running") return null;
@@ -148,7 +146,7 @@ export function createFinalReviews(bb: BbPluginApi, store: ReturnType<typeof cre
     }
   }
 
-  const none: FinalReview = { status: "stopped", failed: 0, reviewed: {}, started: {}, reports: [], thread: null, reason: null };
+  const none: FinalReview = { status: "stopped", failed: 0, reviewed: {}, started: {}, reports: [], thread: null, reason: null, deleted: [], accepted: [] };
 
   async function review(id: number) {
     const controller = new AbortController();
@@ -217,7 +215,7 @@ export function createFinalReviews(bb: BbPluginApi, store: ReturnType<typeof cre
   }
 
   async function verdict(s: Plan, row: FinalReview, changes: Change[], fetched: FetchedChange[], signal: AbortSignal) {
-    const prompt = finalReviewPrompt(s, changes.map((c, i) => ({ ...c, ...fetched[i]! })), row.reports);
+    const prompt = finalReviewPrompt(s, changes.map((c, i) => ({ ...c, ...fetched[i]! })), row.reports, row.accepted);
     const tickets = s.tickets.map(t => t.id);
     // A reviewer changes nothing, so one that was cut off can safely be replaced. Once.
     const found = await reviewOnce(s, row, changes[0]!, prompt, tickets, signal) ?? await reviewOnce(s, row, changes[0]!, prompt, tickets, signal);
@@ -309,12 +307,15 @@ export function createFinalReviews(bb: BbPluginApi, store: ReturnType<typeof cre
     check, fact, due,
     /** The user approved work in this spec, so a review that had stopped may go on. */
     approved(id: number) {
+      const s = plan(id)!;
+      const accepts = turnedDown(s, store.finalReviewOf(id));
+      if (accepts) store.acceptFindings(id);
       const r = store.finalReviewOf(id);
-      if (turnedDown(plan(id)!, r)) {
+      if (accepts && unchanged(s, r)) {
         store.saveFinalReview(id, { ...r!, status: "passed", failed: 0, reports: [] });
         return ops.accepted(id);
       }
-      if (!r || (r.status !== "stopped" && r.failed < MAX_REVIEW_ROUNDS)) return;
+      if (!r || (!accepts && r.status !== "stopped" && r.failed < MAX_REVIEW_ROUNDS)) return;
       store.saveFinalReview(id, { ...r, failed: r.failed >= MAX_REVIEW_ROUNDS ? 0 : r.failed, started: {}, reason: null });
       void check();
     },
