@@ -2610,6 +2610,34 @@ test("a Done ticket that the user reopened shows its worktree while it runs", as
   assert.deepEqual(await f.changes(a.id), { kind: "worktree", environmentId: "env_w", base: one });
 });
 
+test("a reopened ticket keeps showing its worktree after the run ends, as long as that has work nobody published", async t => {
+  const f = setup(t);
+  const add = await f.shared();
+  const a = await add("Pay", "proj_web");
+  const [main, one] = commitsIn(f.paths.proj_web, "readme.md", "pay.ts");
+  f.hub.refs.set("main", main!);
+  await f.run(a.id);
+  f.pass({ base: main!, tip: one! });
+  await f.handlers.saveTicket({ ...withoutState(await f.ticket(a.id)), status: "ready" });
+  await f.run(a.id);
+  const path = f.startedWorktree(one!), shown = { kind: "worktree", environmentId: "env_w", base: one };
+  const record = f.records.get(`T-${a.id}`)!;
+  const ends = (outcome: object) => { f.idle(); f.records.set(`T-${a.id}`, { ...record, phase: "done", outcome, finishedAt: "2026-12-30T10:00:00Z" } as unknown as RunRecord); };
+  ends({ kind: "stopped" });
+  assert.deepEqual(await f.changes(a.id), ["pay.ts"], "nothing new");
+  writeFileSync(join(path, "draft.ts"), "");
+  assert.deepEqual(await f.changes(a.id), shown, "stopped before a commit");
+  commitsIn(path, "draft.ts", "more.ts");
+  for (const outcome of [{ kind: "changes", updated: false, reason: "Which?", question: { text: "Which?", context: "" } }, { kind: "stopped" }, { kind: "changes", updated: true }]) {
+    ends(outcome);
+    assert.deepEqual(await f.changes(a.id), shown, JSON.stringify(outcome));
+    await f.reconcile();
+    assert.deepEqual(await f.changes(a.id), shown, `${JSON.stringify(outcome)} after a sync`);
+  }
+  f.db.prepare("UPDATE tickets SET status='done' WHERE id=?").run(a.id);
+  assert.deepEqual(await f.changes(a.id), ["pay.ts"], "Done shows what was published");
+});
+
 test("under 20% nothing new starts, and at 20% or when nobody knows it does", async t => {
   for (const [left, state, jobs] of [[19, "Waiting for tokens", 0], [0, "Waiting for tokens", 0], [20, "Running", 1], [null, "Running", 1]] as const) {
     const f = await planned(t);

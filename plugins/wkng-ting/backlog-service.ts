@@ -13,7 +13,7 @@ import { inspectPull, pullState, type Review } from "./ticket-sync.ts";
 import { isLow, resetTime, type TokenReader } from "./tokens.ts";
 import { createGitHub, githubAnswers } from "./github.ts";
 import { createGit, requireSpecBranch, fetchBranch, fetchPull, githubRepository, originUrl } from "./git.ts";
-import { combine, heldBy, missingCommits, pullChanges, ticketChanges, trunkHolds, worktreeBase } from "./ticket-changes.ts";
+import { combine, heldBy, isInAny, missingCommits, pullChanges, ticketChanges, trunkHolds, worktreeBase } from "./ticket-changes.ts";
 import { defaultBranch } from "./remote-files.ts";
 import type { ChangesOfSpec, ChangesOfTicket, TrackerConfig } from "./rpc.ts";
 import type { Job } from "./run-queue.ts";
@@ -613,7 +613,14 @@ export function backlogService(bb: BbPluginApi, ops: {
     const thread = await bb.sdk.threads.get({ threadId: run.implementer.threadId }).catch(missing);
     const env = thread?.environmentId ? await bb.sdk.environments.get({ environmentId: thread.environmentId }).catch(missing) : null;
     return thread?.environmentId && env?.path && env.isWorktree && env.status === "ready"
-      ? { environmentId: thread.environmentId, base: run.baseCommit, branch: env.branchName } : null;
+      ? { environmentId: thread.environmentId, path: env.path, base: run.baseCommit, branch: env.branchName } : null;
+  }
+
+  /** Whether the worktree of a published ticket's last run holds work that is not published. Its agent is not at work. */
+  async function hasNewWork(run: RunRecord, path: string, saved: string[]) {
+    const git = createGit("", async () => "");
+    const passed = run.outcome?.kind === "pass" || run.outcome?.kind === "approved" ? run.rounds.at(-1)?.commit : null;
+    return !await isInAny(path, await git.head(path), [run.baseCommit!, ...saved, ...(passed ? [passed] : [])]) || !await git.isClean(path);
   }
 
   async function changesOfTicket({ ticket, ignoreWhitespace }: { ticket: number; ignoreWhitespace: boolean }, signal: AbortSignal): Promise<ChangesOfTicket> {
@@ -621,8 +628,11 @@ export function backlogService(bb: BbPluginApi, ops: {
     const plan = store.list().find(s => s.id === t.spec)!;
     if (!t.project) return { kind: "none" };
     const own = store.commitsOf([t.id]);
-    // A published ticket that runs again, because it was reopened, has its new work only there.
-    const worktree = t.pr && !busy(t) ? null : await worktreeOf(await recordOf(t));
+    const run = await recordOf(t);
+    const published = !!t.pr && !busy(t);
+    const found = published && t.status === "done" ? null : await worktreeOf(run);
+    // A published ticket that was reopened has its new work only there, also after that run ended.
+    const worktree = found && published && !await hasNewWork(run!, found.path, own.map(c => c.tip)) ? null : found;
     if (worktree) {
       const repository = await repositoryOf(t.project);
       const { commits, trunk } = publishedIn(plan, repository ?? "");
@@ -643,7 +653,7 @@ export function backlogService(bb: BbPluginApi, ops: {
       return { kind: "unsaved", reason: "Its commits are no longer in the pull request." };
     // Another ticket's commits only say whose merged work this is. One that is gone can't have been merged here.
     const gone = new Set(await missingCommits(checkout, commits.map(c => c.tip)));
-    return { kind: "commits", files: await ticketChanges(checkout, { ranges, others: commits.filter(c => c.ticket !== t.id && !gone.has(c.tip)), trunk, ignoreWhitespace }), look: lookOf(await recordOf(t)) };
+    return { kind: "commits", files: await ticketChanges(checkout, { ranges, others: commits.filter(c => c.ticket !== t.id && !gone.has(c.tip)), trunk, ignoreWhitespace }), look: lookOf(run) };
   }
 
   /** Everything the spec's PRs change, per ticket. */

@@ -202,6 +202,14 @@ export function heldBy(checkout: string, head: string, commits: string[]): Promi
   });
 }
 
+/** Whether `commit` is in one of `commits`, of those that this repository has. */
+export function isInAny(checkout: string, commit: string, commits: string[]) {
+  return withObjects(checkout, async repo => {
+    for (const other of commits) if (await repo.has(other) && await repo.contains(other, commit)) return true;
+    return false;
+  });
+}
+
 /** Whether the checkout's copy of the trunk has `commit`. The checkout has the commit itself. */
 export async function trunkHolds(checkout: string, trunk: string, commit: string) {
   const tip = await refCommit(checkout, `refs/remotes/origin/${trunk}`);
