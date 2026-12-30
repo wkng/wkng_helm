@@ -16,7 +16,7 @@ import { FinalReviewRefused } from "./final-review.ts";
 import { createGitHub } from "./github.ts";
 import { afterDispatch, afterIdle, draft, draftForSpec, grillingLog, makeTickets, openDrafts, specLinks, startDraft, withPublishedSpec, withTickets, writeSpec, type Draft } from "./drafts.ts";
 import { boardTag, draftTag, draftsTag, ghAccountsTag, rpcContract, slotsTag, trackersTag, viewedTag } from "./rpc.ts";
-import { IMPLEMENTER_EVENT_TYPES, applyEvent, interfaceReview, markResolved, queuedRecord, readImplementerEvents, runLabel, type RunRecord, type RunTicket } from "./run-record.ts";
+import { IMPLEMENTER_EVENT_TYPES, applyEvent, interfaceReview, markResolved, publishedCommits, queuedRecord, readImplementerEvents, runLabel, type RunRecord, type RunTicket } from "./run-record.ts";
 import { readWorker, waitIdle } from "./worker-status.ts";
 import { evidenceService } from "./evidence.ts";
 import { publicationQueue } from "./publication.ts";
@@ -397,7 +397,10 @@ export default async function plugin(bb: BbPluginApi) {
           threadId: prior.implementer!.threadId, branch: prior.branch!, base: prior.baseCommit!, previousRounds: prior.rounds.length, interfaceReview: interfaceReview(prior.rounds),
         } },
       );
-      if (job.tracker.kind === "ting" && result.outcome === "pass") shared.passed(job.tracker.id, job.repository, result.pr);
+      if (job.tracker.kind === "ting" && result.outcome === "pass") {
+        await changes.drained();
+        shared.passed(job.tracker.id, job.repository, result.pr, publishedCommits(await readRecord(job.project, job)));
+      }
       if (job.tracker.kind === "github" && result.outcome === "pass") await deps.publication!.discard();
       log(formatResult(result));
     } catch (error) {
@@ -716,8 +719,13 @@ export default async function plugin(bb: BbPluginApi) {
       return (await boardFor(project, readSignal(ctx.experimental_signal))).read.getTicket(spec, ticket);
     },
     async code(key, ctx) {
-      if (/^S-\d+$/.test(key.spec) && /^T-\d+$/.test(key.ticket)) return shared.code(key, readSignal(ctx.experimental_signal, 60_000));
       return ticketCodeFor(key, readSignal(ctx.experimental_signal, 60_000));
+    },
+    async ticketChanges(input, ctx) {
+      return shared.changesOfTicket(input, readSignal(ctx.experimental_signal, 60_000));
+    },
+    async specChanges(input, ctx) {
+      return shared.changesOfSpec(input, readSignal(ctx.experimental_signal, 60_000));
     },
     async viewed(key) {
       return readViewed(key);

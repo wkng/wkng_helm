@@ -40,8 +40,9 @@ export function sharedView(path: string, kind?: "ting" | "github" | "local") {
 export const ticketViews = ["code", "evidence", "review", "run"] as const;
 export type TicketView = (typeof ticketViews)[number];
 
-/** "<project>/~backlog/<spec>[/T-<ticket>[/<view>]]". An unknown view is the ticket's own page. */
+/** "<project>/~backlog/<spec>[/code]" or "<project>/~backlog/<spec>/T-<ticket>[/<view>]". An unknown view is the ticket's own page. */
 export function sharedRoute(path: string) {
   const [, , spec, ticket, view] = path.split("/");
+  if (ticket === "code") return { spec: spec || null, ticket: null, view: ticket } as const;
   return { spec: spec || null, ticket: ticket || null, view: ticketViews.find(v => v === view) ?? null };
 }

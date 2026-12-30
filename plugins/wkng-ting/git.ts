@@ -20,7 +20,7 @@ import type { TingDeps } from "./ting.ts";
 
 const run = promisify(execFile);
 
-const FULL_HASH = /^[0-9a-f]{40}([0-9a-f]{24})?$/;
+export const FULL_HASH = /^[0-9a-f]{40}([0-9a-f]{24})?$/;
 const EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
 
 const PINNED = [
@@ -51,11 +51,14 @@ export function isAllowedConfigKey(key: string): boolean {
 class GitError extends Error {
   readonly code: number | string | undefined;
   readonly stderr: string;
-  constructor(subcommand: string, code: number | string | undefined, stderr: string) {
+  /** What git printed before it failed: `merge-tree` answers with exit code 1. */
+  readonly stdout: string;
+  constructor(subcommand: string, code: number | string | undefined, stderr: string, stdout: string) {
     const line = stderr.split("\n").find((l) => l.trim())?.trim().slice(0, 200);
     super(`git ${subcommand} failed${line ? `: ${line}` : ""}`);
     this.code = code;
     this.stderr = stderr;
+    this.stdout = stdout;
   }
 }
 
@@ -68,7 +71,7 @@ function subcommand(args: string[]): string {
   return "";
 }
 
-async function runGit(args: string[], extraEnv: Record<string, string> = {}, signal?: AbortSignal): Promise<string> {
+export async function runGit(args: string[], extraEnv: Record<string, string> = {}, signal?: AbortSignal): Promise<string> {
   signal?.throwIfAborted();
   try {
     const { stdout } = await run("git", [...PINNED, ...args], {
@@ -89,10 +92,13 @@ async function runGit(args: string[], extraEnv: Record<string, string> = {}, sig
   } catch (error) {
     // execFile's message is the whole command line; callers and logs get git's own error instead.
     if ((error as Error).name === "AbortError") throw error;
-    const { code, stderr } = error as { code?: number | string; stderr?: string };
-    throw new GitError(subcommand(args), code, stderr ?? "");
+    const { code, stderr, stdout } = error as { code?: number | string; stderr?: string; stdout?: string };
+    throw new GitError(subcommand(args), code, stderr ?? "", stdout ?? "");
   }
 }
+
+/** git's exit code, for calls that answer with it. */
+export const exitCode = (error: unknown) => error instanceof GitError ? error.code : undefined;
 
 async function assertSafeConfig(path: string): Promise<void> {
   // Keys only: values can hold secrets and are never read.

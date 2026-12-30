@@ -8,7 +8,8 @@ import { searchHit, specDetail, specSummary, ticketDetail } from "./board.ts";
 import { evidenceMode, evidenceView } from "./evidence-model.ts";
 import { ticketCode } from "./code.ts";
 import { ghAccount } from "./gh-accounts.ts";
-import { runRecordShape } from "./run-record.ts";
+import { lookLine, runRecordShape } from "./run-record.ts";
+import { fileChange } from "./file-change.ts";
 import { columns, marks, specStates } from "./states.ts";
 
 const relativeDir = z
@@ -74,6 +75,19 @@ export type SkillRow = z.infer<typeof skillRow>;
 
 /** How many tickets of a spec run at once at most. */
 export const MAX_PARALLEL = 3;
+
+const changesOfTicket = z.discriminatedUnion("kind", [
+  /** Being built: bb's Git plugin compares the worktree with `base`. */
+  z.object({ kind: z.literal("worktree"), environmentId: z.string(), base: z.string() }),
+  z.object({ kind: z.literal("commits"), files: z.array(fileChange), look: z.array(lookLine) }),
+  /** Published, but its own part can't be told from the rest of the pull request. */
+  z.object({ kind: z.literal("unsaved"), reason: z.string() }),
+  z.object({ kind: z.literal("none") }),
+]);
+export type ChangesOfTicket = z.infer<typeof changesOfTicket>;
+/** One group per ticket, in the order they were published. `ticket: null` holds what no ticket made. */
+const changesOfSpec = z.object({ groups: z.array(z.object({ ticket: z.number().nullable(), repository: z.string(), files: z.array(fileChange), look: z.array(lookLine) })) });
+export type ChangesOfSpec = z.infer<typeof changesOfSpec>;
 
 export const rpcContract = defineRpcContract({
   /** The gh accounts logged in on this Mac; the active one is what gh and git over HTTPS use. */
@@ -205,9 +219,24 @@ export const rpcContract = defineRpcContract({
   code: {
     input: ticketInput,
     output: ticketCode,
-    tags: input => /^T-\d+$/.test(input.ticket) ? ["backlog", ...boardTag(input)] : boardTag(input),
+    tags: boardTag,
   },
-  /** Path → the blob the user marked Viewed. Its own query, so a mark doesn't re-read the diff. */
+  /** What one of Ting's own tickets changed. */
+  ticketChanges: {
+    input: z.object({ ticket: z.number().int().positive(), ignoreWhitespace: z.boolean() }).strict(),
+    output: changesOfTicket,
+    tags: () => ["backlog"],
+  },
+  /** What all tickets of a spec changed together. */
+  specChanges: {
+    input: z.object({ spec: z.number().int().positive(), ignoreWhitespace: z.boolean() }).strict(),
+    output: changesOfSpec,
+    tags: () => ["backlog"],
+  },
+  /**
+   * Path → the blob the user marked Viewed. Its own query, so a mark doesn't re-read the diff.
+   * Ting's own specs keep one list per spec, under ticket "code" and with paths like `T-4/src/a.ts`.
+   */
   viewed: {
     input: ticketInput,
     output: z.record(z.string(), z.string()),
@@ -260,7 +289,7 @@ export const rpcContract = defineRpcContract({
   /** Mark files Viewed (or not) at the version the Code tab showed. */
   markViewed: {
     input: ticketInput.extend({
-      files: z.array(z.object({ path: z.string().min(1).max(1000), blob: z.string().regex(/^[0-9a-f]{40}$/) })).min(1).max(300),
+      files: z.array(z.object({ path: z.string().min(1).max(1100), blob: z.string().regex(/^[0-9a-f]{40}$/) })).min(1).max(300),
       viewed: z.boolean(),
     }),
     output: z.null(),

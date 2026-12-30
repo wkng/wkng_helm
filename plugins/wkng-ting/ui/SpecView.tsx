@@ -8,7 +8,7 @@ import { DEFAULT_GRILL } from "../skill-thread";
 import { columns, type Column } from "../states";
 import { DeleteDialog, EditSpec, field, TicketForm, type Projects } from "./BacklogForms";
 import { focus, secondary, StateIcon } from "./Overview";
-import { cardLine, choosesAmount, rewordedSpec, selection, specActions, specBanner, specHeading, type Action, type Spec, type Ticket } from "./page";
+import { cardLine, choosesAmount, hasCode, rewordedSpec, selection, specActions, specBanner, specHeading, type Action, type Spec, type Ticket } from "./page";
 import { ActionButton, Back, MoreMenu, PageFrame, Segmented, toneText, useReturnFocus, type MenuItem } from "./PageParts";
 import { ApprovalPage, SpecChanges, TicketsLeft } from "./PlanPages";
 import { PANEL_PATH } from "./route";
@@ -33,6 +33,7 @@ export function SpecView({ spec, project, projects, alert }: { spec: Spec; proje
   useReturnFocus(dialog !== null && dialog !== "review", more);
 
   const toSpec = () => setOpen(null);
+  const toCode = () => navigate.toPluginPanel(PANEL_PATH, { subPath: `${sharedPath(project, String(spec.id))}/code` });
   const toTicket = (id: string) => navigate.toPluginPanel(PANEL_PATH, { subPath: sharedPath(project, String(spec.id), id) });
   const chooses = choosesAmount(spec);
   const whole = chooses && amount === "whole";
@@ -54,6 +55,7 @@ export function SpecView({ spec, project, projects, alert }: { spec: Spec; proje
       case "accept": case "finalReview": return void work.approveReview();
       case "plan": return void planWith(DEFAULT_GRILL);
       case "readReview": return setDialog("review");
+      case "code": return toCode();
       case "view": return navigate.toPluginPanel(PANEL_PATH, { subPath: [sharedPath(project, String(spec.id), `T-${action.ticket}`), action.view].filter(Boolean).join("/") });
     }
   }
@@ -81,6 +83,7 @@ export function SpecView({ spec, project, projects, alert }: { spec: Spec; proje
   const items: MenuItem[] = [
     ...(actions.some(a => a.do === "edit") ? [] : [{ label: "Edit spec", text: "Name and text", choose: () => setOpen("edit") }]),
     ...(over ? [] : [{ label: "Add a ticket", text: spec.pullRequests.some(p => p.state === "open") ? "Joins this pull request" : "Becomes part of this spec", choose: () => setOpen("addTicket") }]),
+    ...(hasCode(spec) && !actions.some(a => a.do === "code") ? [{ label: "Code changes", text: "What all tickets changed together", choose: toCode }] : []),
     { label: "Read spec", text: "The whole text, with its stories", choose: () => setOpen("text") },
     ...((running || (spec.manager && !spec.manager.paused)) && !actions.some(a => a.do === "stop")
       ? [{ label: "Stop now", text: "Ends running work, keeps the code", choose: () => void work.stop() }] : []),

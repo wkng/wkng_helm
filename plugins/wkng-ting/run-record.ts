@@ -347,3 +347,9 @@ export function applyImplementerEvents(r: RunRecord, events: ThreadEventLike[]):
   }
   return { ...r, latest: l, tests };
 }
+
+/** What a run that passed has published. Null for a record from before Ting kept the commits. */
+export function publishedCommits(r: Pick<RunRecord, "baseCommit" | "rounds"> | null) {
+  const tip = r?.rounds.at(-1)?.commit;
+  return r?.baseCommit && tip ? { base: r.baseCommit, tip } : null;
+}

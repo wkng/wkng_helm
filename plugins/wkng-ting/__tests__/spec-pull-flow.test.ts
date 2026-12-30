@@ -14,7 +14,7 @@ import type { RunRecord } from "../run-record.ts";
 import type { TrackerConfig } from "../rpc.ts";
 
 type Pull = { number: number; state: string; merged: boolean; merged_at?: string; draft: boolean; title: string; body: string; user: { id: number };
-  base: { ref: string }; head: { ref: string; sha: string; repo: { full_name: string } } };
+  base: { ref: string; sha?: string }; head: { ref: string; sha: string; repo: { full_name: string } } };
 
 const MERGED_AT = "2026-12-22T09:00:00Z";
 
@@ -25,7 +25,7 @@ function fakeGitHub(repository = "team/web", first = 100) {
   const history = new Map<string, Set<string>>();
   const commit = (...parents: string[]) => {
     const id = sha();
-    history.set(id, new Set([id, ...parents.flatMap(p => [...history.get(p)!])]));
+    history.set(id, new Set([id, ...parents.flatMap(p => [...history.get(p) ?? [p]])]));
     return id;
   };
   const refs = new Map([["main", commit()]]);
@@ -37,7 +37,7 @@ function fakeGitHub(repository = "team/web", first = 100) {
   const checks = new Map<string, { suites?: Check[]; runs?: Check[]; statuses?: { context: string; state: string }[] }>();
   const conflicts = new Map<number, boolean | null>();
   let refusal: Response | null = null;
-  const view = (p: Pull) => ({ ...p, mergeable: conflicts.has(p.number) ? conflicts.get(p.number) === null ? null : !conflicts.get(p.number) : true, head: { ...p.head, sha: p.state === "open" ? refs.get(p.head.ref)! : p.head.sha } });
+  const view = (p: Pull) => ({ ...p, mergeable: conflicts.has(p.number) ? conflicts.get(p.number) === null ? null : !conflicts.get(p.number) : true, base: { ...p.base, sha: refs.get(p.base.ref) }, head: { ...p.head, sha: p.state === "open" ? refs.get(p.head.ref)! : p.head.sha } });
   async function fetch(url: string, init: RequestInit = {}) {
     await before();
     const method = init.method ?? "GET";
@@ -53,7 +53,7 @@ function fakeGitHub(repository = "team/web", first = 100) {
     if (route === "POST /git/refs") { refs.set(body.ref.replace("refs/heads/", ""), body.sha); return Response.json({}); }
     if ((m = /^GET \/compare\/(.+)\.\.\.([^?]+)/.exec(route))) {
       const [a, b] = [m[1]!, m[2]!].map(r => refs.get(r) ?? r);
-      return Response.json({ status: history.get(b!)!.has(a!) ? "ahead" : "diverged", files: [], ahead_by: 1 });
+      return Response.json({ status: (history.get(b!) ?? new Set([b])).has(a!) ? "ahead" : "diverged", files: [], ahead_by: 1 });
     }
     if ((m = /^GET \/pulls\?state=open&head=team:(.+)&per_page=1$/.exec(route)))
       return Response.json(pulls.filter(p => p.state === "open" && p.head.ref === m![1]).map(view));
@@ -170,7 +170,7 @@ function setup(t: TestContext) {
       output: async (o: { threadId: string }) => ({ output: finals.find(x => x.id === o.threadId)!.output }),
       stop: async (o: { threadId: string }) => void stopped.push(o.threadId), archive: async () => {},
       events: { list: async (o: { types: string[] }) => o.types.includes("client/turn/requested") ? [...turns].reverse() : [] },
-      queuedMessages: { list: async () => [] } }, environments: { get: async () => ({ path: worktree, isGitRepo: true, isWorktree: true, branchName: "bb/work" }) }, projects: { get: async (o: { projectId: keyof typeof paths }) => ({ sources: [{ isDefault: true, hostId: "host", path: paths[o.projectId] }] }) } },
+      queuedMessages: { list: async () => [] } }, environments: { get: async () => ({ path: worktree, status: "ready", isGitRepo: true, isWorktree: true, branchName: "bb/work" }) }, projects: { get: async (o: { projectId: keyof typeof paths }) => ({ sources: [{ isDefault: true, hostId: "host", path: paths[o.projectId] }] }) } },
   };
   const start = () => backlogService(bb as unknown as BbPluginApi, {
     specialists: async () => ({ mode: "suggest", skills: [] }), implementerEffort: async () => "medium", hasUnpublishedEvidence: async (_, t) => evidence.has(t.ticket), capacity: () => true, stopManaged: async () => stopWorker(), stopJob: async () => stopWorker(),
@@ -218,13 +218,15 @@ function setup(t: TestContext) {
     return pr;
   }
   /** The same for a spec whose tickets share one PR per repository. */
-  function pass() {
+  function pass(commits: { base: string; tip: string } | null = null) {
     const job = jobs.at(-1)!;
     const target = job.resolveTarget!();
     const { tip, number } = (job.repository === "team/api" ? api : hub).land(target.branch, target.title);
-    service.passed(Number(job.ticket.slice(2)), job.repository, number);
+    const web = job.repository === "team/api" ? api : hub;
+    if (commits) web.refs.set(target.branch, commits.tip);
+    service.passed(Number(job.ticket.slice(2)), job.repository, number, commits);
     records.set(job.ticket, { implementer: { threadId: "thr_w" }, branch: target.branch, baseCommit: "1", queuedAt: `run ${jobs.length}`, phase: "done",
-      outcome: { kind: "pass", pr: number }, rounds: [{ pass: true, commit: tip, startedAt: "2026-12-01T00:00:00Z" }] } as unknown as RunRecord);
+      outcome: { kind: "pass", pr: number }, rounds: [{ pass: true, commit: commits?.tip ?? tip, startedAt: "2026-12-01T00:00:00Z" }] } as unknown as RunRecord);
     busy = null;
     return number;
   }
@@ -243,8 +245,22 @@ function setup(t: TestContext) {
     assert.equal(finals.length, count);
     return finals.at(-1)!;
   }
-  return { evidence, reviewers, finals, settle, logged, stopped, fetched, reviewerEdits() { edits = true; }, hub, api, db, records, pass, sent, pushes, jobs, work, board, ticket, approve, approvePlan,
+  return { paths, evidence, reviewers, finals, settle, logged, stopped, fetched, reviewerEdits() { edits = true; }, hub, api, db, records, pass, sent, pushes, jobs, work, board, ticket, approve, approvePlan,
     get handlers() { return service.handlers; }, get commands() { return service.commands; },
+    changes: async (ticket: number) => {
+      const changes = await service.changesOfTicket({ ticket, ignoreWhitespace: false }, AbortSignal.timeout(20_000));
+      return changes.kind === "commits" ? changes.files.map(f => f.path) : changes;
+    },
+    specChanges: async (spec: number) => (await service.changesOfSpec({ spec, ignoreWhitespace: false }, AbortSignal.timeout(20_000))).groups.map(g => [g.ticket, g.files.map(f => f.path)]),
+    /** No run holds a slot any more. */
+    idle() { busy = null; },
+    /** The ticket's worktree, checked out from the project's checkout. */
+    startedWorktree(from: string) {
+      worktree = join(root, "running");
+      execFileSync("git", ["-C", paths.proj_web, "worktree", "add", "-q", "-b", "bb/work", worktree, from]);
+      records.set(jobs.at(-1)!.ticket, { implementer: { threadId: "thr_w" }, branch: null, baseCommit: from, queuedAt: `run ${jobs.length}`, outcome: null, rounds: [] } as unknown as RunRecord);
+      return worktree;
+    },
     reviewed: (id: number) => service.ended(id, true), ended: (id: number) => service.ended(id, false), answered: (thread: string) => service.answered(thread), reconcile: () => service.reconcile(), stopRuns: () => service.stopRuns(), resume: () => service.resume(),
     stopRun: (id: number, spec: number, project = "proj_web") => service.stopRun({ project, spec: `S-${spec}`, ticket: `T-${id}` }),
     /** bb or the plugin restarts: the worker is cut off, and Ting settles its record before it resumes. */
@@ -2338,4 +2354,83 @@ test("a thread with uncommitted code that becomes a spec is told that the code d
   assert.equal(await create("thr_other"), "Created S-1");
   f.uncommitted();
   assert.match((await create("thr_w"))!, /^Created S-2\n.*not committed.*will not be part of the spec/);
+});
+
+/** Commits in the project's checkout, each on top of the one before and with one new file. */
+function commitsIn(path: string, ...names: string[]) {
+  const git = (...args: string[]) => execFileSync("git", ["-C", path, "-c", "user.name=Test", "-c", "user.email=test@example.com", "-c", "commit.gpgsign=false", ...args], { encoding: "utf8" }).trim();
+  return names.map(name => { writeFileSync(join(path, name), name); git("add", name); git("commit", "-q", "-m", name); return git("rev-parse", "HEAD"); });
+}
+
+test("a Done ticket shows its own changes, and the spec shows them all", async t => {
+  const f = setup(t);
+  const add = await f.shared();
+  const a = await add("Pay", "proj_web");
+  const b = await add("Refund", "proj_web", a.id);
+  const [main, one, two] = commitsIn(f.paths.proj_web, "readme.md", "pay.ts", "refund.ts");
+  f.hub.refs.set("main", main!);
+  await f.run(a.id);
+  assert.deepEqual(await f.changes(a.id), { kind: "none" });
+  f.pass({ base: main!, tip: one! });
+  await f.run(b.id);
+  f.pass({ base: one!, tip: two! });
+  assert.deepEqual(await f.changes(a.id), ["pay.ts"]);
+  assert.deepEqual(await f.changes(b.id), ["refund.ts"]);
+  assert.deepEqual(await f.specChanges(a.spec), [[a.id, ["pay.ts"]], [b.id, ["refund.ts"]]]);
+});
+
+test("a ticket published before Ting kept commits says so, and its code stays in the spec's changes", async t => {
+  const f = setup(t);
+  const add = await f.shared();
+  const a = await add("Pay", "proj_web");
+  const b = await add("Refund", "proj_web", a.id);
+  const [main, one, two] = commitsIn(f.paths.proj_web, "readme.md", "pay.ts", "refund.ts");
+  f.hub.refs.set("main", main!);
+  await f.run(a.id);
+  f.pass();
+  await f.run(b.id);
+  f.pass({ base: one!, tip: two! });
+  const old = await f.changes(a.id);
+  assert.equal(!Array.isArray(old) && old.kind, "unsaved");
+  assert.deepEqual(await f.specChanges(a.spec), [[b.id, ["refund.ts"]], [null, ["pay.ts"]]]);
+});
+
+test("a running ticket is read from its worktree, without other tickets' work that was merged into it", async t => {
+  const f = setup(t);
+  const add = await f.shared();
+  const a = await add("Pay", "proj_web");
+  const b = await add("Refund", "proj_web");
+  const [main, one] = commitsIn(f.paths.proj_web, "readme.md", "pay.ts");
+  f.hub.refs.set("main", main!);
+  await f.run(a.id);
+  f.pass({ base: main!, tip: one! });
+  await f.run(b.id);
+  const path = f.startedWorktree(main!);
+  assert.deepEqual(await f.changes(b.id), { kind: "worktree", environmentId: "env_w", base: main });
+  commitsIn(path, "refund.ts");
+  execFileSync("git", ["-C", path, "-c", "user.name=Test", "-c", "user.email=test@example.com", "-c", "commit.gpgsign=false", "merge", "-q", "--no-edit", one!]);
+  assert.deepEqual(await f.changes(b.id), { kind: "worktree", environmentId: "env_w", base: one });
+});
+
+test("a ticket whose PR the user opened keeps its commits, also those of a later re-review", async t => {
+  const f = setup(t);
+  const add = await f.shared();
+  const a = await add("Pay", "proj_web");
+  const [main] = commitsIn(f.paths.proj_web, "readme.md");
+  f.hub.refs.set("main", main!);
+  await f.run(a.id);
+  const path = f.startedWorktree(main!);
+  const [one, two] = commitsIn(path, "pay.ts", "more.ts");
+  execFileSync("git", ["-C", path, "reset", "-q", "--hard", one!]);
+  const { ticket } = f.jobs.at(-1)!;
+  Object.assign(f.records.get(ticket)!, { branch: "bb/work", outcome: { kind: "changes", updated: true }, rounds: [{ pass: false, commit: one }] });
+  f.idle();
+  f.hub.refs.set("bb/work", one!);
+  f.hub.pulls.push({ number: 100, state: "open", merged: false, draft: false, title: "Pay", body: "", user: { id: 1 }, base: { ref: "main" }, head: { ref: "bb/work", sha: one!, repo: { full_name: "team/web" } } });
+  await f.handlers.syncTicket({ id: a.id });
+  assert.deepEqual(await f.changes(a.id), ["pay.ts"]);
+  f.hub.refs.set("bb/work", two!);
+  Object.assign(f.records.get(ticket)!, { outcome: { kind: "approved", commit: two } });
+  await f.handlers.syncTicket({ id: a.id });
+  assert.deepEqual(await f.changes(a.id), ["more.ts", "pay.ts"]);
 });

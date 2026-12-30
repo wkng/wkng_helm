@@ -6,7 +6,7 @@ import { ticketSections } from "../board";
 import { rpcContract } from "../rpc";
 import { startable } from "../states";
 import { DeleteDialog, TicketForm, type Projects } from "./BacklogForms";
-import { CodeView } from "./CodeView";
+import { TicketCode } from "./CodeChanges";
 import { EvidenceTab } from "./EvidenceTab";
 import { focus, focusInside, Glyph, secondary } from "./Overview";
 import { ticked, ticketActions, ticketEvents, ticketFiles, ticketHeading, ticketReason, type Action, type Spec, type Ticket } from "./page";
@@ -18,8 +18,10 @@ import { sharedPath, ticketView } from "./shared";
 import { useNow, useWork } from "./work";
 
 type Props = { spec: Spec; project: string; projects: Projects; alert: ReactNode };
+/** Code changes have a page of their own. */
+type OtherView = Exclude<View, "code">;
 type Key = { project: string; spec: string; ticket: string };
-const viewNames: Record<View, string> = { code: "Code changes", evidence: "Evidence", review: "Review", run: "Run details" };
+const viewNames: Record<OtherView, string> = { evidence: "Evidence", review: "Review", run: "Run details" };
 const bodyText = "text-[var(--ting-text-body,var(--foreground))]";
 const prose = cn("text-[16px] leading-6.5 [&_h1]:text-[14px] [&_h2]:text-[14px] [&_h3]:text-[14px] [&_h1]:font-semibold [&_h2]:font-semibold [&_h3]:font-semibold", bodyText);
 
@@ -35,6 +37,7 @@ export function TicketView({ id, view, ...page }: Props & { id: string; view: Vi
       <p className={cn("text-[14px]", secondary)}>This ticket no longer exists.</p>
     </div>
   );
+  if (view === "code") return <TicketCode {...page} t={t} toTicket={() => toView(null)} toSpecCode={() => navigate.toPluginPanel(PANEL_PATH, { subPath: `${sharedPath(page.project, String(page.spec.id))}/code` })} />;
   return view && t.project
     ? <TodaysView {...page} t={t} input={{ project: t.project, spec: `S-${page.spec.id}`, ticket: id }} view={view} toTicket={() => toView(null)} />
     : <TicketPage {...page} t={t} toSpec={toSpec} toView={toView} />;
@@ -125,7 +128,7 @@ function TicketPage({ spec, project, projects, alert, t, toSpec, toView }: Props
             </ol>
           </section>
           {files && (
-            <button type="button" onClick={() => toView(files.view)} className={cn("flex h-12 w-full items-center gap-2.5 border-t border-border-hairline text-left hover:bg-accent/50", focusInside)}>
+            <button type="button" onClick={() => toView("code")} className={cn("flex h-12 w-full items-center gap-2.5 border-t border-border-hairline text-left hover:bg-accent/50", focusInside)}>
               <span className="flex-1 text-[14px] leading-5">{files.label}</span>
               <span className={cn("shrink-0 text-[13px] leading-4", secondary)}>{files.files} {files.files === 1 ? "file" : "files"}</span>
               <Glyph d={chevronRight} />
@@ -180,7 +183,7 @@ function Evidence({ input, open }: { input: Key; open(): void }) {
 }
 
 /** A view from before this page, until its own ticket replaces it. */
-function TodaysView({ spec, projects, alert, t, input, view, toTicket }: Props & { t: Ticket; input: Key; view: View; toTicket(): void }) {
+function TodaysView({ spec, projects, alert, t, input, view, toTicket }: Props & { t: Ticket; input: Key; view: OtherView; toTicket(): void }) {
   const { data } = useRun(input);
   const { status, note } = ticketView(spec, t, projects);
   return (
@@ -193,8 +196,7 @@ function TodaysView({ spec, projects, alert, t, input, view, toTicket }: Props &
           Effort: {effortText(t.effort, data.implementerReasoning, data.record)}{t.specialists.length > 0 && ` · Specialists: ${t.specialists.join(", ")}`}
         </p>}
       </header>
-      {view === "code" ? <CodeView input={input} canSplit={false} />
-        : view === "evidence" ? <EvidenceTab input={input} />
+      {view === "evidence" ? <EvidenceTab input={input} />
         : view === "run" ? <RunTab input={input} canImplement={false} tracker="ting" effort={t.effort} />
         : <ReviewTab input={input} reviewable={t.run?.reviewable} synced={status === "review" || status === "done" || note === "Awaiting re-review" ? note : null}
             done={status === "done" && !t.unmerged} pr={null} canRetry={false} canResolve={false} onClose={toTicket} />}

@@ -29,6 +29,9 @@ export const specPull = z.object({
   spec: id, project: z.string(), repository: z.string(), number: id, branch: z.string(), base: z.string(), anchor: z.string(),
 });
 export type SpecPull = z.infer<typeof specPull>;
+const savedCommits = z.object({ ticket: z.number(), repository: z.string(), base: z.string(), tip: z.string() });
+/** The commit a run started from and the last one it published. */
+export type Commits = Pick<z.infer<typeof savedCommits>, "base" | "tip">;
 export const storedSpec = z.object({ ...fields, ...saved, strategy: z.enum(["single", "stacked"]), docsCommit: z.string().nullable(), docsPr: z.string().nullable(), thread: z.string().nullable(), planningProject: z.string().nullable(), branch: z.string(),
   /** When the user dropped the spec. */
   droppedAt: z.string().nullish() });
@@ -125,6 +128,8 @@ export const migrations = [
   "ALTER TABLE spec_approvals ADD COLUMN title TEXT",
   "ALTER TABLE spec_approvals ADD COLUMN body TEXT",
   `UPDATE spec_approvals SET (title, body) = (SELECT title, body FROM specs WHERE id=spec AND specs.revision=spec_approvals.revision)`,
+  // What each run of a ticket published: the commit it started from and its last one. None for a ticket published before Ting kept them.
+  "CREATE TABLE ticket_commits (id INTEGER PRIMARY KEY, ticket INTEGER NOT NULL REFERENCES tickets(id) ON DELETE CASCADE, repository TEXT NOT NULL, base TEXT NOT NULL, tip TEXT NOT NULL)",
 ];
 
 /** Holds only for this commit and base branch. */
@@ -366,7 +371,7 @@ export function createBacklog(db: Database, busy: (ticket: StoredTicket) => bool
         if (busy(current)) throw active;
         const dependents = parent.tickets.filter(t => t.after === target.id).map(t => `T-${t.id}`);
         if (dependents.length) throw new Error(`Change the dependency on ${dependents.join(", ")} before deleting T-${target.id}.`);
-        for (const table of ["stack_pending", "ticket_approvals", "launched_tickets"]) db.prepare(`DELETE FROM ${table} WHERE ticket=?`).run(target.id);
+        for (const table of ["stack_pending", "ticket_approvals", "launched_tickets", "ticket_commits"]) db.prepare(`DELETE FROM ${table} WHERE ticket=?`).run(target.id);
         const review = current.finding ? finalReviewOf(parent.id) : null;
         if (review) saveFinalReview(parent.id, { ...review, deleted: [...review.deleted, current.finding!] });
         db.prepare("DELETE FROM tickets WHERE id=?").run(target.id);
@@ -375,7 +380,7 @@ export function createBacklog(db: Database, busy: (ticket: StoredTicket) => bool
         if (parent.revision !== target.revision || revisions.size !== parent.tickets.length ||
             parent.tickets.some(t => revisions.get(t.id) !== t.revision)) throw stale;
         if (parent.tickets.some(busy)) throw active;
-        for (const table of ["stack_pending", "ticket_approvals", "launched_tickets"])
+        for (const table of ["stack_pending", "ticket_approvals", "launched_tickets", "ticket_commits"])
           db.prepare(`DELETE FROM ${table} WHERE ticket IN (SELECT id FROM tickets WHERE spec=?)`).run(target.id);
         db.prepare("DELETE FROM spec_approvals WHERE spec=?").run(target.id);
         db.prepare("DELETE FROM spec_runs WHERE spec=?").run(target.id);
@@ -542,7 +547,7 @@ export function createBacklog(db: Database, busy: (ticket: StoredTicket) => bool
       throw new Error("The project repository changed during the stack.");
     return { layers: layersOf(plan, repository), trunk: base, branch: `${plan.branch}-t${id}`, saved };
   }
-  function syncLayer(t: StoredTicket, note: string, link: SpecPull, trunk: string, previous: number) {
+  function syncLayer(t: StoredTicket, note: string, link: SpecPull & { from: string }, trunk: string, previous: number) {
     const plan = stackPlan(t.id, link.repository, trunk);
     const top = plan?.layers.at(-1);
     if (!top || top.number !== previous || top.branch !== link.base || link.project !== t.project ||
@@ -552,6 +557,7 @@ export function createBacklog(db: Database, busy: (ticket: StoredTicket) => bool
     db.exec("BEGIN IMMEDIATE");
     try {
       sync(t, note, link.anchor);
+      saveCommits(t.id, link.repository, { base: link.from, tip: link.anchor });
       db.prepare("INSERT INTO stack_layers(spec,repository,project,number,branch) VALUES(?,?,?,?,?)")
         .run(t.spec, link.repository, t.project, link.number, link.branch);
       db.prepare("UPDATE tickets SET status='review', pr=? WHERE id=?")
@@ -563,7 +569,8 @@ export function createBacklog(db: Database, busy: (ticket: StoredTicket) => bool
       throw error;
     }
   }
-  function sync(t: StoredTicket, reviewed: string, head: string, link?: SpecPull) {
+  /** `link`: the PR the user opened for this ticket, whose work starts at `from`. */
+  function sync(t: StoredTicket, reviewed: string, head: string, link?: SpecPull & { from: string }) {
     const owner = reviewed === "Approved" || reviewed === "In review" ? specPullOwner(t) : null;
     const note = owner && (owner.accepted || reviewed === "Approved") ? SPEC_PR_OPEN : reviewed;
     if (busy(t) || pending(t.id) || !t.project || !canSync(t) || ticket(t.id).revision !== t.revision)
@@ -585,6 +592,7 @@ export function createBacklog(db: Database, busy: (ticket: StoredTicket) => bool
     const done = note === "Merged" || note === SPEC_PR_OPEN || (note === "Approved" && spec(t.spec).strategy === "single");
     const status = !pr ? t.status : done ? "done" : "review";
     if (t.syncNote === note && t.syncedHead === head && t.status === status && t.pr === pr) return false;
+    if (link) saveCommits(t.id, link.repository, { base: link.from, tip: link.anchor });
     db.prepare("UPDATE tickets SET status=?, pr=?, syncNote=?, syncedHead=?, finding=CASE WHEN ?='done' THEN NULL ELSE finding END, revision=revision+1 WHERE id=? AND revision=?")
       .run(status, pr, note, head, status, t.id, t.revision);
     if (status === "done" && t.status !== "done") forgetHeads(t.spec);
@@ -600,10 +608,22 @@ export function createBacklog(db: Database, busy: (ticket: StoredTicket) => bool
     for (const p of specPulls(list().find(s => s.id === spec)!))
       db.prepare("UPDATE pull_states SET head=NULL WHERE repository=? AND number=?").run(p.repository, p.number);
   }
-  function passed(id: number, repo: string, pr: number) {
+  /** What each run of these tickets published, oldest first. */
+  function commitsOf(tickets: number[]) {
+    return z.array(savedCommits).parse(db.prepare(`SELECT ticket, repository, base, tip FROM ticket_commits WHERE ticket IN (${tickets.map(() => "?").join(",")}) ORDER BY id`).all(...tickets));
+  }
+  /** A run that goes on from the ticket's last one is the same piece of work. Any other run may have other tickets' work before it. */
+  function saveCommits(ticket: number, repository: string, { base, tip }: Commits) {
+    const last = commitsOf([ticket]).at(-1);
+    if (last?.repository.toLowerCase() === repository.toLowerCase() && (last.base === base || last.tip === base))
+      db.prepare("UPDATE ticket_commits SET tip=? WHERE id=(SELECT max(id) FROM ticket_commits WHERE ticket=?)").run(tip, ticket);
+    else db.prepare("INSERT INTO ticket_commits(ticket,repository,base,tip) VALUES(?,?,?,?)").run(ticket, repository, base, tip);
+  }
+  function passed(id: number, repo: string, pr: number, commits: Commits | null = null) {
     db.exec("BEGIN IMMEDIATE");
     try {
       const before = ticket(id);
+      if (commits) saveCommits(id, repo, commits);
       const parent = spec(before.spec);
       const result = storedRow.parse(db.prepare("UPDATE tickets SET status=?, syncNote=NULL, syncedHead=NULL, finding=NULL, oldRun=NULL, pr=?, revision=revision+1 WHERE id=? RETURNING *")
         .get(parent.strategy === "stacked" ? "review" : "done", `https://github.com/${repo}/pull/${pr}`, id));
@@ -848,7 +868,7 @@ export function createBacklog(db: Database, busy: (ticket: StoredTicket) => bool
   function bringBack(id: number) {
     if (!db.prepare("UPDATE specs SET droppedAt=NULL WHERE id=? AND droppedAt IS NOT NULL RETURNING id").get(id)) throw new Error("This spec is not dropped.");
   }
-  return { bringBack, closedFindings, acceptFindings, finalReviewOf, saveFinalReview, finishFinalReview, approve, approvedSpec, oldText, isApproved, requireApproved, saveRun, savedRuns, launched, pullsOf, unmerged, savePullState, savePullChecks, saveFollowUp, startFix, endFix, fixNotes, needsSpecPull, recordSpecPull, syncLayer, sync, codePull, stackPlan, pending, remember, forget, linkPull, runBranch, remove, recordDocs, linkedPlan, list, spec, ticket, createPlan, saveSpec, saveTicket, prepareRun, passed, attach, forThread };
+  return { bringBack, closedFindings, acceptFindings, finalReviewOf, saveFinalReview, finishFinalReview, approve, approvedSpec, oldText, isApproved, requireApproved, saveRun, savedRuns, launched, pullsOf, unmerged, savePullState, savePullChecks, saveFollowUp, startFix, endFix, fixNotes, needsSpecPull, recordSpecPull, syncLayer, sync, codePull, stackPlan, pending, remember, forget, linkPull, runBranch, remove, recordDocs, linkedPlan, list, spec, ticket, createPlan, saveSpec, saveTicket, prepareRun, passed, commitsOf, saveCommits, attach, forThread };
 }
 
 export function exportPlan(spec: StoredSpec & { tickets: StoredTicket[] }) {

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { parseRoute, routePath, sharedView } from "../../ui/route.ts";
+import { parseRoute, routePath, sharedRoute, sharedView } from "../../ui/route.ts";
 
 const none = { project: null, spec: null, ticket: null };
 
@@ -28,4 +28,10 @@ test("the shared board replaces markdown for new work while existing links and G
   assert.equal(sharedView("proj_a", "github"), false);
   assert.equal(sharedView("proj_a/~backlog/2", "github"), true);
   assert.equal(sharedView("proj_a/~settings", "ting"), false);
+});
+
+test("the code changes of a spec and of a ticket have links of their own", () => {
+  assert.deepEqual(sharedRoute("proj_a/~backlog/2/code"), { spec: "2", ticket: null, view: "code" });
+  assert.deepEqual(sharedRoute("proj_a/~backlog/2/T-4/code"), { spec: "2", ticket: "T-4", view: "code" });
+  assert.deepEqual(sharedRoute("proj_a/~backlog/2/T-4/other"), { spec: "2", ticket: "T-4", view: null });
 });

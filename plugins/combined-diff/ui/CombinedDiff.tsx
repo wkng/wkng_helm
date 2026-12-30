@@ -1,10 +1,9 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import type { KeyboardEvent as ReactKeyboardEvent, ReactNode } from "react";
+import { useEffect, useMemo, useState } from "react";
+import type { ReactNode } from "react";
 import { toast } from "sonner";
 import {
   experimental_useRpcKeyedQuery,
   experimental_useRpcMutation,
-  experimental_useRpcQuery,
   experimental_usePluginId,
   experimental_useTabVisible,
   experimental_useEnvironment,
@@ -14,18 +13,15 @@ import {
 import { Icon } from "@/components/ui/icon";
 import { cn } from "@/lib/utils";
 import { GIT_PLUGIN_ID, gitContract, gitPatchKey, type ChangedFile, type DiffTarget } from "./git-contract";
-import { buildGroupedTree, filesInTreeOrder, firstFile, groupByArea } from "./tree-model";
+import { buildGroupedTree, filesInTreeOrder, firstFile } from "./tree-model";
 import { FileTree } from "./FileTree";
 import { DiffSection } from "./DiffSection";
 import { useTreeWidth } from "./use-tree-width";
-import { nextChangeOffset } from "./change-navigation";
-import { COMPARE_LABELS, useDiffOptions, type CompareMode, type DiffOptions } from "./diff-options";
+import { COMPARE_LABELS, useDiffOptions, type CompareMode, type DiffOptions } from "../shared/diff/diff-options";
+import { diffTarget, groupFiles, useGitChanges, useGitViewed, viewedIn } from "../shared/diff/git-changes";
+import { useDiffReview } from "../shared/diff/use-diff-review";
 
-/** Patches load for sections within this distance of the viewport. */
-const PRELOAD_MARGIN = "1500px 0px";
-/** How long a jump keeps its target pinned while sections above it load. */
-const ANCHOR_HOLD_MS = 1500;
-const TABBABLE = 'a[href], button:not([disabled]), input:not([disabled]), [tabindex]';
+const STICKY_HEADER_PX = 34;
 
 export function CombinedDiffTab({ environment }: ExperimentalThreadTabProps) {
   if (!environment) return <Message>This thread has no environment, so there is no diff.</Message>;
@@ -63,10 +59,7 @@ function useDiffTarget(environmentId: string, enabled: boolean, mode: CompareMod
   useEffect(() => {
     if (row?.outcome === "available" && base) localStorage.setItem(storageKey, base);
   }, [row, base, storageKey]);
-  const target = useMemo<DiffTarget | undefined>(() => {
-    if (mode === "uncommitted") return { type: "uncommitted" };
-    return base ? { type: mode, mergeBaseBranch: base } : undefined;
-  }, [mode, base]);
+  const target = useMemo(() => diffTarget(mode, base), [mode, base]);
   const problem =
     row && row.outcome !== "available"
       ? row.outcome === "unavailable"
@@ -84,37 +77,8 @@ function useDiffTarget(environmentId: string, enabled: boolean, mode: CompareMod
  */
 export function useCombinedDiffData(environmentId: string, enabled: boolean, options: DiffOptions) {
   const { target, base, problem } = useDiffTarget(environmentId, enabled, options.mode);
-  const placeholderTarget: DiffTarget = { type: "uncommitted" };
-  const files = experimental_useRpcQuery({
-    pluginId: GIT_PLUGIN_ID,
-    contract: gitContract,
-    method: "files",
-    input: { environmentId, target: target ?? placeholderTarget, ignoreWhitespace: options.ignoreWhitespace },
-    enabled: enabled && target !== undefined,
-  });
-  // In "all" mode the workspace's uncommitted list splits the combined list
-  // into Changes / Untracked / Committed groups.
-  const uncommitted = experimental_useRpcQuery({
-    pluginId: GIT_PLUGIN_ID,
-    contract: gitContract,
-    method: "files",
-    input: { environmentId, target: { type: "uncommitted" }, ignoreWhitespace: options.ignoreWhitespace },
-    enabled: enabled && options.mode === "all",
-  });
-  const viewed = experimental_useRpcQuery({
-    pluginId: GIT_PLUGIN_ID,
-    contract: gitContract,
-    method: "viewed",
-    input: { environmentId, target: target ?? placeholderTarget },
-    enabled: enabled && target !== undefined,
-  });
-  return { target, base, problem, files, uncommitted: options.mode === "all" ? uncommitted : null, viewed };
-}
-
-/** Files in the order the tree and the diff column show them. */
-export function groupFiles(target: DiffTarget, files: ChangedFile[], uncommittedFiles: ChangedFile[] | null) {
-  const local = target.type === "all" ? (uncommittedFiles ?? []) : target.type === "uncommitted" ? files : [];
-  return groupByArea(files, new Map(local.map((file) => [file.path, file])));
+  const { files, uncommitted, viewed } = useGitChanges(gitContract, environmentId, target, options, enabled);
+  return { target, base, problem, files, uncommitted, viewed };
 }
 
 type Chrome = {
@@ -291,268 +255,28 @@ function CombinedDiffView({
   viewedFiles: { path: string; revision: string }[] | undefined;
   chrome: Chrome | undefined;
 }) {
-  const [root, setRoot] = useState<HTMLDivElement | null>(null);
-  const [scroller, setScroller] = useState<HTMLDivElement | null>(null);
   const [treeHidden, setTreeHidden] = useState(() => localStorage.getItem(`${pluginId}:tree-hidden`) === "1");
-  const resize = useTreeWidth(`${pluginId}:tree-width`, root);
-  const [nearPaths, setNearPaths] = useState<ReadonlySet<string>>(() => new Set());
-  const [expandOverride, setExpandOverride] = useState<ReadonlyMap<string, boolean>>(() => new Map());
-  const [activePath, setActivePath] = useState<string | null>(null);
-  const anchorRef = useRef<{ path: string; until: number } | null>(null);
-  /**
-   * While a jump's target is loading, sections that come near wait here: each
-   * new key restarts the in-flight patch read, which kept the target blank.
-   */
-  const heldRef = useRef<{ target: string; paths: Set<string> } | null>(null);
-  const addNear = useCallback((paths: Iterable<string>) => {
-    setNearPaths((prev) => {
-      const next = new Set(prev);
-      for (const p of paths) next.add(p);
-      return next.size === prev.size ? prev : next;
-    });
-  }, []);
-  const releaseHeld = useCallback(() => {
-    const held = heldRef.current;
-    heldRef.current = null;
-    if (held) addNear(held.paths);
-  }, [addNear]);
-  const onBodySettled = useCallback(
-    (path: string) => {
-      if (heldRef.current?.target === path) releaseHeld();
-    },
-    [releaseHeld],
-  );
-
   const groups = useMemo(() => groupFiles(target, files, uncommittedFiles), [target, files, uncommittedFiles]);
   const roots = useMemo(() => buildGroupedTree(groups), [groups]);
   const ordered = useMemo(() => filesInTreeOrder(roots), [roots]);
   const groupStarts = useMemo(() => new Map(roots.map((root) => [firstFile(root)?.path, root])), [roots]);
   const initialByPath = useMemo(() => new Map(initialPatches.map((p) => [p.path, p])), [initialPatches]);
-  const viewedPaths = useMemo(() => {
-    const revisionByPath = new Map(files.map((file) => [file.path, file.revision]));
-    return new Set(
-      (viewedFiles ?? []).filter((v) => revisionByPath.get(v.path) === v.revision).map((v) => v.path),
-    );
-  }, [files, viewedFiles]);
+  const viewedPaths = useMemo(() => viewedIn(files, viewedFiles), [files, viewedFiles]);
+  const setViewed = useGitViewed(gitContract, environmentId, target);
+  const review = useDiffReview({ ordered, viewedIds: viewedPaths, setViewed, headerPx: STICKY_HEADER_PX });
+  const { activeId: activePath, viewedCount, isCollapsed, navigateToFile, goToUnviewed } = review;
+  const resize = useTreeWidth(`${pluginId}:tree-width`, review.root);
 
   const setHidden = (hidden: boolean) => {
     setTreeHidden(hidden);
     localStorage.setItem(`${pluginId}:tree-hidden`, hidden ? "1" : "0");
   };
 
-  // Viewed marks, shared with bb's Diff tab through the Git plugin.
-  const viewedInput = useMemo(() => ({ environmentId, target }), [environmentId, target]);
-  const markViewed = experimental_useRpcMutation({
-    pluginId: GIT_PLUGIN_ID,
-    contract: gitContract,
-    method: "markViewed",
-    optimistic: (input, cache) =>
-      cache.update("viewed", viewedInput, (current) => ({
-        files: [...current.files.filter((f) => f.path !== input.path), { path: input.path, revision: input.revision }],
-      })),
-  });
-  const clearViewed = experimental_useRpcMutation({
-    pluginId: GIT_PLUGIN_ID,
-    contract: gitContract,
-    method: "clearViewed",
-    optimistic: (input, cache) =>
-      cache.update("viewed", viewedInput, (current) => ({
-        files: current.files.filter((f) => f.path !== input.path),
-      })),
-  });
-  const onToggleViewed = useCallback(
-    (file: ChangedFile, nowViewed: boolean) => {
-      // A viewed file collapses; un-viewing reopens it.
-      setExpandOverride((prev) => {
-        const next = new Map(prev);
-        next.delete(file.path);
-        return next;
-      });
-      const write = nowViewed
-        ? markViewed.mutate({ environmentId, target, path: file.path, revision: file.revision })
-        : clearViewed.mutate({ environmentId, target, path: file.path });
-      write.catch((error: unknown) => {
-        // The optimistic mark rolls back on its own; tell the user it didn't stick.
-        toast.error("Couldn't update Viewed", {
-          description: error instanceof Error ? error.message : undefined,
-        });
-      });
-    },
-    [clearViewed, environmentId, markViewed, target],
-  );
-
-  const isCollapsed = useCallback(
-    (path: string) => {
-      const override = expandOverride.get(path);
-      return override === undefined ? viewedPaths.has(path) : !override;
-    },
-    [expandOverride, viewedPaths],
-  );
-  const onToggleCollapsed = useCallback(
-    (path: string) => setExpandOverride((prev) => new Map(prev).set(path, isCollapsed(path))),
-    [isCollapsed],
-  );
-
-  // Lazy sections: a section's patch loads once it comes near the viewport.
-  useEffect(() => {
-    if (!scroller) return;
-    const observer = new IntersectionObserver(
-      (records) => {
-        const entering = records.filter((r) => r.isIntersecting).map((r) => (r.target as HTMLElement).dataset.path!);
-        if (entering.length === 0) return;
-        const held = heldRef.current;
-        if (held) entering.forEach((p) => held.paths.add(p));
-        else addNear(entering);
-      },
-      { root: scroller, rootMargin: PRELOAD_MARGIN },
-    );
-    scroller.querySelectorAll("section[data-path]").forEach((el) => observer.observe(el));
-    return () => observer.disconnect();
-  }, [scroller, ordered, addNear]);
-
-  const sectionElement = useCallback(
-    (path: string) => scroller?.querySelector<HTMLElement>(`section[data-path="${CSS.escape(path)}"]`) ?? null,
-    [scroller],
-  );
-
-  const scrollToPath = useCallback(
-    (path: string) => {
-      const el = sectionElement(path);
-      if (!scroller || !el) return;
-      scroller.scrollTop = el.offsetTop;
-    },
-    [scroller, sectionElement],
-  );
-
-  // Scroll sync: the current file is the last section whose top has passed the viewport top.
-  const updateActive = useCallback(() => {
-    if (!scroller) return;
-    const anchor = anchorRef.current;
-    if (anchor && anchor.until > performance.now()) {
-      scrollToPath(anchor.path);
-      setActivePath(anchor.path);
-      return;
-    }
-    const sections = scroller.querySelectorAll<HTMLElement>("section[data-path]");
-    const top = scroller.scrollTop + 4;
-    let lo = 0;
-    let hi = sections.length - 1;
-    let found = 0;
-    while (lo <= hi) {
-      const mid = (lo + hi) >> 1;
-      if (sections[mid]!.offsetTop <= top) {
-        found = mid;
-        lo = mid + 1;
-      } else hi = mid - 1;
-    }
-    setActivePath(sections[found]?.dataset.path ?? null);
-  }, [scroller, scrollToPath]);
-
-  useEffect(() => {
-    if (!scroller) return;
-    let frame = 0;
-    const onScroll = () => {
-      cancelAnimationFrame(frame);
-      frame = requestAnimationFrame(updateActive);
-    };
-    // A user scroll releases a jump's pinned target.
-    const release = () => {
-      anchorRef.current = null;
-      releaseHeld();
-    };
-    scroller.addEventListener("scroll", onScroll, { passive: true });
-    scroller.addEventListener("wheel", release, { passive: true });
-    scroller.addEventListener("touchstart", release, { passive: true });
-    scroller.addEventListener("pointerdown", release, { passive: true });
-    // Sections above a jump target change height as their patches load.
-    const content = scroller.firstElementChild;
-    const resizeObserver = new ResizeObserver(onScroll);
-    if (content) resizeObserver.observe(content);
-    updateActive();
-    return () => {
-      cancelAnimationFrame(frame);
-      scroller.removeEventListener("scroll", onScroll);
-      scroller.removeEventListener("wheel", release);
-      scroller.removeEventListener("touchstart", release);
-      scroller.removeEventListener("pointerdown", release);
-      resizeObserver.disconnect();
-    };
-  }, [scroller, updateActive, releaseHeld]);
-
-  const navigateToFile = useCallback(
-    (path: string) => {
-      setExpandOverride((prev) => (isCollapsed(path) ? new Map(prev).set(path, true) : prev));
-      if (!nearPaths.has(path)) {
-        releaseHeld();
-        heldRef.current = { target: path, paths: new Set() };
-        addNear([path]);
-      }
-      anchorRef.current = { path, until: performance.now() + ANCHOR_HOLD_MS };
-      setActivePath(path);
-      requestAnimationFrame(() => scrollToPath(path));
-    },
-    [isCollapsed, scrollToPath, nearPaths, releaseHeld, addNear],
-  );
-
-  // Tab between the tree and the current file. The browser's own order would
-  // land on the first rendered file and scroll the diff away from the reader.
-  const onTab = (event: ReactKeyboardEvent<HTMLDivElement>) => {
-    const focused = document.activeElement;
-    if (!root || !scroller || !(focused instanceof HTMLElement)) return;
-    const activeToggle = activePath
-      ? sectionElement(activePath)?.querySelector<HTMLElement>("[data-section-toggle]")
-      : null;
-    if (event.shiftKey) {
-      if (focused !== activeToggle) return;
-      const treeRow = root.querySelector<HTMLElement>('[role="tree"] [tabindex="0"]');
-      if (!treeRow) return;
-      event.preventDefault();
-      treeRow.focus();
-      return;
-    }
-    if (!activeToggle || scroller.contains(focused)) return;
-    const tabbable = [...root.querySelectorAll<HTMLElement>(TABBABLE)].filter(
-      (el) => el.tabIndex >= 0 && el.getClientRects().length > 0,
-    );
-    const next = tabbable[tabbable.indexOf(focused) + 1];
-    if (!next || !scroller.contains(next)) return;
-    event.preventDefault();
-    activeToggle.focus({ preventScroll: true });
-  };
-
-  /** Jumps to the next (or previous) file not marked Viewed, wrapping around. */
-  const goToUnviewed = (direction: 1 | -1) => {
-    const from = activePath ? ordered.findIndex((file) => file.path === activePath) : -1;
-    for (let step = 1; step <= ordered.length; step++) {
-      const file = ordered[(((from + direction * step) % ordered.length) + ordered.length) % ordered.length]!;
-      if (!viewedPaths.has(file.path)) return navigateToFile(file.path);
-    }
-  };
-
-  // F7 / Shift+F7: next / previous change across the whole combined diff.
-  // N / Shift+N: next / previous file not marked Viewed.
-  const onKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
-    if (event.key === "Tab" && !event.metaKey && !event.ctrlKey && !event.altKey) return onTab(event);
-    const typing = event.target instanceof HTMLElement && event.target.closest("input, textarea, select, [contenteditable]");
-    if ((event.key === "n" || event.key === "N") && !typing && !event.metaKey && !event.ctrlKey && !event.altKey) {
-      event.preventDefault();
-      goToUnviewed(event.shiftKey ? -1 : 1);
-      return;
-    }
-    if (event.key !== "F7" || event.metaKey || event.ctrlKey || event.altKey || !scroller) return;
-    event.preventDefault();
-    anchorRef.current = null;
-    const offset = nextChangeOffset(scroller, event.shiftKey ? -1 : 1);
-    if (offset !== null) scroller.scrollTop = offset;
-  };
-
-  const viewedCount = ordered.filter((f) => viewedPaths.has(f.path)).length;
-
   return (
     <div
-      ref={setRoot}
+      ref={review.setRoot}
       className="flex h-full min-h-0 flex-col bg-background text-foreground"
-      onKeyDown={onKeyDown}
+      onKeyDown={review.onKeyDown}
       data-testid="combined-diff"
     >
       <div className="flex shrink-0 items-center gap-2 border-b border-border px-2 py-1.5 text-xs">
@@ -624,7 +348,7 @@ function CombinedDiffView({
           />
         )}
         <div
-          ref={setScroller}
+          ref={review.setScroller}
           tabIndex={-1}
           className="relative min-h-0 min-w-0 flex-1 overflow-auto outline-none"
           data-testid="combined-diff-scroller"
@@ -636,13 +360,13 @@ function CombinedDiffView({
                   file={file}
                   patchKey={gitPatchKey(environmentId, target, options.ignoreWhitespace, file)}
                   initialPatch={initialByPath.get(file.path)}
-                  near={nearPaths.has(file.path)}
+                  near={review.nearIds.has(file.path)}
                   collapsed={isCollapsed(file.path)}
                   viewed={viewedPaths.has(file.path)}
                   active={activePath === file.path}
-                  onToggleCollapsed={onToggleCollapsed}
-                  onToggleViewed={onToggleViewed}
-                  onBodySettled={onBodySettled}
+                  onToggleCollapsed={review.onToggleCollapsed}
+                  onToggleViewed={review.onToggleViewed}
+                  onBodySettled={review.onBodySettled}
                   view={options.view}
                   environmentId={environmentId}
                 />

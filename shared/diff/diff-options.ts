@@ -1,15 +1,13 @@
 import { useCallback, useSyncExternalStore } from "react";
-import { z } from "zod";
 import { experimental_usePluginId } from "@get-bb/plugin-sdk/app";
 
-const optionsSchema = z.object({
+export type CompareMode = "all" | "branch_committed" | "uncommitted";
+export type DiffOptions = {
   /** Which changes to show; the base branch comes from git status. */
-  mode: z.enum(["all", "branch_committed", "uncommitted"]),
-  ignoreWhitespace: z.boolean(),
-  view: z.enum(["unified", "split"]),
-});
-export type DiffOptions = z.infer<typeof optionsSchema>;
-export type CompareMode = DiffOptions["mode"];
+  mode: CompareMode;
+  ignoreWhitespace: boolean;
+  view: "unified" | "split";
+};
 
 const DEFAULTS: DiffOptions = { mode: "all", ignoreWhitespace: false, view: "unified" };
 
@@ -18,6 +16,13 @@ export const COMPARE_LABELS: Record<CompareMode, string> = {
   branch_committed: "Committed",
   uncommitted: "Uncommitted",
 };
+
+function isOptions(value: unknown): value is DiffOptions {
+  if (typeof value !== "object" || value === null) return false;
+  const { mode, ignoreWhitespace, view } = value as Record<string, unknown>;
+  return typeof mode === "string" && Object.hasOwn(COMPARE_LABELS, mode)
+    && typeof ignoreWhitespace === "boolean" && (view === "unified" || view === "split");
+}
 
 // One store per page: the tab, the popup and the prefetch must agree on the
 // options, or the prefetch warms reads the view never makes.
@@ -32,7 +37,8 @@ function read(key: string): DiffOptions {
   if (raw !== null) {
     try {
       // Stored by an older version or edited by hand: start from defaults.
-      value = optionsSchema.catch(DEFAULTS).parse(JSON.parse(raw));
+      const stored: unknown = JSON.parse(raw);
+      if (isOptions(stored)) value = stored;
     } catch {
       value = DEFAULTS;
     }

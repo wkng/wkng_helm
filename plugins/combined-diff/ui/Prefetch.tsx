@@ -2,8 +2,9 @@ import { useEffect, useMemo, useState } from "react";
 import { experimental_useRpcKeyedQuery, type ExperimentalThreadHeaderRowProps } from "@get-bb/plugin-sdk/app";
 import { GIT_PLUGIN_ID, gitContract, gitPatchKey } from "./git-contract";
 import { buildGroupedTree, filesInTreeOrder } from "./tree-model";
-import { groupFiles, useCombinedDiffData } from "./CombinedDiff";
-import { useDiffOptions } from "./diff-options";
+import { useCombinedDiffData } from "./CombinedDiff";
+import { useDiffOptions } from "../shared/diff/diff-options";
+import { groupFiles } from "../shared/diff/git-changes";
 
 /** Patches warmed for the top of the diff, so opening it shows code at once. */
 const PREFETCH_PATCHES = 8;

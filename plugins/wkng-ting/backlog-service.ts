@@ -1,6 +1,5 @@
 import { z } from "zod";
 import { cliCommand, experimental_BbHttpError, type BbPluginApi } from "@get-bb/plugin-sdk";
-import { createCodeReader, type TicketCode } from "./code.ts";
 import { effort, effortGuidance, efforts } from "./effort.ts";
 import { approvedSpecialists, resolveSpecialists, selectionGuidance, specialistNames, type SpecialistConfig } from "./execution-skills.ts";
 import { changedSince, specManager, type Headline, type Plan } from "./spec-manager.ts";
@@ -12,9 +11,10 @@ import { openSpecPull, readSpecPull, openPlanningDraft } from "./shared-pr.ts";
 import { ticketStack } from "./stack.ts";
 import { inspectPull, pullState, type Review } from "./ticket-sync.ts";
 import { createGitHub, githubAnswers } from "./github.ts";
-import { createGit, requireSpecBranch, fetchBranch, githubRepository, originUrl } from "./git.ts";
+import { createGit, requireSpecBranch, fetchBranch, fetchPull, githubRepository, originUrl } from "./git.ts";
+import { missingCommits, pullChanges, ticketChanges, worktreeBase } from "./ticket-changes.ts";
 import { defaultBranch } from "./remote-files.ts";
-import type { TrackerConfig } from "./rpc.ts";
+import type { ChangesOfSpec, ChangesOfTicket, TrackerConfig } from "./rpc.ts";
 import type { Job } from "./run-queue.ts";
 import type { CarryOn, PublicationStore, SpecPr } from "./ting.ts";
 import { bugsIn, canGoOn, phaseSince, questionOf, requestedChanges, type RunRecord, type RunTicket } from "./run-record.ts";
@@ -372,6 +372,9 @@ export function backlogService(bb: BbPluginApi, ops: {
       const head = pr.head.sha;
       const holds = async (tip: string, commit: string) => tip === commit ||
         createGitHub(repository, githubToken, AbortSignal.timeout(30000)).contains(tip, commit);
+      // A review of commits that were added to the PR later: they are this ticket's work too.
+      const reviewed = run.outcome?.kind === "approved" ? run.outcome.commit : null;
+      if (reviewed && store.commitsOf([id]).at(-1)?.tip !== reviewed && await holds(head, reviewed)) store.saveCommits(id, repository, { base: run.baseCommit, tip: reviewed });
       return save(store.spec(t.spec).strategy === "single" ? await sharedVerdict(note, head, run, votes, holds) : note, head);
     }
     if (pr.head.sha !== local || pr.head.ref !== run.branch || pr.state !== "open" || !worktree)
@@ -384,9 +387,9 @@ export function backlogService(bb: BbPluginApi, ops: {
       if (!previous || parent.base !== pr.base.ref || !parent.parentTip || parent.parentTip !== pr.base.sha || parent.parentTip === local)
         throw Error("PR must target the current stack tip.");
       await createGit("", async () => "").requireAncestor(worktree, parent.parentTip, local);
-      return save(note, local, { spec: t.spec, project: t.project, repository, number, base: parent.base, branch: run.branch, anchor: local }, previous);
+      return save(note, local, { spec: t.spec, project: t.project, repository, number, base: parent.base, branch: run.branch, anchor: local, from: run.baseCommit }, previous);
     }
-    return save(note, local, { spec: t.spec, project: t.project, repository, number, base, branch: run.branch, anchor: local });
+    return save(note, local, { spec: t.spec, project: t.project, repository, number, base, branch: run.branch, anchor: local, from: run.baseCommit });
   }
 
   /**
@@ -558,6 +561,111 @@ export function backlogService(bb: BbPluginApi, ops: {
     await followPulls();
     // A review takes many minutes, so nothing waits for it here.
     void finals.check().catch(error => bb.log.error(`Final review: ${error}`));
+  }
+
+  /** The project's checkout when it holds this repository's commits. Reads only what is on this machine. */
+  async function checkoutOf(project: string, repository: string) {
+    const source = (await bb.sdk.projects.get({ projectId: project })).sources.find(s => s.isDefault);
+    if (!source || githubRepository(await originUrl(source.path) ?? "")?.toLowerCase() !== repository.toLowerCase())
+      throw Error(`The project’s checkout is not ${repository}. Check the repository in the project’s settings.`);
+    return source.path;
+  }
+
+  /** Gets commits that the checkout lacks from the PRs that hold them. Returns whether it has them all now. */
+  async function haveCommits(project: string, repository: string, checkout: string, commits: string[], pulls: number[], signal: AbortSignal) {
+    let missing = await missingCommits(checkout, commits);
+    for (const number of new Set(pulls)) {
+      if (!missing.length) break;
+      const { githubToken } = await destination(project);
+      await fetchPull(checkout, `https://github.com/${repository}.git`, githubToken, number, signal);
+      missing = await missingCommits(checkout, commits);
+    }
+    return !missing.length;
+  }
+
+  /** The commits of a spec's tickets in one repository, and the branch its PR merges into. */
+  function publishedIn(plan: ReturnType<typeof store.list>[number], repository: string) {
+    const same = (other: string) => other.toLowerCase() === repository.toLowerCase();
+    const pulls = store.pullsOf(plan).filter(p => same(p.repository));
+    return {
+      commits: store.commitsOf(plan.tickets.map(t => t.id)).filter(c => same(c.repository)),
+      pulls: pulls.map(p => p.number),
+      trunk: plan.pulls.find(p => same(p.repository))?.base ?? pulls.find(p => p.target)?.target ?? null,
+    };
+  }
+
+  /** The lines that the last finished review points at. */
+  const lookOf = (run: RunRecord | null) => run?.rounds.filter(r => r.finishedAt).at(-1)?.look ?? [];
+
+  /** The worktree a ticket is being built in; null when there is none, or not any more. */
+  async function worktreeOf(run: RunRecord | null) {
+    if (!run?.implementer || !run.baseCommit) return null;
+    const missing = (error: unknown) => {
+      if (error instanceof experimental_BbHttpError && error.status === 404) return null;
+      throw error;
+    };
+    const thread = await bb.sdk.threads.get({ threadId: run.implementer.threadId }).catch(missing);
+    const env = thread?.environmentId ? await bb.sdk.environments.get({ environmentId: thread.environmentId }).catch(missing) : null;
+    return thread?.environmentId && env?.path && env.isWorktree && env.status === "ready"
+      ? { environmentId: thread.environmentId, base: run.baseCommit, branch: env.branchName } : null;
+  }
+
+  async function changesOfTicket({ ticket, ignoreWhitespace }: { ticket: number; ignoreWhitespace: boolean }, signal: AbortSignal): Promise<ChangesOfTicket> {
+    const t = store.ticket(ticket);
+    const plan = store.list().find(s => s.id === t.spec)!;
+    if (!t.project) return { kind: "none" };
+    const own = store.commitsOf([t.id]);
+    const worktree = t.pr ? null : await worktreeOf(await recordOf(t));
+    if (worktree) {
+      const repository = await repositoryOf(t.project);
+      const { commits, trunk } = publishedIn(plan, repository ?? "");
+      const base = repository && worktree.branch ? await worktreeBase(await checkoutOf(t.project, repository), {
+        base: worktree.base, branch: worktree.branch, others: commits.filter(c => c.ticket !== t.id), trunk,
+      }) : worktree.base;
+      return { kind: "worktree", environmentId: worktree.environmentId, base };
+    }
+    const repository = own.at(-1)?.repository;
+    if (!repository) return t.pr ? { kind: "unsaved", reason: "It was published before Ting kept each ticket’s commits." } : { kind: "none" };
+    const { commits, pulls, trunk } = publishedIn(plan, repository);
+    const ranges = own.filter(c => c.repository.toLowerCase() === repository.toLowerCase());
+    const checkout = await checkoutOf(t.project, repository);
+    const numbers = [...(inRepository(t.pr, repository) ? [Number(t.pr!.split("/").pop())] : []), ...pulls];
+    if (!await haveCommits(t.project, repository, checkout, ranges.flatMap(c => [c.base, c.tip]), numbers, signal))
+      return { kind: "unsaved", reason: "Its commits are no longer in the pull request." };
+    // Another ticket's commits only say whose merged work this is. One that is gone can't have been merged here.
+    const gone = new Set(await missingCommits(checkout, commits.map(c => c.tip)));
+    return { kind: "commits", files: await ticketChanges(checkout, { ranges, others: commits.filter(c => c.ticket !== t.id && !gone.has(c.tip)), trunk, ignoreWhitespace }), look: lookOf(await recordOf(t)) };
+  }
+
+  /** Everything the spec's PRs change, per ticket. */
+  async function changesOfSpec({ spec, ignoreWhitespace }: { spec: number; ignoreWhitespace: boolean }, signal: AbortSignal): Promise<ChangesOfSpec> {
+    const plan = store.list().find(s => s.id === spec);
+    if (!plan) throw Error(`S-${spec} no longer exists.`);
+    const groups: ChangesOfSpec["groups"] = [];
+    for (const pull of store.pullsOf(plan)) {
+      if (pull.state === "closed") continue;
+      const project = pull.project ?? await planningProject(plan);
+      if (!project) throw Error(`Choose a project for ${pull.repository}.`);
+      const { githubToken } = await destination(project);
+      const { head, base: trunk, baseCommit } = await pullState(pull.repository, githubToken, pull.number);
+      if (!baseCommit) throw Error(`GitHub did not say what PR #${pull.number} is compared with.`);
+      const checkout = await checkoutOf(project, pull.repository);
+      const { commits } = publishedIn(plan, pull.repository);
+      if (!await haveCommits(project, pull.repository, checkout, [head], [pull.number], signal))
+        throw Error(`Couldn’t fetch PR #${pull.number}. Try again.`);
+      // The trunk can be ahead of both the checkout and the PR.
+      if ((await missingCommits(checkout, [baseCommit])).length)
+        await fetchBranch(checkout, `https://github.com/${pull.repository}.git`, githubToken, trunk, signal);
+      const gone = new Set(await missingCommits(checkout, commits.flatMap(c => [c.base, c.tip])));
+      const found = await pullChanges(checkout, { head, baseCommit, trunk, ignoreWhitespace, tickets: plan.tickets.map(t => ({
+        id: t.id, done: t.status === "done", ranges: commits.filter(c => c.ticket === t.id && !gone.has(c.base) && !gone.has(c.tip)),
+      })) });
+      for (const g of found) {
+        const t = plan.tickets.find(t => t.id === g.ticket);
+        groups.push({ ...g, repository: pull.repository, look: t ? lookOf(await recordOf(t)) : [] });
+      }
+    }
+    return { groups };
   }
 
   // Check again immediately before queue admission, after every asynchronous lookup.
@@ -1276,7 +1384,7 @@ ${spec.body}`,
         throw Error("The ticket assignment changed.");
       return store.codePull(t, repository);
     },
-    commands, passed: store.passed, publication, linkedPlan: store.linkedPlan,
+    commands, passed: store.passed, changesOfTicket, changesOfSpec, publication, linkedPlan: store.linkedPlan,
     async newIdea(project: string, idea: string, skill: GrillSkill, stacked = false) {
       const spec = saveSpec({ strategy: stacked ? "stacked" : "single", title: idea.trim().split("\n")[0].slice(0, 200), body: idea, planningProject: project }, "idea");
       try {
@@ -1284,21 +1392,6 @@ ${spec.body}`,
       } catch (error) {
         throw new Error(`Saved S-${spec.id} in Drafts. Open it to resume planning. ${error instanceof Error ? error.message : String(error)}`);
       }
-    },
-    async code(key: { project: string; spec: string; ticket: string }, signal: AbortSignal): Promise<TicketCode> {
-      const t = store.ticket(Number(key.ticket.slice(2)));
-      const none = (reason: string) => ({ source: null, reason, alsoResolves: [], files: [], truncated: false });
-      if (key.spec !== runId(t).spec) return none("The ticket belongs to a different spec.");
-      if (t.project !== key.project) return none("The ticket assignment changed. Reopen this ticket.");
-      const tracker = await ops.requireTracker(key.project);
-      const code = tracker.kind === "github" ? tracker : tracker.code;
-      if (!code) return none("Set a repository in the target project to view code.");
-      const number = store.codePull(t, code.repository);
-      if (!number) return none(t.pr ? "The linked pull request belongs to a different repository." : "No pull request linked yet.");
-      const reader = createCodeReader(code.repository, await ghToken(code.githubUser), signal);
-      const diff = await reader.pullRequest(number);
-      const scope = store.spec(t.spec).strategy === "single" ? { sharedSpec: key.spec } : {};
-      return { ...diff, ...scope, reason: null, alsoResolves: [] };
     },
   };
 }

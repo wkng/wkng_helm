@@ -262,7 +262,7 @@ test("Code finds the shared PR for a ticket without its own link, only in the as
 test("sync adopts a linked root once and only its current approval releases the next ticket", () => {
   const { store } = setup();
   const plan = store.saveSpec({ title: "Work", strategy: "stacked", body: "" });
-  const link = { spec: plan.id, project: "proj_web", repository: "team/web", number: 104, branch: "worker", base: "main", anchor: "one" };
+  const link = { spec: plan.id, project: "proj_web", repository: "team/web", number: 104, branch: "worker", base: "main", anchor: "one", from: "base" };
   store.linkPull(link, plan.revision);
   const t = store.saveTicket({ spec: plan.id, project: link.project, title: "Work", body: "", status: "ready" });
   const next = store.saveTicket({ spec: plan.id, project: link.project, title: "Next", body: "", status: "ready", after: t.id });
@@ -288,7 +288,7 @@ test("sync adopts a linked root once and only its current approval releases the 
 test("a verified follow-up branch is recorded once above the existing stack root", () => {
   const { store } = setup();
   const plan = store.saveSpec({ title: "Work", strategy: "stacked", body: "" });
-  const root = { spec: plan.id, project: "proj_web", repository: "team/web", number: 104, branch: "worker", base: "main", anchor: "one" };
+  const root = { spec: plan.id, project: "proj_web", repository: "team/web", number: 104, branch: "worker", base: "main", anchor: "one", from: "base" };
   store.linkPull(root, plan.revision);
   const a = store.saveTicket({ spec: plan.id, project: root.project, title: "A", body: "", status: "ready" });
   const b = store.saveTicket({ spec: plan.id, project: root.project, title: "B", body: "", status: "ready", after: a.id });
@@ -303,7 +303,7 @@ test("a verified follow-up branch is recorded once above the existing stack root
 test("merging a ticket into the open spec PR releases the next ticket without approving the spec PR", () => {
   const { store } = setup();
   const plan = store.saveSpec({ title: "Work", strategy: "stacked", body: "" });
-  const root = { spec: plan.id, project: "proj_web", repository: "Team/web", number: 104, branch: "worker", base: "main", anchor: "one" };
+  const root = { spec: plan.id, project: "proj_web", repository: "Team/web", number: 104, branch: "worker", base: "main", anchor: "one", from: "base" };
   store.linkPull(root, plan.revision);
   const add = (title: string, after: number | null) =>
     store.saveTicket({ spec: plan.id, project: root.project, title, body: "", status: "ready", after });
@@ -450,4 +450,21 @@ test("upgrading keeps the approved text of a spec, and leaves it unknown when th
   assert.equal(store.oldText(store.spec(1)), null);
   assert.deepEqual(store.oldText(store.spec(2)), { title: null, body: null });
   assert.deepEqual(store.oldText(store.saveSpec({ ...store.spec(1), body: "Other" })), { title: "Same", body: "Scope" });
+});
+
+test("upgrading keeps published tickets, which have no commits of their own until they run again", () => {
+  const db = new DatabaseSync(":memory:");
+  const old = migrations.slice(0, migrations.findIndex(sql => sql.includes("CREATE TABLE ticket_commits")));
+  for (const sql of old) db.exec(sql);
+  db.exec("INSERT INTO specs(id,title,body,revision) VALUES (1,'Checkout','Scope',2)");
+  db.exec("INSERT INTO tickets(id,spec,title,body,project,status,pr,revision) VALUES (4,1,'Pay','Do it','proj_web','done','https://github.com/team/web/pull/7',3)");
+  for (const sql of migrations.slice(old.length)) db.exec(sql);
+  const store = createBacklog(db);
+  const { status, pr, revision, title } = store.ticket(4);
+  assert.deepEqual([status, pr, revision, title], ["done", "https://github.com/team/web/pull/7", 3, "Pay"]);
+  assert.deepEqual(store.commitsOf([4]), []);
+  store.passed(4, "team/web", 7, { base: "a", tip: "b" });
+  assert.deepEqual(store.commitsOf([4]).map(c => [c.base, c.tip]), [["a", "b"]]);
+  store.remove({ kind: "spec", id: 1, revision: store.spec(1).revision, tickets: [{ id: 4, revision: store.ticket(4).revision }] });
+  assert.deepEqual(store.commitsOf([4]), []);
 });

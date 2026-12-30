@@ -23,7 +23,23 @@ export function Back({ label, onClick }: { label: string; onClick(): void }) {
   );
 }
 
-export function PageFrame({ back, title, heading, actions, alert, gap, children }: {
+export function PageHeader({ back, title, sub, actions, alert }: { back: ReactNode; title: string; sub?: ReactNode; actions?: ReactNode; alert?: ReactNode }) {
+  return (
+    <header className="flex flex-col gap-3.5">
+      {back}
+      <div className="flex flex-col items-start gap-5 @min-[1000px]:flex-row @min-[1000px]:justify-between @min-[1000px]:gap-10">
+        <div className="flex min-w-0 flex-col gap-2">
+          <h1 className={cn("text-[32px] leading-9.5 font-semibold tracking-[-0.028em] wrap-anywhere", strong)}>{title}</h1>
+          {sub && <p className={cn("text-[14px] leading-5", secondary)}>{sub}</p>}
+        </div>
+        {actions && <div className="relative flex w-full flex-wrap items-center gap-2.5 @min-[1000px]:w-auto @min-[1000px]:shrink-0">{actions}</div>}
+      </div>
+      {alert}
+    </header>
+  );
+}
+
+export function PageFrame({ heading, gap, children, ...header }: {
   back: ReactNode; title: string; heading?: Heading; actions?: ReactNode; alert?: ReactNode;
   /** Between the header and what follows, on a wide screen. */
   gap: string; children: ReactNode;
@@ -31,20 +47,10 @@ export function PageFrame({ back, title, heading, actions, alert, gap, children 
   return (
     <div className="@container h-full overflow-y-auto">
       <div className={cn("flex min-h-full flex-col gap-7 px-4 pt-6 pb-12 @min-[1000px]:px-10 @min-[1000px]:pt-7", gap)}>
-        <header className="flex flex-col gap-3.5">
-          {back}
-          <div className="flex flex-col items-start gap-5 @min-[1000px]:flex-row @min-[1000px]:justify-between @min-[1000px]:gap-10">
-            <div className="flex min-w-0 flex-col gap-2">
-              <h1 className={cn("text-[32px] leading-9.5 font-semibold tracking-[-0.028em] wrap-anywhere", strong)}>{title}</h1>
-              {heading && <p className={cn("text-[14px] leading-5", secondary)}>
-                <span className={cn("font-medium", toneText[heading.tone])}>{heading.label}</span>
-                {heading.details.map(detail => ` · ${detail}`)}
-              </p>}
-            </div>
-            {actions && <div className="relative flex w-full flex-wrap items-center gap-2.5 @min-[1000px]:w-auto @min-[1000px]:shrink-0">{actions}</div>}
-          </div>
-          {alert}
-        </header>
+        <PageHeader {...header} sub={heading && <>
+          <span className={cn("font-medium", toneText[heading.tone])}>{heading.label}</span>
+          {heading.details.map(detail => ` · ${detail}`)}
+        </>} />
         {children}
       </div>
     </div>
@@ -60,7 +66,7 @@ export const buttonLook = (primary?: true) => primary
 export function ActionButton({ action, busy, act, className }: { action: Action; busy: boolean; act(action: Action): void; className?: string }) {
   const navigate = useBbNavigate();
   if (action.do === "link") return <UrlLink href={action.url} className={className ?? buttonLook(action.primary)}>{action.label}</UrlLink>;
-  const opens = action.do === "thread" || action.do === "view" || action.do === "readReview" || action.do === "edit" || action.do === "changes";
+  const opens = action.do === "thread" || action.do === "view" || action.do === "code" || action.do === "readReview" || action.do === "edit" || action.do === "changes";
   return (
     <button type="button" disabled={busy && !opens} className={className ?? buttonLook(action.primary)}
       onClick={() => action.do === "thread" ? navigate.toThread(action.thread) : act(action)}>

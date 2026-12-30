@@ -40,16 +40,7 @@ export function CodeView({ input, canSplit }: { input: Key; canSplit: boolean })
   if (error) return <p className="px-6 py-4 text-sm text-destructive">{error.message} {refresh}</p>;
   if (!data) return null;
   if (!data.source) return <p className="px-6 py-4 text-sm text-muted-foreground">{data.reason}</p>;
-  return <>
-    {data.sharedSpec && data.source.pr && (
-      <div className="flex items-center gap-2 border-b border-border px-6 py-2 text-xs text-muted-foreground">
-        <UrlLink href={data.source.pr.url} className="shrink-0 text-foreground hover:underline">PR #{data.source.pr.number}</UrlLink>
-        <span className="flex-1">All changes on {data.sharedSpec}’s shared PR. Local changes are excluded.</span>
-        {refresh}
-      </div>
-    )}
-    <Review code={data} input={input} canSplit={canSplit} />
-  </>;
+  return <Review code={data} input={input} canSplit={canSplit} />;
 }
 
 function Review({ code, input, canSplit }: { code: Code; input: Key; canSplit: boolean }) {

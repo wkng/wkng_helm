@@ -19,6 +19,7 @@ export type Action = { label: string; primary?: true } & (
   | { do: "reReview"; ticket: number }
   | { do: "thread"; thread: string }
   | { do: "link"; url: string }
+  | { do: "code" }
   | { do: "view"; ticket: number; view: TicketView | null }
 );
 export type Heading = { label: string; tone: Tone; details: string[] };
@@ -92,12 +93,18 @@ const secondary = ({ primary: _, ...action }: Action) => action as Action;
 /** The button that starts work, while there is a ticket to start. */
 const starts = (spec: Spec, action: Action & { do: "run" | "resume" }): Action[] => selection(spec, action.do, false).length ? [action] : [];
 
-/** A spec whose tickets share one pull request shows it from any of them. */
-function specCode(spec: Spec): Action[] {
-  const url = openPulls(spec)[0]?.url.toLowerCase();
-  const t = spec.tickets.find(t => t.pr?.toLowerCase() === url) ?? spec.tickets.find(t => t.pr);
-  return t ? [{ do: "view", label: "Code changes", ticket: t.id, view: "code" }] : [];
-}
+/** Whether a pull request holds code of this spec. */
+export const hasCode = (spec: Spec) => spec.pullRequests.some(p => p.state !== "closed");
+const specCode = (spec: Spec): Action[] => hasCode(spec) ? [{ do: "code", label: "Code changes" }] : [];
+
+/** The buttons on the code changes of a spec. */
+export const specCodeActions = (spec: Spec): Action[] =>
+  [...openThread(spec.thread), ...openPulls(spec).map(p => ({ ...openPull(p.url), primary: true as const }))];
+/** The same for one ticket. Its pull request may hold other tickets too, so it is never the main button. */
+export const ticketCodeActions = (t: Ticket): Action[] => [...openThread(t.run?.thread), ...(t.pr ? [openPull(t.pr)] : [])];
+
+/** Who answers a question about a line: the builder, or the spec's thread once the builder is finished and its worktree gone. */
+export const threadToAsk = (spec: Spec, t: Ticket) => t.status === "done" ? spec.thread : t.run?.thread ?? spec.thread;
 
 /** The user approved an earlier text, so nothing new starts until they continue with this one. */
 export const rewordedSpec = (spec: Spec) => spec.oldText !== null && !isDone(spec);
@@ -360,9 +367,9 @@ export function ticketEvents(t: Ticket, run: Run | null, now: Date): Event[] {
 }
 
 /** The files a ticket has changed, as far as its run knows. */
-export function ticketFiles(t: Ticket, run: Run | null, live: number | null): { label: string; files: number; view: "code" | "run" } | null {
+export function ticketFiles(t: Ticket, run: Run | null, live: number | null): { label: string; files: number } | null {
   const reviewed = run?.rounds.at(-1);
-  if (reviewed) return { label: "Code changes", files: reviewed.files, view: "code" };
-  return t.running && live ? { label: "Code so far", files: live, view: "run" } : null;
+  if (reviewed) return { label: "Code changes", files: reviewed.files };
+  return t.running && live ? { label: "Code so far", files: live } : null;
 }
 

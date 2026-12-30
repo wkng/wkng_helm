@@ -178,6 +178,13 @@ the rest, such as editing it or adding a ticket. A ticket opens on its own page:
 and code changes. An item on the checklist gets a tick when a review confirmed it. **Open thread** goes to the planning thread on a
 spec and to the builder on a ticket.
 
+**Code changes** on a ticket shows only what that ticket changed. While it is being built, that is its worktree compared with the commit
+it started from. After its review it is the commits Ting saved when it published the ticket, so it can still be read when the worktree is
+gone. Ting reads them from the project’s checkout and fetches missing ones, but never changes its files, branch or index. A ticket from
+before Ting saved commits says so and links to the spec. **Code changes** on a spec, under **⋯**, shows its open and merged PRs per
+ticket. Work that belongs to no ticket is under **Other changes**. Files you mark as viewed are marked in both. On a wide screen, choose
+line numbers to ask the agent about those lines.
+
 Specs and tickets live in the plugin’s SQLite database on this bb server. Inside a spec, the sidebar and its search show specs planned in the
 selected project or with tickets targeting it. Choose **All projects** to see the shared backlog.
 **Edit spec** changes its name, its text and the project for new tickets. If someone else changes the same spec or ticket while you edit, Ting shows
@@ -360,7 +367,7 @@ Keep the PR open until the spec is complete. A human marks it ready and merges i
   blockers and PR beside them. These boards read GitHub issues (a spec is an issue with sub-issues) or legacy markdown files in the
   repository (`<folder>/<spec>/spec.md` and `issues/NN-*.md`, status from `Status:`). Ting reads
   managed specs from their open PRs on GitHub and other specs from the base branch.
-  A ticket's Code tab takes the page: the reviewer's Where to look (up to 5 `file:line — note`
+  On these boards a ticket's Code tab takes the page: the reviewer's Where to look (up to 5 `file:line — note`
   lines from the last review round; each opens its file at that line), its changed files as a
   folder tree under flagged (the files Where to look names), source, tests ("all pass" when the
   run's last test command passed) and generated (hidden), each diff in bb's viewer, "1 of N flagged"
