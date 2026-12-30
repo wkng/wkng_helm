@@ -1869,6 +1869,30 @@ test("a pull request that another repository waits for has to pass its own check
   assert.deepEqual(await f.queued(3), ["T-1", "T-1", "T-2"]);
 });
 
+test("resuming a paused spec that waits for another repository's pull request fixes its failed check, and goes on after the merge", async t => {
+  const f = await planned(t);
+  await f.handlers.saveTicket({ ...withoutState(await f.ticket(f.a)), project: "proj_api" });
+  await f.start();
+  await f.queued(1);
+  await f.control("pause");
+  f.pass();
+  f.api.checks(200, FAILED);
+  await f.reconcileLater();
+  assert.equal((await f.board()).state.state, "Paused");
+  assert.deepEqual(await f.queued(1), ["T-1"]);
+  const { id, revision } = await f.board();
+  await f.handlers.manageSpec({ id, revision, action: "next", limit: 3, tickets: [{ id: f.b, revision: (await f.ticket(f.b)).revision }] });
+  await f.reconcileLater();
+  assert.deepEqual(await f.queued(2), ["T-1", "T-1"]);
+  f.pass();
+  await f.reconcileLater();
+  await f.settle();
+  assert.deepEqual((await f.board()).state, { state: "Needs you", line: "Merge PR #200 to continue" });
+  f.api.squash(200);
+  await f.reconcileLater();
+  assert.deepEqual(await f.queued(3), ["T-1", "T-1", "T-2"]);
+});
+
 test("a failed check starts nothing on a paused spec, and the user can start the fix", async t => {
   const f = await single(t);
   await f.control("pause");

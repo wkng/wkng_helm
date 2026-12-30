@@ -3,7 +3,7 @@
 import type { PluginRpcResult } from "@get-bb/plugin-sdk/app";
 import type { rpcContract } from "../rpc";
 import { bugsIn, latestLines, requestedChanges } from "../run-record.ts";
-import { asks, canBeNext, dayOf, durationOf, eligible, goesOn, problemIn, progressOf, resumable, startable, timedLine, type SpecState } from "../states.ts";
+import { asks, canBeNext, dayOf, durationOf, eligible, goesOn, mergeBefore, problemIn, progressOf, resumable, startable, timedLine, type SpecState } from "../states.ts";
 import type { TicketView } from "./route.ts";
 import type { Run } from "./run.ts";
 
@@ -152,6 +152,17 @@ function makeReady(spec: Spec) {
   return t && `Open “${t.title}” and choose Edit to make it ready.`;
 }
 
+/** A paused spec whose next ticket starts after a merge. While paused, the agent does not fix that pull request either. */
+function heldByPull(spec: Spec, next: Ticket): Banner | null {
+  const url = mergeBefore(spec, next);
+  if (!url) return null;
+  const p = openPulls(spec).find(p => p.url.toLowerCase() === url.toLowerCase());
+  if (!p || !(p.conflict || p.checks === "failing"))
+    return { title: `“${next.title}” waits for PR #${prNumber(url)} to merge`, text: "Choose Resume, and it starts after the merge.", action: openPull(url) };
+  const banner = pullBanner(p, false);
+  return { ...banner, text: [banner.text, "Choose Resume, and the agent fixes it."].filter(Boolean).join(" ") };
+}
+
 export function specBanner(spec: Spec, now: Date): Banner | null {
   const { state, line } = spec.state;
   const fixing = beingFixed(spec);
@@ -181,9 +192,12 @@ export function specBanner(spec: Spec, now: Date): Banner | null {
       return left ? { title: `PR #${left.number} is still open`, text: "Close it on GitHub if you won’t use the code.", action: openPull(left.url) } : null;
     }
     case "Stopped": return isDone(spec) ? { title: line } : null;
-    case "Ready to run": case "Waiting for approval": case "Paused":
-      return isDone(spec) || spec.tickets.some(t => t.running) || selection(spec, "run", false).length ? null
+    case "Ready to run": case "Waiting for approval": case "Paused": {
+      const [next] = selection(spec, "run", false);
+      if (state === "Paused" && next) return heldByPull(spec, next);
+      return isDone(spec) || spec.tickets.some(t => t.running) || next ? null
         : { title: "No ticket can start yet", text: makeReady(spec) ?? "Open a ticket and choose Edit to make it ready." };
+    }
     // The card of a ticket that asks something shows its question.
     case "Needs you": {
       const changed = spec.tickets.map(t => reworded(spec, t)).find(Boolean);

@@ -129,6 +129,22 @@ test("a button that starts work shows only when it has something to start", () =
   assert.equal(buttons(specActions(stopped)), "Open thread, *Open T-1");
 });
 
+test("a paused spec that waits for another repository's pull request names it and can be resumed", () => {
+  const API = "https://github.com/team/api/pull/200";
+  const waits = (over: Partial<PullFact>) => spec({ tickets: [done(1, { project: "proj_api", repository: "team/api", pr: API, unmerged: API }), ticket(2, { after: 1 })],
+    pulls: [pull({ url: API, repository: "team/api", number: 200, ...over })], session: { ...session, paused: true, halted: "user" } });
+  for (const [s, title, text] of [
+    [waits({ checks: "pending" }), "“Ticket 2” waits for PR #200 to merge", "Choose Resume, and it starts after the merge."],
+    [waits({ checks: "failing", failing: ["typecheck"] }), "1 of 4 checks failed on PR #200", "Typecheck failed. Choose Resume, and the agent fixes it."],
+  ] as const) {
+    assert.equal(s.state.state, "Paused");
+    assert.equal(buttons(specActions(s)), "Open thread, *Resume");
+    assert.deepEqual(selection(s, "resume", false).map(t => t.id), [2]);
+    const banner = specBanner(s, now)!;
+    assert.deepEqual([banner.title, banner.text], [title, text]);
+  }
+});
+
 test("a spec without a planning thread starts one ticket at a time, and stops instead of pausing", () => {
   const alone = { thread: null };
   assert.deepEqual([true, false], [spec(), spec({}, alone)].map(choosesAmount));

@@ -97,10 +97,10 @@ export function startable(plan: Tickets, t: TicketFacts) {
   return (eligible(t) || resumable(t)) && !waitsFor(plan, t);
 }
 
-/** This ticket can be chosen as the next one: it starts now, or as soon as the running ticket it waits for is Done. */
+/** This ticket can be chosen as the next one: it starts now, or by itself once a running ticket is Done or a pull request is merged. */
 export function canBeNext(plan: Tickets, t: TicketFacts) {
   const waits = waitsFor(plan, t);
-  return (eligible(t) || resumable(t)) && (!waits || waits.ticket.running);
+  return (eligible(t) || resumable(t)) && (!waits || waits.ticket.running || !!waits.pr);
 }
 
 /** Reviewed work in its own pull request, which a person has to merge into the spec's. */
