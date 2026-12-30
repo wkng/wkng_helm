@@ -105,7 +105,7 @@ export function specActions(spec: Spec): Action[] {
     case "Running": case "Waiting for tokens": return [...thread, ...pause];
     case "Stopped": {
       if (isDone(spec)) return [...thread, { do: "finalReview", label: "Run final review", primary: true }];
-      if (selection(spec, "retry", true).length) return [...thread, { do: "retry", label: "Retry", primary: true }];
+      if (selection(spec, "retry", true).some(t => canBeNext(spec, t))) return [...thread, { do: "retry", label: "Retry", primary: true }];
       return [...thread, ...spec.tickets.filter(t => t.state.mark === "stopped").slice(0, 1).map(openTicket)];
     }
     case "Final review": return [...thread, stop];
@@ -122,7 +122,7 @@ export function specActions(spec: Spec): Action[] {
       if (spec.pullForUser) return [...thread, ...pause, { ...openPull(spec.pullForUser), primary: true }];
       const waits = spec.tickets.find(t => t.state.mark === "needs you");
       if (waits) return [...thread, ...pause, openTicket(waits)];
-      return [...thread, ...(selection(spec, "resume", true).length ? [{ do: "resume", label: "Resume", primary: true } as const] : [])];
+      return [...thread, ...starts(spec, { do: "resume", label: "Resume", primary: true })];
     }
   }
 }
@@ -143,6 +143,13 @@ function pullBanner(p: Pull, fixing: boolean): Banner {
       action: { do: "link", label: p.failing.length > 1 ? "See checks" : "See check", url: `${p.url}/checks` } };
   }
   return { title: p.conflict ? `PR #${p.number} has conflicts` : `Checks failed on PR #${p.number}`, text: next, action: openPull(p.url) };
+}
+
+/** What to do when no ticket can start: a ticket that another one waits for comes first. */
+function makeReady(spec: Spec) {
+  const todo = spec.tickets.filter(t => t.status === "todo");
+  const t = todo.find(t => spec.tickets.some(other => eligible(other) && other.state.waitsFor === t.id)) ?? todo[0];
+  return t && `Open “${t.title}” and choose Edit to make it ready.`;
 }
 
 export function specBanner(spec: Spec, now: Date): Banner | null {
@@ -176,12 +183,12 @@ export function specBanner(spec: Spec, now: Date): Banner | null {
     case "Stopped": return isDone(spec) ? { title: line } : null;
     case "Ready to run": case "Waiting for approval": case "Paused":
       return isDone(spec) || spec.tickets.some(t => t.running) || selection(spec, "run", false).length ? null
-        : { title: "No ticket can start yet", text: "Open a ticket and choose Edit to make it ready." };
+        : { title: "No ticket can start yet", text: makeReady(spec) ?? "Open a ticket and choose Edit to make it ready." };
     // The card of a ticket that asks something shows its question.
     case "Needs you": {
       const changed = spec.tickets.map(t => reworded(spec, t)).find(Boolean);
       if (changed) return { title: changed, text: "Approve the new text, and the ticket goes on with your answer." };
-      return spec.tickets.some(asks) ? null : { title: line, action: report };
+      return spec.tickets.some(asks) ? null : { title: line, action: report, ...(!specActions(spec).some(a => a.primary) && { text: makeReady(spec) }) };
     }
     default: return null;
   }

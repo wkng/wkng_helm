@@ -110,6 +110,23 @@ test("a button that starts work shows only when it has something to start", () =
     [spec({ tickets: [done(1), ended(2, { kind: "changes", updated: true }, 5)].map((t, i) => i ? { ...t, status: "review" as const, pr: PR, syncNote: "Changes requested" } : t) }), "Open thread, *Open T-2", undefined],
   ];
   for (const [s, actions, title] of rows) assert.deepEqual([s.state.state, buttons(specActions(s)), specBanner(s, now)?.title], [s.state.state, actions, title]);
+
+  const blocked = { ...session, paused: true, halted: "blocked" as const, message: "Waiting on prerequisites." };
+  const other = ticket(4, { status: "todo" });
+  const held = spec({ tickets: [done(1), other, todo, ticket(3, { after: 2 })], session: blocked });
+  assert.equal(held.state.state, "Needs you");
+  assert.equal(buttons(specActions(held)), "Open thread");
+  assert.deepEqual(specBanner(held, now), { title: "Waiting on prerequisites.", text: "Open “Ticket 2” and choose Edit to make it ready.", action: undefined });
+  const freed = spec({ tickets: [done(1), ticket(2), ticket(3, { after: 2 })], session: blocked });
+  assert.equal(buttons(specActions(freed)), "Open thread, *Resume");
+  assert.equal(specBanner(freed, now)?.text, undefined);
+  assert.equal(specBanner(spec({ tickets: [done(1), writing(2)], session: blocked }), now)?.text, undefined);
+
+  // A retry that could only wait for a ticket in To do starts nothing either.
+  const stuck = ticket(1, { ...ended(1, { kind: "changes", updated: true }, 5), status: "review", pr: PR, syncNote: "Changes requested" });
+  const stopped = { ...spec({ tickets: [stuck, todo, ticket(3, { after: 2 })] }), manager: { ...blocked, queue: [3], limit: 3 } };
+  assert.equal(stopped.state.state, "Stopped");
+  assert.equal(buttons(specActions(stopped)), "Open thread, *Open T-1");
 });
 
 test("a spec without a planning thread starts one ticket at a time, and stops instead of pausing", () => {
