@@ -255,6 +255,24 @@ spec's thread without waking it. Final reviews run one at a time across all spec
 
 Pausing a spec lets a final review finish but starts no fixes.
 
+### What a ticket cost
+
+`bb wkng-ting stats --spec N` prints four numbers per ticket, with totals for the spec. Add `--json` for JSON. It only reads what Ting has saved.
+
+- **Tokens per 100 changed lines:** every thread of the ticket, split into build, fixes and each review round, by model and effort. The
+  weighted total is input × 1 + cache write × 1.25 + cache read × 0.1 + output × 5. The spec's planning and final review threads are not included.
+  Ting reads Claude's session logs when a turn ends, sub-agents included, and keeps only each message's ID, time, model and usage.
+- **Changed lines:** added plus deleted in the ticket's own commits, without merges, lockfiles, generated files and files marked `linguist-generated`.
+  A line that a fix changes again counts again.
+- **Escaped bugs:** proven bugs found after the ticket was Done. A final review saves the ones it finds. Save others with
+  `bb wkng-ting escaped-bug --ticket N --source final-review|ci|user|spot-check|after-merge --severity serious|normal --proof "<text>"`.
+  This does not change the ticket.
+- **False alarms:** findings that the implementer called wrong, with a reason, and the next review agreed about.
+- **Corrections:** unknown until Ting saves change requests from the user.
+
+A number is unknown when any part of it is, for example when a log is gone or the thread ran on another machine than bb's server. Totals
+say which tickets they leave out. Within about five minutes of starting, Ting fills in older tickets whose logs still exist.
+
 ### Checks and conflicts
 
 Every five minutes, and after each ticket, Ting asks GitHub about the latest commit of each open PR. A spec is **Ready to merge** when all its

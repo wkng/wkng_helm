@@ -68,6 +68,11 @@ function subcommand(args: string[]): string {
   return "";
 }
 
+const LOCKFILES = ["package-lock.json", "pnpm-lock.yaml", "*.lock"];
+/** Files that tools write, by the names they usually have. A repository can mark others with `linguist-generated`. */
+const GENERATED = ["npm-shrinkwrap.json", "go.sum", "*.min.js", "*.min.css", "*.map", "*.snap", "*.generated.*", "*.gen.*", "__generated__/**", "generated/**", "dist/**"];
+const without = (names: string[]) => names.map(name => `:(top,exclude,glob)**/${name}`);
+
 async function runGit(args: string[], extraEnv: Record<string, string> = {}, signal?: AbortSignal): Promise<string> {
   signal?.throwIfAborted();
   try {
@@ -231,7 +236,7 @@ export function createGit(remoteUrl: string, token: () => Promise<string>, signa
     async changedLines(path, base, tip) {
       const out = await git(path, [
         "diff", "--numstat", "--find-renames", "--no-ext-diff", "--no-textconv", "--no-relative", "--ignore-submodules=all", `${base}...${tip}`, "--",
-        ":(top)", ...["package-lock.json", "pnpm-lock.yaml", "*.lock"].map(name => `:(top,exclude,glob)**/${name}`),
+        ":(top)", ...without(LOCKFILES),
       ]);
       // Binary files report "-" and have no lines.
       return [...out.matchAll(/^(\d+)\t(\d+)\t/gm)].reduce((sum, m) => sum + Number(m[1]) + Number(m[2]), 0);
@@ -315,6 +320,25 @@ fi
       }
     },
   };
+}
+
+/**
+ * The lines added and removed by each commit made on this line of work after `base`. Merges are left out, and so is
+ * what they brought in from elsewhere. So are lockfiles and generated files.
+ */
+export async function ownCommits(path: string, base: string, tip: string): Promise<{ commit: string; lines: number }[]> {
+  if (!FULL_HASH.test(base) || !FULL_HASH.test(tip)) throw new Error("Expected two full commits.");
+  // Attributes come from the reviewed commit. They only pick files here: `git` refuses a config that names a program.
+  const out = await git(path, [
+    `--attr-source=${tip}`, "log", "--first-parent", "--no-merges", "--format=commit %H", "--numstat", "--find-renames", "--no-ext-diff", "--no-textconv",
+    "--no-relative", "--ignore-submodules=all", "--full-history", `${base}..${tip}`, "--",
+    ":(top)", ...without([...LOCKFILES, ...GENERATED]), ":(top,exclude,attr:linguist-generated)*", ":(top,exclude,attr:linguist-generated=true)*",
+  ]);
+  return out.split(/^commit /m).slice(1).map(part => ({
+    commit: part.slice(0, part.indexOf("\n")),
+    // Binary files report "-" and have no lines.
+    lines: [...part.matchAll(/^(\d+)\t(\d+)\t/gm)].reduce((sum, m) => sum + Number(m[1]) + Number(m[2]), 0),
+  }));
 }
 
 export async function requireSpecBranch(path: string, branch: string) {

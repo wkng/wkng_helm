@@ -29,7 +29,14 @@ export const runRound = z.object({
   checklist: z.array(z.string()).optional(),
   /** This review had the ticket's one interface check. */
   interfaceChecked: z.boolean().optional(),
+  /** How many bugs it lists. Null without a verdict or a list. Missing in a review from before Ting kept it. */
+  bugs: z.number().nullable().optional(),
+  /** What the implementer said about them. `agreed`: whether a later review found the bug wrong too, null until one says so. */
+  answers: z.array(z.object({ bug: z.number(), wrong: z.boolean(), reason: z.string(), agreed: z.boolean().nullable() })).optional(),
 });
+export type BugAnswer = { bug: number; wrong: boolean; reason: string };
+/** Whether a review agrees that a bug from an earlier round is wrong. */
+export type Judgement = { round: number; bug: number; agreed: boolean };
 
 /** The review that had the ticket's interface check, or undefined when none has yet. */
 export function interfaceReview(rounds: RunRecord["rounds"]) {
@@ -150,7 +157,9 @@ export type RunEvent =
   | { type: "base"; commit: string }
   | { type: "worktree"; branch: string }
   | { type: "review-started"; round: number; threadId: string; files: number; commit?: string }
-  | { type: "review"; round: number; pass: boolean; findings: string; look: LookLine[]; summary?: string | null; confirmed?: number[] | null; checklist?: string[]; interfaceChecked?: boolean }
+  | { type: "review"; round: number; pass: boolean; findings: string; look: LookLine[]; summary?: string | null; confirmed?: number[] | null; checklist?: string[]; interfaceChecked?: boolean; bugs?: number | null }
+  | { type: "answers"; round: number; answers: BugAnswer[] }
+  | { type: "judged"; judgements: Judgement[] }
   | { type: "fixing" }
   | { type: "publishing-wait" | "reconciling" }
   | { type: "pushing" }
@@ -204,13 +213,18 @@ export function applyEvent(r: RunRecord, e: RunEvent, now: string): RunRecord {
         ...r,
         phase: "reviewing",
         fixingSince: null,
-        rounds: [...r.rounds.filter((x) => x.round !== e.round), { round: e.round, threadId: e.threadId, startedAt: now, files: e.files, ...(e.commit && { commit: e.commit }), finishedAt: null, pass: null, findings: null, look: [], summary: null, confirmed: null }],
+        rounds: [...r.rounds.filter((x) => x.round !== e.round), { round: e.round, threadId: e.threadId, startedAt: now, files: e.files, ...(e.commit && { commit: e.commit }), finishedAt: null, pass: null, findings: null, look: [], summary: null, confirmed: null, bugs: null }],
       };
     case "review":
       return {
         ...r,
-        rounds: r.rounds.map((x) => (x.round === e.round ? { ...x, finishedAt: now, pass: e.pass, findings: e.findings, look: e.look, summary: e.summary ?? null, confirmed: e.confirmed ?? null, ...(e.checklist && { checklist: e.checklist }), ...(e.interfaceChecked && { interfaceChecked: true }) } : x)),
+        rounds: r.rounds.map((x) => (x.round === e.round ? { ...x, finishedAt: now, pass: e.pass, findings: e.findings, look: e.look, summary: e.summary ?? null, confirmed: e.confirmed ?? null, ...(e.checklist && { checklist: e.checklist }), ...(e.interfaceChecked && { interfaceChecked: true }), bugs: e.bugs ?? null } : x)),
       };
+    case "answers":
+      return { ...r, rounds: r.rounds.map(x => x.round === e.round ? { ...x, answers: e.answers.map(a => ({ ...a, agreed: null })) } : x) };
+    case "judged":
+      return { ...r, rounds: r.rounds.map(x => x.answers ? { ...x, answers: x.answers.map(a =>
+        ({ ...a, agreed: e.judgements.find(j => j.round === x.round && j.bug === a.bug)?.agreed ?? a.agreed })) } : x) };
     case "fixing":
       return { ...r, phase: "fixing", fixingSince: now };
     case "publishing-wait":

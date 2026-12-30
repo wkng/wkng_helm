@@ -175,7 +175,7 @@ function setup(t: TestContext) {
   const start = () => backlogService(bb as unknown as BbPluginApi, {
     specialists: async () => ({ mode: "suggest", skills: [] }), implementerEffort: async () => "medium", hasUnpublishedEvidence: async (_, t) => evidence.has(t.ticket), capacity: () => true, stopManaged: async () => stopWorker(), stopJob: async () => stopWorker(),
     isBusy: (_, t) => t.ticket === busy,
-    token: async () => "token",
+    token: async () => "token", logs: join(root, "logs"),
     fetchBase: async (_, repository) => (repository === "team/api" ? api : hub).refs.get("main")!,
     finalReviewer: {
       settings: async () => ({ model: "model", reasoningLevel: "high" }),
@@ -1170,6 +1170,30 @@ test("a finding sends only its own ticket back, and the fix gets a new final rev
   assert.notEqual((await f.board()).state.state, "Final review");
   assert.equal((await f.queued(3)).length, 3);
   assert.equal(f.hub.pulls.length, 1);
+});
+
+test("the final review's bugs are saved as escaped, once each, also when it can't name the ticket", async t => {
+  let f = await finished(t);
+  const stats = async () => JSON.parse((await (f.commands.stats.run as (input: object, ctx: object) => Promise<{ stdout: string }>)({ options: { spec: 1, json: true } }, {})).stdout);
+  const found = problem(f.a, "SEVERITY: serious\nThe total ignores the discount.");
+  (await f.reviewers(1)).end(found.replace("## Missing", "### T-?: Slow basket\nSEVERITY: normal\nIt takes a minute.\n\n## Missing"));
+  await f.queued(3);
+  const { tickets, ticketUnknown, total } = await stats();
+  assert.deepEqual(tickets[0].escapedBugs, [{ source: "final-review", severity: "serious", proof: `T-${f.a}: Wrong total\nSEVERITY: serious\nThe total ignores the discount.` }]);
+  assert.deepEqual(ticketUnknown.map((b: { severity: string }) => b.severity), ["normal"]);
+  assert.equal(total.escapedBugs, 2);
+  // Nobody knows who has to fix it, so it waits as a new ticket.
+  const added = (await f.board()).tickets[2]!;
+  assert.deepEqual([added.title, added.status], ["Slow basket", "todo"]);
+
+  f = await finished(t);
+  (await f.reviewers(1)).end(found);
+  await f.queued(3);
+  f.pass();
+  await f.reconcile();
+  (await f.reviewers(2)).end(found);
+  await f.queued(4);
+  assert.equal((await stats()).total.escapedBugs, 1);
 });
 
 test("a pass holds only for the commits that were reviewed", async t => {

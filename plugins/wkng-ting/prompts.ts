@@ -3,6 +3,7 @@ import { defaultSkills, INTERFACE_SKILL, invokeSkill, noSpecialists, type Interf
 import type { StoredSpec, StoredTicket } from "./backlog.ts";
 import { shellGuidance } from "./skill-thread.ts";
 import type { Issue, Ticket } from "./ting.ts";
+import { claimId, type Claim } from "./findings.ts";
 
 function ticketBlock(ticket: Ticket): string {
   if (ticket.kind === "github") return issueBlock(ticket);
@@ -76,6 +77,12 @@ QUESTION: <the question in one sentence of at most 120 characters>
 CONTEXT: <the choices, what each one means and which you recommend, in at most three sentences>
 The user answers in this thread. Then finish the work as instructed. Until you can go on, end every reply with those two lines.`;
 
+/** `parseAnswers` in findings.ts reads these lines. */
+export const answerRules = `Check each bug yourself first. If you can show that one is not a bug, leave the code as it is for that one. In your summary, answer every bug under \`## Bugs\` on a line of its own, with its number in the review and a short reason, exactly like this:
+BUG 1: fixed, <what you changed>
+BUG 2: wrong, <why it is not a bug>
+The next review checks what you call wrong.`;
+
 const workerRole = "Use the supplied ticket as the tracker record. Ting runs the independent review after your commit. Do not start another review, spawn workers, push or open PRs.";
 
 const listSkills = (names: string[]) => names.map(name => `\`${name}\``).join(", ");
@@ -141,10 +148,12 @@ type ReviewContext = {
   checklist?: string[];
   /** What the implementer was told besides the ticket. */
   notes?: string;
+  /** Bugs from earlier rounds that the implementer calls wrong. */
+  claims?: Claim[];
 };
 
 /** `base`: the commit the implementer started from; the change is `base..HEAD`. */
-export function reviewerPrompt(ticket: Ticket, branch: string, base: string, round: number, maxRounds: number, skill = defaultSkills.reviewSkill, specialists = noSpecialists.review, { earlier = [], since, principles, interfaceStep, checklist = [], notes }: ReviewContext = {}): string {
+export function reviewerPrompt(ticket: Ticket, branch: string, base: string, round: number, maxRounds: number, skill = defaultSkills.reviewSkill, specialists = noSpecialists.review, { earlier = [], since, principles, interfaceStep, checklist = [], notes, claims = [] }: ReviewContext = {}): string {
   const from = since ?? base;
   return invokeSkill(skill, `Review against \`${from}\` using the supplied ticket as the spec. You must NOT change, create, delete, stage or commit
 any file, and must not push or call \`gh\`. Read and run checks only.
@@ -223,6 +232,8 @@ followed by up to 5 lines, one per spot a human reviewer should read first, each
 Then \`SUMMARY: \` and what this review found, in one plain sentence of at most 120 characters on that same line.
 ${checklist.length ? `Then \`CONFIRMED: \` and the numbers of the items in <checklist> that you confirmed the change meets in this review, such as
 \`CONFIRMED: 1, 3\`, or \`CONFIRMED: none\`. Leave out any item you did not check. Never tick anything in the ticket itself.
+` : ""}${claims.length ? `Then \`FALSE ALARMS: \` and the IDs in <disputed> that you checked and agree are no bugs, such as \`FALSE ALARMS: ${claimId(claims[0]!)}\`, or
+\`FALSE ALARMS: none\`. Leave this line out if you stopped before you could check them.
 ` : ""}Then, as the very last line, exactly one of the lines below. PASS when there are no bugs, however many notes and known gaps. FAIL when
 every bug has a clear fix within the ticket. FAIL EARLY for the same, when you stopped before the Standards and Spec
 reviews. DECIDE only when a bug cannot be fixed without a product decision the ticket and spec leave open${principles ? ", or when principles conflict as described above" : ""}. State that question first under \`## Bugs\`.
@@ -252,7 +263,14 @@ Only your notes reach the pull request, so repeat every earlier known gap that i
 
 <earlier-reviews>
 ${earlier.map(e => `Round ${e.round}:\n${e.findings}`).join("\n\n")}
-</earlier-reviews>` : ""}`);
+</earlier-reviews>` : ""}${claims.length ? `
+
+The implementer says that the bugs below are wrong, and left the code as it is for them. The first number is the round and the second
+the bug in it. Check each one yourself. If it is a bug after all, list it under \`## Bugs\` again and start it with its ID.
+
+<disputed>
+${claims.map(c => `${claimId(c)}: ${c.reason}`).join("\n")}
+</disputed>` : ""}`);
 }
 
 /** `earlier`: the reports of the final reviews since the last pass, oldest first. `accepted`: findings the user left as they are. */
@@ -288,14 +306,15 @@ Output exactly this. Under each heading write one \`###\` part per finding, or "
 
 ## Problems
 ### T-<number>: <the problem in one line>
+SEVERITY: <serious if it loses data, breaks security or breaks a main flow, otherwise normal>
 <What goes wrong, which other ticket it clashes with, the steps, file:line, and your proof. Another agent fixes it from this text alone.>
 
 ## Missing
 ### <a short title for a new ticket>
 <What to build, where the spec asks for it, and acceptance criteria.>
 
-Name the one ticket that should change to solve a problem. Use only ticket numbers from the list below. Put a problem under Missing only
-if no ticket built that part. Then, as the very last line, exactly one of these. PASS when both parts are empty, FAIL when either has a finding,
+Name the one ticket that should change to solve a problem. Use only ticket numbers from the list below. If you can't tell which ticket
+caused it, write \`T-?\` in place of the number. Put a problem under Missing only if no ticket built that part. Then, as the very last line, exactly one of these. PASS when both parts are empty, FAIL when either has a finding,
 and INTERRUPTED, with the reason as your first line, when you could not finish.
 
 VERDICT: PASS
@@ -312,7 +331,7 @@ ${spec.body}
 ${spec.tickets.map(t => `T-${t.id}: ${t.title}\n${t.body}`).join("\n\n")}
 </tickets>${earlier.length ? `
 
-Earlier final reviews found the problems below. Check that each one is solved.
+Earlier final reviews found the problems below. Check that each one is solved. If one is still there, repeat its heading word for word.
 
 <earlier-reviews>
 ${earlier.map((report, i) => `Review ${i + 1}:\n${report}`).join("\n\n")}
@@ -339,9 +358,9 @@ ${ticketBlock(ticket)}
 }
 
 /** A review found a bug that only the user can decide about. */
-export function decisionPrompt(findings: string): string {
+export function decisionPrompt(findings: string, answers = ""): string {
   return `The review below found a bug that needs a product decision. Change nothing yet. Instead, ${questionRules}
-Fix every bug in the review once the user has answered.
+Fix every bug in the review once the user has answered.${answers && ` Then: ${answers}`}
 
 <findings>
 ${findings}
@@ -352,14 +371,14 @@ export function reconcilePrompt(commit: string) {
   return `The spec advanced while you worked. Merge commit ${commit} into your current ticket branch with git merge --no-edit ${commit}. Preserve both tickets. Resolve conflicts only within the approved scope. If blocked, leave the worktree intact and report why. Run the required checks again and leave clean commits. No push, reset, rebase or gh. Ting reviews the combined result. ${checkRules} ${infrastructureRules} ${commitRules}`;
 }
 
-export function fixPrompt(findings: string, skill = defaultSkills.ticketSkill): string {
+export function fixPrompt(findings: string, skill = defaultSkills.ticketSkill, answers = ""): string {
   return invokeSkill(skill, `Fix every bug in the review below with the smallest change that solves it. Do not refactor or widen the ticket: Ting stops the run if fixes make the change much larger. Leave every known gap as it is. Other notes are optional: fix one only if it is quick and within the ticket. Run ${requiredChecks}. Commit, leave the working tree clean, and reply with a short summary. Repeat the \`Big decisions:\` part of your first summary, with any new ones. ${commitRules}
 ${infrastructureRules}
 ${checkRules}
 ${browserRules}
 ${fixCaptureRules}
 ${agentConfigRules}
-${workerRole}`, `<findings>
+${workerRole}${answers && `\n${answers}`}`, `<findings>
 ${findings}
 </findings>`);
 }

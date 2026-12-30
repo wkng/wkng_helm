@@ -4,7 +4,7 @@ import { createCodeReader, type TicketCode } from "./code.ts";
 import { effort, effortGuidance, efforts } from "./effort.ts";
 import { approvedSpecialists, resolveSpecialists, selectionGuidance, specialistNames, type SpecialistConfig } from "./execution-skills.ts";
 import { changedSince, specManager, type Headline, type Plan } from "./spec-manager.ts";
-import { approval, canSync, createBacklog, inRepository, isMerged, migrations, runId, type PullChecks, type StoredTicket } from "./backlog.ts";
+import { approval, bugSources, canSync, createBacklog, inRepository, isMerged, migrations, runId, severities, type PullChecks, type StoredTicket } from "./backlog.ts";
 import { readChecks } from "./checks.ts";
 import { isMergedSpec, mergeHeldBy, pullForUser, pullNeedsUser, pullsToFix, specState, ticketForUser, ticketState, type PullFact, type SpecFacts } from "./states.ts";
 import { createFinalReviews, type FinalReviewer } from "./final-review.ts";
@@ -20,6 +20,7 @@ import type { CarryOn, PublicationStore, SpecPr } from "./ting.ts";
 import { bugsIn, canGoOn, phaseSince, questionOf, requestedChanges, type RunRecord, type RunTicket } from "./run-record.ts";
 import { importScratch } from "./scratch.ts";
 import { scratchSource } from "./scratch-source.ts";
+import { createStats, formatStats } from "./stats.ts";
 import { PROVIDER, planningGrill, planningStep, type GrillSkill } from "./skill-thread.ts";
 import { ghToken } from "./trackers.ts";
 
@@ -61,6 +62,8 @@ export function backlogService(bb: BbPluginApi, ops: {
   hasUnpublishedEvidence(project: string, ticket: RunTicket): Promise<boolean>;
   /** Bring the latest commit of a base branch into the project's checkout, where every worktree can use it. */
   fetchBase(project: string, repository: string, githubToken: string, base: string): Promise<string>;
+  /** Claude's `projects` folder, with its session logs. */
+  logs: string;
 }) {
   const db = bb.storage.database();
   bb.storage.migrate(db, migrations);
@@ -71,6 +74,7 @@ export function backlogService(bb: BbPluginApi, ops: {
     const run = t.project ? await ops.readRecord(t.project, runId(t)) : null;
     return run && t.oldRun === run.queuedAt ? null : run;
   }
+  const stats = createStats(bb, db, store, { logs: ops.logs, busy, readRecord: async t => t.project ? ops.readRecord(t.project, runId(t)) : null });
   const changed = () => bb.rpc.experimental_invalidate(["backlog"]);
   function saveSpec(input: Parameters<typeof store.saveSpec>[0], mode?: Parameters<typeof store.saveSpec>[1]) {
     const saved = store.saveSpec(input, mode);
@@ -1232,6 +1236,38 @@ ${spec.body}`,
         return { exitCode: 0, stdout: `Created S-${spec.id}/T-${saved.id} as To do` };
       },
     }),
+    stats: cliCommand({
+      summary: "Show what each ticket of a spec cost, and the bugs its reviews missed or got wrong",
+      options: {
+        spec: { type: "integer", required: true, min: 1, max: 1000000000, description: "Spec number" },
+        json: { type: "boolean", description: "Print JSON" },
+      },
+      async run({ options }) {
+        const found = stats.of(options.spec);
+        return { exitCode: 0, stdout: options.json ? JSON.stringify(found) : formatStats(found) };
+      },
+    }),
+    "escaped-bug": cliCommand({
+      summary: "Save a proven bug that was found after its ticket was Done. The ticket itself doesn't change",
+      options: {
+        ticket: { type: "integer", required: true, min: 1, max: 1000000000, description: "Ticket that caused the bug" },
+        source: { type: "string", required: true, description: `Who found it: ${bugSources.join(", ")}` },
+        severity: { type: "string", required: true, description: "serious (data loss, security or a broken main flow) or normal" },
+        proof: { type: "string", required: true, description: "A failing test or steps to reproduce" },
+      },
+      async run({ options }) {
+        const t = store.ticket(options.ticket);
+        const source = z.enum(bugSources).safeParse(options.source), severity = z.enum(severities).safeParse(options.severity);
+        if (!source.success) throw Error(`Choose a source: ${bugSources.join(", ")}.`);
+        if (!severity.success) throw Error("Choose serious or normal.");
+        const proof = options.proof.trim();
+        if (!proof) throw Error("Give the proof: a failing test or steps to reproduce.");
+        if (proof.length > 4000) throw Error("Keep the proof under 4,000 characters.");
+        if (t.status !== "done" && !t.pr && t.oldRun == null) throw Error(`T-${t.id} was never Done, so its review can still find this.`);
+        store.saveEscapedBug(t.spec, { ticket: t.id, source: source.data, severity: severity.data, proof });
+        return { exitCode: 0, stdout: `Saved an escaped bug for S-${t.spec}/T-${t.id}` };
+      },
+    }),
   };
   return {
     dispose() { finals.dispose(); manager.dispose(); },
@@ -1276,7 +1312,7 @@ ${spec.body}`,
         throw Error("The ticket assignment changed.");
       return store.codePull(t, repository);
     },
-    commands, passed: store.passed, publication, linkedPlan: store.linkedPlan,
+    commands, stats, passed: store.passed, publication, linkedPlan: store.linkedPlan,
     async newIdea(project: string, idea: string, skill: GrillSkill, stacked = false) {
       const spec = saveSpec({ strategy: stacked ? "stacked" : "single", title: idea.trim().split("\n")[0].slice(0, 200), body: idea, planningProject: project }, "idea");
       try {

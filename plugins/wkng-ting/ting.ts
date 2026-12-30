@@ -3,10 +3,11 @@
 import { ticketSections } from "./board.ts";
 import { INTERFACE_SKILL, noSpecialists, type ExecutionSkills, type InterfaceCheck, type Specialists } from "./execution-skills.ts";
 import type { ticketStack } from "./stack.ts";
-import { carryOnPrompt, decisionPrompt, reconcilePrompt, retryPrompt, commitNudgePrompt, fixPrompt, implementerPrompt, reviewerPrompt, screenshotNudgePrompt, type EarlierReview } from "./prompts.ts";
+import { claimId, judge, openFindings, parseAnswers, type Claim } from "./findings.ts";
+import { answerRules, carryOnPrompt, decisionPrompt, reconcilePrompt, retryPrompt, commitNudgePrompt, fixPrompt, implementerPrompt, reviewerPrompt, screenshotNudgePrompt, type EarlierReview } from "./prompts.ts";
 import { canMerge, isTerraformState } from "./spec-rules.ts";
 import { WorkerEnded } from "./worker-status.ts";
-import { MAX_REVIEW_ROUNDS, runLabel, type LookLine, type RunEvent, type RunRecord, type RunTicket } from "./run-record.ts";
+import { bugsIn, MAX_REVIEW_ROUNDS, runLabel, type LookLine, type RunEvent, type RunRecord, type RunTicket } from "./run-record.ts";
 
 export const SPEC_STOPPED = "spec-stopped";
 export const MAX_ISSUES_CAP = 3;
@@ -211,7 +212,7 @@ export type RunResult =
  * `early`: a required check or the riskiest part failed, so the change itself was not reviewed.
  * `summary` and `confirmed`: see `runRound`. They never affect the rest.
  */
-export type Verdict = { pass: boolean; decision: boolean; early: boolean; findings: string; look: LookLine[]; summary: string | null; confirmed: number[] | null };
+export type Verdict = { pass: boolean; decision: boolean; early: boolean; findings: string; look: LookLine[]; summary: string | null; confirmed: number[] | null; /** The disputed bugs it agrees are wrong. Missing when it did not say. */ falseAlarms?: string[] };
 
 /** Files that change what a user sees, for which the implementer owes screenshots and a review can check the interface. */
 const UI_FILE = /^(?!.*(?:\.test\.|\.spec\.|__tests__\/)).*\.(?:tsx|jsx|vue|svelte|css|scss|html)$/;
@@ -246,7 +247,7 @@ function verdictLine(output: string) {
 }
 
 /** A line of the report just above the verdict, tolerating markdown bold. Findings can hold "Confirmed: …" in a list or indented. */
-const REPORT_LINE = /^\**(SUMMARY|CONFIRMED):[*\s]*(.*?)(?:\*\*)?\s*$/;
+const REPORT_LINE = /^\**(SUMMARY|CONFIRMED|FALSE ALARMS):[*\s]*(.*?)(?:\*\*)?\s*$/;
 const ITEM_NUMBERS = /^#?\d+(?:[\s,]+#?\d+)*\.?$/;
 
 /** Takes the summary and the confirmed items off the end of a review. `items`: how many the ticket's checklist has. */
@@ -262,7 +263,9 @@ function takeReport(body: string[], items: number) {
   const list = report.get("CONFIRMED") ?? "";
   const numbers = ITEM_NUMBERS.test(list) ? list.match(/\d+/g)!.map(Number) : /^none\.?$/i.test(list) ? [] : null;
   const confirmed = numbers && [...new Set(numbers)].filter(n => n >= 1 && n <= items).sort((a, b) => a - b);
-  return { rest: body.slice(0, end), summary: report.get("SUMMARY") || null, confirmed };
+  const wrong = report.get("FALSE ALARMS");
+  const falseAlarms = wrong === undefined ? undefined : (wrong.match(/\bR\d+-\d+\b/gi)?.map(id => id.toUpperCase()) ?? (/^none\.?$/i.test(wrong) ? [] : undefined));
+  return { rest: body.slice(0, end), summary: report.get("SUMMARY") || null, confirmed, falseAlarms };
 }
 
 /** `items`: how many items the ticket's checklist has. */
@@ -270,7 +273,7 @@ export function parseVerdict(output: string, items = 0): Verdict {
   const lines = output.trimEnd().split("\n");
   const result = verdictLine(output);
   if (!result) return { pass: false, decision: false, early: false, findings: `Reviewer gave no verdict line.\n\n${output.trim()}`, look: [], summary: null, confirmed: null };
-  const { rest: body, summary, confirmed } = takeReport(lines.slice(0, -1), items);
+  const { rest: body, summary, confirmed, falseAlarms } = takeReport(lines.slice(0, -1), items);
   const heading = body.findIndex((l) => LOOK_HEADING.test(l));
   const look = (heading < 0 ? [] : body.slice(heading + 1))
     .map((l) => LOOK_LINE.exec(l))
@@ -278,7 +281,7 @@ export function parseVerdict(output: string, items = 0): Verdict {
     .slice(0, MAX_LOOK_LINES)
     .map((m) => ({ path: m[1]!, line: Number(m[2]), note: m[3]! }));
   const findings = (heading < 0 ? body : body.slice(0, heading)).join("\n").trim();
-  return { pass: result === "PASS", decision: result === "DECIDE", early: result === "FAIL EARLY", findings, look, summary, confirmed };
+  return { pass: result === "PASS", decision: result === "DECIDE", early: result === "FAIL EARLY", findings, look, summary, confirmed, ...(falseAlarms && { falseAlarms }) };
 }
 
 export function formatResult(r: RunResult): string {
@@ -362,7 +365,7 @@ export async function runIssue(
   return result;
 }
 
-type ReviewOnly = { threadId: string; branch: string; base: string; previousRounds: number; /** An earlier run's review that had the interface check. */ interfaceReview?: EarlierReview };
+type ReviewOnly = { threadId: string; branch: string; base: string; previousRounds: number; /** An earlier run's review that had the interface check. */ interfaceReview?: EarlierReview; /** The reviews this change already had. */ rounds?: RunRecord["rounds"] };
 
 /**
  * `after`: what the implementer's earlier work ended with. After a `restart` it goes on where it was, a `retry` also
@@ -498,6 +501,16 @@ async function runIssueSteps(
     /** The implementer can stop to ask the user something. Only a Ting ticket goes on by itself after the answer. */
     const asked = async (id: string) => ticket.kind === "ting" ? parseQuestion(await agents.output(id)) : null;
     const waitForAnswer = (question: Question) => ({ id: n, outcome: "changes" as const, updated: false, reason: question.text, question, rounds });
+    let { unanswered, claims }: ReturnType<typeof openFindings> = ticket.kind === "ting" ? openFindings(reviewOnly?.rounds ?? carryOn?.rounds ?? []) : { unanswered: null, claims: [] };
+    /** Keep what the implementer says about the last review, once its latest reply says it. */
+    const hearAnswers = async (id: string) => {
+      if (!unanswered) return;
+      const { round } = unanswered, answers = parseAnswers(await agents.output(id), unanswered.bugs);
+      if (!answers.length) return;
+      deps.record(n, { type: "answers", round, answers });
+      claims.push(...answers.filter(a => a.wrong).map(({ bug, reason }): Claim => ({ round, bug, reason })));
+      unanswered = null;
+    };
     if (!reviewOnly) {
       await settled(implId, cfg.implementerTimeoutMs);
       const question = await asked(implId);
@@ -506,6 +519,7 @@ async function runIssueSteps(
       if (missing) throw new IssueFailure(`The implementer could not load /${missing}. Check that the skill exists on the branch this run started from, or remove it from the ticket.`);
     }
     signal.throwIfAborted();
+    await hearAnswers(implId);
     const ws = await agents.workspace(implId);
     if (reviewOnly && ws.branch !== reviewOnly.branch) throw new IssueFailure("The implementation branch changed.");
     deps.record(n, { type: "worktree", branch: ws.branch });
@@ -563,7 +577,7 @@ async function runIssueSteps(
       }
       signal.throwIfAborted();
       const reviewOnce = () => review(ticket, implHead, checked.files, ws.branch, round,
-        reviewerPrompt(ticket, ws.branch, base, round, limit, cfg.skills?.reviewSkill, specialists.review, { earlier, since, principles, interfaceStep, checklist, notes }), checklist.length);
+        reviewerPrompt(ticket, ws.branch, base, round, limit, cfg.skills?.reviewSkill, specialists.review, { earlier, since, principles, interfaceStep, checklist, notes, claims }), checklist.length);
       // A reviewer changes nothing, so one that was cut off can safely be replaced. Once.
       const verdict = await reviewOnce() ?? await reviewOnce();
       if (!verdict) throw new IssueFailure("Review interrupted twice. The reviewers returned no valid verdict.");
@@ -576,7 +590,12 @@ async function runIssueSteps(
         interfaceDone = reported || !verdict.decision;
         if (!reported && interfaceDone) verdict.findings = `INTERFACE: unknown, the reviewer did not say whether it checked the changed screens.\n\n${verdict.findings}`;
       }
-      deps.record(n, { type: "review", round, pass: verdict.pass, findings: verdict.findings, look: verdict.look, summary: verdict.summary, confirmed: verdict.confirmed, ...(checklist.length && { checklist }), ...(checkInterface && interfaceDone && { interfaceChecked: true }) });
+      const bugs = verdict.pass ? 0 : bugsIn(verdict.findings);
+      deps.record(n, { type: "review", round, bugs, pass: verdict.pass, findings: verdict.findings, look: verdict.look, summary: verdict.summary, confirmed: verdict.confirmed, ...(checklist.length && { checklist }), ...(checkInterface && interfaceDone && { interfaceChecked: true }) });
+      const judgements = judge(claims, verdict.falseAlarms, verdict.findings);
+      if (judgements.length) deps.record(n, { type: "judged", judgements });
+      claims = claims.filter(c => !judgements.some(j => claimId(j) === claimId(c)));
+      unanswered = !verdict.pass && bugs && ticket.kind === "ting" ? { round, bugs } : null;
 
       if (reviewOnly) {
         if (await git.head(ws.path) !== implHead || !(await git.isClean(ws.path)))
@@ -669,7 +688,7 @@ async function runIssueSteps(
         if (ticket.kind === "ting") {
           // The user answers in the implementer's thread, so it has to know what the review found.
           implIsOurs = true;
-          await tell(implId, decisionPrompt(findings));
+          await tell(implId, decisionPrompt(findings, answerRules));
           await settled(implId, cfg.fixTimeoutMs);
           signal.throwIfAborted();
           return waitForAnswer(await asked(implId) ?? { text: verdict.summary ?? reason, context: "" });
@@ -683,9 +702,10 @@ async function runIssueSteps(
       deps.record(n, { type: "fixing" });
       signal.throwIfAborted();
       implIsOurs = true;
-      await tell(implId, fixPrompt(findings, cfg.skills?.ticketSkill));
+      await tell(implId, fixPrompt(findings, cfg.skills?.ticketSkill, ticket.kind === "ting" ? answerRules : ""));
       await settled(implId, cfg.fixTimeoutMs);
       signal.throwIfAborted();
+      await hearAnswers(implId);
       const question = await asked(implId);
       if (question) return waitForAnswer(question);
       checked = await ensureCommitted(implId, ws, base, ticket.kind);

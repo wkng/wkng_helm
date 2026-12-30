@@ -451,3 +451,25 @@ test("upgrading keeps the approved text of a spec, and leaves it unknown when th
   assert.deepEqual(store.oldText(store.spec(2)), { title: null, body: null });
   assert.deepEqual(store.oldText(store.saveSpec({ ...store.spec(1), body: "Other" })), { title: "Same", body: "Scope" });
 });
+
+test("upgrading keeps finished tickets, and what Ting measured goes away with its ticket or spec", () => {
+  const db = new DatabaseSync(":memory:");
+  const old = migrations.slice(0, migrations.findIndex(sql => sql.includes("CREATE TABLE ticket_threads")));
+  for (const sql of old) db.exec(sql);
+  db.exec("INSERT INTO specs(title,body) VALUES ('Checkout','')");
+  db.exec("INSERT INTO tickets(spec,title,body,status) VALUES (1,'First','','done'), (1,'Second','','done')");
+  for (const sql of migrations.slice(old.length)) db.exec(sql);
+  const store = createBacklog(db);
+  assert.deepEqual(store.list()[0]!.tickets.map(t => [t.title, t.status]), [["First", "done"], ["Second", "done"]]);
+  const bug = { source: "user", severity: "normal", proof: "Open the page" } as const;
+  for (const ticket of [1, 2, null]) store.saveEscapedBug(1, { ...bug, ticket });
+  for (const id of [1, 2]) {
+    db.exec(`INSERT INTO ticket_threads(thread,ticket,startedAt,found) VALUES ('thr_${id}',${id},'',0)`);
+    db.exec(`INSERT INTO thread_usage(message,thread,at,model,input,cacheWrite,cacheRead,output) VALUES ('m${id}','thr_${id}','','model',1,1,1,1)`);
+  }
+  store.remove({ kind: "ticket", id: 1, spec: 1, revision: 1 });
+  assert.deepEqual(store.escapedBugs(1).map(b => b.ticket), [2, null]);
+  store.remove({ kind: "spec", id: 1, revision: store.spec(1).revision, tickets: [{ id: 2, revision: store.ticket(2).revision }] });
+  assert.deepEqual(store.escapedBugs(1), []);
+  assert.equal(db.prepare("SELECT count(*) AS n FROM thread_usage").get()!.n, 0);
+});
