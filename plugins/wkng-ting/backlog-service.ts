@@ -3,13 +3,14 @@ import { cliCommand, experimental_BbHttpError, type BbPluginApi } from "@get-bb/
 import { effort, effortGuidance, efforts } from "./effort.ts";
 import { approvedSpecialists, resolveSpecialists, selectionGuidance, specialistNames, type SpecialistConfig } from "./execution-skills.ts";
 import { changedSince, specManager, type Headline, type Plan } from "./spec-manager.ts";
-import { approval, canSync, createBacklog, inRepository, isMerged, migrations, runId, type PullChecks, type StoredTicket } from "./backlog.ts";
+import { approval, bugSources, canSync, createBacklog, inRepository, isMerged, migrations, runId, severities, type PullChecks, type StoredTicket } from "./backlog.ts";
 import { readChecks } from "./checks.ts";
-import { isMergedSpec, mergeHeldBy, pullForUser, pullNeedsUser, pullsToFix, specState, ticketForUser, ticketState, type PullFact, type SpecFacts } from "./states.ts";
+import { isFix, isMergedSpec, mergeHeldBy, pullForUser, pullNeedsUser, pullsToFix, specState, ticketForUser, ticketState, type PullFact, type SpecFacts } from "./states.ts";
 import { createFinalReviews, type FinalReviewer } from "./final-review.ts";
 import { openSpecPull, readSpecPull, openPlanningDraft } from "./shared-pr.ts";
 import { ticketStack } from "./stack.ts";
 import { inspectPull, pullState, type Review } from "./ticket-sync.ts";
+import { isLow, resetTime, type TokenReader } from "./tokens.ts";
 import { createGitHub, githubAnswers } from "./github.ts";
 import { createGit, requireSpecBranch, fetchBranch, fetchPull, githubRepository, originUrl } from "./git.ts";
 import { combine, heldBy, missingCommits, pullChanges, ticketChanges, worktreeBase } from "./ticket-changes.ts";
@@ -20,6 +21,7 @@ import type { CarryOn, PublicationStore, SpecPr } from "./ting.ts";
 import { bugsIn, canGoOn, phaseSince, questionOf, requestedChanges, type RunRecord, type RunTicket } from "./run-record.ts";
 import { importScratch } from "./scratch.ts";
 import { scratchSource } from "./scratch-source.ts";
+import { createStats, formatStats } from "./stats.ts";
 import { PROVIDER, planningGrill, planningStep, type GrillSkill } from "./skill-thread.ts";
 import { ghToken } from "./trackers.ts";
 
@@ -49,6 +51,7 @@ export function backlogService(bb: BbPluginApi, ops: {
   /** The Implementer reasoning setting. */
   implementerEffort(): Promise<string>;
   capacity(): boolean;
+  tokens: TokenReader;
   stopManaged(id: number, session: object): Promise<void>;
   requireTracker(project: string): Promise<TrackerConfig>;
   isBusy(project: string, ticket: RunTicket): boolean;
@@ -61,6 +64,8 @@ export function backlogService(bb: BbPluginApi, ops: {
   hasUnpublishedEvidence(project: string, ticket: RunTicket): Promise<boolean>;
   /** Bring the latest commit of a base branch into the project's checkout, where every worktree can use it. */
   fetchBase(project: string, repository: string, githubToken: string, base: string): Promise<string>;
+  /** Claude's `projects` folder, with its session logs. */
+  logs: string;
 }) {
   const db = bb.storage.database();
   bb.storage.migrate(db, migrations);
@@ -71,6 +76,7 @@ export function backlogService(bb: BbPluginApi, ops: {
     const run = t.project ? await ops.readRecord(t.project, runId(t)) : null;
     return run && t.oldRun === run.queuedAt ? null : run;
   }
+  const stats = createStats(bb, db, store, { logs: ops.logs, busy, readRecord: async t => t.project ? ops.readRecord(t.project, runId(t)) : null });
   const changed = () => bb.rpc.experimental_invalidate(["backlog"]);
   function saveSpec(input: Parameters<typeof store.saveSpec>[0], mode?: Parameters<typeof store.saveSpec>[1]) {
     const saved = store.saveSpec(input, mode);
@@ -122,7 +128,7 @@ export function backlogService(bb: BbPluginApi, ops: {
   }
 
   const manager = specManager({
-    changed, capacity: ops.capacity, saved: store.savedRuns, save: store.saveRun,
+    changed, capacity: ops.capacity, tokens: t => ops.tokens.read(t.project!), saved: store.savedRuns, save: store.saveRun,
     async stop(id, session) {
       store.launched.remove(id);
       await ops.stopManaged(id, session);
@@ -260,7 +266,7 @@ export function backlogService(bb: BbPluginApi, ops: {
           : requestedChanges(run.outcome) ? "Changes requested" : run.outcome?.kind === "approved" ? "Approved"
           : run.outcome?.kind === "fail" ? run.outcome.reason
           : run.outcome?.kind === "pass" ? null : run.outcome?.kind ?? "Interrupted";
-        return { ...t, approved: store.isApproved.ticket(t), running, result, repository: t.project && (repositories.get(t.project) ?? null), unmerged: store.unmerged(s, t), run: run ? { phase: run.phase, rounds: run.rounds.length, outcome: run.outcome, thread: run.implementer?.threadId ?? null, since: phaseSince(run), bugs: bugsIn(run.rounds.filter(r => r.finishedAt).at(-1)?.findings ?? null), reviewable: !running && t.status !== "done" && await canReview(t.project, run) } : null };
+        return { ...t, approved: store.isApproved.ticket(t), tokens: t.project && t.status !== "done" ? ops.tokens.known(t.project) : null, running, result, repository: t.project && (repositories.get(t.project) ?? null), unmerged: store.unmerged(s, t), run: run ? { phase: run.phase, rounds: run.rounds.length, outcome: run.outcome, thread: run.implementer?.threadId ?? null, since: phaseSince(run), bugs: bugsIn(run.rounds.filter(r => r.finishedAt).at(-1)?.findings ?? null), reviewable: !running && t.status !== "done" && await canReview(t.project, run) } : null };
       })),
     })).map(async read => {
       const s = await read;
@@ -276,7 +282,7 @@ export function backlogService(bb: BbPluginApi, ops: {
     }));
   }
 
-  /** What Ting does not know yet is said as unknown. Tokens have no source so far. */
+  /** What Ting does not know yet is said as unknown. */
   function factsOf(s: ReturnType<typeof store.list>[number], tickets: SpecFacts["tickets"]): Omit<SpecFacts, "strategy" | "tickets"> {
     /** Whether the one try is over. A ticket the user stopped can still go on with it. */
     function tried({ fix }: ReturnType<typeof store.pullsOf>[number]["followUp"]) {
@@ -286,7 +292,7 @@ export function backlogService(bb: BbPluginApi, ops: {
     return {
       pulls: store.pullsOf(s).map(({ url, repository, number, project, state, known, followUp, mergedAt }): PullFact => ({ url, repository, number, project, state, mergedAt,
         checks: known?.checks ?? "unknown", failing: known?.failing ?? [], total: known?.total ?? null, conflict: known ? known.conflict : null, fixFailed: tried(followUp), fixTicket: followUp.fix?.ticket ?? null })),
-      approved: store.isApproved.spec(s), reworded: !!store.oldText(s), droppedAt: s.droppedAt ?? null, session: manager.state(s.id), lowTokens: null, finalReview: finals.fact(s),
+      approved: store.isApproved.spec(s), reworded: !!store.oldText(s), droppedAt: s.droppedAt ?? null, session: manager.state(s.id), finalReview: finals.fact(s),
     };
   }
 
@@ -698,6 +704,18 @@ export function backlogService(bb: BbPluginApi, ops: {
   }
   const runTicket = (input: Parameters<typeof launchTicket>[0], managed?: Parameters<typeof launchTicket>[1]) =>
     startOne(input.id, () => launchTicket(input, managed));
+  /** Someone starts this ticket by hand. With few tokens left that is the user's decision, which only `runTicketAnyway` takes as made. */
+  async function runByHand(input: Parameters<typeof launchTicket>[0]) {
+    store.requireApproved(input.id);
+    const t = store.ticket(input.id);
+    // Finishing an interrupted publication takes no tokens, and a fix is not held back.
+    const tokens = t.project && !store.pending(t.id) && !isFix(t) ? await ops.tokens.read(t.project) : null;
+    if (tokens && isLow(tokens)) {
+      const reset = tokens.resetsAt && resetTime(tokens.resetsAt, new Date());
+      throw Error(`You have ${tokens.left}% of your tokens left${reset ? ` until ${reset.time}` : ""}. Choose Run on the ticket in Ting to start it anyway.`);
+    }
+    return runTicket(input);
+  }
   const reReview = (key: Parameters<typeof launchReview>[0]) => startOne(Number(key.ticket.slice(2)), () => launchReview(key));
 
   /**
@@ -1201,7 +1219,7 @@ ${spec.body}`,
         notes: { type: "string", required: true, description: "Recovery instructions for the new worker" },
       },
       async run({ options }) {
-        await runTicket({ id: options.ticket, revision: options.revision, retry: options });
+        await runByHand({ id: options.ticket, revision: options.revision, retry: options });
         return { exitCode: 0, stdout: `Queued S-${options.spec}/T-${options.ticket}` };
       },
     }),
@@ -1352,10 +1370,42 @@ ${spec.body}`,
         return { exitCode: 0, stdout: `Created S-${spec.id}/T-${saved.id} as To do` };
       },
     }),
+    stats: cliCommand({
+      summary: "Show what each ticket of a spec cost, and the bugs its reviews missed or got wrong",
+      options: {
+        spec: { type: "integer", required: true, min: 1, max: 1000000000, description: "Spec number" },
+        json: { type: "boolean", description: "Print JSON" },
+      },
+      async run({ options }) {
+        const found = stats.of(options.spec);
+        return { exitCode: 0, stdout: options.json ? JSON.stringify(found) : formatStats(found) };
+      },
+    }),
+    "escaped-bug": cliCommand({
+      summary: "Save a proven bug that was found after its ticket was Done. The ticket itself doesn't change",
+      options: {
+        ticket: { type: "integer", required: true, min: 1, max: 1000000000, description: "Ticket that caused the bug" },
+        source: { type: "string", required: true, description: `Who found it: ${bugSources.join(", ")}` },
+        severity: { type: "string", required: true, description: "serious (data loss, security or a broken main flow) or normal" },
+        proof: { type: "string", required: true, description: "A failing test or steps to reproduce" },
+      },
+      async run({ options }) {
+        const t = store.ticket(options.ticket);
+        const source = z.enum(bugSources).safeParse(options.source), severity = z.enum(severities).safeParse(options.severity);
+        if (!source.success) throw Error(`Choose a source: ${bugSources.join(", ")}.`);
+        if (!severity.success) throw Error("Choose serious or normal.");
+        const proof = options.proof.trim();
+        if (!proof) throw Error("Give the proof: a failing test or steps to reproduce.");
+        if (proof.length > 4000) throw Error("Keep the proof under 4,000 characters.");
+        if (t.status !== "done" && !t.pr && t.oldRun == null) throw Error(`T-${t.id} was never Done, so its review can still find this.`);
+        store.saveEscapedBug(t.spec, { ticket: t.id, source: source.data, severity: severity.data, proof });
+        return { exitCode: 0, stdout: `Saved an escaped bug for S-${t.spec}/T-${t.id}` };
+      },
+    }),
   };
   return {
     dispose() { finals.dispose(); manager.dispose(); },
-    reconcile, manager, ended, answered, resume, stopRuns, stopRun,
+    reconcile, manager, ended, answered, resume, stopRuns, stopRun, wakeForTokens: () => manager.wakeForTokens(),
     handlers: {
       manageSpec,
       async bringBack({ id }: { id: number }) {
@@ -1363,7 +1413,8 @@ ${spec.body}`,
         changed();
         return null;
       },
-      syncTicket: (input: { id: number }) => syncTicket(input), backlog, runTicket: ({ id, revision }: { id: number; revision: number }) => runTicket({ id, revision }), reReview, stopTicket, planSpec, planStep, linkSpecPr,
+      syncTicket: (input: { id: number }) => syncTicket(input), backlog, runTicket: ({ id, revision }: { id: number; revision: number }) => runByHand({ id, revision }),
+      runTicketAnyway: ({ id, revision }: { id: number; revision: number }) => runTicket({ id, revision }), reReview, stopTicket, planSpec, planStep, linkSpecPr,
       async deleteBacklogItem(target: Parameters<typeof store.remove>[0]) {
         const id = target.kind === "spec" ? target.id : target.spec;
         const thread = store.spec(id).thread;
@@ -1396,7 +1447,7 @@ ${spec.body}`,
         throw Error("The ticket assignment changed.");
       return store.codePull(t, repository);
     },
-    commands, passed: store.passed, changesOfTicket, changesOfSpec, publication, linkedPlan: store.linkedPlan,
+    commands, stats, passed: store.passed, changesOfTicket, changesOfSpec, publication, linkedPlan: store.linkedPlan,
     async newIdea(project: string, idea: string, skill: GrillSkill, stacked = false) {
       const spec = saveSpec({ strategy: stacked ? "stacked" : "single", title: idea.trim().split("\n")[0].slice(0, 200), body: idea, planningProject: project }, "idea");
       try {

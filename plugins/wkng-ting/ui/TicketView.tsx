@@ -9,8 +9,8 @@ import { DeleteDialog, TicketForm, type Projects } from "./BacklogForms";
 import { TicketCode } from "./CodeChanges";
 import { EvidenceTab } from "./EvidenceTab";
 import { focus, focusInside, Glyph, secondary } from "./Overview";
-import { ticked, ticketActions, ticketEvents, ticketFiles, ticketHeading, ticketReason, type Action, type Spec, type Ticket } from "./page";
-import { ActionButton, Back, chevronRight, MoreMenu, PageFrame, toneText, useReturnFocus, type MenuItem } from "./PageParts";
+import { lowQuestion, ticketCanWait, ticked, ticketActions, ticketEvents, ticketFiles, ticketHeading, ticketReason, type Action, type Spec, type Ticket } from "./page";
+import { ActionButton, AskLow, Back, chevronRight, MoreMenu, PageFrame, toneText, useReturnFocus, type MenuItem } from "./PageParts";
 import { PANEL_PATH, type TicketView as View } from "./route";
 import { effortText } from "./run";
 import { ReviewTab, RunTab, useRun } from "./RunTabs";
@@ -47,15 +47,19 @@ function TicketPage({ spec, project, projects, alert, t, toSpec, toView }: Props
   const now = useNow();
   const work = useWork(spec);
   const [open, setOpen] = useState<"edit" | "delete" | null>(null);
+  const [asking, setAsking] = useState(false);
   const more = useRef<HTMLButtonElement>(null);
   useReturnFocus(open !== null, more);
   const input = { project: t.project ?? project, spec: `S-${spec.id}`, ticket: `T-${t.id}` };
   const { data: runData, error: runError } = experimental_useRpcQuery({ contract: rpcContract, method: "run", input, enabled: !!t.project });
   const run = runData?.record ?? null;
 
+  const canWait = ticketCanWait(spec, t);
+  const low = startable(spec, t) ? lowQuestion([t], canWait, now) : null;
+  const start = () => low ? setAsking(true) : void work.startTicket(t);
   function act(action: Action) {
     switch (action.do) {
-      case "run": case "retry": return void work.startTicket(t);
+      case "run": case "retry": return start();
       case "stop": return void work.stopTicket(t);
       case "reReview": return void work.reviewTicket(t);
       case "approve": return void work.approve(action.tickets);
@@ -68,7 +72,7 @@ function TicketPage({ spec, project, projects, alert, t, toSpec, toView }: Props
   const actions = ticketActions(spec, t);
   const items: MenuItem[] = [
     ...(actions.some(a => a.do === "reReview") && startable(spec, t)
-      ? [{ label: "Retry", text: "Sends the ticket back to its implementer first", choose: () => void work.startTicket(t) }] : []),
+      ? [{ label: "Retry", text: "Sends the ticket back to its implementer first", choose: start }] : []),
     { label: "Edit ticket", text: "Text, project, order and effort", disabled: t.running && "Stop the ticket first", choose: () => setOpen("edit") },
     ...(t.project ? [
       { label: "Reviews", text: "Every round in full", choose: () => toView("review") },
@@ -93,6 +97,8 @@ function TicketPage({ spec, project, projects, alert, t, toSpec, toView }: Props
         {actions.map(action => <ActionButton key={action.label} action={action} busy={work.busy} act={act} />)}
         <MoreMenu items={items} trigger={more} />
       </>}>
+      {asking && low && <AskLow question={low} busy={work.busy}
+        wait={() => { setAsking(false); if (canWait) void work.runNext([t]); }} start={() => { setAsking(false); void work.startTicketAnyway(t); }} />}
       <div className="flex flex-col gap-10 @min-[1000px]:flex-row @min-[1000px]:items-start @min-[1000px]:gap-[clamp(40px,8.7cqw,120px)]">
         <div className="flex min-w-0 flex-col gap-7 @min-[1000px]:w-155 @min-[1000px]:shrink">
           {reason && (

@@ -56,14 +56,21 @@ export function parseFinalReview(output: string, tickets: number[]): FinalFindin
   const problems = sections.get("problems"), missing = sections.get("missing");
   if (!problems || !missing || (verdict === "PASS") !== !(problems.length + missing.length)) return null;
   const byTicket = new Map<number, string[]>();
-  for (const { heading, text } of problems) {
-    const ticket = Number(/^T-(\d+)\b/.exec(heading)?.[1]);
-    if (!tickets.includes(ticket)) return null;
-    byTicket.set(ticket, [...(byTicket.get(ticket) ?? []), `${heading}\n${text.join("\n")}`.trim()]);
-  }
+  const nameless: FinalFindings["missing"] = [];
+  const bugs = problems.map(({ heading, text }): FinalFindings["bugs"][number] => {
+    const body = text.join("\n").trim(), proof = `${heading}\n${body}`.trim();
+    const severity = /^[*`]*SEVERITY:[*`\s]*(serious|normal)\b/im.exec(body)?.[1]!.toLowerCase() as "serious" | "normal" | undefined;
+    const ticket = /^T-\?/.test(heading) ? null : Number(/^T-(\d+)\b/.exec(heading)?.[1]);
+    if (ticket !== null) byTicket.set(ticket, [...(byTicket.get(ticket) ?? []), proof]);
+    // Nobody can fix it in its own ticket, so it becomes a new one, like a missing part.
+    else nameless.push({ title: heading.replace(/^T-\?[\s:]*/, "") || "Problem found by the final review", body });
+    return { ticket, severity: severity ?? null, proof };
+  });
+  if ([...byTicket.keys()].some(ticket => !tickets.includes(ticket))) return null;
   return {
     problems: [...byTicket].map(([ticket, texts]) => ({ ticket, text: texts.join("\n\n") })),
-    missing: missing.map(({ heading, text }) => ({ title: heading, body: text.join("\n").trim() })),
+    missing: [...nameless, ...missing.map(({ heading, text }) => ({ title: heading, body: text.join("\n").trim() }))],
+    bugs,
   };
 }
 

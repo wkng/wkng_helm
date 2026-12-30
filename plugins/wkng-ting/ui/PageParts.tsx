@@ -4,7 +4,7 @@ import { UrlLink, useBbNavigate } from "@get-bb/plugin-sdk/app";
 import { useEffect, useId, useRef, useState, type KeyboardEvent, type ReactNode, type RefObject } from "react";
 import { cn } from "@/lib/utils";
 import { control, focus, Glyph, secondary } from "./Overview";
-import type { Action, Heading, Tone } from "./page";
+import type { Action, Heading, LowQuestion, Tone } from "./page";
 import { accentText } from "./ui";
 
 export const toneText: Record<Tone, string> = {
@@ -72,6 +72,30 @@ export function ActionButton({ action, busy, act, className }: { action: Action;
       onClick={() => action.do === "thread" ? navigate.toThread(action.thread) : act(action)}>
       {action.label}
     </button>
+  );
+}
+
+export const notice = "flex flex-wrap items-center justify-between gap-x-4 gap-y-2 rounded-lg bg-popover px-4.5 py-3.5";
+
+/** Asks before work starts by hand with few tokens left. It takes focus, since the button that opened it is above, and gives it back. */
+export function AskLow({ question, busy, wait, start }: { question: LowQuestion; busy: boolean; wait(): void; start(): void }) {
+  const box = useRef<HTMLElement>(null);
+  useEffect(() => {
+    const opener = document.activeElement as HTMLElement | null;
+    box.current?.focus();
+    return () => opener?.focus();
+  }, []);
+  return (
+    <section ref={box} tabIndex={-1} role="group" aria-label={question.title} className={cn(notice, "outline-none")}>
+      <div className="flex min-w-0 flex-col gap-0.5 text-[14px] leading-5">
+        <p className="font-semibold wrap-anywhere">{question.title}</p>
+        <p className={cn("wrap-anywhere", secondary)}>{question.text}</p>
+      </div>
+      <div className="flex flex-wrap gap-2.5">
+        <button type="button" disabled={busy} onClick={wait} className={buttonLook()}>{question.wait}</button>
+        <button type="button" disabled={busy} onClick={start} className={buttonLook(true)}>Start anyway</button>
+      </div>
+    </section>
   );
 }
 

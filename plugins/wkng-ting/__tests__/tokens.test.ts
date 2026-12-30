@@ -1,0 +1,69 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import type { BbPluginApi } from "@get-bb/plugin-sdk";
+import { createTokenReader } from "../tokens.ts";
+
+const later = new Date(Date.now() + 3_600_000).toISOString();
+const muchLater = new Date(Date.now() + 90_000_000).toISOString();
+const earlier = new Date(Date.now() - 60_000).toISOString();
+const window = (usedPercent: number, resetsAt: string | null = later, model: string | null = null) => ({ id: "w", label: "Limit", usedPercent, resetsAt, model });
+const own = { id: "claude", providerId: "claude-code", scope: { kind: "host", hostId: "host_a" } };
+
+/** `usage`: what bb answers for the account on host_a, or an error to throw. */
+function setup(usage: unknown, { resources = [own] as unknown[], brokenSource = false } = {}) {
+  const world = { usage, resources };
+  const kv = new Map<string, unknown>();
+  const bb = {
+    log: { warn() {} },
+    storage: { kv: { get: async (k: string) => kv.get(k), set: async (k: string, v: unknown) => void kv.set(k, v), delete: async (k: string) => void kv.delete(k) } },
+    sdk: { plugins: {
+      experimental_discoverRpc: async () => [{ pluginId: "usage" }, ...(brokenSource ? [{ pluginId: "broken" }] : [])],
+      async callRpc({ pluginId, method, outputSchema }: { pluginId: string; method: string; outputSchema: { parse(v: unknown): unknown } }) {
+        if (pluginId === "broken") throw Error("offline");
+        if (method.endsWith("listResources")) return outputSchema.parse({ resources: world.resources });
+        if (world.usage instanceof Error) throw world.usage;
+        return outputSchema.parse({ usage: world.usage });
+      },
+    } },
+  } as unknown as BbPluginApi;
+  const reader = () => createTokenReader(bb, { host: async () => "host_a", models: async () => ["claude-opus-5-6"], changed() {} });
+  return { world, reader, read: () => reader().read("proj") };
+}
+const ok = (...windows: unknown[]) => ({ status: "ok", windows });
+
+test("the window with the least left counts, with its reset time", async () => {
+  assert.deepEqual(await setup(ok(window(38), window(81, muchLater))).read(), { left: 19, resetsAt: muchLater });
+  assert.deepEqual(await setup(ok(window(80.4))).read(), { left: 19, resetsAt: later });
+  assert.deepEqual(await setup(ok(window(130))).read(), { left: 0, resetsAt: later });
+});
+
+test("a limit on another model, or one that has been reset, does not count", async () => {
+  assert.equal((await setup(ok(window(10), window(95, later, "fable"))).read())?.left, 90);
+  assert.equal((await setup(ok(window(10), window(95, later, "opus"))).read())?.left, 5);
+  assert.equal(await setup(ok(window(95, earlier))).read(), null);
+});
+
+test("unknown usage is null and never 0%", async () => {
+  for (const usage of [ok(), { status: "unauthenticated" }, { status: "expired" }, { status: "not_installed" }, { status: "error" }, Error("offline")])
+    assert.equal(await setup(usage).read(), null);
+  const usage = ok(window(95));
+  assert.equal(await setup(usage, { resources: [] }).read(), null);
+  assert.equal(await setup(usage, { resources: [{ ...own, scope: { kind: "host", hostId: "host_b" } }] }).read(), null);
+  assert.equal(await setup(usage, { resources: [{ ...own, providerId: "codex" }] }).read(), null);
+  assert.equal(await setup(usage, { resources: [own, { ...own, id: "pool", scope: { kind: "shared" } }] }).read(), null);
+});
+
+test("another source that does not answer changes nothing", async () => {
+  assert.equal((await setup(ok(window(40)), { brokenSource: true }).read())?.left, 60);
+});
+
+test("a failed read keeps a low reading until its reset, also after a restart", async () => {
+  const f = setup(ok(window(90)));
+  await f.read();
+  f.world.usage = Error("offline");
+  assert.deepEqual(await f.read(), { left: 10, resetsAt: later });
+  f.world.usage = ok(window(5));
+  assert.equal((await f.read())?.left, 95);
+  f.world.usage = Error("offline");
+  assert.equal(await f.read(), null);
+});

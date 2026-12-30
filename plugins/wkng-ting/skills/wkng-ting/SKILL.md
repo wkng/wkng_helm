@@ -23,6 +23,10 @@ infrastructure during unattended work. Report the steps for separate human appro
   every project set up with GitHub issues on the Ting page, or just one.
   At most 3 run at once; the rest wait in the queue.
 - `bb wkng-ting status` — running and queued issues, and the recent log.
+- `bb wkng-ting stats --spec N [--json]` — what each ticket of a shared spec cost, and the bugs its reviews missed or got wrong.
+- `bb wkng-ting escaped-bug --ticket N --source final-review|ci|user|spot-check|after-merge --severity serious|normal --proof "…"` —
+  save a bug found after its ticket was Done. Serious is data loss, security or a broken main flow. The proof is a failing test or
+  steps to reproduce: never save a bug you have not proven. Ting saves the final review's bugs itself.
 - `bb wkng-ting stop` — stop every run and clear the queue: stops their threads,
   removes `in-progress`.
 
@@ -164,6 +168,7 @@ Only add `--parallel 2` or `--parallel 3` on request. Exclude attempted, human,
 unassigned or blocked work. Use `--mode pause` to drain current work and
 `--mode stop` to cancel this spec run. After bb restarts, an active run continues by itself if nothing changed since
 the approval. A paused run only finishes its running tickets. A stopped run does nothing.
+With less than 20% of the tokens left, a run waits and continues by itself after the reset, and `retry-ticket` is refused. Starting anyway is the user's choice in Ting.
 Ting sends the user a notification when a run stops or needs them, and when a spec is ready to merge. Ping them yourself for a big decision that
 does not stop the run, as the manager report describes.
 On a manager report, summarize PRs and blockers and ask the user before the

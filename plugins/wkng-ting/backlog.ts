@@ -130,9 +130,34 @@ export const migrations = [
   "ALTER TABLE spec_approvals ADD COLUMN title TEXT",
   "ALTER TABLE spec_approvals ADD COLUMN body TEXT",
   `UPDATE spec_approvals SET (title, body) = (SELECT title, body FROM specs WHERE id=spec AND specs.revision=spec_approvals.revision)`,
+  // Every thread that worked on a ticket. `implementer`: whose work a review judged, NULL for an implementer itself.
+  // `found`: looked up afterwards, so nobody followed it. `turn`: the event that ended its last turn. `read`: the one up to
+  // which its usage is saved, NULL while it never could be read. `review`: old (nobody kept count), open (no verdict) or done.
+  `CREATE TABLE ticket_threads (
+    thread TEXT PRIMARY KEY, ticket INTEGER NOT NULL REFERENCES tickets(id) ON DELETE CASCADE, implementer TEXT, round INTEGER,
+    startedAt TEXT NOT NULL, endedAt TEXT, found INTEGER NOT NULL, turn INTEGER, read INTEGER, review TEXT, bugs INTEGER
+  )`,
+  // One row per message in Claude's logs, so that reading them again changes nothing. It never holds their text.
+  `CREATE TABLE thread_usage (
+    message TEXT PRIMARY KEY, thread TEXT NOT NULL REFERENCES ticket_threads(thread) ON DELETE CASCADE, at TEXT NOT NULL, model TEXT NOT NULL, effort TEXT,
+    input INTEGER NOT NULL, cacheWrite INTEGER NOT NULL, cacheRead INTEGER NOT NULL, output INTEGER NOT NULL
+  )`,
+  "CREATE INDEX thread_usage_thread ON thread_usage(thread)",
+  // What the implementer said about each bug of a review. `agreed`: whether the next review found it wrong too, NULL until one says so.
+  `CREATE TABLE review_answers (
+    thread TEXT NOT NULL REFERENCES ticket_threads(thread) ON DELETE CASCADE, bug INTEGER NOT NULL, wrong INTEGER NOT NULL, reason TEXT NOT NULL, agreed INTEGER,
+    PRIMARY KEY(thread, bug)
+  )`,
+  // The finished work whose lines are counted, and the lines of each commit in it. Two runs can share commits.
+  "CREATE TABLE ticket_work (ticket INTEGER NOT NULL REFERENCES tickets(id) ON DELETE CASCADE, implementer TEXT NOT NULL, base TEXT NOT NULL, tip TEXT NOT NULL, PRIMARY KEY(ticket, base, tip))",
+  "CREATE TABLE ticket_commits (ticket INTEGER NOT NULL REFERENCES tickets(id) ON DELETE CASCADE, [commit] TEXT NOT NULL, lines INTEGER NOT NULL, PRIMARY KEY(ticket, [commit]))",
+  // Bugs that got past a ticket's review. `ticket` is NULL when nobody knows which one caused it, `severity` when the review did not say.
+  `CREATE TABLE escaped_bugs (
+    id INTEGER PRIMARY KEY, spec INTEGER NOT NULL REFERENCES specs(id) ON DELETE CASCADE, ticket INTEGER REFERENCES tickets(id) ON DELETE CASCADE,
+    source TEXT NOT NULL, severity TEXT, proof TEXT NOT NULL, createdAt TEXT NOT NULL
+  )`,
   // What each run of a ticket published: the commit it started from and its last one. None for a ticket published before Ting kept them.
-  "CREATE TABLE ticket_commits (id INTEGER PRIMARY KEY, ticket INTEGER NOT NULL REFERENCES tickets(id) ON DELETE CASCADE, repository TEXT NOT NULL, base TEXT NOT NULL, tip TEXT NOT NULL)",
-  "ALTER TABLE ticket_commits ADD COLUMN earlierMissing INTEGER NOT NULL DEFAULT 0",
+  "CREATE TABLE ticket_ranges (id INTEGER PRIMARY KEY, ticket INTEGER NOT NULL REFERENCES tickets(id) ON DELETE CASCADE, repository TEXT NOT NULL, base TEXT NOT NULL, tip TEXT NOT NULL, earlierMissing INTEGER NOT NULL DEFAULT 0)",
 ];
 
 /** Holds only for this commit and base branch. */
@@ -166,6 +191,8 @@ export const savedRun = z.object({
   paused: z.boolean(), halted: z.enum(["user", "blocked"]).nullable(), message: z.string(),
   /** Missing in a run that was saved before Ting kept it. */
   haltedAt: z.string().nullable().default(null),
+  /** The user let it start work with few tokens left. Holds until the limit resets. */
+  anyway: z.boolean().default(false),
 });
 export type SavedRun = z.infer<typeof savedRun>;
 /** Commits by `reviewKey`. */
@@ -192,8 +219,13 @@ export const finalReview = z.object({
   accepted: z.array(z.string()).default([]),
 });
 export type FinalReview = z.infer<typeof finalReview>;
-/** Problems by ticket, and parts of the spec that no ticket covers. */
-export type FinalFindings = { problems: { ticket: number; text: string }[]; missing: { title: string; body: string }[] };
+export const bugSources = ["final-review", "ci", "user", "spot-check", "after-merge"] as const;
+/** Serious is data loss, security or a broken main flow. */
+export const severities = ["serious", "normal"] as const;
+/** A proven bug in finished work. `ticket` is null when nobody knows which one caused it. */
+export type EscapedBug = { ticket: number | null; source: (typeof bugSources)[number]; severity: (typeof severities)[number] | null; proof: string };
+/** Problems by ticket, and what becomes a new ticket. `bugs`: each problem by itself, also one that names no ticket. */
+export type FinalFindings = { problems: { ticket: number; text: string }[]; missing: { title: string; body: string }[]; bugs: Omit<EscapedBug, "source">[] };
 /** What the user saw and approved. */
 export const approval = z.object({ ...saved, tickets: z.array(z.object(saved)) });
 export type Approval = z.infer<typeof approval>;
@@ -361,6 +393,13 @@ export function createBacklog(db: Database, busy: (ticket: StoredTicket) => bool
       throw error;
     }
   }
+  /** Everything Ting keeps about the tickets that this query selects. */
+  function forgetWork(tickets: string, id: number) {
+    for (const table of ["thread_usage", "review_answers"])
+      db.prepare(`DELETE FROM ${table} WHERE thread IN (SELECT thread FROM ticket_threads WHERE ticket IN (${tickets}))`).run(id);
+    for (const table of ["stack_pending", "ticket_approvals", "launched_tickets", "ticket_threads", "ticket_work", "ticket_commits", "ticket_ranges", "escaped_bugs"])
+      db.prepare(`DELETE FROM ${table} WHERE ticket IN (${tickets})`).run(id);
+  }
   function remove(target: z.infer<typeof deletion>) {
     db.exec("BEGIN IMMEDIATE");
     try {
@@ -374,7 +413,7 @@ export function createBacklog(db: Database, busy: (ticket: StoredTicket) => bool
         if (busy(current)) throw active;
         const dependents = parent.tickets.filter(t => t.after === target.id).map(t => `T-${t.id}`);
         if (dependents.length) throw new Error(`Change the dependency on ${dependents.join(", ")} before deleting T-${target.id}.`);
-        for (const table of ["stack_pending", "ticket_approvals", "launched_tickets", "ticket_commits"]) db.prepare(`DELETE FROM ${table} WHERE ticket=?`).run(target.id);
+        forgetWork("SELECT ?", target.id);
         const review = current.finding ? finalReviewOf(parent.id) : null;
         if (review) saveFinalReview(parent.id, { ...review, deleted: [...review.deleted, current.finding!] });
         db.prepare("DELETE FROM tickets WHERE id=?").run(target.id);
@@ -383,8 +422,8 @@ export function createBacklog(db: Database, busy: (ticket: StoredTicket) => bool
         if (parent.revision !== target.revision || revisions.size !== parent.tickets.length ||
             parent.tickets.some(t => revisions.get(t.id) !== t.revision)) throw stale;
         if (parent.tickets.some(busy)) throw active;
-        for (const table of ["stack_pending", "ticket_approvals", "launched_tickets", "ticket_commits"])
-          db.prepare(`DELETE FROM ${table} WHERE ticket IN (SELECT id FROM tickets WHERE spec=?)`).run(target.id);
+        forgetWork("SELECT id FROM tickets WHERE spec=?", target.id);
+        db.prepare("DELETE FROM escaped_bugs WHERE spec=?").run(target.id);
         db.prepare("DELETE FROM spec_approvals WHERE spec=?").run(target.id);
         db.prepare("DELETE FROM spec_runs WHERE spec=?").run(target.id);
         db.prepare("DELETE FROM final_reviews WHERE spec=?").run(target.id);
@@ -613,15 +652,15 @@ export function createBacklog(db: Database, busy: (ticket: StoredTicket) => bool
   }
   /** What each run of these tickets published, oldest first. */
   function commitsOf(tickets: number[]) {
-    return z.array(savedCommits).parse(db.prepare(`SELECT ticket, repository, base, tip, earlierMissing FROM ticket_commits WHERE ticket IN (${tickets.map(() => "?").join(",")}) ORDER BY id`).all(...tickets));
+    return z.array(savedCommits).parse(db.prepare(`SELECT ticket, repository, base, tip, earlierMissing FROM ticket_ranges WHERE ticket IN (${tickets.map(() => "?").join(",")}) ORDER BY id`).all(...tickets));
   }
   /** A run that goes on from the ticket's last one is the same piece of work. Any other run may have other tickets' work before it. */
   function saveCommits(ticket: number, repository: string, { base, tip }: Commits) {
     const last = commitsOf([ticket]).at(-1);
     if (last?.repository.toLowerCase() === repository.toLowerCase() && (last.base === base || last.tip === base))
-      db.prepare("UPDATE ticket_commits SET tip=? WHERE id=(SELECT max(id) FROM ticket_commits WHERE ticket=?)").run(tip, ticket);
+      db.prepare("UPDATE ticket_ranges SET tip=? WHERE id=(SELECT max(id) FROM ticket_ranges WHERE ticket=?)").run(tip, ticket);
     // Only a ticket that was published before has an old run or a PR.
-    else db.prepare("INSERT INTO ticket_commits(ticket,repository,base,tip,earlierMissing) VALUES(?,?,?,?,(SELECT (oldRun IS NOT NULL OR pr IS NOT NULL) AND ? FROM tickets WHERE id=?))")
+    else db.prepare("INSERT INTO ticket_ranges(ticket,repository,base,tip,earlierMissing) VALUES(?,?,?,?,(SELECT (oldRun IS NOT NULL OR pr IS NOT NULL) AND ? FROM tickets WHERE id=?))")
       .run(ticket, repository, base, tip, last ? 0 : 1, ticket);
   }
   function passed(id: number, repo: string, pr: number, commits: Commits | null = null) {
@@ -787,7 +826,7 @@ export function createBacklog(db: Database, busy: (ticket: StoredTicket) => bool
    * to Ready. Everything else becomes a new To do ticket. `oldRuns`: when each ticket's last run was queued.
    * Returns the tickets that went back and the new ones.
    */
-  function finishFinalReview(id: number, review: FinalReview, { problems, missing }: FinalFindings, pulls: SpecPull[], oldRuns: Map<number, string>) {
+  function finishFinalReview(id: number, review: FinalReview, { problems, missing, bugs }: FinalFindings, pulls: SpecPull[], oldRuns: Map<number, string>) {
     db.exec("BEGIN IMMEDIATE");
     try {
       const plan = list().find(s => s.id === id)!;
@@ -806,6 +845,9 @@ export function createBacklog(db: Database, busy: (ticket: StoredTicket) => bool
       const projects = new Set(plan.tickets.map(t => t.project));
       for (const { title, body } of missing)
         add(title, body, projects.size === 1 ? [...projects][0]! : null, `${title}\n${body}`);
+      // A later review repeats the heading of a problem that is still there. That is the same bug.
+      const known = new Set(escapedBugs(id).filter(b => b.source === "final-review").map(b => headingOf(b.proof)));
+      for (const bug of bugs) if (!known.has(headingOf(bug.proof))) saveEscapedBug(id, { ...bug, source: "final-review" });
       saveFinalReview(id, review);
       db.exec("COMMIT");
       return { back, added };
@@ -813,6 +855,14 @@ export function createBacklog(db: Database, busy: (ticket: StoredTicket) => bool
       db.exec("ROLLBACK");
       throw error;
     }
+  }
+  const headingOf = (proof: string) => proof.split("\n")[0]!.trim().toLowerCase();
+  function saveEscapedBug(spec: number, { ticket, source, severity, proof }: EscapedBug) {
+    db.prepare("INSERT INTO escaped_bugs(spec,ticket,source,severity,proof,createdAt) VALUES(?,?,?,?,?,?)").run(spec, ticket, source, severity, proof, new Date().toISOString());
+  }
+  function escapedBugs(spec: number): EscapedBug[] {
+    return z.array(z.object({ ticket: id.nullable(), source: z.enum(bugSources), severity: z.enum(severities).nullable(), proof: z.string() }))
+      .parse(db.prepare("SELECT ticket,source,severity,proof FROM escaped_bugs WHERE spec=? ORDER BY id").all(spec));
   }
   const revisionRow = z.object({ revision: id });
   const approvedSpec = (id: number) => {
@@ -873,7 +923,7 @@ export function createBacklog(db: Database, busy: (ticket: StoredTicket) => bool
   function bringBack(id: number) {
     if (!db.prepare("UPDATE specs SET droppedAt=NULL WHERE id=? AND droppedAt IS NOT NULL RETURNING id").get(id)) throw new Error("This spec is not dropped.");
   }
-  return { bringBack, closedFindings, acceptFindings, finalReviewOf, saveFinalReview, finishFinalReview, approve, approvedSpec, oldText, isApproved, requireApproved, saveRun, savedRuns, launched, pullsOf, unmerged, savePullState, savePullChecks, saveFollowUp, startFix, endFix, fixNotes, needsSpecPull, recordSpecPull, syncLayer, sync, codePull, stackPlan, pending, remember, forget, linkPull, runBranch, remove, recordDocs, linkedPlan, list, spec, ticket, createPlan, saveSpec, saveTicket, prepareRun, passed, commitsOf, saveCommits, attach, forThread };
+  return { bringBack, saveEscapedBug, escapedBugs, closedFindings, acceptFindings, finalReviewOf, saveFinalReview, finishFinalReview, approve, approvedSpec, oldText, isApproved, requireApproved, saveRun, savedRuns, launched, pullsOf, unmerged, savePullState, savePullChecks, saveFollowUp, startFix, endFix, fixNotes, needsSpecPull, recordSpecPull, syncLayer, sync, codePull, stackPlan, pending, remember, forget, linkPull, runBranch, remove, recordDocs, linkedPlan, list, spec, ticket, createPlan, saveSpec, saveTicket, prepareRun, passed, commitsOf, saveCommits, attach, forThread };
 }
 
 export function exportPlan(spec: StoredSpec & { tickets: StoredTicket[] }) {

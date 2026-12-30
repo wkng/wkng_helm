@@ -8,6 +8,8 @@ import {
   experimental_PluginRpcRefusal,
   type BbPluginApi,
 } from "@get-bb/plugin-sdk";
+import { homedir } from "node:os";
+import { join } from "node:path";
 import { z } from "zod";
 import { MAX_ISSUES_CAP, formatResult, type PendingPublication, type PublicationStore, type SpecPr, githubTracker, boardTracker, runIssue, selectIssues, ticketRun, type TingDeps, type Tracker } from "./ting.ts";
 import { evidenceRules } from "./prompts.ts";
@@ -25,6 +27,7 @@ import { createRunStore } from "./run-store.ts";
 import { createTrackers, ghAccounts, ghToken, switchAccount, type GithubProject, type TicketKey } from "./trackers.ts";
 import { recoverRuns } from "./recover.ts";
 import { serial } from "./serial.ts";
+import { createTokenReader } from "./tokens.ts";
 import { backlogService } from "./backlog-service.ts";
 import { createSpecThreads } from "./spec-threads.ts";
 import { PROVIDER, workerParent, command, shellGuidance, DEFAULT_GRILL, skillThread, type GrillSkill, type Skill } from "./skill-thread.ts";
@@ -232,6 +235,7 @@ export default async function plugin(bb: BbPluginApi) {
     completed(job) {
       if (job.tracker.kind === "ting") {
         const { id } = job.tracker;
+        shared.stats.finished(id);
         void shared.reconcile(undefined, id).then(() => shared.ended(id, !!job.reviewOnly)).catch(e => log(String(e)));
       }
       else shared.manager.refresh();
@@ -286,6 +290,7 @@ export default async function plugin(bb: BbPluginApi) {
       return { ...config, skills: config.skills.map(s => ({ ...s, description: skills.find(i => i.name === s.name)?.description ?? null })) };
     },
     implementerEffort: async () => (await settings.get()).implementerReasoning,
+    logs: join(process.env.CLAUDE_CONFIG_DIR ?? join(homedir(), ".claude"), "projects"),
     hasUnpublishedEvidence: (project, ticket) => evidence.unpublished({ project, ...ticket }),
     async fetchBase(project, repository, githubToken, base) {
       const source = (await bb.sdk.projects.get({ projectId: project })).sources.find(src => src.isDefault);
@@ -319,6 +324,18 @@ export default async function plugin(bb: BbPluginApi) {
         return await git.isClean(path) && await git.head(path) === commit;
       },
     },
+    tokens: createTokenReader(bb, {
+      async host(project) {
+        const source = (await bb.sdk.projects.get({ projectId: project })).sources.find(src => src.isDefault);
+        if (!source) throw new Error(`Project ${project} has no default source`);
+        return source.hostId;
+      },
+      async models() {
+        const { implementerModel, reviewerModel } = await settings.get();
+        return [implementerModel, reviewerModel];
+      },
+      changed: () => bb.rpc.experimental_invalidate(["backlog"]),
+    }),
     capacity: () => active.size < MAX_ISSUES_CAP && queued().length === 0,
     async stopManaged(id, session) {
       const job = [...queued(), ...[...active.values()].map(a => a.job)].find(j =>
@@ -358,7 +375,9 @@ export default async function plugin(bb: BbPluginApi) {
     const record: TingDeps["record"] = (t, event) => {
       changes.run(async () => {
         const current = (await readRecord(job.project, t)) ?? queuedRecord(job.project, t, job.notes, new Date().toISOString());
-        await saveRecord(applyEvent(current, event, new Date().toISOString()));
+        const next = applyEvent(current, event, new Date().toISOString());
+        await saveRecord(next);
+        if (job.tracker.kind === "ting") shared.stats.track(job.tracker.id, next);
         if (job.tracker.kind === "ting" && ["started", "implementer", "review-started", "fixing", "publishing-wait", "reconciling", "pushing", "done"].includes(event.type)) {
           bb.rpc.experimental_invalidate(["backlog"]);
         }
@@ -394,7 +413,7 @@ export default async function plugin(bb: BbPluginApi) {
         { notes: job.notes ?? undefined, resume: !!job.resume, specPr: job.specPr, carryOn: cutOff && {
           threadId: cutOff.implementer!.threadId, base: cutOff.baseCommit!, rounds: cutOff.rounds, after: cutOff.after,
         }, reviewOnly: prior && {
-          threadId: prior.implementer!.threadId, branch: prior.branch!, base: prior.baseCommit!, previousRounds: prior.rounds.length, interfaceReview: interfaceReview(prior.rounds),
+          threadId: prior.implementer!.threadId, branch: prior.branch!, base: prior.baseCommit!, previousRounds: prior.rounds.length, rounds: prior.rounds, interfaceReview: interfaceReview(prior.rounds),
         } },
       );
       if (job.tracker.kind === "ting" && result.outcome === "pass") {
@@ -516,6 +535,8 @@ export default async function plugin(bb: BbPluginApi) {
     return { action: "proceed" };
   });
 
+  bb.events.on("thread.idle", ({ thread }) => shared.stats.turnEnded(String(thread.id)));
+  bb.events.on("thread.failed", ({ thread }) => shared.stats.turnEnded(String(thread.id)));
   bb.events.on("thread.active", ({ thread }) => {
     const threadId = String(thread.id);
     if (shared.linkedPlan(threadId)) return bb.rpc.experimental_invalidate(draftTag({ threadId }));
@@ -895,6 +916,9 @@ export default async function plugin(bb: BbPluginApi) {
   );
 
   bb.background.schedule("ticket-sync", "*/5 * * * *", () => shared.reconcile());
+  bb.background.schedule("ticket-stats", "*/5 * * * *", () => shared.stats.sync());
+  // A run that waits for tokens goes on within a minute of the reset.
+  bb.background.schedule("tokens", "* * * * *", () => shared.wakeForTokens());
   bb.background.schedule("spec-cleanup", "*/5 * * * *", plans.reconcile);
 
   // bb runs a missed schedule within seconds of starting. Once everything is settled, this process leaves no interrupted runs.

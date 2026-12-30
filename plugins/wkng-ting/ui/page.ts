@@ -3,7 +3,8 @@
 import type { PluginRpcResult } from "@get-bb/plugin-sdk/app";
 import type { rpcContract } from "../rpc";
 import { bugsIn, latestLines, requestedChanges } from "../run-record.ts";
-import { asks, awaitsReview, canBeNext, dayOf, durationOf, eligible, goesOn, mergeBefore, named, problemIn, progressOf, resumable, startable, timedLine, toApprove, type SpecState } from "../states.ts";
+import { asks, awaitsReview, canBeNext, dayOf, durationOf, eligible, goesOn, isFix, mergeBefore, named, problemIn, progressOf, resumable, startable, timedLine, toApprove, type SpecState } from "../states.ts";
+import { isLow, resetTime } from "../tokens.ts";
 import type { TicketView } from "./route.ts";
 import type { Run } from "./run.ts";
 
@@ -14,7 +15,7 @@ export type Tone = "plain" | "secondary" | "accent" | "success" | "warning" | "d
 
 /** Something the user can do. `primary`: the one that moves the work on. */
 export type Action = { label: string; primary?: true } & (
-  | { do: "plan" | "run" | "resume" | "retry" | "pause" | "stop" | "accept" | "finalReview" | "bringBack" | "readReview" | "edit" | "continue" | "changes" }
+  | { do: "plan" | "run" | "resume" | "retry" | "pause" | "stop" | "accept" | "finalReview" | "bringBack" | "readReview" | "edit" | "continue" | "startAnyway" | "changes" }
   | { do: "approve"; tickets: number[] }
   | { do: "reReview"; ticket: number }
   | { do: "thread"; thread: string }
@@ -76,6 +77,33 @@ export function selection(spec: Spec, action: "run" | "resume" | "retry", whole:
   return whole ? tickets.filter(t => eligible(t) || resumable(t)) : next ? [next] : [];
 }
 
+/** What is left for the tickets that a button starts. Null while Ting does not know. */
+export function tokensLeft(starting: Ticket[]): { text: string; tone: Tone } | null {
+  const known = starting.flatMap(t => t.tokens ?? []);
+  if (!known.length) return null;
+  const least = known.reduce((a, b) => b.left < a.left ? b : a);
+  return { text: `${least.left}% tokens left`, tone: isLow(least) ? "warning" : "secondary" };
+}
+
+export type LowQuestion = { title: string; text: string; wait: string };
+
+/** What to ask before these tickets start by hand with few tokens left. Null when there is nothing to ask. `canWait`: a run can start them after the reset. */
+export function lowQuestion(starting: Ticket[], canWait: boolean, now: Date): LowQuestion | null {
+  const low = starting.filter(t => isLow(t.tokens) && !isFix(t));
+  // A run starts what it can, and leaves the rest for after the reset. Tickets that start one by one have to be able to start, all of them.
+  if (!low.length || (canWait && low.length < starting.length)) return null;
+  const { left, resetsAt } = low.map(t => t.tokens!).reduce((a, b) => b.left < a.left ? b : a);
+  const reset = resetsAt && resetTime(resetsAt, now);
+  return {
+    title: `Start ${low.length === 1 ? `“${low[0]!.title}”` : count(low.length, "ticket")} with ${left}% left?`,
+    text: `${low.length === 1 ? "It" : "They"} may stop halfway${reset ? ` and continue after ${reset.time}` : ""}. The code is kept.`,
+    wait: !canWait ? "Not now" : reset ? `Wait until ${reset.time}` : "Wait",
+  };
+}
+
+/** From its own page, a ticket can wait for the reset only as a run of its spec, and not in place of one that is there. */
+export const ticketCanWait = (spec: Spec, t: Ticket) => !!spec.thread && !spec.manager && canBeNext(spec, t);
+
 /** What a run that stood still for an approval goes on with, once the user approves the spec's text and `approving`. */
 export function goesOnWith(spec: Spec, approving: number[]) {
   if (!spec.thread || spec.manager?.halted !== "blocked") return [];
@@ -132,7 +160,8 @@ export function specActions(spec: Spec): Action[] {
     case "Ready to run": return [...thread, ...start({ do: "run", label: "Run", primary: true })];
     case "Waiting for approval": return [...thread, { do: "edit", label: "Edit" }, ...approve];
     case "Paused": return [...thread, ...start({ do: "resume", label: "Resume", primary: true })];
-    case "Running": case "Waiting for tokens": return [...thread, ...pause, ...approve];
+    case "Running": return [...thread, ...pause, ...approve];
+    case "Waiting for tokens": return [...thread, ...pause, { do: "startAnyway", label: "Continue now" }, ...approve];
     case "Stopped": {
       if (isDone(spec)) return [...thread, { do: "finalReview", label: "Run final review", primary: true }];
       if (selection(spec, "retry", true).some(t => canBeNext(spec, t))) return [...thread, { do: "retry", label: "Retry", primary: true }];

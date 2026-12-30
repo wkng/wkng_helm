@@ -8,8 +8,8 @@ import { DEFAULT_GRILL } from "../skill-thread";
 import { columns, type Column } from "../states";
 import { DeleteDialog, EditSpec, field, TicketForm, type Projects } from "./BacklogForms";
 import { focus, secondary, StateIcon } from "./Overview";
-import { cardLine, choosesAmount, hasCode, rewordedSpec, selection, specActions, specBanner, specHeading, type Action, type Spec, type Ticket } from "./page";
-import { ActionButton, Back, MoreMenu, PageFrame, Segmented, toneText, useReturnFocus, type MenuItem } from "./PageParts";
+import { cardLine, choosesAmount, hasCode, lowQuestion, rewordedSpec, selection, specActions, specBanner, specHeading, tokensLeft, type Action, type Spec, type Ticket } from "./page";
+import { ActionButton, AskLow, Back, MoreMenu, notice, PageFrame, Segmented, toneText, useReturnFocus, type MenuItem } from "./PageParts";
 import { ApprovalPage, SpecChanges, TicketsLeft } from "./PlanPages";
 import { PANEL_PATH } from "./route";
 import { sharedPath, specView } from "./shared";
@@ -18,6 +18,7 @@ import { Button, keepEscape } from "./ui";
 import { useNow, useWork } from "./work";
 
 type Open = "edit" | "addTicket" | "text" | "changes" | null;
+type Start = "run" | "resume" | "retry";
 type Dialog = "review" | "delete" | "export" | "link" | null;
 
 export function SpecView({ spec, project, projects, alert }: { spec: Spec; project: string; projects: Projects; alert: ReactNode }) {
@@ -28,6 +29,7 @@ export function SpecView({ spec, project, projects, alert }: { spec: Spec; proje
   const [amount, setAmount] = useState<"one" | "whole">("one");
   const [open, setOpen] = useState<Open>(null);
   const [dialog, setDialog] = useState<Dialog>(null);
+  const [asking, setAsking] = useState<Start | null>(null);
   const more = useRef<HTMLButtonElement>(null);
   useReturnFocus(open !== null, more);
   useReturnFocus(dialog !== null && dialog !== "review", more);
@@ -37,13 +39,19 @@ export function SpecView({ spec, project, projects, alert }: { spec: Spec; proje
   const toTicket = (id: string) => navigate.toPluginPanel(PANEL_PATH, { subPath: sharedPath(project, String(spec.id), id) });
   const chooses = choosesAmount(spec);
   const whole = chooses && amount === "whole";
+  const isStart = (action: Action["do"]): action is Start => action === "run" || action === "resume" || action === "retry";
+  /** Everything that is left, and not only the next ticket. */
+  const all = (action: Start) => action === "retry" || whole || (action === "resume" && !chooses);
+  const starting = (action: Start) => selection(spec, action, all(action));
+  const start = (action: Start) => void (all(action) ? work.runAll : work.runNext)(starting(action));
+  const startAnyway = (action: Start) => void (all(action) ? work.runAllAnyway : work.runNextAnyway)(starting(action));
   const planWith = (skill: typeof DEFAULT_GRILL) => work.attempt(async () =>
     navigate.toThread(await plan.mutate({ id: spec.id, project: projects.find(p => p.id === spec.planningProject)?.id ?? project, skill })));
 
   function act(action: Action) {
     switch (action.do) {
-      case "run": case "resume": return void (whole || (action.do === "resume" && !chooses) ? work.runAll(selection(spec, action.do, true)) : work.runNext(selection(spec, action.do, false)));
-      case "retry": return void work.runAll(selection(spec, "retry", true));
+      case "run": case "resume": case "retry": return lowQuestion(starting(action.do), !!spec.thread, now) ? setAsking(action.do) : start(action.do);
+      case "startAnyway": return void work.goOnAnyway();
       case "pause": return void work.pause();
       case "stop": return void work.stop();
       case "bringBack": return void work.bringBack();
@@ -99,24 +107,31 @@ export function SpecView({ spec, project, projects, alert }: { spec: Spec; proje
   ];
   // The choice of how much to start sits before the button that starts it.
   const starts = actions.findIndex(a => a.do === "run" || a.do === "resume");
+  const starter = actions.map(a => a.do).find(isStart);
+  const left = starter && tokensLeft(starting(starter));
+  // Gone once the tokens are back, or when the button it belongs to is.
+  const question = asking && asking === starter ? lowQuestion(starting(asking), !!spec.thread, now) : null;
 
   return (
     <PageFrame
       back={<Back label="Specs" onClick={() => navigate.toPluginPanel(PANEL_PATH, { subPath: "" })} />}
-      title={spec.title} heading={heading} gap={banner ? "@min-[1000px]:gap-7" : "@min-[1000px]:gap-8"}
+      title={spec.title} heading={heading} gap={banner || question ? "@min-[1000px]:gap-7" : "@min-[1000px]:gap-8"}
       alert={<>{alert}{work.error && <p role="alert" className="text-[14px] leading-5 text-destructive">{work.error}</p>}
         {!spec.docsPr && spec.docsCommit && <p className={cn("text-[13px] leading-4.5", secondary)}>Planning docs pending · retry publish-docs in the spec thread</p>}</>}
       actions={<>
+        {left && <p className={cn("pr-1.5 text-[13px] leading-4.5", toneText[left.tone])}>{left.text}</p>}
         {actions.map((action, i) => (
           <div key={action.label} className="contents">
-            {i === starts && chooses && <Segmented<"one" | "whole"> label="How much to run" value={amount} onChange={setAmount} options={[["one", "One ticket"], ["whole", "Whole spec"]]} />}
+            {i === starts && chooses && !question && <Segmented<"one" | "whole"> label="How much to run" value={amount} onChange={setAmount} options={[["one", "One ticket"], ["whole", "Whole spec"]]} />}
             <ActionButton action={action} busy={work.busy} act={act} />
           </div>
         ))}
         <MoreMenu items={items} trigger={more} />
       </>}>
-      {banner && (
-        <section aria-label="Status" className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 rounded-lg bg-popover px-4 py-3.5">
+      {question && asking && <AskLow question={question} busy={work.busy}
+        wait={() => { setAsking(null); if (spec.thread) start(asking); }} start={() => { setAsking(null); startAnyway(asking); }} />}
+      {banner && !question && (
+        <section aria-label="Status" className={notice}>
           <div className="flex min-w-0 flex-col gap-0.5 text-[14px] leading-5">
             <p className={cn("font-semibold wrap-anywhere", banner.tone && toneText[banner.tone])}>{banner.title}</p>
             {banner.text && <p className={cn("wrap-anywhere", secondary)}>{banner.text}</p>}

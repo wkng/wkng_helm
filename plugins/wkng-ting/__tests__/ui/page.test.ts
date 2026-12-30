@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { pullForUser, specState, ticketForUser, ticketState, type PullFact, type SpecFacts, type TicketFacts } from "../../states.ts";
-import { cardLine, choosesAmount, clash, goesOnWith, selection, specActions, specBanner, specHeading, ticked, ticketActions, ticketEvents, ticketFiles, ticketHeading, ticketReason, type Spec } from "../../ui/page.ts";
+import { cardLine, choosesAmount, clash, goesOnWith, lowQuestion, selection, specActions, specBanner, specHeading, ticked, ticketActions, ticketEvents, ticketFiles, ticketHeading, ticketCanWait, ticketReason, tokensLeft, type Spec } from "../../ui/page.ts";
 import type { Run } from "../../ui/run.ts";
 
 const now = new Date(2026, 11, 30, 18, 45);
@@ -11,7 +11,7 @@ const PR = "https://github.com/team/web/pull/55";
 type Part = Partial<TicketFacts> & { title?: string };
 const ticket = (id: number, over: Part = {}): TicketFacts => ({
   id, spec: 1, title: `Ticket ${id}`, body: "", revision: 1, after: null, project: "proj_web", status: "ready", specialists: [], effort: null,
-  pr: null, repository: "team/web", unmerged: null, running: false, approved: true, result: null, run: null, ...over,
+  pr: null, repository: "team/web", unmerged: null, tokens: null, running: false, approved: true, result: null, run: null, ...over,
 });
 type RunPart = NonNullable<TicketFacts["run"]> & { thread?: string };
 const run = (over: Partial<RunPart>) => ({ phase: "done", outcome: null, rounds: 0, since: null, bugs: null, thread: "thr_builder", reviewable: true, ...over }) as RunPart;
@@ -22,10 +22,10 @@ const asking = (id: number) => ended(id, { kind: "changes", updated: false, reas
 const buggy = (id: number) => ended(id, { kind: "changes", updated: true }, 5);
 const pull = (over: Partial<PullFact> = {}): PullFact => ({ url: PR, repository: "team/web", number: 55, project: "proj_web", state: "open",
   checks: "passing", failing: [], total: 4, conflict: false, fixFailed: false, fixTicket: null, mergedAt: null, ...over });
-const session = { paused: false, halted: null, haltedAt: null, remaining: 1, queue: [2], message: "" };
+const session = { paused: false, halted: null, haltedAt: null, remaining: 1, queue: [2], message: "", anyway: false };
 
 function spec(over: Partial<SpecFacts> = {}, page: Partial<Spec> = {}): Spec {
-  const facts: SpecFacts = { strategy: "single", tickets: [ticket(1), ticket(2)], pulls: [pull()], approved: true, reworded: false, droppedAt: null, session: null, lowTokens: null, finalReview: null, ...over };
+  const facts: SpecFacts = { strategy: "single", tickets: [ticket(1), ticket(2)], pulls: [pull()], approved: true, reworded: false, droppedAt: null, session: null, finalReview: null, ...over };
   return { id: 1, title: "Dashboard", thread: "thr_plan", manager: facts.session, state: specState(facts), pullForUser: pullForUser(facts), ticketForUser: ticketForUser(facts), pullRequests: facts.pulls, strategy: "single",
     reviewTurnedDown: facts.finalReview === "turnedDown", finalReview: null, unpublishedEvidence: [],
     approved: facts.approved, oldText: facts.reworded ? { title: "Dashboard", body: "Old" } : null, tickets: facts.tickets.map(t => ({ ...t, state: ticketState(facts, t) })), ...page } as unknown as Spec;
@@ -54,7 +54,7 @@ test("a spec's page says where it is and offers what can be done about it", () =
     [spec({ tickets: finished, finalReview: "running" }), "Final review · S-1 · 2 of 2 done · PR #55", "Open thread, Stop"],
     [spec({ tickets: [done(1), writing(2, { finding: "T-2: Hides dropped specs" })] }), "Fixing · S-1 · 1 of 2 done · PR #55", "Open thread, Pause"],
     [spec({ tickets: [done(1), writing(2)], pulls: [pull({ checks: "failing", failing: ["typecheck"], fixTicket: 2 })] }), "Fixing checks · S-1 · 1 of 2 done · PR #55", "Open thread, Stop"],
-    [spec({ tickets: [done(1), ticket(2)], session, lowTokens: { left: 18, resetsAt: null } }), "Waiting for tokens · S-1 · 1 of 2 done · PR #55", "Open thread, Pause"],
+    [spec({ tickets: [done(1), ticket(2, { tokens: { left: 18, resetsAt: null } })], session }), "Waiting for tokens · S-1 · 1 of 2 done · PR #55", "Open thread, Pause, Continue now"],
     [spec({ tickets: finished, finalReview: "passed" }), "Ready to merge · S-1 · 2 of 2 done · PR #55", "Open thread, Code changes, *Open PR #55"],
     [spec({ tickets: [done(1), ticket(2)], droppedAt: at(9, 0) }), "Dropped · S-1 · today · 1 of 2 done", "Open thread, Bring back"],
     [spec({ tickets: finished, pulls: [pull({ state: "closed" })] }), "Needs you · S-1 · 2 of 2 done", "Open thread, *Open PR #55"],
@@ -292,4 +292,36 @@ test("an open form notices only a change that saving would undo", () => {
   for (const theirs of [{ title: "Theirs" }, { body: "Theirs" }, { project: null }, { after: 2 }, { status: "todo" }, { effort: "high" }, { specialists: ["a"] }] as Part[])
     assert.equal(clash(opened, { ...opened, revision: 2, ...theirs }), true, JSON.stringify(theirs));
   assert.equal(clash({ title: "A", body: "B", planningProject: null }, { title: "A", body: "C", planningProject: null }), true);
+});
+
+test("tokens left are for the tickets that would start, and unknown shows nothing", () => {
+  const left = (...all: (number | null)[]) => tokensLeft(spec({ tickets: all.map((n, i) => ticket(i + 1, { tokens: n === null ? null : { left: n, resetsAt: null } })) }).tickets);
+  assert.equal(left(null, null), null);
+  assert.equal(left(), null);
+  assert.deepEqual(left(62, 40, null), { text: "40% tokens left", tone: "secondary" });
+  assert.equal(left(20)?.tone, "secondary");
+  assert.deepEqual(left(0), { text: "0% tokens left", tone: "warning" });
+});
+
+test("starting by hand asks first only when too few tokens are left", () => {
+  const low = { left: 14, resetsAt: at(21, 0) };
+  const ask = (canWait: boolean, ...parts: Part[]) => { const q = lowQuestion(spec({ tickets: parts.map((p, i) => ticket(i + 1, p)) }).tickets, canWait, now); return q && [q.title, q.text, q.wait]; };
+  assert.deepEqual(ask(true, { tokens: low }), ["Start “Ticket 1” with 14% left?", "It may stop halfway and continue after 21:00. The code is kept.", "Wait until 21:00"]);
+  assert.deepEqual(ask(true, { tokens: low }, { tokens: low }), ["Start 2 tickets with 14% left?", "They may stop halfway and continue after 21:00. The code is kept.", "Wait until 21:00"]);
+  assert.deepEqual(ask(true, { tokens: { left: 14, resetsAt: null } })?.slice(1), ["It may stop halfway. The code is kept.", "Wait"]);
+  assert.equal(ask(false, { tokens: low })?.[2], "Not now");
+  assert.equal(ask(true, { tokens: null }), null);
+  assert.equal(ask(true, { tokens: { left: 20, resetsAt: null } }), null);
+  assert.equal(ask(true, { tokens: low, oldRun: "2026-12-30T10:00:00Z" }), null);
+  // A run starts the one that can, and a ticket started on its own has to be able to.
+  assert.equal(ask(true, { tokens: low }, { tokens: null }), null);
+  assert.equal(ask(false, { tokens: low }, { tokens: null })?.[0], "Start “Ticket 1” with 14% left?");
+});
+
+test("a ticket's page offers to wait only when that starts a run and replaces none", () => {
+  const free = spec();
+  assert.equal(ticketCanWait(free, free.tickets[0]!), true);
+  assert.equal(ticketCanWait({ ...free, thread: null }, free.tickets[0]!), false);
+  const live = spec({ session });
+  assert.equal(ticketCanWait(live, live.tickets[0]!), false);
 });

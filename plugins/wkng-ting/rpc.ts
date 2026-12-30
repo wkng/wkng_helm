@@ -1,3 +1,4 @@
+import { tokens } from "./tokens.ts";
 import { executionSchema, skillName, specialistConfig } from "./execution-skills.ts";
 // RPC contract between the Ting page (app.tsx) and the server. The app imports only its type.
 import { defineRpcContract } from "@get-bb/plugin-sdk";
@@ -93,7 +94,7 @@ export const rpcContract = defineRpcContract({
   /** The gh accounts logged in on this Mac; the active one is what gh and git over HTTPS use. */
   backlog: {
     input: z.null(),
-    output: z.array(storedSpec.extend({ /** The user approved this exact text. */ approved: z.boolean(), /** The text the user approved, once the spec says something else. */ oldText: approvedText.nullable(), manager: z.object({ paused: z.boolean(), halted: z.enum(["user", "blocked"]).nullable(), haltedAt: z.string().nullable(), limit: z.number(), message: z.string(), remaining: z.number(), /** The tickets it has yet to start. */ queue: z.array(z.number()) }).nullable(), pulls: z.array(specPull),
+    output: z.array(storedSpec.extend({ /** The user approved this exact text. */ approved: z.boolean(), /** The text the user approved, once the spec says something else. */ oldText: approvedText.nullable(), manager: z.object({ paused: z.boolean(), halted: z.enum(["user", "blocked"]).nullable(), haltedAt: z.string().nullable(), limit: z.number(), message: z.string(), anyway: z.boolean(), remaining: z.number(), /** The tickets it has yet to start. */ queue: z.array(z.number()) }).nullable(), pulls: z.array(specPull),
       state: z.object({ state: z.enum(specStates), line: z.string(), at: z.string().optional() }),
       /** What the final review asked for was closed without a fix, so the user has to accept that. */
       reviewTurnedDown: z.boolean(),
@@ -108,14 +109,14 @@ export const rpcContract = defineRpcContract({
       finalReview: z.object({ passed: z.boolean(), startedAt: z.string().nullable(), report: z.string().nullable() }).nullable(),
       /** The tickets of a spec that is ready to merge whose evidence nobody has published. */
       unpublishedEvidence: z.array(z.number()),
-      tickets: z.array(storedTicket.extend({ approved: z.boolean(), running: z.boolean(), result: z.string().nullable(), repository: z.string().nullable(), unmerged: z.string().nullable(),
+      tickets: z.array(storedTicket.extend({ approved: z.boolean(), running: z.boolean(), result: z.string().nullable(), repository: z.string().nullable(), unmerged: z.string().nullable(), /** What is left for the account that would build it. Null while Ting does not know. */ tokens: tokens.nullable(),
         run: runRecordShape.pick({ phase: true, outcome: true }).extend({ rounds: z.number(), since: z.string().nullable(), /** The builder. */ thread: z.string().nullable(), bugs: z.number().nullable(), /** The builder's thread can take a new review. */ reviewable: z.boolean() }).nullable(),
         state: z.object({ column: z.enum(columns), line: z.string().nullable(), waitsFor: z.number().nullable(), mark: z.enum(marks).nullable(), since: z.string().optional() }) })) })),
     tags: () => ["backlog"],
   },
   manageSpec: { input: z.object({
     id: z.number().int().positive(), revision: z.number().int().positive(),
-    action: z.enum(["next", "start", "pause", "stop"]), limit: z.number().int().min(1).max(MAX_PARALLEL),
+    /** `continue`: go on although few tokens are left. */ action: z.enum(["next", "start", "continue", "pause", "stop"]), limit: z.number().int().min(1).max(MAX_PARALLEL),
     tickets: z.array(z.object({ id: z.number().int().positive(), revision: z.number().int().positive() })),
   }), output: z.null() },
   /** Go on with a spec that was dropped. */
@@ -131,6 +132,8 @@ export const rpcContract = defineRpcContract({
   publishEvidence: { input: ticketInput.extend({ digest: z.string().regex(/^[a-f0-9]{64}$/) }), output: z.null() },
   syncTicket: { input: z.object({ id: z.number().int().positive() }), output: z.string() },
   runTicket: { input: z.object({ id: z.number().int().positive(), revision: z.number().int().positive() }), output: z.null() },
+  /** The same, once the user has said yes to starting it with few tokens left. */
+  runTicketAnyway: { input: z.object({ id: z.number().int().positive(), revision: z.number().int().positive() }), output: z.null() },
   reReview: { input: ticketInput, output: z.null() },
   stopTicket: { input: z.object({ id: z.number().int().positive() }), output: z.null() },
   githubAccounts: {

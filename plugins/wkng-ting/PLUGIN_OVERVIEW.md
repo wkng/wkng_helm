@@ -242,6 +242,13 @@ it wait. Choose **Answer** and reply in the builder’s thread. That ticket cont
 **Pause** lets running tickets finish and starts no new ones. **Stop** ends running work at once and keeps its code. **Retry** goes on from
 there, in the same thread and worktree. When saved code only waits for a new review, **Re-review** is the main button on the ticket and its spec, as long as the builder’s thread isn’t archived. **Retry** is then under ⋯ on a ticket without a pull request.
 
+### Tokens
+
+Next to **Run**, Ting shows how much is left of the Claude Code limit on the machine that builds the ticket, from bb's provider usage. The
+limit with the least left counts. With less than 20% left a run starts no new tickets, and goes on by itself after the reset. Running
+tickets, their reviews and fixes finish. **Continue now** goes on without waiting, and starting by hand asks first. When usage is
+unknown, or comes from a pool of accounts, Ting shows nothing and holds nothing back.
+
 ### Final review
 
 When every ticket in a spec with two or more tickets is Done, one fresh reviewer reads the spec and the whole change in all its
@@ -261,6 +268,24 @@ spec's thread without waking it. Final reviews run one at a time across all spec
   **Stop**, the spec stops. **Run final review** lets it go on.
 
 Pausing a spec lets a final review finish but starts no fixes.
+
+### What a ticket cost
+
+`bb wkng-ting stats --spec N` prints four numbers per ticket, with totals for the spec. Add `--json` for JSON. It only reads what Ting has saved.
+
+- **Tokens per 100 changed lines:** every thread of the ticket, split into build, fixes and each review round, by model and effort. The
+  weighted total is input × 1 + cache write × 1.25 + cache read × 0.1 + output × 5. The spec's planning and final review threads are not included.
+  Ting reads Claude's session logs when a turn ends, sub-agents included, and keeps only each message's ID, time, model and usage.
+- **Changed lines:** added plus deleted in the ticket's own commits, without merges, lockfiles, generated files and files marked `linguist-generated`.
+  A line that a fix changes again counts again.
+- **Escaped bugs:** proven bugs found after the ticket was Done. A final review saves the ones it finds. Save others with
+  `bb wkng-ting escaped-bug --ticket N --source final-review|ci|user|spot-check|after-merge --severity serious|normal --proof "<text>"`.
+  This does not change the ticket.
+- **False alarms:** findings that the implementer called wrong, with a reason, and the next review agreed about.
+- **Corrections:** unknown until Ting saves change requests from the user.
+
+A number is unknown when any part of it is, for example when a log is gone or the thread ran on another machine than bb's server. Totals
+say which tickets they leave out. Within about five minutes of starting, Ting fills in older tickets whose logs still exist.
 
 ### Checks and conflicts
 

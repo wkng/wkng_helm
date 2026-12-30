@@ -22,7 +22,7 @@ import {
   type PendingPublication,
   unavailableSpecialist,
 } from "../ting.ts";
-import { applyEvent, interfaceReview, queuedRecord, runLabel, type RunEvent, type RunTicket } from "../run-record.ts";
+import { applyEvent, interfaceReview, queuedRecord, runLabel, type RunEvent, type RunRecord, type RunTicket } from "../run-record.ts";
 import { WorkerEnded } from "../worker-status.ts";
 import { createGitHub, isTrusted } from "../github.ts";
 
@@ -896,6 +896,41 @@ test("a question can also come while fixing, and a review's question reaches the
   const silent = askingRun([], { verdicts: ["## Bugs\n1. Which date counts?\nSUMMARY: The date is unclear\nVERDICT: DECIDE"] });
   const unasked = await silent.run();
   assert.equal(unasked.outcome === "changes" && unasked.question?.text, "The date is unclear");
+});
+
+/** What the run's record says about each answer: the round, the bug, whether it was called wrong and whether a review agreed. */
+const answersOf = (record: RunRecord) => record.rounds.flatMap(r => (r.answers ?? []).map(a => [r.round, a.bug, a.wrong, a.agreed]));
+const TWO_BUGS = "## Bugs\n1. Off by one\n2. Wrong date\n\nVERDICT: FAIL";
+const DISPUTE = "Done.\n\nBUG 1: fixed, counts from one\nBUG 2: wrong, the ticket asks for this date";
+
+test("a bug the implementer calls wrong is a false alarm only when the next review agrees and doesn't list it again", async () => {
+  for (const [next, agreed] of [
+    ["FALSE ALARMS: R1-2\nVERDICT: PASS", true],
+    // Notes say why a finding is no bug, so an ID there doesn't list it again.
+    ["## Bugs\nNone.\n\n## Notes\n- R1-2: not a bug, the ticket does ask for this date.\n\nFALSE ALARMS: R1-2\nVERDICT: PASS", true],
+    ["FALSE ALARMS: none\nVERDICT: PASS", false],
+    ["## Bugs\n1. R1-2 The date is still wrong\n\nFALSE ALARMS: R1-2\nVERDICT: FAIL", false],
+    // It stopped before it could check.
+    ["## Bugs\n1. The build fails\n\nVERDICT: FAIL EARLY", null],
+  ] as const) {
+    const f = askingRun(["summary", DISPUTE, "summary"], { verdicts: [TWO_BUGS, next, "VERDICT: PASS"] });
+    assert.equal((await f.run()).outcome, "pass");
+    assert.deepEqual(answersOf(f.record()), [[1, 1, false, null], [1, 2, true, agreed]]);
+    assert.ok(f.prompts.some(p => p.includes("R1-2: the ticket asks for this date")));
+  }
+});
+
+test("a run that goes on after a restart still has its disputed bugs judged", async () => {
+  const first = askingRun(["summary", DISPUTE], { verdicts: [TWO_BUGS, "FALSE ALARMS: R1-2\nVERDICT: PASS"] });
+  await first.run();
+  const [failed] = first.record().rounds;
+  const rounds = [{ ...failed!, answers: failed!.answers!.map(a => ({ ...a, agreed: null })) }];
+  const f = askingRun([], { verdicts: ["FALSE ALARMS: R1-2\nVERDICT: PASS"] });
+  const events: RunEvent[] = [];
+  f.deps.record = (_, e) => void events.push(e);
+  await f.run({ carryOn: { threadId: "impl-0", base: "before", rounds, after: "restart" } });
+  assert.ok(f.prompts.some(p => p.includes("R1-2: the ticket asks for this date")));
+  assert.deepEqual(answersOf(events.reduce<RunRecord>((r, e) => applyEvent(r, e, "2026-12-30"), { ...first.record(), rounds })), [[1, 1, false, null], [1, 2, true, true]]);
 });
 
 test("a retry goes on in the same thread and gets five more reviews", async () => {
