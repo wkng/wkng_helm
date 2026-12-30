@@ -214,11 +214,12 @@ Pausing a spec lets a final review finish but starts no fixes.
 
 Every five minutes, and after each ticket, Ting asks GitHub about the latest commit of each open PR. A spec is **Ready to merge** when all its
 tickets are Done, a required final review passed, and every PR passes its checks without conflicts. What GitHub has not said yet does
-not count as passing. A commit without any checks passes after two minutes, so that checks have time to show up. Ting notifies you
+not count as passing. A new commit waits at least two minutes, so that all its checks have time to show up. Ting notifies you
 once per commit.
 
 When a check fails or a PR conflicts, the last ticket on that PR goes back to be fixed and reviewed as usual. This happens once. If the problem
-stays, the spec needs you and names the check. After the PR was good again, a new problem gets a new try. A fix waits for a running
+stays, the spec needs you and names the check. Once the PR is good again, also without the
+fix, the ticket is Done again and a new problem gets a new try. A fix waits for a running
 final review, and starts nothing on a paused spec. With one PR per ticket, a problem on the spec PR goes straight to you.
 
 A PR that another repository waits for must pass its own checks before Ting asks you to merge it, but not the final review.

@@ -118,13 +118,13 @@ export const pullChecks = z.object({
   checks: z.enum(["passing", "failing", "pending", "unknown", "unreadable"]),
   failing: z.array(z.string()),
   conflict: z.boolean().nullable(),
-  /** When Ting first found this commit without any checks. */
-  bareSince: z.number().nullable(),
+  /** When Ting first asked about this commit. */
+  since: z.number(),
 });
 export type PullChecks = z.infer<typeof pullChecks>;
 const followUp = z.object({
-  /** The one try to fix the PR since it was last good. `ticket` is null when no ticket could take it. */
-  fix: z.object({ ticket: id.nullable(), notes: z.string() }).nullable(),
+  /** The one try to fix the PR since it was last good. `ticket` is null when no ticket could take it. `asked`: what that ticket said then. */
+  fix: z.object({ ticket: id.nullable(), notes: z.string(), asked: z.string().nullable() }).nullable(),
   /** What the user was last told to solve. */
   told: z.string().nullable(),
   /** The last commit the user was told is ready to merge. */
@@ -651,9 +651,34 @@ export function createBacklog(db: Database, busy: (ticket: StoredTicket) => bool
       const t = plan.tickets.filter(t => t.status === "done" && t.project && !t.finding && !busy(t) && t.pr?.toLowerCase() === url.toLowerCase()).at(-1);
       const link = { spec: id, project: t?.project ?? "", repository: pull.repository, number: pull.number, branch: pull.known!.branch, base: pull.known!.target, anchor: pull.known!.head };
       const ticket = t && sendBack(plan, t, link, null, oldRuns) ? t.id : null;
-      saveFollowUp(pull, { fix: { ticket, notes } });
+      saveFollowUp(pull, { fix: { ticket, notes, asked: t ? askOf(t) : null } });
       db.exec("COMMIT");
       return ticket;
+    } catch (error) {
+      db.exec("ROLLBACK");
+      throw error;
+    }
+  }
+  const askOf = (t: StoredTicket) => JSON.stringify([t.title, t.body, t.project]);
+  /**
+   * The PR is good again, so its next problem gets a try of its own. `ended`: the fix run that ended without a pass, if
+   * any. Its ticket was finished before the fix, so it is Done again, unless the user has changed what it asks for.
+   */
+  function endFix(id: number, url: string, ended: string | null) {
+    db.exec("BEGIN IMMEDIATE");
+    try {
+      const plan = list().find(s => s.id === id)!;
+      const pull = pullsOf(plan).find(p => p.url === url)!;
+      const { fix } = pull.followUp;
+      const t = plan.tickets.find(t => t.id === fix?.ticket && t.status !== "done");
+      const over = !t || (!!ended && t.status === "ready" && !busy(t) && askOf(t) === fix!.asked);
+      if (t && over) {
+        // That run says nothing about the code on the PR.
+        db.prepare("UPDATE tickets SET status='done', pr=?, syncNote=NULL, syncedHead=NULL, oldRun=?, revision=revision+1 WHERE id=?").run(url, ended, t.id);
+        keepApproval(t);
+      }
+      if (over) saveFollowUp(pull, { fix: null, told: null });
+      db.exec("COMMIT");
     } catch (error) {
       db.exec("ROLLBACK");
       throw error;
@@ -783,7 +808,7 @@ export function createBacklog(db: Database, busy: (ticket: StoredTicket) => bool
     clear() { db.exec("DELETE FROM launched_tickets"); },
     list: () => z.array(z.object({ ticket: id })).parse(db.prepare("SELECT ticket FROM launched_tickets ORDER BY ticket").all()).map(row => row.ticket),
   };
-  return { closedFindings, acceptFindings, finalReviewOf, saveFinalReview, finishFinalReview, approve, approvedSpec, isApproved, requireApproved, saveRun, savedRuns, launched, pullsOf, unmerged, savePullState, savePullChecks, saveFollowUp, startFix, fixNotes, needsSpecPull, recordSpecPull, syncLayer, sync, codePull, stackPlan, pending, remember, forget, linkPull, runBranch, remove, recordDocs, linkedPlan, list, spec, ticket, createPlan, saveSpec, saveTicket, prepareRun, passed, attach, forThread };
+  return { closedFindings, acceptFindings, finalReviewOf, saveFinalReview, finishFinalReview, approve, approvedSpec, isApproved, requireApproved, saveRun, savedRuns, launched, pullsOf, unmerged, savePullState, savePullChecks, saveFollowUp, startFix, endFix, fixNotes, needsSpecPull, recordSpecPull, syncLayer, sync, codePull, stackPlan, pending, remember, forget, linkPull, runBranch, remove, recordDocs, linkedPlan, list, spec, ticket, createPlan, saveSpec, saveTicket, prepareRun, passed, attach, forThread };
 }
 
 export function exportPlan(spec: StoredSpec & { tickets: StoredTicket[] }) {

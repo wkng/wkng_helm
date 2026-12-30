@@ -22,8 +22,9 @@ import { scratchSource } from "./scratch-source.ts";
 import { PROVIDER, planningGrill, planningStep, type GrillSkill } from "./skill-thread.ts";
 import { ghToken } from "./trackers.ts";
 
-/** Checks show up a moment after a push. A commit that still has none after this comes from a repository without checks. */
-const BARE_MS = 2 * 60_000;
+/** Checks show up one by one after a push, so what passes sooner than this may not be all of them. */
+// shortcut: a check that first shows up later than this is missed until then; ask GitHub for the required checks if that happens.
+const SETTLE_MS = 2 * 60_000;
 
 export function reportStatus(t: StoredTicket, busy: boolean, run: Pick<RunRecord, "outcome" | "phase"> | null) {
   if (busy) return run?.phase === "queued" ? "Queued" : "Running";
@@ -375,14 +376,13 @@ export function backlogService(bb: BbPluginApi, ops: {
           const asked = revisions(plan.id);
           const { state, head, base, branch, conflict } = await pullState(p.repository, githubToken, p.number);
           const checks = state === "open" ? await checksOf(p, githubToken, { head, target: base, branch, conflict }) : null;
+          const ended = await endedFix(plan, p.followUp.fix?.ticket);
           // A ticket that was published meanwhile moved the PR, so this answer can be about an older commit.
           if (revisions(plan.id) !== asked) continue;
-          if (state === p.state && head === p.head && base === p.target && (!checks || JSON.stringify(checks) === JSON.stringify(p.known))) continue;
+          if (!p.followUp.fix && state === p.state && head === p.head && base === p.target && (!checks || JSON.stringify(checks) === JSON.stringify(p.known))) continue;
           store.savePullState(p.repository, p.number, state, head, base);
           if (checks) store.savePullChecks(p.repository, p.number, checks);
-          // A problem that comes after this gets a try of its own.
-          const fixing = store.list().find(s => s.id === plan.id)!.tickets.some(t => t.id === p.followUp.fix?.ticket && t.status !== "done");
-          if (checks?.checks === "passing" && checks.conflict === false && !fixing) store.saveFollowUp(p, { fix: null, told: null });
+          if (checks?.checks === "passing" && checks.conflict === false) store.endFix(plan.id, p.url, ended);
           changed();
           manager.refresh();
         } catch (e) {
@@ -392,16 +392,23 @@ export function backlogService(bb: BbPluginApi, ops: {
     }
   }
 
+  /** When the run that had to fix a PR was queued, once it has ended without a pass. */
+  async function endedFix(plan: ReturnType<typeof store.list>[number], ticket: number | null | undefined) {
+    const t = plan.tickets.find(t => t.id === ticket);
+    const run = t && !busy(t) ? await recordOf(t) : null;
+    return run && ["fail", "changes", "stopped"].includes(run.outcome?.kind ?? "") ? run.queuedAt : null;
+  }
+
   const revisions = (spec: number) => JSON.stringify(store.list().find(s => s.id === spec)?.tickets.map(t => [t.id, t.revision]));
 
   async function checksOf(p: ReturnType<typeof store.pullsOf>[number], githubToken: string, at: Pick<PullChecks, "head" | "target" | "branch" | "conflict">): Promise<PullChecks> {
-    const nothing = { ...at, failing: [], bareSince: null };
+    const since = p.known?.head === at.head ? p.known.since : Date.now();
+    const nothing = { ...at, failing: [], since };
     try {
       const found = await readChecks(p.repository, githubToken, at.head);
       if (found.checks === "failing") return { ...nothing, ...found };
-      if (found.checks !== "none") return { ...nothing, checks: found.checks };
-      const bareSince = p.known?.head === at.head && p.known.bareSince || Date.now();
-      return { ...nothing, checks: Date.now() - bareSince >= BARE_MS ? "passing" : "pending", bareSince };
+      if (found.checks === "pending" || found.checks === "unreadable") return { ...nothing, checks: found.checks };
+      return { ...nothing, checks: Date.now() - since >= SETTLE_MS ? "passing" : "pending" };
     } catch (error) {
       bb.log.warn(`PR #${p.number} checks skipped: ${String(error).split("\n")[0]}`);
       return { ...nothing, checks: "unknown" };

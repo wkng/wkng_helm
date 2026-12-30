@@ -249,6 +249,20 @@ function setup(t: TestContext) {
         outcome: { kind: "changes", updated: true }, rounds: [{ pass: false }] } as unknown as RunRecord);
       busy = null;
     },
+    /** The current run ends without a commit. */
+    failed() {
+      records.set(jobs.at(-1)!.ticket, { implementer: { threadId: "thr_w" }, branch: null, baseCommit: "1", queuedAt: `run ${jobs.length}`,
+        outcome: { kind: "fail", reason: "implementer left no clean commits" }, rounds: [] } as unknown as RunRecord);
+      busy = null;
+    },
+    /** GitHub is asked now, and again when the checks have had time to show up. */
+    async reconcileLater() {
+      await service.reconcile();
+      const now = Date.now() + 5 * 60_000;
+      t.mock.timers.reset();
+      t.mock.timers.enable({ apis: ["Date"], now });
+      await service.reconcile();
+    },
     reReview(id: number, spec: number) { return service.handlers.reReview({ project: "proj_web", spec: `S-${spec}`, ticket: `T-${id}` }); },
     async plan() {
       const spec = await service.handlers.saveSpec({ title: "Checkout", body: "", strategy: "stacked" });
@@ -411,7 +425,7 @@ test("a ticket that depends on another repository starts only after that merge, 
   const a = await add("API", "proj_api"), b = await add("Form", "proj_web", a.id);
   await f.run(a.id);
   assert.equal(f.pass(), 200);
-  await f.reconcile();
+  await f.reconcileLater();
   assert.deepEqual((await f.board()).state, { state: "Needs you", line: "Merge PR #200 to continue" });
   await assert.rejects(f.run(b.id), /Merge PR #200 to continue/);
   f.api.squash(200);
@@ -720,7 +734,7 @@ test("a run that waits for a merge needs you, also when a ticket outside the run
   for (let i = 0; i < 100 && !f.jobs.length; i++) await new Promise(r => setTimeout(r, 10));
   await add("Added later", "proj_web");
   f.pass();
-  await f.reconcile();
+  await f.reconcileLater();
   assert.deepEqual((await f.board()).state, { state: "Needs you", line: "Merge PR #200 to continue" });
 });
 
@@ -1042,7 +1056,7 @@ test("two Done tickets start exactly one final review, under the spec's thread a
   await f.reviewers(1);
   reviewer.end(PASS);
   await f.settle();
-  await f.reconcile();
+  await f.reconcileLater();
   await f.reviewers(1);
   assert.notEqual((await f.board()).state.state, "Final review");
   assert.deepEqual(f.pushes.map(p => p.title), ["Ting · S-1 is ready to merge"]);
@@ -1279,6 +1293,7 @@ test("a request closed while another ticket is fixed still needs the user, and o
     assert.doesNotMatch(accepted, /ignores the discount/);
     f.finals[1]!.end(PASS);
     await f.settle();
+    await f.reconcileLater();
     assert.equal((await f.board()).reviewTurnedDown, false);
     assert.equal(f.pushes.at(-1)!.title, "Ting · S-1 is ready to merge");
   }
@@ -1494,8 +1509,10 @@ async function single(t: TestContext) {
   f.pass();
   const titles = () => f.pushes.map(p => p.title.replace("Ting · S-1 ", ""));
   /** Ting asks GitHub, and what follows from the answer has time to happen. */
-  const sync = async () => { await f.reconcile(); await f.settle(); return (await f.board()).state; };
-  return { ...f, titles, sync, get handlers() { return f.handlers; } };
+  const ask = async () => { await f.reconcile(); await f.settle(); return (await f.board()).state; };
+  /** The same, once the checks have had time to show up. */
+  const sync = async () => { await f.reconcileLater(); await f.settle(); return (await f.board()).state; };
+  return { ...f, titles, ask, sync, get handlers() { return f.handlers; } };
 }
 const FAILED = { runs: [{ name: "test", conclusion: "failure" }, { name: "lint" }] };
 const READY = { state: "Ready to merge", line: "PR #100 is ready to merge" };
@@ -1521,13 +1538,86 @@ test("a spec is ready to merge only when every check on its latest commit passed
   }
 });
 
-test("a repository without checks is ready, once they have had time to show up", async t => {
+test("a new commit is ready only once its checks have had time to show up", async t => {
+  const reports = [{}, { runs: [{ name: "secret scan" }] }, { runs: [{}], suites: [{ status: "queued", conclusion: null, app: "other-ci" }] }];
+  for (const report of reports) {
+    const f = await single(t);
+    f.hub.checks(100, report);
+    assert.deepEqual(await f.ask(), WAITING);
+    assert.deepEqual(f.titles(), []);
+    assert.deepEqual(await f.sync(), READY);
+  }
+});
+
+test("a fast check that passes before the others report does not earn a second fix", async t => {
   const f = await single(t);
-  t.mock.timers.enable({ apis: ["Date"], now: Date.parse("2026-12-01T00:00:00Z") });
-  f.hub.checks(100, {});
-  assert.deepEqual(await f.sync(), WAITING);
-  t.mock.timers.setTime(Date.parse("2026-12-01T00:05:00Z"));
+  f.hub.checks(100, FAILED);
+  await f.sync();
+  await f.queued(2);
+  f.pass();
+  f.hub.checks(100, { runs: [{ name: "secret scan" }] });
+  assert.deepEqual(await f.ask(), WAITING);
+  f.hub.checks(100, FAILED);
+  assert.deepEqual(await f.ask(), { state: "Needs you", line: "Checks still fail on PR #100: test" });
+  assert.equal((await f.queued(2)).length, 2);
+  assert.deepEqual(f.titles(), ["needs you"]);
+});
+
+test("a spec is ready when its checks pass after a fix that found nothing to change", async t => {
+  const f = await single(t);
+  f.hub.checks(100, FAILED);
+  await f.sync();
+  await f.queued(2);
+  f.failed();
+  assert.equal((await f.sync()).state, "Needs you");
+  f.hub.checks(100, { runs: [{}] });
   assert.deepEqual(await f.sync(), READY);
+  assert.deepEqual(await f.sync(), READY);
+  assert.deepEqual(f.titles().slice(-1), ["is ready to merge"]);
+  // The ticket is still linked to the PR, so it can take a later fix.
+  f.hub.checks(100, FAILED);
+  await f.sync();
+  assert.equal((await f.queued(3)).length, 3);
+});
+
+test("checks that pass while the fix still runs count once it has ended", async t => {
+  const f = await single(t);
+  f.hub.checks(100, FAILED);
+  await f.sync();
+  await f.queued(2);
+  f.hub.checks(100, { runs: [{}] });
+  assert.equal((await f.sync()).state, "Running");
+  f.failed();
+  assert.deepEqual(await f.sync(), READY);
+});
+
+test("the user's own fix after a failed one gets a new final review", async t => {
+  const f = await finished(t);
+  (await f.reviewers(1)).end(PASS);
+  await f.settle();
+  f.hub.checks(100, FAILED);
+  await f.reconcile();
+  await f.queued(3);
+  f.changesRequested();
+  await f.reconcile();
+  f.hub.land((await f.board()).branch, "By hand");
+  await f.reconcileLater();
+  (await f.reviewers(2)).end(PASS);
+  await f.settle();
+  assert.deepEqual((await f.board()).state, READY);
+});
+
+test("passing checks do not finish a ticket that the user changed after its fix failed", async t => {
+  const f = await single(t);
+  f.hub.checks(100, FAILED);
+  await f.sync();
+  await f.queued(2);
+  f.failed();
+  await f.sync();
+  await f.handlers.saveTicket({ ...withoutState(await f.ticket(f.a)), body: "Something else too" });
+  f.hub.checks(100, { runs: [{}] });
+  await f.sync();
+  assert.equal((await f.ticket(f.a)).status, "ready");
 });
 
 test("a failed check is fixed once, in a reviewed run, and then needs the user", async t => {
@@ -1672,16 +1762,16 @@ test("a spec in several repositories is ready when all its pull requests are", a
   await f.run(b.id);
   f.pass();
   f.api.checks(200, { runs: [{ status: "in_progress", conclusion: null }] });
-  await f.reconcile();
+  await f.reconcileLater();
   (await f.reviewers(1)).end(PASS);
   await f.settle();
   assert.deepEqual((await f.board()).state, { state: "Fixing checks", line: "Waiting for checks on PR #200" });
   f.api.checks(200, FAILED);
-  await f.reconcile();
+  await f.reconcileLater();
   await f.settle();
   assert.deepEqual([f.jobs.length, f.jobs.at(-1)!.ticket, f.jobs.at(-1)!.repository], [3, `T-${a.id}`, "team/api"]);
   f.pass();
-  await f.reconcile();
+  await f.reconcileLater();
   (await f.reviewers(2)).end(PASS);
   await f.settle();
   assert.equal((await f.board()).state.state, "Ready to merge");
@@ -1691,12 +1781,12 @@ test("a check that fails during the final review is fixed after it, and the fix 
   const f = await finished(t);
   const reviewer = await f.reviewers(1);
   f.hub.checks(100, FAILED);
-  await f.reconcile();
+  await f.reconcileLater();
   assert.equal((await f.queued(2)).length, 2);
   reviewer.end(PASS);
   assert.deepEqual(await f.queued(3), ["T-1", "T-2", "T-2"]);
   f.pass();
-  await f.reconcile();
+  await f.reconcileLater();
   (await f.reviewers(2)).end(PASS);
   await f.settle();
   assert.equal((await f.board()).state.state, "Ready to merge");
@@ -1710,14 +1800,14 @@ test("a pull request that another repository waits for has to pass its own check
   await f.queued(1);
   f.pass();
   f.api.checks(200, FAILED);
-  await f.reconcile();
+  await f.reconcileLater();
   assert.deepEqual(await f.queued(2), ["T-1", "T-1"]);
   f.pass();
-  await f.reconcile();
+  await f.reconcileLater();
   await f.settle();
   assert.deepEqual((await f.board()).state, { state: "Needs you", line: "Merge PR #200 to continue" });
   f.api.squash(200);
-  await f.reconcile();
+  await f.reconcileLater();
   assert.deepEqual(await f.queued(3), ["T-1", "T-1", "T-2"]);
 });
 
@@ -1739,12 +1829,12 @@ test("with a pull request per ticket, a failed check on the spec's PR goes to th
     const number = await f.work();
     f.hub.squash(number);
     f.hub.refs.set((await f.board()).branch, f.hub.commit(f.hub.refs.get((await f.board()).branch)!));
-    await f.reconcile();
+    await f.reconcileLater();
   }
   (await f.reviewers(1)).end(PASS);
   await f.settle();
   f.hub.checks(100, FAILED);
-  await f.reconcile();
+  await f.reconcileLater();
   await f.settle();
   assert.deepEqual((await f.board()).state, { state: "Needs you", line: "Checks still fail on PR #100: test" });
   assert.equal(f.jobs.length, 2);
