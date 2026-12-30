@@ -16,7 +16,7 @@ const ended = (id: number, outcome: NonNullable<TicketFacts["run"]>["outcome"], 
 const stuck = (id: number) => ended(id, { kind: "changes", updated: true }, 5);
 const asking = (id: number) => ended(id, { kind: "changes", updated: false, reason: "A bug needs your decision." });
 const pull = (over: Partial<PullFact> = {}): PullFact => ({
-  url: PR, repository: "team/web", number: 55, project: "proj_web", state: "open", checks: "passing", conflict: false, fixFailed: false, ...over,
+  url: PR, repository: "team/web", number: 55, project: "proj_web", state: "open", checks: "passing", failing: [], conflict: false, fixFailed: false, ...over,
 });
 const facts = (over: Partial<SpecFacts> = {}): SpecFacts => ({
   strategy: "single", tickets: [ticket(1), ticket(2)], pulls: [], approved: true, dropped: false,
@@ -70,6 +70,17 @@ const table: [name: string, facts: Partial<SpecFacts>, state: string, line: stri
   ["checks that have not finished", { tickets: allDone, pulls: [pull({ checks: "pending" })], finalReview: "passed" }, "Fixing checks", "Waiting for checks on PR #55"],
   ["checks nobody knows", { tickets: allDone, pulls: [pull({ checks: "unknown" })], finalReview: "passed" }, "Fixing checks", "Waiting for checks on PR #55"],
   ["a check the agent could not fix", { tickets: allDone, pulls: [pull({ checks: "failing", fixFailed: true })], finalReview: "passed" }, "Needs you", "Checks still fail on PR #55"],
+  ["the check that failed", { tickets: allDone, pulls: [pull({ checks: "failing", failing: ["test", "lint"] })], finalReview: "passed" }, "Fixing checks", "Checks failed on PR #55: test, lint"],
+  ["a check that still fails", { tickets: allDone, pulls: [pull({ checks: "failing", failing: ["test"], fixFailed: true })], finalReview: "passed" }, "Needs you", "Checks still fail on PR #55: test"],
+  ["a conflict the agent could not fix", { tickets: allDone, pulls: [pull({ conflict: true, fixFailed: true })], finalReview: "passed" }, "Needs you", "PR #55 still has conflicts"],
+  ["conflicts nobody knows about", { tickets: allDone, pulls: [pull({ conflict: null })], finalReview: "passed" }, "Fixing checks", "Waiting for GitHub to look for conflicts on PR #55"],
+  ["checks Ting may not read", { tickets: allDone, pulls: [pull({ checks: "unreadable" })], finalReview: "passed" }, "Needs you", /can't read the checks on PR #55/],
+  ["checks Ting may not read, on a pull request that holds up the rest", { pulls: [pull({ checks: "unreadable" })],
+    tickets: [done(1), ticket(2, { after: 1, project: "proj_api" })] }, "Needs you", /can't read the checks on PR #55/],
+  ["a merge that waits for checks nobody knows", { pulls: [pull({ checks: "unknown" })],
+    tickets: [done(1), ticket(2, { after: 1, project: "proj_api" })] }, "Fixing checks", "Waiting for checks on PR #55"],
+  ["one of two pull requests that still waits", { tickets: allDone, finalReview: "passed",
+    pulls: [pull(), pull({ url: API_PR, repository: "team/api", number: 9, checks: "pending" })] }, "Fixing checks", "Waiting for checks on PR #9"],
   ["everything passed", { tickets: allDone, pulls: [pull()], finalReview: "passed" }, "Ready to merge", "PR #55 is ready to merge"],
   ["one ticket needs no final review", { tickets: [done(1)], pulls: [pull()] }, "Ready to merge", "PR #55 is ready to merge"],
   ["one of two pull requests merged", { tickets: allDone, finalReview: "passed",
@@ -143,7 +154,7 @@ test("a dependency holds a ticket until it is Done, and one in another repositor
   const next = ticket(2, { after: 1 });
   const elsewhere = ticket(2, { after: 1, project: "proj_api" });
   const view = (first: TicketFacts, second: TicketFacts) => {
-    const all = facts({ tickets: [first, second], pulls: [pull({ checks: "unknown" })] });
+    const all = facts({ tickets: [first, second], pulls: [pull()] });
     return { ticket: ticketState(all, second), spec: specState(all) };
   };
   assert.equal(view(ticket(1), next).ticket.line, "Waits for “Ticket 1”");

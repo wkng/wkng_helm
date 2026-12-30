@@ -297,6 +297,11 @@ export default async function plugin(bb: BbPluginApi) {
       const { skills } = await skillCatalog(project);
       return { ...config, skills: config.skills.map(s => ({ ...s, description: skills.find(i => i.name === s.name)?.description ?? null })) };
     },
+    async fetchBase(project, repository, githubToken, base) {
+      const source = (await bb.sdk.projects.get({ projectId: project })).sources.find(src => src.isDefault);
+      if (!source) throw new Error(`Project ${project} has no default source`);
+      return fetchBranch(source.path, `https://github.com/${repository}.git`, githubToken, base);
+    },
     finalReviewer: {
       async settings() {
         const { reviewerModel, reviewerReasoning } = await settings.get();

@@ -104,7 +104,34 @@ export const migrations = [
   "CREATE TABLE final_reviews (spec INTEGER PRIMARY KEY REFERENCES specs(id) ON DELETE CASCADE, review TEXT NOT NULL)",
   // The branch the PR merges into, as GitHub last said.
   "ALTER TABLE pull_states ADD COLUMN target TEXT",
+  // What GitHub last said about the checks and conflicts of one commit, as JSON.
+  "ALTER TABLE pull_states ADD COLUMN checks TEXT",
+  // What Ting did about it, as JSON. It outlives the commit.
+  "ALTER TABLE pull_states ADD COLUMN followUp TEXT",
 ];
+
+/** Holds only for this commit and base branch. */
+export const pullChecks = z.object({
+  head: z.string(), target: z.string(),
+  /** The PR's own branch. */
+  branch: z.string(),
+  checks: z.enum(["passing", "failing", "pending", "unknown", "unreadable"]),
+  failing: z.array(z.string()),
+  conflict: z.boolean().nullable(),
+  /** When Ting first found this commit without any checks. */
+  bareSince: z.number().nullable(),
+});
+export type PullChecks = z.infer<typeof pullChecks>;
+const followUp = z.object({
+  /** The one try to fix the PR since it was last good. `ticket` is null when no ticket could take it. */
+  fix: z.object({ ticket: id.nullable(), notes: z.string() }).nullable(),
+  /** What the user was last told to solve. */
+  told: z.string().nullable(),
+  /** The last commit the user was told is ready to merge. */
+  announced: z.string().nullable(),
+});
+type FollowUp = z.infer<typeof followUp>;
+const noFollowUp: FollowUp = { fix: null, told: null, announced: null };
 
 /** A spec's run as it is stored. `ask`: the user chose one ticket. `remaining`: tickets it has yet to start. */
 export const savedRun = z.object({
@@ -139,6 +166,8 @@ export type FinalFindings = { problems: { ticket: number; text: string }[]; miss
 /** What the user saw and approved. */
 export const approval = z.object({ ...saved, tickets: z.array(z.object(saved)) });
 export type Approval = z.infer<typeof approval>;
+
+const pullRow = z.object({ state: z.enum(["open", "merged", "closed"]), head: z.string().nullable(), target: z.string().nullable(), checks: z.string().nullable(), followUp: z.string().nullable() });
 
 // SQLite holds the list as JSON text.
 const storedRow = z.object({ specialists: z.string() }).loose()
@@ -583,9 +612,12 @@ export function createBacklog(db: Database, busy: (ticket: StoredTicket) => bool
   /** The PRs that ship a spec, with what GitHub last said about them. */
   function pullsOf(plan: ReturnType<typeof list>[number]) {
     return specPulls(plan).map(p => {
-      const row = db.prepare("SELECT state, head, target FROM pull_states WHERE repository=? AND number=?").get(p.repository, p.number);
-      const saved = row == null ? { state: p.state, head: null, target: null } : z.object({ state: z.enum(["open", "merged", "closed"]), head: z.string().nullable(), target: z.string().nullable() }).parse(row);
-      return { ...p, state: p.state === "merged" ? p.state : saved.state, head: saved.head, target: saved.target };
+      const row = db.prepare("SELECT state, head, target, checks, followUp FROM pull_states WHERE repository=? AND number=?").get(p.repository, p.number);
+      const saved = row == null ? { state: p.state, head: null, target: null, checks: null, followUp: null } : pullRow.parse(row);
+      const known = saved.checks && pullChecks.parse(JSON.parse(saved.checks));
+      return { ...p, state: p.state === "merged" ? p.state : saved.state, head: saved.head, target: saved.target,
+        known: known && known.head === saved.head && known.target === saved.target ? known : null,
+        followUp: saved.followUp ? followUp.parse(JSON.parse(saved.followUp)) : noFollowUp };
     });
   }
   /** The PR that ships a Done ticket's work, while it is not merged. A ticket's own PR may only lead into the spec PR. */
@@ -597,6 +629,39 @@ export function createBacklog(db: Database, busy: (ticket: StoredTicket) => bool
   }
   function savePullState(repository: string, number: number, state: "open" | "merged" | "closed", head: string, target: string) {
     db.prepare("INSERT INTO pull_states(repository,number,state,head,target) VALUES(?,?,?,?,?) ON CONFLICT DO UPDATE SET state=excluded.state, head=excluded.head, target=excluded.target").run(repository, number, state, head, target);
+  }
+  function savePullChecks(repository: string, number: number, checks: PullChecks) {
+    db.prepare("UPDATE pull_states SET checks=? WHERE repository=? AND number=?").run(JSON.stringify(checks), repository, number);
+  }
+  function saveFollowUp({ repository, number }: { repository: string; number: number }, change: Partial<FollowUp>) {
+    const { followUp: saved } = z.object({ followUp: z.string().nullable() }).parse(db.prepare("SELECT followUp FROM pull_states WHERE repository=? AND number=?").get(repository, number));
+    const current = saved ? followUp.parse(JSON.parse(saved)) : noFollowUp;
+    db.prepare("UPDATE pull_states SET followUp=? WHERE repository=? AND number=?").run(JSON.stringify({ ...current, ...change }), repository, number);
+  }
+  /**
+   * Send the last ticket on a PR back to Ready to fix it, and remember that this was the one try. Returns the
+   * ticket, or null when none can take it: a ticket with its own PR into the spec's is never reopened, and one
+   * with a finding that was closed without a fix has to keep it.
+   */
+  function startFix(id: number, url: string, notes: string, oldRuns: Map<number, string>) {
+    db.exec("BEGIN IMMEDIATE");
+    try {
+      const plan = list().find(s => s.id === id)!;
+      const pull = pullsOf(plan).find(p => p.url === url)!;
+      const t = plan.tickets.filter(t => t.status === "done" && t.project && !t.finding && !busy(t) && t.pr?.toLowerCase() === url.toLowerCase()).at(-1);
+      const link = { spec: id, project: t?.project ?? "", repository: pull.repository, number: pull.number, branch: pull.known!.branch, base: pull.known!.target, anchor: pull.known!.head };
+      const ticket = t && sendBack(plan, t, link, null, oldRuns) ? t.id : null;
+      saveFollowUp(pull, { fix: { ticket, notes } });
+      db.exec("COMMIT");
+      return ticket;
+    } catch (error) {
+      db.exec("ROLLBACK");
+      throw error;
+    }
+  }
+  /** What the PR asked of this ticket, while it is the one that fixes it. */
+  function fixNotes(t: StoredTicket) {
+    return pullsOf(list().find(s => s.id === t.spec)!).find(p => p.followUp.fix?.ticket === t.id)?.followUp.fix?.notes ?? null;
   }
   function finalReviewOf(id: number): FinalReview | null {
     const row = db.prepare("SELECT review FROM final_reviews WHERE spec=?").get(id);
@@ -622,6 +687,23 @@ export function createBacklog(db: Database, busy: (ticket: StoredTicket) => bool
       throw error;
     }
   }
+  /** Put a Done ticket back to Ready on the PR it is in. False when its work can't change there anymore. */
+  function sendBack(plan: ReturnType<typeof list>[number], t: StoredTicket, pull: SpecPull | undefined, finding: string | null, oldRuns: Map<number, string>) {
+    const known = !pull || t.pr!.toLowerCase() === plan.docsPr?.toLowerCase() || plan.pulls.some(p => p.repository === pull.repository && p.number === pull.number);
+    // A spec holds one link per repository. If a merged PR has it, this ticket has to keep its own.
+    const held = !known && plan.pulls.some(p => p.repository.toLowerCase() === pull.repository.toLowerCase());
+    // A ticket with its own PR is never reopened, and nothing can be added to a merged PR.
+    if (plan.strategy === "stacked" || !unmerged(plan, t) || held) return false;
+    // The spec's PR may be known only from its tickets, and these are about to lose their link.
+    if (!known) {
+      insertPull(pull);
+      plan.pulls.push(pull);
+    }
+    db.prepare("UPDATE tickets SET status='ready', pr=NULL, syncNote=NULL, syncedHead=NULL, finding=?, oldRun=?, revision=revision+1 WHERE id=?")
+      .run(finding, oldRuns.get(t.id) ?? "", t.id);
+    keepApproval(t);
+    return true;
+  }
   /**
    * Save a completed final review together with what follows from it. A ticket whose work can still change goes back
    * to Ready. Everything else becomes a new To do ticket. `oldRuns`: when each ticket's last run was queued.
@@ -640,23 +722,8 @@ export function createBacklog(db: Database, busy: (ticket: StoredTicket) => bool
       for (const { ticket: n, text } of problems) {
         const t = plan.tickets.find(other => other.id === n)!;
         const pull = pulls.find(p => t.pr?.toLowerCase() === `https://github.com/${p.repository}/pull/${p.number}`.toLowerCase());
-        const known = !pull || t.pr!.toLowerCase() === plan.docsPr?.toLowerCase() || plan.pulls.some(p => p.repository === pull.repository && p.number === pull.number);
-        // A spec holds one link per repository. If a merged PR has it, this ticket has to keep its own.
-        const held = !known && plan.pulls.some(p => p.repository.toLowerCase() === pull.repository.toLowerCase());
-        // A ticket with its own PR is never reopened, and nothing can be added to a merged PR.
-        if (plan.strategy === "stacked" || !unmerged(plan, t) || held) {
-          add(`Fix T-${n}: ${t.title}`, `The final review of the spec found a problem in the finished work of T-${n}.\n\n${text}`, t.project, text);
-          continue;
-        }
-        // The spec's PR may be known only from its tickets, and these are about to lose their link.
-        if (!known) {
-          insertPull(pull);
-          plan.pulls.push(pull);
-        }
-        db.prepare("UPDATE tickets SET status='ready', pr=NULL, syncNote=NULL, syncedHead=NULL, finding=?, oldRun=?, revision=revision+1 WHERE id=?")
-          .run(text, oldRuns.get(n) ?? "", n);
-        keepApproval(t);
-        back.push(n);
+        if (sendBack(plan, t, pull, text, oldRuns)) back.push(n);
+        else add(`Fix T-${n}: ${t.title}`, `The final review of the spec found a problem in the finished work of T-${n}.\n\n${text}`, t.project, text);
       }
       const projects = new Set(plan.tickets.map(t => t.project));
       for (const { title, body } of missing)
@@ -716,7 +783,7 @@ export function createBacklog(db: Database, busy: (ticket: StoredTicket) => bool
     clear() { db.exec("DELETE FROM launched_tickets"); },
     list: () => z.array(z.object({ ticket: id })).parse(db.prepare("SELECT ticket FROM launched_tickets ORDER BY ticket").all()).map(row => row.ticket),
   };
-  return { closedFindings, acceptFindings, finalReviewOf, saveFinalReview, finishFinalReview, approve, approvedSpec, isApproved, requireApproved, saveRun, savedRuns, launched, pullsOf, unmerged, savePullState, needsSpecPull, recordSpecPull, syncLayer, sync, codePull, stackPlan, pending, remember, forget, linkPull, runBranch, remove, recordDocs, linkedPlan, list, spec, ticket, createPlan, saveSpec, saveTicket, prepareRun, passed, attach, forThread };
+  return { closedFindings, acceptFindings, finalReviewOf, saveFinalReview, finishFinalReview, approve, approvedSpec, isApproved, requireApproved, saveRun, savedRuns, launched, pullsOf, unmerged, savePullState, savePullChecks, saveFollowUp, startFix, fixNotes, needsSpecPull, recordSpecPull, syncLayer, sync, codePull, stackPlan, pending, remember, forget, linkPull, runBranch, remove, recordDocs, linkedPlan, list, spec, ticket, createPlan, saveSpec, saveTicket, prepareRun, passed, attach, forThread };
 }
 
 export function exportPlan(spec: StoredSpec & { tickets: StoredTicket[] }) {

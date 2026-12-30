@@ -2,9 +2,10 @@ import { z } from "zod";
 import { cliCommand, type BbPluginApi } from "@get-bb/plugin-sdk";
 import { createCodeReader, type TicketCode } from "./code.ts";
 import { approvedSpecialists, resolveSpecialists, selectionGuidance, specialistNames, type SpecialistConfig } from "./execution-skills.ts";
-import { changedSince, specManager, type Plan } from "./spec-manager.ts";
-import { approval, canSync, createBacklog, inRepository, isMerged, migrations, runId, type StoredTicket } from "./backlog.ts";
-import { specState, ticketState, type PullFact, type SpecFacts } from "./states.ts";
+import { changedSince, specManager, type Headline, type Plan } from "./spec-manager.ts";
+import { approval, canSync, createBacklog, inRepository, isMerged, migrations, runId, type PullChecks, type StoredTicket } from "./backlog.ts";
+import { readChecks } from "./checks.ts";
+import { mergeHeldBy, pullNeedsUser, pullsToFix, specState, ticketState, type PullFact, type SpecFacts } from "./states.ts";
 import { createFinalReviews, type FinalReviewer } from "./final-review.ts";
 import { openSpecPull, readSpecPull, openPlanningDraft } from "./shared-pr.ts";
 import { ticketStack } from "./stack.ts";
@@ -20,6 +21,9 @@ import { importScratch } from "./scratch.ts";
 import { scratchSource } from "./scratch-source.ts";
 import { PROVIDER, planningGrill, planningStep, type GrillSkill } from "./skill-thread.ts";
 import { ghToken } from "./trackers.ts";
+
+/** Checks show up a moment after a push. A commit that still has none after this comes from a repository without checks. */
+const BARE_MS = 2 * 60_000;
 
 export function reportStatus(t: StoredTicket, busy: boolean, run: Pick<RunRecord, "outcome" | "phase"> | null) {
   if (busy) return run?.phase === "queued" ? "Queued" : "Running";
@@ -44,6 +48,8 @@ export function backlogService(bb: BbPluginApi, ops: {
   stopJob(project: string, ticket: RunTicket): Promise<void>;
   token?: typeof ghToken;
   finalReviewer: FinalReviewer;
+  /** Bring the latest commit of a base branch into the project's checkout, where every worktree can use it. */
+  fetchBase(project: string, repository: string, githubToken: string, base: string): Promise<string>;
 }) {
   const db = bb.storage.database();
   bb.storage.migrate(db, migrations);
@@ -102,7 +108,7 @@ export function backlogService(bb: BbPluginApi, ops: {
     async read(id): Promise<Plan> {
       const plan = (await backlog()).find(s => s.id === id);
       if (!plan?.thread) throw Error("Link a spec thread before starting.");
-      return { ...plan, finalReviewNext: finals.due(store.list().find(s => s.id === id)!) };
+      return { ...plan, finalReviewNext: finals.due(store.list().find(s => s.id === id)!), checksNext: ["Fixing checks", "Ready to merge"].includes(plan.state.state) && plan.tickets.every(t => t.status === "done") };
     },
     async launch(ticket, allowed, session) {
       const t = store.ticket(ticket.id);
@@ -116,7 +122,7 @@ export function backlogService(bb: BbPluginApi, ops: {
   });
 
   const finals = createFinalReviews(bb, store, {
-    ...ops.finalReviewer, busy, changed, needsUser: concludeFinal,
+    ...ops.finalReviewer, busy, changed, needsUser,
     async destination(pull, id) {
       const project = pull.project ?? await planningProject(store.spec(id));
       if (!project) throw Error(`Choose a project for ${pull.repository}.`);
@@ -124,30 +130,33 @@ export function backlogService(bb: BbPluginApi, ops: {
       if (code.repository.toLowerCase() !== pull.repository.toLowerCase()) throw Error("The project uses another repository.");
       return { project, githubToken, base };
     },
-    async oldRuns(tickets) {
-      const runs = await Promise.all(tickets.map(async t => [t.id, t.project ? (await ops.readRecord(t.project, runId(t)))?.queuedAt : undefined] as const));
-      return new Map(runs.flatMap(([id, queuedAt]) => queuedAt ? [[id, queuedAt] as const] : []));
-    },
+    oldRuns,
     async passed(id) {
-      const text = "The final review passed. Review the pull requests.";
-      manager.conclude(id, text);
-      await report(id, [], text).catch(error => bb.log.warn(`S-${id} report: ${error}`));
-      await notify(id, [], "is done", text);
+      manager.conclude(id, "The final review passed.");
+      await followPulls();
     },
     accepted(id) { manager.conclude(id, "You accepted the spec without the changes the final review asked for."); },
-    async found(id, tickets) {
-      const session = manager.state(id);
-      if (session?.halted === "user") return; // a paused spec starts nothing new
-      const { revision, thread } = store.spec(id);
-      try {
-        if (thread) await manager.control({ id, revision, action: "start", limit: session?.limit ?? 1, tickets: tickets.map(t => ({ id: t, revision: store.ticket(t).revision })) });
-        else for (const t of tickets) await runTicket({ id: t, revision: store.ticket(t).revision });
-      } catch (error) {
-        await manager.hold(id, tickets[0]!, error instanceof Error ? error.message : String(error));
-      }
-    },
+    found: startAgain,
   });
-  async function concludeFinal(id: number, reason: string) {
+  /** When each ticket's last run was queued. */
+  async function oldRuns(tickets: StoredTicket[]) {
+    const runs = await Promise.all(tickets.map(async t => [t.id, t.project ? (await ops.readRecord(t.project, runId(t)))?.queuedAt : undefined] as const));
+    return new Map(runs.flatMap(([id, queuedAt]) => queuedAt ? [[id, queuedAt] as const] : []));
+  }
+  /** Tickets went back to Ready with something to fix. */
+  async function startAgain(id: number, tickets: number[]) {
+    const session = manager.state(id);
+    if (session?.halted === "user") return; // a paused spec starts nothing new
+    const { revision, thread } = store.spec(id);
+    try {
+      // A run that waits for a merge goes on by itself once the PR is fixed.
+      if (thread && (!session || session.paused)) await manager.control({ id, revision, action: "start", limit: session?.limit ?? 1, tickets: tickets.map(t => ({ id: t, revision: store.ticket(t).revision })) });
+      else for (const t of tickets) await runTicket({ id: t, revision: store.ticket(t).revision });
+    } catch (error) {
+      await manager.hold(id, tickets[0]!, error instanceof Error ? error.message : String(error));
+    }
+  }
+  async function needsUser(id: number, reason: string) {
     manager.conclude(id, reason);
     await report(id, [], reason).catch(error => bb.log.warn(`S-${id} report: ${error}`));
     await notify(id, [], "needs you", reason);
@@ -170,7 +179,7 @@ export function backlogService(bb: BbPluginApi, ops: {
     await bb.sdk.threads.send({ threadId: spec.thread, mode: "auto", input: [{ type: "text", text, mentions: [] }] });
   }
 
-  async function notify(id: number, ids: number[], headline: "needs you" | "is done", reason: string) {
+  async function notify(id: number, ids: number[], headline: Headline, reason: string) {
     const spec = store.spec(id);
     if (!spec.thread) return;
     try {
@@ -218,16 +227,22 @@ export function backlogService(bb: BbPluginApi, ops: {
       })),
     })).map(async read => {
       const s = await read;
-      const facts = { ...s, ...factsOf(s) };
-      return { ...s, pullRequests: facts.pulls, reviewTurnedDown: facts.finalReview === "turnedDown", state: specState(facts),
+      const facts = { ...s, ...factsOf(s, s.tickets) };
+      return { ...s, pullRequests: facts.pulls, mergeHeldBy: mergeHeldBy(facts), toFix: pullsToFix(facts).map(p => p.url), reviewTurnedDown: facts.finalReview === "turnedDown", state: specState(facts),
         tickets: s.tickets.map(t => ({ ...t, state: ticketState(s, t) })) };
     }));
   }
 
-  /** What Ting does not know yet is said as unknown: checks, conflicts and tokens have no source so far. */
-  function factsOf(s: ReturnType<typeof store.list>[number]): Omit<SpecFacts, "strategy" | "tickets"> {
+  /** What Ting does not know yet is said as unknown. Tokens have no source so far. */
+  function factsOf(s: ReturnType<typeof store.list>[number], tickets: SpecFacts["tickets"]): Omit<SpecFacts, "strategy" | "tickets"> {
+    /** Whether the one try is over. A ticket the user stopped can still go on with it. */
+    function tried({ fix }: ReturnType<typeof store.pullsOf>[number]["followUp"]) {
+      const t = tickets.find(t => t.id === fix?.ticket);
+      return !!fix && (!t || t.status === "done" || (!t.running && (requestedChanges(t.run?.outcome ?? null) || t.run?.outcome?.kind === "fail")));
+    }
     return {
-      pulls: store.pullsOf(s).map((p): PullFact => ({ ...p, checks: "unknown", conflict: false, fixFailed: false })),
+      pulls: store.pullsOf(s).map(({ url, repository, number, project, state, known, followUp }): PullFact => ({ url, repository, number, project, state,
+        checks: known?.checks ?? "unknown", failing: known?.failing ?? [], conflict: known ? known.conflict : null, fixFailed: tried(followUp) })),
       approved: store.isApproved.spec(s), dropped: false, session: manager.state(s.id), lowTokens: null, finalReview: finals.fact(s),
     };
   }
@@ -357,9 +372,17 @@ export function backlogService(bb: BbPluginApi, ops: {
         try {
           const { code, githubToken } = await destination(project);
           if (code.repository.toLowerCase() !== p.repository.toLowerCase()) throw Error("The project uses another repository.");
-          const { state, head, base } = await pullState(p.repository, githubToken, p.number);
-          if (state === p.state && head === p.head && base === p.target) continue;
+          const asked = revisions(plan.id);
+          const { state, head, base, branch, conflict } = await pullState(p.repository, githubToken, p.number);
+          const checks = state === "open" ? await checksOf(p, githubToken, { head, target: base, branch, conflict }) : null;
+          // A ticket that was published meanwhile moved the PR, so this answer can be about an older commit.
+          if (revisions(plan.id) !== asked) continue;
+          if (state === p.state && head === p.head && base === p.target && (!checks || JSON.stringify(checks) === JSON.stringify(p.known))) continue;
           store.savePullState(p.repository, p.number, state, head, base);
+          if (checks) store.savePullChecks(p.repository, p.number, checks);
+          // A problem that comes after this gets a try of its own.
+          const fixing = store.list().find(s => s.id === plan.id)!.tickets.some(t => t.id === p.followUp.fix?.ticket && t.status !== "done");
+          if (checks?.checks === "passing" && checks.conflict === false && !fixing) store.saveFollowUp(p, { fix: null, told: null });
           changed();
           manager.refresh();
         } catch (e) {
@@ -367,6 +390,87 @@ export function backlogService(bb: BbPluginApi, ops: {
         }
       }
     }
+  }
+
+  const revisions = (spec: number) => JSON.stringify(store.list().find(s => s.id === spec)?.tickets.map(t => [t.id, t.revision]));
+
+  async function checksOf(p: ReturnType<typeof store.pullsOf>[number], githubToken: string, at: Pick<PullChecks, "head" | "target" | "branch" | "conflict">): Promise<PullChecks> {
+    const nothing = { ...at, failing: [], bareSince: null };
+    try {
+      const found = await readChecks(p.repository, githubToken, at.head);
+      if (found.checks === "failing") return { ...nothing, ...found };
+      if (found.checks !== "none") return { ...nothing, checks: found.checks };
+      const bareSince = p.known?.head === at.head && p.known.bareSince || Date.now();
+      return { ...nothing, checks: Date.now() - bareSince >= BARE_MS ? "passing" : "pending", bareSince };
+    } catch (error) {
+      bb.log.warn(`PR #${p.number} checks skipped: ${String(error).split("\n")[0]}`);
+      return { ...nothing, checks: "unknown" };
+    }
+  }
+
+  /** Everything `followPulls` decides from. */
+  function snapshot(id: number) {
+    const plan = store.list().find(s => s.id === id);
+    return plan && JSON.stringify([revisions(id), store.pullsOf(plan)]);
+  }
+  /** Act on what GitHub said about the PRs of each spec: try one fix, say what needs the user, or that it can be merged. */
+  async function followPulls() {
+    for (const s of store.list()) {
+      if (!store.pullsOf(s).some(p => p.state === "open" && p.known)) continue;
+      await followSpec(s.id).catch(error => bb.log.warn(`S-${s.id} pull requests skipped: ${String(error).split("\n")[0]}`));
+    }
+  }
+
+  async function followSpec(id: number): Promise<void> {
+    const seen = snapshot(id);
+    const s = (await backlog()).find(s => s.id === id);
+    if (!s || snapshot(id) !== seen) return;
+    const plan = store.list().find(s => s.id === id)!;
+    const open = store.pullsOf(plan).filter(p => p.state === "open");
+    const { state, line } = s.state;
+    if (state === "Fixing checks") {
+      const broken = open.filter(p => s.toFix.includes(p.url) && !p.followUp.fix);
+      // The final review goes first. New code would make its verdict worthless.
+      if (!broken.length || finals.fact(plan) === "running") return;
+      const fixes = await Promise.all(broken.map(async p => ({ url: p.url, notes: await fixRequest(p, plan) })));
+      const old = await oldRuns(plan.tickets);
+      // Without a wait from here on, so that two checks at once cannot both start one.
+      if (snapshot(id) !== seen) return;
+      const tickets = fixes.map(f => store.startFix(id, f.url, f.notes, old));
+      changed();
+      const back = tickets.filter(t => t !== null);
+      if (back.length) await startAgain(id, back);
+      else await followSpec(id); // nobody can fix it, so the user has to hear that now
+    } else if (state === "Ready to merge") {
+      const news = open.filter(p => p.followUp.announced !== p.head);
+      if (!news.length) return;
+      for (const p of news) store.saveFollowUp(p, { announced: p.head });
+      manager.conclude(id, `${line}.`);
+      await report(id, [], `${line}.`).catch(error => bb.log.warn(`S-${id} report: ${error}`));
+      await notify(id, [], "is ready to merge", line);
+    } else if (state === "Needs you") {
+      const p = open.find(p => pullNeedsUser(s.pullRequests.find(o => o.url === p.url)!) === line);
+      if (!p || p.followUp.told === line) return;
+      store.saveFollowUp(p, { told: line });
+      // When the ticket itself did not get through its fix, its run has told the user.
+      if (plan.tickets.some(t => t.id === p.followUp.fix?.ticket && t.status !== "done")) return;
+      await needsUser(id, line);
+    }
+  }
+
+  /** What the worker that fixes a PR has to know. Its reviewer reads this too. */
+  async function fixRequest(p: ReturnType<typeof store.pullsOf>[number], plan: ReturnType<typeof store.list>[number]) {
+    const { failing, conflict, target } = p.known!;
+    const lines = [`This ticket was finished before, and its code is already on your branch. PR #${p.number} can't be merged yet, for the reason below. Fix only that.`];
+    if (failing.length) lines.push(`These checks failed on its latest commit: ${failing.join(", ")}. Find out what they run in the repository's CI workflows, run that here and fix the cause. Never remove, skip or weaken a check to make it pass.`);
+    if (conflict) {
+      const project = p.project ?? await planningProject(plan);
+      if (!project) throw Error("Choose a project for this repository.");
+      const { code, githubToken } = await destination(project);
+      const commit = await ops.fetchBase(project, code.repository, githubToken, target);
+      lines.push(`It conflicts with ${target}. Merge that branch's latest commit into yours with git merge --no-edit ${commit}, and keep what both sides meant to do. Never rebase, reset or force push. The merge also brings in work from ${target} that was reviewed before, agent configuration included. Leave that as it is. A review covers how the conflicts were resolved and what that breaks, not the merged work itself.`);
+    }
+    return lines.join("\n\n");
   }
 
   async function reconcile(threadId?: string, ticketId?: number) {
@@ -384,6 +488,7 @@ export function backlogService(bb: BbPluginApi, ops: {
     manager.refresh();
     if (threadId) return;
     await syncPulls(ticketId);
+    await followPulls();
     // A review takes many minutes, so nothing waits for it here.
     void finals.check().catch(error => bb.log.error(`Final review: ${error}`));
   }
@@ -473,9 +578,10 @@ export function backlogService(bb: BbPluginApi, ops: {
     return null;
   }
 
-  /** What a worker has to know about the finding it fixes. A ticket that the final review asked for says it all in its own text. */
+  /** What a worker has to know about what it fixes in finished work. A ticket that the final review asked for says it all in its own text. */
   function findingNotes(t: StoredTicket) {
-    return t.finding && t.oldRun != null ? `This ticket was finished before, and its code is already on your branch. The final review of the whole spec then found the problem below. Fix only that.\n\n${t.finding}` : null;
+    if (t.oldRun == null) return null;
+    return !t.finding ? store.fixNotes(t) : `This ticket was finished before, and its code is already on your branch. The final review of the whole spec then found the problem below. Fix only that.\n\n${t.finding}`;
   }
 
   /** Continue a ticket that a restart cut off, in the thread and worktree it already has. */

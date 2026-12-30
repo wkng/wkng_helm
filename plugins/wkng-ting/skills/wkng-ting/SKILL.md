@@ -159,7 +159,7 @@ Only add `--parallel 2` or `--parallel 3` on request. Exclude attempted, human,
 unassigned or blocked work. Use `--mode pause` to drain current work and
 `--mode stop` to cancel this spec run. After bb restarts, an active run continues by itself if nothing changed since
 the approval. A paused run only finishes its running tickets. A stopped run does nothing.
-Ting sends the user a notification when a run stops or is complete. Ping them yourself for a big decision that
+Ting sends the user a notification when a run stops or needs them, and when a spec is ready to merge. Ping them yourself for a big decision that
 does not stop the run, as the manager report describes.
 On a manager report, summarize PRs and blockers and ask the user before the
 next run. Merge a ticket PR into the spec PR only if the user has told you to merge

@@ -4,7 +4,8 @@ import { eligible, mergeBefore, runnable, type TicketFacts } from "./states.ts";
 export type { SavedRun };
 /** `approved`: the user approved this exact revision. */
 export type Item = TicketFacts & { approved: boolean };
-export type Plan = StoredSpec & { approved: boolean; tickets: Item[]; /** Every ticket is Done and the final review comes next. */ finalReviewNext?: boolean; /** Findings of the final review were closed without being solved, and the user has not accepted that. */ reviewTurnedDown?: boolean };
+export type Plan = StoredSpec & { approved: boolean; tickets: Item[]; /** Every ticket is Done and the final review comes next. */ finalReviewNext?: boolean; /** Every ticket is Done, and Ting still follows the pull requests until they can be merged. */ checksNext?: boolean; /** Why the pull request that has to merge next can't be merged yet. */ mergeHeldBy?: string | null; /** Findings of the final review were closed without being solved, and the user has not accepted that. */ reviewTurnedDown?: boolean };
+export type Headline = "needs you" | "is done" | "is ready to merge";
 type Scope = { id: number; revision: number };
 type Session = {
   limit: number; remaining: Set<number>; started: Set<number>;
@@ -37,7 +38,7 @@ export function specManager(ops: {
   stop(id: number, session: object): Promise<void>;
   report(id: number, ids: number[], reason: string): Promise<void>;
   /** Reaches the user's devices. Never throws: a lost notification must not stop a run. */
-  notify(id: number, ids: number[], headline: "needs you" | "is done", reason: string): Promise<void>;
+  notify(id: number, ids: number[], headline: Headline, reason: string): Promise<void>;
   changed(): void;
 }) {
   const sessions = new Map<number, Session>([...ops.saved()].map(([id, run]) => [id, { ...run, remaining: new Set(run.remaining), started: new Set(run.started),
@@ -114,10 +115,10 @@ export function specManager(ops: {
         const attention = `${stuck.map(t => `T-${t.id}`).join(" and ")} need${stuck.length === 1 ? "s" : ""} attention. Check the run and review.`;
         // One stuck ticket holds back only what depends on it. Two suggest a shared cause, so stop spending.
         if (stuck.length > 1) return await pause(attention, running);
-        if (!s.remaining.size && !active.length && plan.finalReviewNext) {
+        if (!s.remaining.size && !active.length && (plan.finalReviewNext || plan.checksNext)) {
           // The run is not over yet, so nobody is told that it is.
           s.paused = true;
-          s.message = "All tickets are Done. The final review comes next.";
+          s.message = plan.finalReviewNext ? "All tickets are Done. The final review comes next." : "All tickets are Done. Ting now follows the pull requests.";
           changed(id, s);
           return;
         }
@@ -144,6 +145,11 @@ export function specManager(ops: {
           const merge = plan.strategy === "stacked" && candidates.map(t => unmergedPull(plan.tickets, t)).find(o => o && (!o.syncNote || o.syncNote === "Approved"));
           if (merge) return await wait(`Merge the PR for T-${merge.id} into the spec PR to continue.`);
           const elsewhere = candidates.map(t => mergeBefore(plan, t)).find(Boolean);
+          if (elsewhere && plan.mergeHeldBy) {
+            // Nothing for the user to do yet, so the spec thread is not told.
+            s.message = plan.mergeHeldBy;
+            return changed(id, s);
+          }
           if (elsewhere) return await wait(`Merge PR #${elsewhere.split("/").pop()} to continue.`);
           const waiting = candidates.find(t => plan.tickets.some(p => p.id === t.after && p.status === "review" &&
             p.pr && p.syncNote !== "Changes requested" && p.syncNote !== "Closed without merge"));

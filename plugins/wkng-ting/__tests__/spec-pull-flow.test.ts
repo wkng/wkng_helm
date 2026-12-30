@@ -29,7 +29,12 @@ function fakeGitHub(repository = "team/web", first = 100) {
   const pulls: Pull[] = [];
   const reviews: { number: number; user: { id: number }; state: string; commit_id: string; submitted_at: string; author_association?: string }[] = [];
   let failNext = "", before = async () => {};
-  const view = (p: Pull) => ({ ...p, head: { ...p.head, sha: p.state === "open" ? refs.get(p.head.ref)! : p.head.sha } });
+  /** What reported on a commit. One check that passed, unless a test says otherwise. */
+  type Check = { name?: string; status?: string; conclusion?: string | null; started_at?: string; runs?: number; app?: string };
+  const checks = new Map<string, { suites?: Check[]; runs?: Check[]; statuses?: { context: string; state: string }[] }>();
+  const conflicts = new Map<number, boolean | null>();
+  let refusal: Response | null = null;
+  const view = (p: Pull) => ({ ...p, mergeable: conflicts.has(p.number) ? conflicts.get(p.number) === null ? null : !conflicts.get(p.number) : true, head: { ...p.head, sha: p.state === "open" ? refs.get(p.head.ref)! : p.head.sha } });
   async function fetch(url: string, init: RequestInit = {}) {
     await before();
     const method = init.method ?? "GET";
@@ -57,9 +62,23 @@ function fakeGitHub(repository = "team/web", first = 100) {
     }
     if ((m = /^GET \/pulls\/(\d+)$/.exec(route))) return Response.json(view(pulls.find(p => p.number === Number(m![1]))!));
     if ((m = /^GET \/pulls\/(\d+)\/reviews/.exec(route))) return Response.json(reviews.filter(r => r.number === Number(m![1])));
+    if ((m = /^GET \/commits\/(\d+)\/(check-suites|check-runs|status)\?per_page=100&page=1$/.exec(route))) {
+      if (refusal) return refusal.clone();
+      const { suites = [], runs = [], statuses = [] } = checks.get(m[1]!) ?? { runs: [{}] };
+      const app = (slug = "github-actions") => ({ id: slug.length, slug, name: slug });
+      if (m[2] === "status") return Response.json({ state: "pending", statuses });
+      if (m[2] === "check-suites") return Response.json({ check_suites: suites.map(s => ({ status: "completed", conclusion: "success", latest_check_runs_count: s.runs ?? 0, ...s, app: app(s.app) })) });
+      return Response.json({ check_runs: runs.map(r => ({ name: "test", status: "completed", conclusion: "success", started_at: "2026-12-01T00:00:00Z", ...r, app: app(r.app) })) });
+    }
     throw Error("Unexpected " + route);
   }
+  const headOf = (number: number) => view(pulls.find(p => p.number === number)!).head.sha;
   return {
+    /** What the checks say about the PR's current commit. */
+    checks(number: number, report: { suites?: Check[]; runs?: Check[]; statuses?: { context: string; state: string }[] }) { checks.set(headOf(number), report); },
+    /** Null: GitHub is still working it out. */
+    conflicts(number: number, has: boolean | null) { conflicts.set(number, has); },
+    refuseChecks(response: Response | null) { refusal = response; },
     fetch, pulls, refs, commit, fail(route: string) { failNext = route; }, before(hook: typeof before) { before = hook; },
     offline(is: boolean) { before = async () => { if (is) throw new TypeError("fetch failed"); }; },
     /** A person approves the PR's current commit. */
@@ -144,6 +163,7 @@ function setup(t: TestContext) {
     specialists: async () => ({ mode: "suggest", skills: [] }), capacity: () => true, stopManaged: async () => stopWorker(), stopJob: async () => stopWorker(),
     isBusy: (_, t) => t.ticket === busy,
     token: async () => "token",
+    fetchBase: async (_, repository) => (repository === "team/api" ? api : hub).refs.get("main")!,
     finalReviewer: {
       settings: async () => ({ model: "model", reasoningLevel: "high" }),
       fetch: async c => { fetched.push(c); return { path: "/checkout", base: "base", since: c.since }; },
@@ -1025,7 +1045,7 @@ test("two Done tickets start exactly one final review, under the spec's thread a
   await f.reconcile();
   await f.reviewers(1);
   assert.notEqual((await f.board()).state.state, "Final review");
-  assert.deepEqual(f.pushes.map(p => p.title), ["Ting · S-1 is done"]);
+  assert.deepEqual(f.pushes.map(p => p.title), ["Ting · S-1 is ready to merge"]);
 });
 
 test("a spec with one ticket gets no final review", async t => {
@@ -1260,7 +1280,7 @@ test("a request closed while another ticket is fixed still needs the user, and o
     f.finals[1]!.end(PASS);
     await f.settle();
     assert.equal((await f.board()).reviewTurnedDown, false);
-    assert.equal(f.pushes.at(-1)!.title, "Ting · S-1 is done");
+    assert.equal(f.pushes.at(-1)!.title, "Ting · S-1 is ready to merge");
   }
 });
 
@@ -1461,4 +1481,261 @@ test("the final review covers every repository, also a PR that is already merged
   (await f.reviewers(3)).end(PASS);
   await f.settle();
   assert.deepEqual((await f.board()).pullRequests.map(x => x.number).sort(), [100, 200, 201]);
+});
+
+/** A spec in its own thread whose only ticket has just become Done on PR #100. */
+async function single(t: TestContext) {
+  const f = await planned(t);
+  await f.handlers.deleteBacklogItem({ kind: "ticket", spec: (await f.board()).id, id: f.b, revision: (await f.ticket(f.b)).revision });
+  await f.approvePlan();
+  const { id, revision, tickets } = await f.board();
+  await f.handlers.manageSpec({ id, revision, action: "start", limit: 1, tickets: tickets.map(x => ({ id: x.id, revision: x.revision })) });
+  await f.queued(1);
+  f.pass();
+  const titles = () => f.pushes.map(p => p.title.replace("Ting · S-1 ", ""));
+  /** Ting asks GitHub, and what follows from the answer has time to happen. */
+  const sync = async () => { await f.reconcile(); await f.settle(); return (await f.board()).state; };
+  return { ...f, titles, sync, get handlers() { return f.handlers; } };
+}
+const FAILED = { runs: [{ name: "test", conclusion: "failure" }, { name: "lint" }] };
+const READY = { state: "Ready to merge", line: "PR #100 is ready to merge" };
+const WAITING = { state: "Fixing checks", line: "Waiting for checks on PR #100" };
+
+test("a spec is ready to merge only when every check on its latest commit passed", async t => {
+  type Report = Parameters<ReturnType<typeof fakeGitHub>["checks"]>[1];
+  const rows: [string, Report, typeof READY][] = [
+    ["passed", { runs: [{}, { conclusion: "skipped" }, { conclusion: "neutral" }], statuses: [{ context: "deploy", state: "success" }] }, READY],
+    ["a run that has not finished", { runs: [{}, { status: "in_progress", conclusion: null }] }, WAITING],
+    ["a status that has not finished", { runs: [{}], statuses: [{ context: "deploy", state: "pending" }] }, WAITING],
+    ["a workflow between two jobs", { suites: [{ status: "in_progress", conclusion: null, runs: 1 }], runs: [{}] }, WAITING],
+    ["a workflow that has yet to start its first job", { suites: [{ status: "queued", conclusion: null }] }, WAITING],
+    ["an installed app that never reports", { suites: [{ status: "queued", conclusion: null, app: "helper" }], runs: [{}] }, READY],
+    ["a cancelled run that was started again", { runs: [{ conclusion: "cancelled" }, { started_at: "2026-12-01T00:01:00Z" }] }, READY],
+  ];
+  for (const [name, report, state] of rows) {
+    const f = await single(t);
+    f.hub.checks(100, report);
+    assert.deepEqual(await f.sync(), state, name);
+    assert.deepEqual(f.titles(), state === READY ? ["is ready to merge"] : [], name);
+    assert.equal(f.jobs.length, 1, name);
+  }
+});
+
+test("a repository without checks is ready, once they have had time to show up", async t => {
+  const f = await single(t);
+  t.mock.timers.enable({ apis: ["Date"], now: Date.parse("2026-12-01T00:00:00Z") });
+  f.hub.checks(100, {});
+  assert.deepEqual(await f.sync(), WAITING);
+  t.mock.timers.setTime(Date.parse("2026-12-01T00:05:00Z"));
+  assert.deepEqual(await f.sync(), READY);
+});
+
+test("a failed check is fixed once, in a reviewed run, and then needs the user", async t => {
+  const f = await single(t);
+  f.hub.checks(100, FAILED);
+  assert.equal((await f.sync()).state, "Running");
+  assert.deepEqual(await f.queued(2), ["T-1", "T-1"]);
+  const fix = f.jobs[1]!;
+  assert.match(fix.notes!, /PR #100[\s\S]*test/);
+  assert.doesNotMatch(fix.notes!, /lint/);
+  assert.deepEqual([fix.specPr?.planningPr, fix.reviewOnly], [100, undefined]);
+  assert.deepEqual(f.titles(), []);
+
+  f.pass();
+  f.hub.checks(100, { runs: [{ status: "queued", conclusion: null }] });
+  assert.deepEqual(await f.sync(), WAITING);
+  f.hub.checks(100, FAILED);
+  const still = { state: "Needs you", line: "Checks still fail on PR #100: test" };
+  assert.deepEqual(await f.sync(), still);
+  assert.deepEqual(await f.sync(), still);
+  assert.equal((await f.queued(2)).length, 2);
+  assert.deepEqual(f.titles(), ["needs you"]);
+  assert.match(f.pushes[0]!.body, /PR #100: test/);
+
+  // The user solves it. A check that breaks after that gets a try of its own.
+  f.hub.land((await f.board()).branch, "By hand");
+  assert.deepEqual(await f.sync(), READY);
+  f.hub.checks(100, FAILED);
+  await f.sync();
+  assert.equal((await f.queued(3)).length, 3);
+});
+
+test("a fix that solves the check makes the spec ready", async t => {
+  const f = await single(t);
+  f.hub.checks(100, FAILED);
+  await f.sync();
+  await f.queued(2);
+  f.pass();
+  assert.deepEqual(await f.sync(), READY);
+  assert.deepEqual(f.titles(), ["is ready to merge"]);
+  assert.equal(f.hub.pulls.length, 1);
+});
+
+test("a fix whose review does not pass needs the user and names the check", async t => {
+  const f = await single(t);
+  f.hub.checks(100, FAILED);
+  await f.sync();
+  await f.queued(2);
+  f.changesRequested();
+  assert.deepEqual(await f.sync(), { state: "Needs you", line: "Checks still fail on PR #100: test" });
+  assert.equal((await f.queued(2)).length, 2);
+  assert.deepEqual(f.titles(), ["needs you"]);
+});
+
+test("one fix is tried also when Ting asks twice at once or restarts", async t => {
+  const f = await single(t);
+  f.hub.checks(100, FAILED);
+  await Promise.all([f.reconcile(), f.reconcile()]);
+  assert.equal((await f.queued(2)).length, 2);
+  f.pass();
+  f.hub.checks(100, FAILED);
+  await f.restart();
+  assert.equal((await f.sync()).state, "Needs you");
+  assert.equal((await f.queued(2)).length, 2);
+});
+
+test("a conflict is handled like a failed check", async t => {
+  const f = await single(t);
+  f.hub.conflicts(100, null);
+  assert.deepEqual(await f.sync(), { state: "Fixing checks", line: "Waiting for GitHub to look for conflicts on PR #100" });
+  f.hub.conflicts(100, true);
+  assert.equal((await f.sync()).state, "Running");
+  await f.queued(2);
+  assert.ok(f.jobs[1]!.notes!.includes(`git merge --no-edit ${f.hub.refs.get("main")}`));
+  f.pass();
+  assert.deepEqual(await f.sync(), { state: "Needs you", line: "PR #100 still has conflicts" });
+  assert.equal((await f.queued(2)).length, 2);
+  f.hub.conflicts(100, false);
+  assert.deepEqual(await f.sync(), READY);
+  assert.deepEqual(f.titles(), ["needs you", "is ready to merge"]);
+});
+
+test("a new push waits for its own checks, and each commit is announced once", async t => {
+  const f = await single(t);
+  assert.deepEqual(await f.sync(), READY);
+  assert.deepEqual(await f.sync(), READY);
+  const { branch } = await f.board();
+  f.hub.land(branch, "By hand");
+  f.hub.checks(100, { runs: [{ status: "in_progress", conclusion: null }] });
+  assert.deepEqual(await f.sync(), WAITING);
+  f.hub.checks(100, { runs: [{}] });
+  assert.deepEqual(await f.sync(), READY);
+  // GitHub looks for conflicts again when the base moves. The commit is still the same.
+  f.hub.conflicts(100, null);
+  await f.sync();
+  f.hub.conflicts(100, false);
+  await f.restart();
+  assert.deepEqual(await f.sync(), READY);
+  assert.deepEqual(f.titles(), ["is ready to merge", "is ready to merge"]);
+});
+
+test("checks that Ting may not read need the user and never count as passed", async t => {
+  for (const status of [403, 404]) {
+    const f = await single(t);
+    f.hub.refuseChecks(new Response("Resource not accessible by personal access token", { status }));
+    const { state, line } = await f.sync();
+    assert.equal(state, "Needs you");
+    assert.match(line, /can't read the checks on PR #100.*team\/web/);
+    await f.sync();
+    assert.deepEqual(f.titles(), ["needs you"]);
+    assert.equal(f.jobs.length, 1);
+    f.hub.refuseChecks(null);
+    assert.deepEqual(await f.sync(), READY);
+  }
+});
+
+test("a rate limit or an outage is not an answer about the checks", async t => {
+  for (const response of [new Response("API rate limit exceeded", { status: 403 }), new Response("busy", { status: 502 })]) {
+    const f = await single(t);
+    f.hub.refuseChecks(response);
+    assert.deepEqual(await f.sync(), WAITING);
+    assert.deepEqual(f.titles(), []);
+  }
+});
+
+test("a spec in several repositories is ready when all its pull requests are", async t => {
+  const f = setup(t);
+  const add = await f.shared();
+  const a = await add("API", "proj_api"), b = await add("Form", "proj_web");
+  await f.run(a.id);
+  f.pass();
+  await f.run(b.id);
+  f.pass();
+  f.api.checks(200, { runs: [{ status: "in_progress", conclusion: null }] });
+  await f.reconcile();
+  (await f.reviewers(1)).end(PASS);
+  await f.settle();
+  assert.deepEqual((await f.board()).state, { state: "Fixing checks", line: "Waiting for checks on PR #200" });
+  f.api.checks(200, FAILED);
+  await f.reconcile();
+  await f.settle();
+  assert.deepEqual([f.jobs.length, f.jobs.at(-1)!.ticket, f.jobs.at(-1)!.repository], [3, `T-${a.id}`, "team/api"]);
+  f.pass();
+  await f.reconcile();
+  (await f.reviewers(2)).end(PASS);
+  await f.settle();
+  assert.equal((await f.board()).state.state, "Ready to merge");
+});
+
+test("a check that fails during the final review is fixed after it, and the fix is reviewed again", async t => {
+  const f = await finished(t);
+  const reviewer = await f.reviewers(1);
+  f.hub.checks(100, FAILED);
+  await f.reconcile();
+  assert.equal((await f.queued(2)).length, 2);
+  reviewer.end(PASS);
+  assert.deepEqual(await f.queued(3), ["T-1", "T-2", "T-2"]);
+  f.pass();
+  await f.reconcile();
+  (await f.reviewers(2)).end(PASS);
+  await f.settle();
+  assert.equal((await f.board()).state.state, "Ready to merge");
+  assert.deepEqual(f.pushes.map(p => p.title), ["Ting · S-1 is ready to merge"]);
+});
+
+test("a pull request that another repository waits for has to pass its own checks first", async t => {
+  const f = await planned(t);
+  await f.handlers.saveTicket({ ...withoutState(await f.ticket(f.a)), project: "proj_api" });
+  await f.start();
+  await f.queued(1);
+  f.pass();
+  f.api.checks(200, FAILED);
+  await f.reconcile();
+  assert.deepEqual(await f.queued(2), ["T-1", "T-1"]);
+  f.pass();
+  await f.reconcile();
+  await f.settle();
+  assert.deepEqual((await f.board()).state, { state: "Needs you", line: "Merge PR #200 to continue" });
+  f.api.squash(200);
+  await f.reconcile();
+  assert.deepEqual(await f.queued(3), ["T-1", "T-1", "T-2"]);
+});
+
+test("a failed check starts nothing on a paused spec, and the user can start the fix", async t => {
+  const f = await single(t);
+  await f.control("pause");
+  f.hub.checks(100, FAILED);
+  assert.equal((await f.sync()).state, "Paused");
+  assert.equal((await f.queued(1)).length, 1);
+  await f.run(f.a);
+  assert.match(f.jobs[1]!.notes!, /PR #100/);
+});
+
+test("with a pull request per ticket, a failed check on the spec's PR goes to the user", async t => {
+  const f = setup(t);
+  const [a, b] = await f.plan();
+  for (const x of [a, b]) {
+    await f.run(x.id);
+    const number = await f.work();
+    f.hub.squash(number);
+    f.hub.refs.set((await f.board()).branch, f.hub.commit(f.hub.refs.get((await f.board()).branch)!));
+    await f.reconcile();
+  }
+  (await f.reviewers(1)).end(PASS);
+  await f.settle();
+  f.hub.checks(100, FAILED);
+  await f.reconcile();
+  await f.settle();
+  assert.deepEqual((await f.board()).state, { state: "Needs you", line: "Checks still fail on PR #100: test" });
+  assert.equal(f.jobs.length, 2);
 });

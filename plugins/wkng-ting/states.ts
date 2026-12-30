@@ -21,8 +21,12 @@ type Tickets = { strategy: StoredSpec["strategy"]; tickets: TicketFacts[] };
 export type PullFact = {
   url: string; repository: string; number: number; project: string | null;
   state: "open" | "merged" | "closed";
-  checks: "passing" | "failing" | "pending" | "unknown";
-  conflict: boolean;
+  /** For its latest commit. `unreadable`: Ting's GitHub account may not see them. */
+  checks: "passing" | "failing" | "pending" | "unknown" | "unreadable";
+  /** The names of the checks that failed. */
+  failing: string[];
+  /** Null while GitHub has not said. */
+  conflict: boolean | null;
   /** The agent has used its one try to fix the checks or the conflict. */
   fixFailed: boolean;
 };
@@ -123,8 +127,29 @@ export function ticketState(plan: Tickets, t: TicketFacts): { column: Column; li
 
 /** What is wrong with a pull request, as far as GitHub has told. */
 function pullProblem(p: PullFact) {
-  return p.conflict ? `PR #${p.number} has conflicts` : p.checks === "failing" ? `Checks failed on PR #${p.number}` : null;
+  return p.conflict ? `PR #${p.number} has conflicts` : p.checks === "failing" ? `Checks failed on PR #${p.number}${failedNames(p)}` : null;
 }
+
+function failedNames({ failing }: PullFact) {
+  const more = failing.length - 3;
+  return failing.length ? `: ${failing.slice(0, 3).join(", ")}${more > 0 ? ` and ${more} more` : ""}` : "";
+}
+
+/** What Ting still has to hear from GitHub before a pull request can be merged. */
+function pullWait(p: PullFact) {
+  return p.checks !== "passing" ? `Waiting for checks on PR #${p.number}` : p.conflict === null ? `Waiting for GitHub to look for conflicts on PR #${p.number}` : null;
+}
+
+const isUnreadable = (p: PullFact) => p.checks === "unreadable" && !p.conflict;
+
+/** What only the user can solve about a pull request. */
+export function pullNeedsUser(p: PullFact) {
+  if (p.fixFailed && pullProblem(p)) return p.conflict ? `PR #${p.number} still has conflicts` : `Checks still fail on PR #${p.number}${failedNames(p)}`;
+  return isUnreadable(p) ? `Ting can't read the checks on PR #${p.number}. Give its GitHub account access to checks and commit statuses in ${p.repository}` : null;
+}
+
+const isFinished = (facts: Tickets) => facts.tickets.length > 0 && facts.tickets.every(t => t.status === "done");
+const isLive = ({ session }: Pick<SpecFacts, "session">) => !!session && !session.paused && session.remaining > 0;
 
 /** The pull request that holds up everything that is left, once nothing else can run. A live run starts only its own tickets. */
 function mergeToContinue(facts: SpecFacts, live: boolean) {
@@ -137,18 +162,27 @@ function mergeToContinue(facts: SpecFacts, live: boolean) {
   }).map(url => {
     const number = prNumber(url);
     const pull = facts.pulls.find(p => p.url.toLowerCase() === url.toLowerCase());
-    return { number, heldBy: pull && (pullProblem(pull) ?? (pull.checks === "pending" ? `Waiting for checks on PR #${number}` : null)) };
+    return { number, pull, heldBy: pull && (pullProblem(pull) ?? pullNeedsUser(pull) ?? pullWait(pull)) };
   });
   return held.find(p => !p.heldBy) ?? held[0];
+}
+
+/** Why the pull request that has to merge next can't be merged yet. */
+export const mergeHeldBy = (facts: SpecFacts) => mergeToContinue(facts, isLive(facts))?.heldBy ?? null;
+
+/** The pull requests that nothing but a problem GitHub reported keeps from being merged. */
+export function pullsToFix(facts: SpecFacts) {
+  const next = isFinished(facts) ? facts.pulls : [mergeToContinue(facts, isLive(facts))?.pull];
+  return next.filter(p => !!p && p.state === "open" && !p.fixFailed && !!pullProblem(p)) as PullFact[];
 }
 
 export function specState(facts: SpecFacts): { state: SpecState; line: string } {
   const { tickets, session } = facts;
   const running = tickets.filter(t => t.running);
   const open = facts.pulls.filter(p => p.state !== "merged");
-  const finished = tickets.length > 0 && tickets.every(t => t.status === "done");
+  const finished = isFinished(facts);
   const active = !!session && !session.paused;
-  const live = active && session.remaining > 0;
+  const live = isLive(facts);
   const problems = tickets.flatMap(t => { const p = problem(facts, t); return p ? [{ ...p, t }] : []; });
 
   if (facts.dropped) {
@@ -164,9 +198,11 @@ export function specState(facts: SpecFacts): { state: SpecState; line: string } 
   if (closed) return { state: "Needs you", line: `PR #${closed.number} was closed without a merge` };
   if (facts.finalReview === "turnedDown") return { state: "Needs you", line: "What the final review asked for was closed without a fix" };
   const unfixed = open.find(p => p.fixFailed && pullProblem(p));
-  if (unfixed) return { state: "Needs you", line: unfixed.conflict ? `PR #${unfixed.number} still has conflicts` : `Checks still fail on PR #${unfixed.number}` };
+  if (unfixed) return { state: "Needs you", line: pullNeedsUser(unfixed)! };
   const merge = mergeToContinue(facts, live);
   const holdsMerge = merge?.heldBy;
+  const unreadable = (finished ? open : merge?.pull ? [merge.pull] : []).find(isUnreadable);
+  if (unreadable) return { state: "Needs you", line: pullNeedsUser(unreadable)! };
   if (merge && !holdsMerge) return { state: "Needs you", line: `Merge PR #${merge.number} to continue` };
   if (session?.halted === "blocked" && !finished) return { state: "Needs you", line: session.message };
 
@@ -197,8 +233,8 @@ export function specState(facts: SpecFacts): { state: SpecState; line: string } 
     if (facts.finalReview === "running") return { state: "Final review", line: tickets.length > 1 ? `Checking that the ${tickets.length} tickets work together` : "Checking the whole spec" };
     if (facts.finalReview === "due" || (tickets.length > 1 && !facts.finalReview))
       return { state: "Final review", line: `${tickets.length > 1 ? `All ${tickets.length} tickets are` : "The ticket is"} Done. The final review has not run yet` };
-    const unknown = open.find(p => p.checks !== "passing");
-    if (unknown) return { state: "Fixing checks", line: `Waiting for checks on PR #${unknown.number}` };
+    const waiting = open.map(pullWait).find(Boolean);
+    if (waiting) return { state: "Fixing checks", line: waiting };
     return { state: "Ready to merge", line: open.length === 1 ? `PR #${open[0]!.number} is ready to merge`
       : `PRs ${open.map(p => `#${p.number}`).join(" and ")} are ready to merge` };
   }

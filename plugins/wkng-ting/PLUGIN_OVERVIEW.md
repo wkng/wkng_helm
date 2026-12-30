@@ -77,7 +77,7 @@ decision, when fixes add 200 lines or more and over half the size first reviewed
 replaced once. **Re-review**, or `review-ticket` in the spec thread, checks the clean commits in the idle worktree, sends clear bugs
 back for up to five more rounds and reports the result to the spec thread. In a spec run, a stuck ticket holds back only the tickets
 that depend on it. Ting reports it when the rest is done, or at once when a second one gets stuck. Ting also notifies your devices through
-bb's push-notifications plugin when a run stops or is complete. The spec thread also pings you about big decisions that don't stop
+bb's push-notifications plugin when a run stops, needs you or ends before the spec is finished, and when a spec is ready to merge. The spec thread also pings you about big decisions that don't stop
 the run: what people can see or do, access, stored data, cost, scope, or anything hard to undo. A pass publishes them. If the ticket already has a PR, a pass
 only approves that commit, and Ting fixes and pushes nothing. PR approval on GitHub and merge remain with the user.
 
@@ -209,6 +209,22 @@ spec's thread without waking it. Final reviews run one at a time across all spec
   **Stop spec**, the spec stops. **Run final review** or **Start spec** lets it go on.
 
 Pausing a spec lets a final review finish but starts no fixes.
+
+### Checks and conflicts
+
+Every five minutes, and after each ticket, Ting asks GitHub about the latest commit of each open PR. A spec is **Ready to merge** when all its
+tickets are Done, a required final review passed, and every PR passes its checks without conflicts. What GitHub has not said yet does
+not count as passing. A commit without any checks passes after two minutes, so that checks have time to show up. Ting notifies you
+once per commit.
+
+When a check fails or a PR conflicts, the last ticket on that PR goes back to be fixed and reviewed as usual. This happens once. If the problem
+stays, the spec needs you and names the check. After the PR was good again, a new problem gets a new try. A fix waits for a running
+final review, and starts nothing on a paused spec. With one PR per ticket, a problem on the spec PR goes straight to you.
+
+A PR that another repository waits for must pass its own checks before Ting asks you to merge it, but not the final review.
+
+The GitHub account in the project's settings needs read access to checks and commit statuses. A classic token needs the `repo` scope for
+a private repository. Without that access the spec needs you and says so. Ting never merges, force pushes or approves a PR.
 
 ### Approval and restarts
 

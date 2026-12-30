@@ -347,7 +347,9 @@ function Workflow({ spec }: { spec: Spec }) {
   const reviewing = spec.state.state === "Final review";
   // Nothing is left to start, so what stopped is the final review.
   const reviewStopped = spec.state.state === "Stopped" && spec.tickets.every(t => t.status === "done");
-  if (!reviewing && !reviewStopped && !spec.reviewTurnedDown && ((!spec.thread && !elsewhere) || (!session && !next && !merge))) return null;
+  // After the last ticket, and while a pull request holds up the rest, the spec's own line says what happens.
+  const following = ["Fixing checks", "Ready to merge"].includes(spec.state.state) || (spec.state.state === "Needs you" && spec.tickets.every(t => t.status === "done"));
+  if (!reviewing && !reviewStopped && !following && !spec.reviewTurnedDown && ((!spec.thread && !elsewhere) || (!session && !next && !merge))) return null;
   const control = (action: "start" | "next" | "pause" | "stop") => {
     const selection = action === "next" && next ? [next] : action === "start" ? tickets : [];
     setRefused(null);
@@ -367,7 +369,7 @@ function Workflow({ spec }: { spec: Spec }) {
       <span className="flex-1">{session.message || "Spec running"} · {session.remaining} left to start · {session.limit} at a time</span>
       <Button size="sm" variant="secondary" disabled={request.isPending} onClick={() => control("pause")}>Pause</Button>
     </> : <>
-      <span className="flex-1">{spec.state.state === "Needs you" || reviewing || reviewStopped ? spec.state.line : session?.message || merge || (spec.state.state === "Stopped" ? spec.state.line : "Ticket by ticket")}</span>
+      <span className="flex-1">{spec.state.state === "Needs you" || reviewing || reviewStopped || following ? spec.state.line : session?.message || merge || (spec.state.state === "Stopped" ? spec.state.line : "Ticket by ticket")}</span>
       {reviewStopped && <Button size="sm" variant="secondary" onClick={approveReview}>Run final review</Button>}
       {spec.reviewTurnedDown && <Button size="sm" variant="secondary" onClick={approveReview}>Accept without changes</Button>}
       {!active && next && !choosing && <Button size="sm" variant="secondary" onClick={() => choose(true)}>Start spec</Button>}
