@@ -326,3 +326,22 @@ test("a ticket's text is edited in two fields, and saving loses nothing", () => 
   // Prose under that heading is not a list, so it stays where the user can see it as it was written.
   assert.deepEqual(ticketFields("## What to build\nA thing.\n\n## Acceptance criteria\nIt works."), { build: "A thing.\n\n## Acceptance criteria\nIt works.", doneWhen: "" });
 });
+
+test("saving a ticket keeps a section above What to build where it was", () => {
+  for (const above of ["## Parent\n\nS-1 Checkout", "## Context\n\nWhy.", "Role: ready-for-agent"]) {
+    const body = `${above}\n\n## What to build\n\nThe thing.\n\n## Acceptance criteria\n\n- [ ] Works`;
+    const fields = ticketFields(body);
+    const saved = withTicketFields(body, { ...fields, build: fields.build.replace("The thing", "The better thing") });
+    assert.equal(saved, body.replace("The thing", "The better thing"));
+    assert.equal(ticketSections(saved)?.whatToBuild, "The better thing.");
+  }
+});
+
+test("an item added to criteria that are not a checklist joins their section", () => {
+  for (const [old, after] of [["- Works", ""], ["It works.", "\n\n## Notes\n\nCareful."], ["- [x] Fast\n\nIt works.", ""]]) {
+    const body = `## What to build\n\nA thing.\n\n## Acceptance criteria\n\n${old}${after}`;
+    const saved = withTicketFields(body, { ...ticketFields(body), doneWhen: "New item" });
+    assert.equal(saved, `## What to build\n\nA thing.\n\n## Acceptance criteria\n\n${old}\n- [ ] New item${after}`);
+    assert.deepEqual(ticketSections(saved)?.criteria.at(-1), { text: "New item", done: false });
+  }
+});

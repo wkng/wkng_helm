@@ -193,13 +193,15 @@ function checklist(text: string) {
 /** The two fields a ticket is edited in. `doneWhen` has one item per line. */
 export type TicketFields = { build: string; doneWhen: string };
 const buildHeading = /^#{1,3}\s+what to build\s*#*\s*$/im;
+/** The field's own label says the same. Below other text the heading stays, so that both keep their place. */
+const firstHeading = /^\s*#{1,3}[ \t]+what to build[ \t]*#*[ \t]*(\r?\n|$)/i;
 
 /** Everything but the checklist is in `build`, so that nothing in the text stays out of sight. */
 export function ticketFields(body: string): TicketFields {
   const { found, rest } = splitSections(body, { accept: /^acceptance criteria/ });
   const { criteria, other } = checklist(found.accept?.text ?? "");
   const only = criteria.length > 0 && !other.length;
-  return { build: (only ? rest : body).replace(buildHeading, "").trim(), doneWhen: only ? criteria.map(c => c.text).join("\n") : "" };
+  return { build: (only ? rest : body).replace(firstHeading, "").trim(), doneWhen: only ? criteria.map(c => c.text).join("\n") : "" };
 }
 
 /** `body` with the user's edits to its fields. Items that were ticked and are still there stay ticked. */
@@ -208,8 +210,12 @@ export function withTicketFields(body: string, { build, doneWhen }: TicketFields
   if (build === old.build && doneWhen === old.doneWhen) return body;
   const ticks = new Set(checklist(splitSections(body, { accept: /^acceptance criteria/ }).found.accept?.text ?? "").criteria.flatMap(c => c.done ? [c.text] : []));
   const items = doneWhen.split("\n").map(line => line.trim()).filter(Boolean).map(text => `- [${ticks.has(text) ? "x" : " "}] ${text}`);
-  if (!items.length && !buildHeading.test(body)) return build.trim();
-  return joinSections(`## What to build\n\n${build.trim()}`, items.length ? `## Acceptance criteria\n\n${items.join("\n")}` : "");
+  let text = build.replace(/\r\n/g, "\n").trim();
+  // Criteria that are not a checklist are part of `build`, and new items join them there.
+  const section = splitSections(text, { accept: /^acceptance criteria/ }).found.accept?.source;
+  if (section && items.length) text = text.replace(section, () => `${section}\n${items.splice(0).join("\n")}`);
+  const titled = firstHeading.test(body) || (items.length > 0 && !buildHeading.test(text) && !/^#{1,3}\s/.test(text));
+  return joinSections(titled ? `## What to build\n\n${text}` : text, items.length ? `## Acceptance criteria\n\n${items.join("\n")}` : "");
 }
 
 /** One line of a ticket's history (design B3). `detail` is the label, the spec ("#14") or the PR ("#23"); `by` is a login, "you", or null. */
