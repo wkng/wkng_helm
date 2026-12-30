@@ -29,7 +29,9 @@ export const specPull = z.object({
   spec: id, project: z.string(), repository: z.string(), number: id, branch: z.string(), base: z.string(), anchor: z.string(),
 });
 export type SpecPull = z.infer<typeof specPull>;
-const savedCommits = z.object({ ticket: z.number(), repository: z.string(), base: z.string(), tip: z.string() });
+const savedCommits = z.object({ ticket: z.number(), repository: z.string(), base: z.string(), tip: z.string(),
+  /** The ticket was published before these, when Ting did not keep commits yet. */
+  earlierMissing: z.number().transform(Boolean) });
 /** The commit a run started from and the last one it published. */
 export type Commits = Pick<z.infer<typeof savedCommits>, "base" | "tip">;
 export const storedSpec = z.object({ ...fields, ...saved, strategy: z.enum(["single", "stacked"]), docsCommit: z.string().nullable(), docsPr: z.string().nullable(), thread: z.string().nullable(), planningProject: z.string().nullable(), branch: z.string(),
@@ -130,6 +132,7 @@ export const migrations = [
   `UPDATE spec_approvals SET (title, body) = (SELECT title, body FROM specs WHERE id=spec AND specs.revision=spec_approvals.revision)`,
   // What each run of a ticket published: the commit it started from and its last one. None for a ticket published before Ting kept them.
   "CREATE TABLE ticket_commits (id INTEGER PRIMARY KEY, ticket INTEGER NOT NULL REFERENCES tickets(id) ON DELETE CASCADE, repository TEXT NOT NULL, base TEXT NOT NULL, tip TEXT NOT NULL)",
+  "ALTER TABLE ticket_commits ADD COLUMN earlierMissing INTEGER NOT NULL DEFAULT 0",
 ];
 
 /** Holds only for this commit and base branch. */
@@ -610,14 +613,16 @@ export function createBacklog(db: Database, busy: (ticket: StoredTicket) => bool
   }
   /** What each run of these tickets published, oldest first. */
   function commitsOf(tickets: number[]) {
-    return z.array(savedCommits).parse(db.prepare(`SELECT ticket, repository, base, tip FROM ticket_commits WHERE ticket IN (${tickets.map(() => "?").join(",")}) ORDER BY id`).all(...tickets));
+    return z.array(savedCommits).parse(db.prepare(`SELECT ticket, repository, base, tip, earlierMissing FROM ticket_commits WHERE ticket IN (${tickets.map(() => "?").join(",")}) ORDER BY id`).all(...tickets));
   }
   /** A run that goes on from the ticket's last one is the same piece of work. Any other run may have other tickets' work before it. */
   function saveCommits(ticket: number, repository: string, { base, tip }: Commits) {
     const last = commitsOf([ticket]).at(-1);
     if (last?.repository.toLowerCase() === repository.toLowerCase() && (last.base === base || last.tip === base))
       db.prepare("UPDATE ticket_commits SET tip=? WHERE id=(SELECT max(id) FROM ticket_commits WHERE ticket=?)").run(tip, ticket);
-    else db.prepare("INSERT INTO ticket_commits(ticket,repository,base,tip) VALUES(?,?,?,?)").run(ticket, repository, base, tip);
+    // Only a ticket that was published before has an old run.
+    else db.prepare("INSERT INTO ticket_commits(ticket,repository,base,tip,earlierMissing) VALUES(?,?,?,?,(SELECT oldRun IS NOT NULL AND ? FROM tickets WHERE id=?))")
+      .run(ticket, repository, base, tip, last ? 0 : 1, ticket);
   }
   function passed(id: number, repo: string, pr: number, commits: Commits | null = null) {
     db.exec("BEGIN IMMEDIATE");

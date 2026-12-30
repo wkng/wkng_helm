@@ -156,7 +156,7 @@ test("a pull request shows every change once: per ticket, and the rest as other 
   const trunk = p.worktree("trunk", p.main).commit({ "main.ts": "m\n" });
   sh(p.dir, "update-ref", "refs/remotes/origin/main", trunk);
   const head = spec.merge(trunk);
-  const groups = await pullChanges(p.dir, { head, baseCommit: trunk, trunk: "main", ignoreWhitespace: false, tickets: [
+  const groups = await pullChanges(p.dir, { earlier: [], head, baseCommit: trunk, trunk: "main", ignoreWhitespace: false, tickets: [
     { id: 2, ranges: [{ base: one, tip: two }], done: true }, { id: 1, ranges: [{ base: docs, tip: one }], done: true },
   ] });
   assert.deepEqual(groups.map(g => [g.ticket, paths(g.files)]), [[1, ["one.ts"]], [2, ["two.ts"]], [null, ["GLOSSARY.md", "manual.ts"]]]);
@@ -166,7 +166,7 @@ test("a pull request whose history was rewritten shows everything as other chang
   const p = project(t);
   const old = p.worktree("old", p.main).commit({ "one.ts": "1\n" });
   const head = p.worktree("new", p.main).commit({ "one.ts": "1\n", "two.ts": "2\n" });
-  const groups = await pullChanges(p.dir, { head, baseCommit: p.main, trunk: "main", ignoreWhitespace: false, tickets: [{ id: 1, ranges: [{ base: p.main, tip: old }], done: true }] });
+  const groups = await pullChanges(p.dir, { earlier: [], head, baseCommit: p.main, trunk: "main", ignoreWhitespace: false, tickets: [{ id: 1, ranges: [{ base: p.main, tip: old }], done: true }] });
   assert.deepEqual(groups.map(g => [g.ticket, paths(g.files)]), [[null, ["one.ts", "two.ts"]]]);
 });
 

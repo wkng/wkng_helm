@@ -12,7 +12,7 @@ import { ticketStack } from "./stack.ts";
 import { inspectPull, pullState, type Review } from "./ticket-sync.ts";
 import { createGitHub, githubAnswers } from "./github.ts";
 import { createGit, requireSpecBranch, fetchBranch, fetchPull, githubRepository, originUrl } from "./git.ts";
-import { missingCommits, pullChanges, ticketChanges, worktreeBase } from "./ticket-changes.ts";
+import { combine, missingCommits, pullChanges, ticketChanges, worktreeBase } from "./ticket-changes.ts";
 import { defaultBranch } from "./remote-files.ts";
 import type { ChangesOfSpec, ChangesOfTicket, TrackerConfig } from "./rpc.ts";
 import type { Job } from "./run-queue.ts";
@@ -625,7 +625,9 @@ export function backlogService(bb: BbPluginApi, ops: {
       return { kind: "worktree", environmentId: worktree.environmentId, base };
     }
     const repository = own.at(-1)?.repository;
-    if (!repository) return t.pr ? { kind: "unsaved", reason: "It was published before Ting kept each ticket’s commits." } : { kind: "none" };
+    const reason = "It was published before Ting kept each ticket’s commits.";
+    if (!repository) return t.pr || t.oldRun != null ? { kind: "unsaved", reason } : { kind: "none" };
+    if (own.some(c => c.earlierMissing)) return { kind: "unsaved", reason };
     const { commits, pulls, trunk } = publishedIn(plan, repository);
     const ranges = own.filter(c => c.repository.toLowerCase() === repository.toLowerCase());
     const checkout = await checkoutOf(t.project, repository);
@@ -642,8 +644,10 @@ export function backlogService(bb: BbPluginApi, ops: {
     const plan = store.list().find(s => s.id === spec);
     if (!plan) throw Error(`S-${spec} no longer exists.`);
     const groups: ChangesOfSpec["groups"] = [];
-    for (const pull of store.pullsOf(plan)) {
-      if (pull.state === "closed") continue;
+    const pulls = store.pullsOf(plan).filter(p => p.state !== "closed").sort((a, b) => a.number - b.number);
+    const same = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
+    const heads: { repository: string; head: string }[] = [];
+    for (const [i, pull] of pulls.entries()) {
       const project = pull.project ?? await planningProject(plan);
       if (!project) throw Error(`Choose a project for ${pull.repository}.`);
       const { githubToken } = await destination(project);
@@ -657,15 +661,22 @@ export function backlogService(bb: BbPluginApi, ops: {
       if ((await missingCommits(checkout, [baseCommit])).length)
         await fetchBranch(checkout, `https://github.com/${pull.repository}.git`, githubToken, trunk, signal);
       const gone = new Set(await missingCommits(checkout, commits.flatMap(c => [c.base, c.tip])));
-      const found = await pullChanges(checkout, { head, baseCommit, trunk, ignoreWhitespace, tickets: plan.tickets.map(t => ({
-        id: t.id, done: t.status === "done", ranges: commits.filter(c => c.ticket === t.id && !gone.has(c.base) && !gone.has(c.tip)),
+      const found = await pullChanges(checkout, { head, baseCommit, trunk, ignoreWhitespace, earlier: heads.filter(h => same(h.repository, pull.repository)).map(h => h.head), tickets: plan.tickets.map(t => ({
+        // Work that is in no pull request shows once, with the last one.
+        id: t.id, done: t.status === "done" || pulls.slice(i + 1).some(p => same(p.repository, pull.repository)), ranges: commits.filter(c => c.ticket === t.id && !gone.has(c.base) && !gone.has(c.tip)),
       })) });
       for (const g of found) {
+        const shown = groups.find(o => o.ticket === g.ticket && same(o.repository, pull.repository));
+        if (shown) {
+          shown.files = combine([shown.files, g.files]);
+          continue;
+        }
         const t = plan.tickets.find(t => t.id === g.ticket);
         groups.push({ ...g, repository: pull.repository, look: t ? lookOf(await recordOf(t)) : [] });
       }
+      heads.push({ repository: pull.repository, head });
     }
-    return { groups };
+    return { groups: groups.sort((a, b) => Number(a.ticket === null) - Number(b.ticket === null)) };
   }
 
   // Check again immediately before queue admission, after every asynchronous lookup.

@@ -154,8 +154,8 @@ async function readDiff(bare: string, from: string, to: string, ignoreWhitespace
 
 const digest = (parts: string[]) => createHash("sha1").update(parts.join(" ")).digest("hex");
 
-/** Several runs' changes as one list. A file that more than one of them touched has a patch from each. */
-function combine(runs: FileChange[][]): FileChange[] {
+/** Several changes as one list. A file that more than one of them touched has a patch from each. */
+export function combine(runs: FileChange[][]): FileChange[] {
   const files = new Map<string, FileChange>();
   for (const file of runs.flat()) {
     const seen = files.get(file.path);
@@ -228,8 +228,10 @@ export function worktreeBase(checkout: string, { base, branch, others, trunk }: 
 }
 
 /** A pull request's changes per ticket, in the order they were published. `ticket: null` holds what belongs to none of them. */
-export function pullChanges(checkout: string, { head, baseCommit, tickets, trunk, ignoreWhitespace }: Omit<Options, "others"> & {
+export function pullChanges(checkout: string, { head, baseCommit, earlier, tickets, trunk, ignoreWhitespace }: Omit<Options, "others"> & {
   head: string; baseCommit: string;
+  /** The last commits of the spec's earlier pull requests in this repository. What they hold is shown there. */
+  earlier: string[];
   /** `done`: its work has reached the pull request. */
   tickets: { id: number; ranges: CommitRange[]; done: boolean }[];
 }): Promise<{ ticket: number | null; files: FileChange[] }[]> {
@@ -239,6 +241,9 @@ export function pullChanges(checkout: string, { head, baseCommit, tickets, trunk
     const inPull: (typeof all[number] & { position: number })[] = [];
     const waiting: typeof all = [];
     for (const range of all) {
+      let before = false;
+      for (const other of earlier) before ||= await repo.contains(other, range.tip);
+      if (before) continue;
       if (await repo.contains(head, range.tip)) inPull.push({ ...range, position: Number(await repo.git("rev-list", "--count", range.tip)) });
       else if (!range.done) waiting.push(range);
     }

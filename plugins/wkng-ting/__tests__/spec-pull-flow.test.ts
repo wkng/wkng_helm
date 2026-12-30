@@ -37,7 +37,7 @@ function fakeGitHub(repository = "team/web", first = 100) {
   const checks = new Map<string, { suites?: Check[]; runs?: Check[]; statuses?: { context: string; state: string }[] }>();
   const conflicts = new Map<number, boolean | null>();
   let refusal: Response | null = null;
-  const view = (p: Pull) => ({ ...p, mergeable: conflicts.has(p.number) ? conflicts.get(p.number) === null ? null : !conflicts.get(p.number) : true, base: { ...p.base, sha: refs.get(p.base.ref) }, head: { ...p.head, sha: p.state === "open" ? refs.get(p.head.ref)! : p.head.sha } });
+  const view = (p: Pull) => ({ ...p, mergeable: conflicts.has(p.number) ? conflicts.get(p.number) === null ? null : !conflicts.get(p.number) : true, base: { ...p.base, sha: p.merged ? p.base.sha : refs.get(p.base.ref) }, head: { ...p.head, sha: p.state === "open" ? refs.get(p.head.ref)! : p.head.sha } });
   async function fetch(url: string, init: RequestInit = {}) {
     await before();
     const method = init.method ?? "GET";
@@ -105,7 +105,7 @@ function fakeGitHub(repository = "team/web", first = 100) {
     },
     squash(number: number) {
       const p = pulls.find(p => p.number === number)!;
-      Object.assign(p, { state: "closed", merged: true, merged_at: MERGED_AT, head: { ...p.head, sha: refs.get(p.head.ref)! } });
+      Object.assign(p, { state: "closed", merged: true, merged_at: MERGED_AT, base: { ...p.base, sha: refs.get(p.base.ref)! }, head: { ...p.head, sha: refs.get(p.head.ref)! } });
       refs.set(p.base.ref, commit(refs.get(p.base.ref)!));
       refs.delete(p.head.ref);
     },
@@ -2433,4 +2433,45 @@ test("a ticket whose PR the user opened keeps its commits, also those of a later
   Object.assign(f.records.get(ticket)!, { outcome: { kind: "approved", commit: two } });
   await f.handlers.syncTicket({ id: a.id });
   assert.deepEqual(await f.changes(a.id), ["more.ts", "pay.ts"]);
+});
+
+test("a spec with a second PR in a repository shows each ticket once, also one that was sent back", async t => {
+  const f = setup(t);
+  const add = await f.shared();
+  const a = await add("Pay", "proj_web");
+  const b = await add("Refund", "proj_web");
+  // The user committed docs.md and notes.md, one in each PR.
+  const [main, docs, one, two, notes] = commitsIn(f.paths.proj_web, "readme.md", "docs.md", "pay.ts", "refund.ts", "notes.md");
+  f.hub.refs.set("main", main!);
+  await f.run(a.id);
+  const first = f.pass({ base: docs!, tip: one! });
+  f.hub.squash(first);
+  f.hub.refs.set("main", one!);
+  await f.reconcile();
+  await f.run(b.id);
+  const { branch } = f.jobs.at(-1)!.resolveTarget!();
+  assert.notEqual(f.pass({ base: one!, tip: two! }), first);
+  f.hub.refs.set(branch, notes!);
+  const shown = [[a.id, ["pay.ts"]], [b.id, ["refund.ts"]], [null, ["docs.md", "notes.md"]]];
+  assert.deepEqual(await f.specChanges(a.spec), shown);
+  // What a final review stores when it sends the ticket back. The spec keeps its link to the PR.
+  f.db.prepare("INSERT INTO spec_pulls(spec,project,repository,number,branch,base,anchor) VALUES(?,'proj_web','team/web',?,?,'main',?)").run(a.spec, first + 1, branch, two!);
+  f.db.prepare("UPDATE tickets SET status='ready', pr=NULL, oldRun='' WHERE id=?").run(b.id);
+  assert.deepEqual(await f.specChanges(a.spec), shown);
+});
+
+test("a ticket published before Ting kept commits still says so after it was sent back and passed again", async t => {
+  const f = setup(t);
+  const add = await f.shared();
+  const a = await add("Pay", "proj_web");
+  const [main, one, fix] = commitsIn(f.paths.proj_web, "readme.md", "pay.ts", "fix.ts");
+  f.hub.refs.set("main", main!);
+  await f.run(a.id);
+  f.pass();
+  f.db.prepare("UPDATE tickets SET status='ready', pr=NULL, oldRun='' WHERE id=?").run(a.id);
+  const kind = async () => { const c = await f.changes(a.id); return Array.isArray(c) ? c : c.kind; };
+  assert.equal(await kind(), "unsaved");
+  await f.run(a.id);
+  f.pass({ base: one!, tip: fix! });
+  assert.equal(await kind(), "unsaved");
 });
