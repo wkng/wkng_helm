@@ -36,8 +36,8 @@ export type SpecFacts = Tickets & {
   session: { paused: boolean; halted: "user" | "blocked" | null; remaining: number; queue: number[]; message: string } | null;
   /** Set while too few tokens are left to start a ticket. */
   lowTokens: { left: number; resetsAt: string | null } | null;
-  /** `stopped`: why it does not go on without the user. `passed` holds only for the commits the PRs have now. */
-  finalReview: "running" | "passed" | { stopped: string } | null;
+  /** `stopped`: why it does not go on without the user. `turnedDown`: its findings were closed without new code. `passed` holds only for the commits the PRs have now. */
+  finalReview: "running" | "passed" | "turnedDown" | { stopped: string } | null;
 };
 
 const named = (t: StoredTicket) => `“${t.title}”`;
@@ -162,6 +162,7 @@ export function specState(facts: SpecFacts): { state: SpecState; line: string } 
   if (asks) return { state: "Needs you", line: `${named(asks.t)}: ${asks.line}` };
   const closed = open.find(p => p.state === "closed");
   if (closed) return { state: "Needs you", line: `PR #${closed.number} was closed without a merge` };
+  if (facts.finalReview === "turnedDown") return { state: "Needs you", line: "What the final review asked for was closed without new code" };
   const unfixed = open.find(p => p.fixFailed && pullProblem(p));
   if (unfixed) return { state: "Needs you", line: unfixed.conflict ? `PR #${unfixed.number} still has conflicts` : `Checks still fail on PR #${unfixed.number}` };
   const merge = mergeToContinue(facts, live);

@@ -115,10 +115,11 @@ function setup(t: TestContext) {
   const stopped: string[] = [];
   const fetched: { number: number; tip: string; since: string | null }[] = [];
   let edits = false;
+  const logged: string[] = [];
   let migrated = 0;
   let page: (c: unknown) => Promise<Response>;
   const bb = {
-    log: { warn() {} },
+    log: { warn(line: string) { logged.push(line); } },
     http: { route(method: string, path: string, handler: typeof page) { assert.equal(`${method} ${path}`, "POST /approve"); page = handler; } },
     storage: { database: () => db, migrate(_: unknown, sql: string[]) { sql.slice(migrated).forEach(s => db.exec(s)); migrated = sql.length; } },
     rpc: { experimental_invalidate() {} },
@@ -209,7 +210,7 @@ function setup(t: TestContext) {
     assert.equal(finals.length, count);
     return finals.at(-1)!;
   }
-  return { reviewers, settle, stopped, fetched, reviewerEdits() { edits = true; }, hub, api, db, records, pass, sent, pushes, jobs, work, board, ticket, approve, approvePlan,
+  return { reviewers, settle, logged, stopped, fetched, reviewerEdits() { edits = true; }, hub, api, db, records, pass, sent, pushes, jobs, work, board, ticket, approve, approvePlan,
     get handlers() { return service.handlers; }, get commands() { return service.commands; },
     reviewed: (id: number) => service.reviewed(id), reconcile: () => service.reconcile(), stopRuns: () => service.stopRuns(), resume: () => service.resume(),
     stopRun: (id: number, spec: number, project = "proj_web") => service.stopRun({ project, spec: `S-${spec}`, ticket: `T-${id}` }),
@@ -1127,6 +1128,43 @@ test("a final reviewer that changed files is not trusted", async t => {
   assert.match((await f.board()).state.line, /changed files/);
 });
 
+test("what a final reviewer writes stays out of the log and the notification", async t => {
+  const f = await finished(t);
+  (await f.reviewers(1)).end("Cannot read jane@example.com\n\nVERDICT: INTERRUPTED");
+  await f.settle();
+  assert.match((await f.board()).state.line, /jane@example\.com/);
+  assert.equal(f.pushes.length, 1);
+  assert.doesNotMatch(JSON.stringify([f.pushes, f.logged, f.sent]), /jane/);
+});
+
+test("a PR that was pointed at another base branch gets no final review", async t => {
+  const f = await planned(t);
+  await f.start();
+  await f.queued(1);
+  f.pass();
+  await f.reconcile();
+  await f.queued(2);
+  f.pass();
+  f.hub.pulls[0]!.base.ref = "other";
+  await f.reconcile();
+  await f.settle();
+  await f.reviewers(0);
+  const { state } = await f.board();
+  assert.equal(state.state, "Stopped");
+  assert.match(state.line, /targets other, expected main/);
+});
+
+test("marking a sent-back ticket Done does not pass the final review", async t => {
+  const f = await finished(t);
+  (await f.reviewers(1)).end(problem(f.a));
+  await f.queued(3);
+  await f.handlers.stopTicket({ id: f.a });
+  await f.handlers.saveTicket({ ...withoutState(await f.ticket(f.a)), status: "done" });
+  await f.reconcile();
+  await f.reviewers(1);
+  assert.equal((await f.board()).state.state, "Needs you");
+});
+
 test("a missing part becomes a To do ticket for the user, who can also turn it down", async t => {
   for (const choice of ["build", "delete"] as const) {
     const f = await finished(t);
@@ -1145,7 +1183,15 @@ test("a missing part becomes a To do ticket for the user, who can also turn it d
       await f.handlers.deleteBacklogItem({ kind: "ticket", spec: id, id: added.id, revision: added.revision });
       await f.reconcile();
       await f.reviewers(1);
-      assert.notEqual((await f.board()).state.state, "Final review");
+      // An agent can delete a ticket too, so only the user's click settles it.
+      const turnedDown = await f.board();
+      assert.deepEqual([turnedDown.state.state, turnedDown.reviewTurnedDown], ["Needs you", true]);
+      await f.approve({ id, revision: turnedDown.revision, tickets: [] });
+      await f.reconcile();
+      await f.reviewers(1);
+      const accepted = await f.board();
+      assert.equal(accepted.reviewTurnedDown, false);
+      assert.ok(!["Needs you", "Final review"].includes(accepted.state.state));
       continue;
     }
     await f.handlers.saveTicket({ ...withoutState(added), status: "ready" });

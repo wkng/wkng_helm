@@ -120,9 +120,9 @@ export function backlogService(bb: BbPluginApi, ops: {
     async destination(pull, id) {
       const project = pull.project ?? await planningProject(store.spec(id));
       if (!project) throw Error(`Choose a project for ${pull.repository}.`);
-      const { code, githubToken } = await destination(project);
+      const { code, githubToken, base } = await destination(project);
       if (code.repository.toLowerCase() !== pull.repository.toLowerCase()) throw Error("The project uses another repository.");
-      return { project, githubToken };
+      return { project, githubToken, base };
     },
     async oldRuns(tickets) {
       const runs = await Promise.all(tickets.map(async t => [t.id, t.project ? (await ops.readRecord(t.project, runId(t)))?.queuedAt : undefined] as const));
@@ -134,6 +134,7 @@ export function backlogService(bb: BbPluginApi, ops: {
       await report(id, [], text).catch(error => bb.log.warn(`S-${id} report: ${error}`));
       await notify(id, [], "is done", text);
     },
+    accepted(id) { manager.conclude(id, "You accepted the spec without the changes the final review asked for."); },
     async found(id, tickets) {
       const session = manager.state(id);
       if (session?.halted === "user") return; // a paused spec starts nothing new
@@ -218,7 +219,7 @@ export function backlogService(bb: BbPluginApi, ops: {
     })).map(async read => {
       const s = await read;
       const facts = { ...s, ...factsOf(s) };
-      return { ...s, pullRequests: facts.pulls, state: specState(facts),
+      return { ...s, pullRequests: facts.pulls, reviewTurnedDown: facts.finalReview === "turnedDown", state: specState(facts),
         tickets: s.tickets.map(t => ({ ...t, state: ticketState(s, t) })) };
     }));
   }

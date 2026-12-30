@@ -200,6 +200,8 @@ spec's thread without waking it. Final reviews run one at a time across all spec
   the spec uses a PR per ticket, the fix becomes a new To do ticket instead.
 - A missing part that belongs to no ticket becomes a new To do ticket. The spec needs you until you approve it. Deleting it or
   marking it Done turns it down.
+- When a request is turned down without new code, the spec needs you until you choose **Accept without changes**. An agent can
+  close a ticket, but cannot accept that.
 - A pass counts only for the commits it reviewed. After new code the review runs again and looks at what changed.
 - A reviewer that is cut off is replaced once. After that, after five final reviews without a pass, or when you choose
   **Stop spec**, the spec stops. **Run final review** or **Start spec** lets it go on.

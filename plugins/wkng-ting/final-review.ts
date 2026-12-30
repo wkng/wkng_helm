@@ -32,6 +32,9 @@ export type FinalReviewer = {
 /** Trying again does not help. */
 export class FinalReviewRefused extends Error {}
 
+/** The reason is the reviewer's own text, so it is shown on the spec page and goes nowhere else. */
+class ReviewerGaveUp extends Error {}
+
 /**
  * The findings in a report, or null when it has no valid verdict. A report that contradicts its verdict or names a
  * ticket outside the spec is not valid: a problem must never pass or reach the wrong ticket.
@@ -66,12 +69,14 @@ export function parseFinalReview(output: string, tickets: number[]): FinalFindin
 
 export function createFinalReviews(bb: BbPluginApi, store: ReturnType<typeof createBacklog>, ops: FinalReviewer & {
   busy(t: StoredTicket): boolean;
-  /** The project a PR belongs to, with a token for its repository. */
-  destination(pull: { project: string | null; repository: string }, planningThread: number): Promise<{ project: string; githubToken: string }>;
+  /** The project a PR belongs to, with a token for its repository and the base branch from its settings. */
+  destination(pull: { project: string | null; repository: string }, planningThread: number): Promise<{ project: string; githubToken: string; base: string }>;
   /** When each ticket's last run was queued. */
   oldRuns(tickets: StoredTicket[]): Promise<Map<number, string>>;
   changed(): void;
   passed(spec: number): Promise<void>;
+  /** The user accepted the spec without the changes its last review asked for. */
+  accepted(spec: number): void;
   /** Tickets went back to Ready with a finding. */
   found(spec: number, tickets: number[]): Promise<void>;
   /** The spec does not go on without the user. */
@@ -92,11 +97,14 @@ export function createFinalReviews(bb: BbPluginApi, store: ReturnType<typeof cre
     !!b && Object.keys(a).length === Object.keys(b).length && Object.entries(a).every(([url, commit]) => b[url] === commit);
 
   const finished = (s: Plan) => s.tickets.length > 1 && s.tickets.every(t => t.status === "done" && !ops.busy(t));
+  /** The code is what the last review passed. */
+  const settled = (s: Plan, r: FinalReview | null) => r?.status === "passed" && same(r.reviewed, heads(s));
   /**
-   * The code is what the last review covered. If that review had findings, the code would have changed with their
-   * fixes, so here the user turned them down by marking the tickets Done or deleting them.
+   * The last review had findings, and their tickets were marked Done or deleted without new code. Agents can do that
+   * too, so only the user can accept it.
    */
-  const settled = (s: Plan, r: FinalReview | null) => !!r && (r.status === "passed" || r.status === "findings") && same(r.reviewed, heads(s));
+  const turnedDown = (s: Plan, r: FinalReview | null) => r?.status === "findings" && same(r.reviewed, heads(s))
+    && s.tickets.length > 0 && s.tickets.every(t => t.status === "done" && !ops.busy(t));
   /** Why the review does not go on without the user. */
   function halted(s: Plan, r: FinalReview | null) {
     if (!r || r.status === "running") return null;
@@ -105,14 +113,16 @@ export function createFinalReviews(bb: BbPluginApi, store: ReturnType<typeof cre
   }
   /** All tickets are Done and their code has not been reviewed together yet. */
   function due(s: Plan) {
+    const r = store.finalReviewOf(s.id);
     const pulls = store.pullsOf(s);
-    return finished(s) && pulls.some(p => p.state === "open") && !pulls.some(p => p.state === "closed") && !settled(s, store.finalReviewOf(s.id));
+    return finished(s) && pulls.some(p => p.state === "open") && !pulls.some(p => p.state === "closed") && !settled(s, r) && !turnedDown(s, r);
   }
 
-  function fact(s: Plan): "running" | "passed" | { stopped: string } | null {
+  function fact(s: Plan): "running" | "passed" | "turnedDown" | { stopped: string } | null {
     const r = store.finalReviewOf(s.id);
     if (r?.status === "running") return "running";
     if (finished(s) && settled(s, r)) return "passed";
+    if (turnedDown(s, r)) return "turnedDown";
     const stopped = halted(s, r);
     return stopped ? { stopped } : null;
   }
@@ -155,7 +165,7 @@ export function createFinalReviews(bb: BbPluginApi, store: ReturnType<typeof cre
       if (!s) return;
       const reason = error instanceof Error ? error.message.split("\n")[0]! : String(error);
       const row = store.finalReviewOf(id) ?? none;
-      bb.log.warn(`S-${id} final review: ${reason}`);
+      bb.log.warn(`S-${id} final review: ${error instanceof ReviewerGaveUp ? "the reviewer gave up" : reason}`);
       if (!signal.aborted && !started && !(error instanceof FinalReviewRefused)) {
         // Nothing was started yet, so the next check can safely try again.
         tries.set(id, (tries.get(id) ?? 0) + 1);
@@ -165,7 +175,7 @@ export function createFinalReviews(bb: BbPluginApi, store: ReturnType<typeof cre
       const text = signal.aborted ? "The final review was stopped" : `The final review could not finish: ${reason}`;
       store.saveFinalReview(id, { ...row, status: "stopped", started: started ? row.started : heads(s) ?? {}, thread: null, reason: text });
       ops.changed();
-      if (!signal.aborted) await ops.needsUser(id, text);
+      if (!signal.aborted) await ops.needsUser(id, "The final review could not finish. Open the spec in Ting to see why.");
     } finally {
       current = null;
     }
@@ -178,9 +188,11 @@ export function createFinalReviews(bb: BbPluginApi, store: ReturnType<typeof cre
     if (before?.status === "running" && before.thread) await end(before.thread);
     const pulls = store.pullsOf(plan(id)!);
     const read = await Promise.all(pulls.map(async p => {
-      const { project, githubToken } = await ops.destination(p, id);
+      const { project, githubToken, base: expected } = await ops.destination(p, id);
       const { state, head, branch, base, baseCommit } = await pullState(p.repository, githubToken, p.number);
       store.savePullState(p.repository, p.number, state, head);
+      // Whoever can edit the PR picks its base. Compared with the wrong one, changes would stay out of the review.
+      if (state === "open" && base !== expected) throw new FinalReviewRefused(`PR #${p.number} targets ${base}, expected ${expected}.`);
       return { url: p.url.toLowerCase(), project, githubToken, repository: p.repository, number: p.number, merged: state === "merged", branch, base, baseCommit, tip: head };
     }));
     signal.throwIfAborted();
@@ -231,7 +243,7 @@ export function createFinalReviews(bb: BbPluginApi, store: ReturnType<typeof cre
       if (!await ops.untouched(threadId, at.tip, signal)) throw new Error("The reviewer changed files, so its verdict does not count.");
       signal.throwIfAborted();
       const found = parseFinalReview(output, tickets);
-      if (found && "interrupted" in found) throw new Error(found.interrupted);
+      if (found && "interrupted" in found) throw new ReviewerGaveUp(found.interrupted);
       return found && { ...found, output };
     } catch (error) {
       if (!(error instanceof WorkerEnded)) throw error;
@@ -293,6 +305,10 @@ export function createFinalReviews(bb: BbPluginApi, store: ReturnType<typeof cre
     /** The user approved work in this spec, so a review that had stopped may go on. */
     approved(id: number) {
       const r = store.finalReviewOf(id);
+      if (turnedDown(plan(id)!, r)) {
+        store.saveFinalReview(id, { ...r!, status: "passed", failed: 0, reports: [] });
+        return ops.accepted(id);
+      }
       if (!r || (r.status !== "stopped" && r.failed < MAX_REVIEW_ROUNDS)) return;
       store.saveFinalReview(id, { ...r, failed: r.failed >= MAX_REVIEW_ROUNDS ? 0 : r.failed, started: {}, reason: null });
       void check();

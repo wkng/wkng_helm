@@ -347,7 +347,7 @@ function Workflow({ spec }: { spec: Spec }) {
   const reviewing = spec.state.state === "Final review";
   // Nothing is left to start, so what stopped is the final review.
   const reviewStopped = spec.state.state === "Stopped" && spec.tickets.every(t => t.status === "done");
-  if (!reviewing && !reviewStopped && ((!spec.thread && !elsewhere) || (!session && !next && !merge))) return null;
+  if (!reviewing && !reviewStopped && !spec.reviewTurnedDown && ((!spec.thread && !elsewhere) || (!session && !next && !merge))) return null;
   const control = (action: "start" | "next" | "pause" | "stop") => {
     const selection = action === "next" && next ? [next] : action === "start" ? tickets : [];
     setRefused(null);
@@ -357,9 +357,9 @@ function Workflow({ spec }: { spec: Spec }) {
       tickets: selection.map(({ id, revision }) => ({ id, revision })) }).then(() => choose(false)).catch(() => undefined),
       reason => setRefused(reason instanceof Error ? reason : Error(String(reason))));
   };
-  const reviewAgain = () => {
+  const approveReview = () => {
     setRefused(null);
-    // Approving the spec as it is lets a stopped final review go on.
+    // Approving the spec as it is lets a stopped final review go on, or accepts findings closed without new code.
     void approve(spec, []).catch(reason => setRefused(reason instanceof Error ? reason : Error(String(reason))));
   };
   return <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
@@ -368,7 +368,8 @@ function Workflow({ spec }: { spec: Spec }) {
       <Button size="sm" variant="secondary" disabled={request.isPending} onClick={() => control("pause")}>Pause</Button>
     </> : <>
       <span className="flex-1">{spec.state.state === "Needs you" || reviewing || reviewStopped ? spec.state.line : session?.message || merge || (spec.state.state === "Stopped" ? spec.state.line : "Ticket by ticket")}</span>
-      {reviewStopped && <Button size="sm" variant="secondary" onClick={reviewAgain}>Run final review</Button>}
+      {reviewStopped && <Button size="sm" variant="secondary" onClick={approveReview}>Run final review</Button>}
+      {spec.reviewTurnedDown && <Button size="sm" variant="secondary" onClick={approveReview}>Accept without changes</Button>}
       {!active && next && !choosing && <Button size="sm" variant="secondary" onClick={() => choose(true)}>Start spec</Button>}
       {choosing && next && !active && <div className="flex w-full flex-wrap items-center gap-2 rounded-lg border border-border p-3">
         <p className="w-full font-medium text-foreground">How should this spec run?</p>
