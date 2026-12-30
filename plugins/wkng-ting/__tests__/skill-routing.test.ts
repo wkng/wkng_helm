@@ -33,7 +33,7 @@ function fixture(approved: Approved = { mode: "suggest", skills: [] }) {
   };
   const unexpected = async (): Promise<never> => { throw new Error("Planning must not touch workers or code trackers"); };
   const shared = backlogService(bb as unknown as BbPluginApi, {
-    specialists: async () => approved, fetchBase: async () => "", finalReviewer: { settings: async () => ({ model: "model", reasoningLevel: "high" }), fetch: async () => { throw Error("unused"); }, untouched: async () => true },
+    specialists: async () => approved, implementerEffort: async () => "medium", fetchBase: async () => "", finalReviewer: { settings: async () => ({ model: "model", reasoningLevel: "high" }), fetch: async () => { throw Error("unused"); }, untouched: async () => true },
     capacity: () => true, stopManaged: unexpected, isBusy: () => false, requireTracker: unexpected, readRecord: async () => null, enqueue: unexpected, stopJob: unexpected,
   });
   return { ...shared, sent, pushes, busy: () => { status = "active"; } };
@@ -225,7 +225,7 @@ test("New idea remembers stacked PRs for this plan only", async () => {
 });
 
 test("spec reports show queue and worker outcomes over stale ready status", () => {
-  const t = { id: 1, spec: 1, revision: 1, title: "Test", body: "", status: "ready" as const, after: null, project: "proj_a", specialists: [], pr: null };
+  const t = { id: 1, spec: 1, revision: 1, title: "Test", body: "", status: "ready" as const, after: null, project: "proj_a", specialists: [], effort: null, pr: null };
   assert.equal(reportStatus(t, true, { phase: "queued", outcome: null }), "Queued");
   assert.equal(reportStatus(t, true, { phase: "reviewing", outcome: null }), "Running");
   assert.equal(reportStatus(t, false, { phase: "done", outcome: { kind: "changes", updated: false } }), "Changes requested");
@@ -270,6 +270,33 @@ test("planning threads see approved specialists and can only assign those", asyn
   await handlers.saveTicket({ spec: spec.id, title: "API", body: "", project: "proj_api", status: "todo", after: null });
   const both = JSON.parse(String((await commands["show-plan"].run({ ...args, options: {} }, ctx)).stdout));
   assert.deepEqual(Object.keys(both.specialists), ["proj_a", "proj_api"]);
+});
+
+test("planning threads see the effort setting and can give a ticket its own, also where specialists are assigned by hand", async () => {
+  const { commands, handlers } = fixture(approved("manual"));
+  const ctx = { threadId: "thr_a", projectId: "proj_a" };
+  const args = { positionals: {}, passthrough: [], help: "" };
+  await commands["create-plan"].run({ ...args, options: { title: "Work", body: "Scope" } }, ctx);
+  const add = async (effort?: string) => commands["add-ticket"].run({ ...args, options: { title: "Form", body: "", status: "ready", effort } }, ctx);
+  await add();
+  await add("max");
+  await assert.rejects(add("huge"), /^Error: Unknown effort\. Choose low, medium, high, xhigh or max\.$/);
+  const show = async () => JSON.parse(String((await commands["show-plan"].run({ ...args, options: {} }, ctx)).stdout));
+  const shown = await show();
+  assert.deepEqual(shown.tickets.map((t: { effort: string | null }) => t.effort), [null, "max"]);
+  assert.equal(shown.effort.setting, "medium");
+  assert.deepEqual(shown.effort.allowed, ["low", "medium", "high", "xhigh", "max"]);
+
+  const triage = async (revision: number, effort?: string) => commands["triage-ticket"].run({ ...args,
+    options: { ticket: 2, revision, status: "ready", effort } }, ctx);
+  const saved = async () => (await handlers.backlog())[0].tickets[1].effort;
+  await triage(1);
+  assert.equal(await saved(), "max");
+  await assert.rejects(triage(2, "huge"), /low, medium, high, xhigh or max/);
+  await triage(2, "low");
+  assert.equal(await saved(), "low");
+  await triage(3, "none");
+  assert.equal(await saved(), null);
 });
 
 test("manual projects keep agents from assigning specialists", async () => {

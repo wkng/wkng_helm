@@ -163,7 +163,7 @@ function setup(t: TestContext) {
       queuedMessages: { list: async () => [] } }, environments: { get: async () => ({ path: worktree, isWorktree: true, branchName: "bb/work" }) }, projects: { get: async (o: { projectId: keyof typeof paths }) => ({ sources: [{ isDefault: true, hostId: "host", path: paths[o.projectId] }] }) } },
   };
   const start = () => backlogService(bb as unknown as BbPluginApi, {
-    specialists: async () => ({ mode: "suggest", skills: [] }), capacity: () => true, stopManaged: async () => stopWorker(), stopJob: async () => stopWorker(),
+    specialists: async () => ({ mode: "suggest", skills: [] }), implementerEffort: async () => "medium", capacity: () => true, stopManaged: async () => stopWorker(), stopJob: async () => stopWorker(),
     isBusy: (_, t) => t.ticket === busy,
     token: async () => "token",
     fetchBase: async (_, repository) => (repository === "team/api" ? api : hub).refs.get("main")!,
@@ -1933,4 +1933,40 @@ test("a dropped spec stays on the board as Dropped, with the day it was dropped"
   // Nothing in Ting drops a spec yet.
   f.db.exec("UPDATE specs SET droppedAt='2026-12-18T09:00:00Z'");
   assert.deepEqual((await f.board()).state, { state: "Dropped", line: "Dropped", at: "2026-12-18T09:00:00Z" });
+});
+
+/** The effort a run's implementer gets, or null when it follows the setting. */
+const effortOf = (job: Job) => job.tracker.kind === "ting" ? job.tracker.effort : undefined;
+
+test("a ticket's effort goes with every run of it: the first, after a restart, a retry and a re-review", async t => {
+  const f = setup(t);
+  const add = await f.shared();
+  const a = await add("First", "proj_web");
+  const { revision } = await f.handlers.saveTicket({ ...a, effort: "xhigh" });
+  await f.run(a.id);
+  await f.restart();
+  assert.ok(f.jobs.at(-1)!.carryOn);
+  f.failed();
+  await f.handlers.runTicket({ id: a.id, revision });
+  f.changesRequested();
+  await f.reReview(a.id, a.spec);
+  assert.ok(f.jobs.at(-1)!.reviewOnly);
+  assert.deepEqual(f.jobs.map(effortOf), Array(4).fill("xhigh"));
+});
+
+test("a ticket without an effort leaves it to the setting", async t => {
+  const f = setup(t);
+  const a = await (await f.shared())("First", "proj_web");
+  await f.run(a.id);
+  assert.deepEqual(f.jobs.map(effortOf), [null]);
+});
+
+test("a ticket whose effort changed must be approved again before it runs", async t => {
+  const f = setup(t);
+  const a = await (await f.shared())("First", "proj_web");
+  await f.approvePlan();
+  const { revision } = await f.handlers.saveTicket({ ...a, effort: "low" });
+  await assert.rejects(f.handlers.runTicket({ id: a.id, revision }), /T-1 is not approved/);
+  await f.run(a.id);
+  assert.deepEqual(f.jobs.map(effortOf), ["low"]);
 });

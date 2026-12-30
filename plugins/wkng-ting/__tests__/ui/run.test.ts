@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { applyEvent, applyImplementerEvents, queuedRecord, type RunEvent } from "../../run-record.ts";
-import { elapsed, liveCommand, reviewSummary, runNote, runSteps, runsOnSpec, type Run } from "../../ui/run.ts";
+import { effortText, elapsed, liveCommand, reviewSummary, runNote, runSteps, runsOnSpec, usedEffort, type Run } from "../../ui/run.ts";
 
 const T0 = Date.parse("2026-12-10T10:00:00Z");
 const at = (min: number) => new Date(T0 + min * 60_000).toISOString();
@@ -158,4 +158,23 @@ test("Done keeps the findings as history without claiming approval", () => {
   assert.equal(reviewSummary(record, 2, null, true)?.title, "Ticket marked done");
   const legacy = { ...record, outcome: { kind: "fail" as const, reason: "review failed after 2 rounds" } };
   assert.equal(reviewSummary(legacy, 2, null, true)?.title, "Ticket marked done");
+});
+
+test("a run shows the effort it used, and before that the one it will use", () => {
+  const queued = run([]);
+  assert.equal(usedEffort(queued, "max", "medium"), "max");
+  assert.equal(usedEffort(queued, null, "medium"), "medium");
+  const built = run([[0, { type: "effort", effort: "low" }], [0, { type: "implementer", threadId: "impl" }]]);
+  assert.equal(usedEffort(built, "max", "medium"), "low");
+  // From before Ting kept it, when every ticket followed the setting.
+  assert.equal(usedEffort(run([[0, { type: "implementer", threadId: "impl" }]]), "max", "medium"), "medium");
+});
+
+test("a ticket shows the effort it will use, and the last run's when that differs", () => {
+  const built = run([[0, { type: "effort", effort: "low" }], [0, { type: "implementer", threadId: "impl" }]]);
+  assert.equal(effortText(null, "medium", null), "medium, from the setting");
+  assert.equal(effortText("max", "medium", null), "max");
+  assert.equal(effortText("low", "medium", built), "low");
+  assert.equal(effortText("max", "medium", built), "max · last run used low");
+  assert.equal(effortText(null, "medium", built), "medium, from the setting · last run used low");
 });

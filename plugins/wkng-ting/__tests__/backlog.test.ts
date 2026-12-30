@@ -355,6 +355,18 @@ test("editing a ticket without naming specialists keeps the saved choice", () =>
   assert.deepEqual(store.saveTicket({ ...edited, specialists: [] }).specialists, []);
 });
 
+test("a ticket keeps its effort until someone changes or clears it, and refuses an unknown one", () => {
+  const { store, spec } = setup();
+  const ticket = store.saveTicket({ spec: spec.id, title: "Form", body: "", project: null, status: "todo", effort: "xhigh" });
+  const { effort: _, ...rest } = ticket;
+  const edited = store.saveTicket({ ...rest, title: "New form" });
+  assert.equal(edited.effort, "xhigh");
+  assert.match(exportPlan(store.list()[0]), /Effort xhigh/);
+  assert.throws(() => store.saveTicket({ ...edited, effort: "huge" as never }), /low, medium, high, xhigh or max/);
+  assert.equal(store.saveTicket({ ...edited, effort: null }).effort, null);
+  assert.equal(store.saveTicket({ spec: spec.id, title: "Other", body: "", project: null, status: "todo" }).effort, null);
+});
+
 test("a single PR's pending publication survives reopening and status changes, until it passes, is reworded or is done", () => {
   const { db, store, spec } = setup();
   const add = () => store.saveTicket({ spec: spec.id, title: "API", body: "Build", project: "proj_web", status: "ready" });

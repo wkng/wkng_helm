@@ -4,7 +4,7 @@ import { cn } from "@/lib/utils";
 import type { PullRequest } from "../board";
 import { rpcContract } from "../rpc";
 import { MAX_REVIEW_ROUNDS, latestLines } from "../run-record";
-import { elapsed, isActive, liveCommand, reviewSummary, runSteps, type Run, type StepState } from "./run";
+import { elapsed, isActive, liveCommand, reviewSummary, runSteps, usedEffort, type Run, type StepState } from "./run";
 import { Button, Card, RegrillGlyph, RingGlyph, SectionLabel, accentText } from "./ui";
 
 // The ticket panel's Run and Review tabs, laid out as the Paper designs "B6 · Running
@@ -18,8 +18,8 @@ export function useRun(input: Key) {
   return experimental_useRpcQuery({ contract: rpcContract, method: "run", input });
 }
 
-/** `tracker`: where the ticket lives, which decides what makes it ready. */
-export function RunTab({ input, canImplement, tracker }: { input: Key; canImplement: boolean; tracker: "github" | "local" | "ting" }) {
+/** `tracker`: where the ticket lives, which decides what makes it ready. `effort`: the ticket's own, if it has one. */
+export function RunTab({ input, canImplement, tracker, effort }: { input: Key; effort: string | null; canImplement: boolean; tracker: "github" | "local" | "ting" }) {
   const { data, error, isLoading } = useRun(input);
   const navigate = useBbNavigate();
   const stop = experimental_useRpcMutation({ contract: rpcContract, method: "stopRun" });
@@ -33,7 +33,7 @@ export function RunTab({ input, canImplement, tracker }: { input: Key; canImplem
       </Shell>
     );
   }
-  const steps = runSteps(r, { implementer: data.implementerReasoning, reviewer: data.reviewerReasoning }, MAX_REVIEW_ROUNDS);
+  const steps = runSteps(r, { implementer: usedEffort(r, effort, data.implementerReasoning), reviewer: data.reviewerReasoning }, MAX_REVIEW_ROUNDS);
   return (
     <Shell
       footer={

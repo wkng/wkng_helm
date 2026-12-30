@@ -43,6 +43,7 @@ Choose `todo` for missing inputs, unclear requirements, human work or untracked 
 `bb wkng-ting triage-ticket --ticket N --revision R --status ready|todo` with the ticket revision from `show-plan`.
 Include `--assign-default` to fill a missing assignment from the spec. This never starts work.
 If `show-plan` lists specialists, follow its guidance and pass `--specialists name,name` to `add-ticket` or `triage-ticket`.
+Follow its `effort` guidance the same way, and pass `--effort level` only for a choice the user approved.
 For `/triage`, record reasons and comments in the ticket body. Use the mapped status and dependencies.
 For `/implement`, check the parent spec, assignment and prerequisites. A Ting worker uses the supplied context.
 Ting handles review, publication and status updates for workers.

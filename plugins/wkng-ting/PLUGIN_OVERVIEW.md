@@ -131,6 +131,17 @@ If the skill is not installed or the app cannot be opened, the review says so on
 check off for a project, set **Project skills → Specialists → Interface check** to Off. Tickets that name it then go on without it,
 and get no note.
 
+### Effort
+
+**Implementer reasoning** in the plugin settings decides how hard implementers think. A Ting ticket can name its own effort:
+`low`, `medium`, `high`, `xhigh` or `max`. It covers building the ticket and fixing its review bugs, also after a retry or a
+restart. Reviews and the final review always use **Reviewer reasoning**.
+
+The spec thread suggests an effort only for tickets that need more or less than the setting, and shows it with the ticket breakdown
+for your approval. `add-ticket` and `triage-ticket` accept `--effort level`, or `none` to follow the setting again. You can also
+choose it when editing a ticket. Like any change to a ticket, it needs your approval before the ticket runs.
+The ticket shows its effort, and the Run tab shows the one the run used.
+
 ### Changes to agent configuration
 
 Reviewers start in the branch under review and follow its agent settings, skills and instructions. Ting stops

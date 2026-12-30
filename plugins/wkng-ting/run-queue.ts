@@ -1,8 +1,9 @@
 import { canStartRun } from "./spec-rules.ts";
+import type { Effort } from "./effort.ts";
 import { applyEvent, queuedRecord, runKey, runLabel, type RunRecord, type RunTicket } from "./run-record.ts";
 import { MAX_ISSUES_CAP, SPEC_STOPPED, type SpecPr, type TingTicket } from "./ting.ts";
 
-export type Target = { pullRequests: "spec" | "ticket"; project: string; repository: string; githubToken: string; tracker: { kind: "ting"; item: TingTicket; id: number; specThread: string | null } | { kind: "github" } | { kind: "markdown"; directory: string; baseBranch: string } };
+export type Target = { pullRequests: "spec" | "ticket"; project: string; repository: string; githubToken: string; tracker: { kind: "ting"; item: TingTicket; id: number; specThread: string | null; /** The ticket's own, or null to follow the setting. */ effort: Effort | null } | { kind: "github" } | { kind: "markdown"; directory: string; baseBranch: string } };
 export type Job = Target & RunTicket & { manager?: object; notes: string | null; specPr: SpecPr | null; reviewOnly?: RunRecord; /** The run whose saved publication this one finishes. */ resume?: RunRecord; /** The run that a restart cut off, to continue in its own thread and worktree. */ carryOn?: RunRecord; resolveTarget?: () => SpecPr; /** The merged branch, for a re-review that has no spec PR target. */ trunk?: string };
 export const jobKey = (project: string, t: RunTicket) => `${project}:${runKey(t)}`;
 
@@ -44,8 +45,8 @@ export function createRunQueue(ops: Operations) {
     const record = queuedRecord(job.project, job, job.notes, new Date(queuedAt).toISOString());
     const previous = job.reviewOnly ?? job.resume ?? job.carryOn;
     if (previous) {
-      const { rounds, baseCommit, implementer, branch } = previous;
-      Object.assign(record, { rounds, baseCommit, implementer, branch });
+      const { rounds, baseCommit, implementer, branch, effort } = previous;
+      Object.assign(record, { rounds, baseCommit, implementer, branch, effort });
     }
     // A GitHub retry must keep needs-human until its notes have been saved.
     const saved = ops.save(record).then(async () => {

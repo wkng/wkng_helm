@@ -2,6 +2,7 @@ import { experimental_useRpcMutation, experimental_useRpcQuery, useBbNavigate, t
 import { useState, useEffect, useRef } from "react";
 import { exportPlan, unmergedPull, type deletion } from "../backlog";
 import { rpcContract } from "../rpc";
+import { efforts, type Effort } from "../effort";
 import { approvedSpecialists, defaultSpecialists, INTERFACE_SKILL } from "../execution-skills";
 import { eligible, mergeBefore, runnable } from "../states";
 import { approve } from "./approve";
@@ -136,6 +137,7 @@ export type SharedProps = {
     project: string;
     detail: ReturnType<typeof ticketView>;
     specialists: string[];
+    effort: string | null;
     actions: React.ReactNode;
     /** Approve this ticket and the spec as shown, before starting work on it. */
     approve(): Promise<void>;
@@ -174,7 +176,7 @@ function SharedActions({ spec, projects, project, ticket, children }: {
   const [refused, setRefused] = useState<Error | null>(null);
   const error = save.error ?? refused ?? run.error ?? stop.error;
   const editor = (t?: Ticket) => <Editor ticket key={t?.id ?? "new"} initial={t} pending={save.isPending} cancel={() => edit(null)}
-    submit={fields => save.mutate({ ...fields, ...(t && { id: t.id, revision: t.revision }), spec: spec.id, project: target || null, status, after, specialists })
+    submit={fields => save.mutate({ ...fields, ...(t && { id: t.id, revision: t.revision }), spec: spec.id, project: target || null, status, after, specialists, effort })
       .then(() => edit(null)).catch(() => undefined)}>
     <div className="flex flex-col gap-2">
       <select aria-label="Implementation project" className={field} disabled={!!t?.pr} value={target} onChange={e => setTarget(e.target.value)}>
@@ -188,6 +190,10 @@ function SharedActions({ spec, projects, project, ticket, children }: {
       </select>
       <select aria-label="Status" className={field} value={status} onChange={e => setStatus(e.target.value as Ticket["status"])}>
         <option value="todo">To do</option><option value="ready">Ready</option><option value="review">Review</option><option value="done">Done</option>
+      </select>
+      <select aria-label="Effort" className={field} value={effort ?? ""} onChange={e => setEffort(efforts.find(level => level === e.target.value) ?? null)}>
+        <option value="">Effort from the Implementer reasoning setting</option>
+        {efforts.map(level => <option key={level} value={level}>Effort {level}</option>)}
       </select>
       {(approved.length + unapproved.length > 0 || offersCheck) && <fieldset className="flex flex-col gap-1 rounded-md border border-border px-3 py-2 text-sm">
         <legend className="px-1 text-xs text-muted-foreground">Specialists</legend>
@@ -216,6 +222,7 @@ function SharedActions({ spec, projects, project, ticket, children }: {
   const [after, setAfter] = useState<number | null>(null);
   const [target, setTarget] = useState("");
   const [specialists, setSpecialists] = useState<string[]>([]);
+  const [effort, setEffort] = useState<Effort | null>(null);
   const config = projects.find(p => p.id === target)?.tracker?.specialists ?? defaultSpecialists;
   const approved = approvedSpecialists(config.skills);
   const namesCheck = specialists.includes(INTERFACE_SKILL);
@@ -228,6 +235,7 @@ function SharedActions({ spec, projects, project, ticket, children }: {
     setTarget(t ? t.project ?? "" : spec.planningProject ?? project);
     setStatus(t?.status ?? "todo");
     setSpecialists(t?.specialists ?? []);
+    setEffort(t?.effort ?? null);
     edit(t ?? "new");
   }
   useEffect(() => { edit(null); }, [ticket]);
@@ -252,7 +260,7 @@ function SharedActions({ spec, projects, project, ticket, children }: {
     add: <Button variant="primary" disabled={!!editing} onClick={() => begin()}>Add ticket</Button>,
     extra: <>{alert}{editing === "new" && editor()}</>,
     panel: selected && detail ? {
-      project: selected.project ?? project, detail, approve: () => approveTicket(selected), specialists: selected.specialists, result: reviewText(selected, selected.result),
+      project: selected.project ?? project, detail, approve: () => approveTicket(selected), specialists: selected.specialists, effort: selected.effort, result: reviewText(selected, selected.result),
       editor: editing && editing !== "new" && editing.id === selected.id ? <div className="overflow-y-auto p-5">{alert}{editor(editing)}</div> : undefined,
       actions: <>
         <span className="min-w-0 flex-1 truncate text-xs text-muted-foreground">

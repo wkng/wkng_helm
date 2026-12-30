@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { effort } from "./effort.ts";
 import { specialistNames } from "./execution-skills.ts";
 
 const id = z.number().int().positive();
@@ -15,9 +16,9 @@ const assignment = {
 };
 const editable = z.object({ ...fields, id: id.optional(), revision: id.optional() });
 export const specInput = editable.extend({ strategy: z.enum(["single", "stacked"]).optional(), planningProject: assignment.project.optional() });
-// Omitted specialists keep the saved choice, so older callers cannot clear it.
-export const ticketInput = editable.extend({ ...assignment, specialists: specialistNames.optional() });
-export const storedTicket = z.object({ ...fields, ...saved, ...assignment, specialists: z.array(z.string()), syncNote: z.string().nullish(), syncedHead: z.string().nullish(), pr: z.string().nullable(),
+// Omitted specialists or effort keep the saved choice, so older callers cannot clear it.
+export const ticketInput = editable.extend({ ...assignment, specialists: specialistNames.optional(), effort: effort.nullable().optional() });
+export const storedTicket = z.object({ ...fields, ...saved, ...assignment, specialists: z.array(z.string()), effort: effort.nullable(), syncNote: z.string().nullish(), syncedHead: z.string().nullish(), pr: z.string().nullable(),
   /** What a final review found that this ticket still has to solve. A Done ticket that has one was closed by hand. */
   finding: z.string().nullish(),
   /** `queuedAt` of the run that was finished before that review. It says nothing about the work that is left. */
@@ -114,6 +115,8 @@ export const migrations = [
   "ALTER TABLE pull_states ADD COLUMN mergedAt TEXT",
   // shortcut: only read so far, so nothing in Ting drops a spec yet. The Drop action sets it.
   "ALTER TABLE specs ADD COLUMN droppedAt TEXT",
+  // NULL follows the Implementer reasoning setting.
+  "ALTER TABLE tickets ADD COLUMN effort TEXT",
 ];
 
 /** Holds only for this commit and base branch. */
@@ -290,7 +293,7 @@ export function createBacklog(db: Database, busy: (ticket: StoredTicket) => bool
     return storedSpec.parse(row);
   }
   function saveTicket(input: z.input<typeof ticketInput>) {
-    const { id, revision, title, body, project, status, after, spec: parent, specialists } = ticketInput.parse(input);
+    const { id, revision, title, body, project, status, after, spec: parent, specialists, effort } = ticketInput.parse(input);
     const extra = specialists ? JSON.stringify(specialists) : null;
     const plan = spec(parent);
     for (let next = after; next !== null;) {
@@ -299,9 +302,10 @@ export function createBacklog(db: Database, busy: (ticket: StoredTicket) => bool
       if (dependency.spec !== parent) throw new Error("Choose a dependency in the same spec.");
       next = dependency.after;
     }
-    let outdated = false;
+    let outdated = false, level = effort ?? null;
     if (id) {
       const current = ticket(id);
+      if (effort === undefined) level = current.effort;
       if (busy(current)) throw new Error("Stop this ticket before editing it.");
       if (current.pr && status === "done" && current.status !== "done" && current.syncNote !== "Merged")
         throw Error("Sync this ticket's PR before marking it done.");
@@ -318,10 +322,10 @@ export function createBacklog(db: Database, busy: (ticket: StoredTicket) => bool
     db.exec("SAVEPOINT saveTicket");
     try {
       const row = id
-        ? db.prepare("UPDATE tickets SET title=?,body=?,project=?,status=?,[after]=?,specialists=COALESCE(?,specialists),revision=revision+1 WHERE spec=? AND id=? AND revision=? RETURNING *")
-            .get(title, body, project, status, after, extra, parent, id, revision ?? null)
-        : db.prepare("INSERT INTO tickets(id,title,body,project,status,[after],spec,specialists) VALUES((SELECT nextTicket FROM backlog_ids),?,?,?,?,?,?,COALESCE(?,'[]')) RETURNING *")
-            .get(title, body, project, status, after, parent, extra);
+        ? db.prepare("UPDATE tickets SET title=?,body=?,project=?,status=?,[after]=?,specialists=COALESCE(?,specialists),effort=?,revision=revision+1 WHERE spec=? AND id=? AND revision=? RETURNING *")
+            .get(title, body, project, status, after, extra, level, parent, id, revision ?? null)
+        : db.prepare("INSERT INTO tickets(id,title,body,project,status,[after],spec,specialists,effort) VALUES((SELECT nextTicket FROM backlog_ids),?,?,?,?,?,?,COALESCE(?,'[]'),?) RETURNING *")
+            .get(title, body, project, status, after, parent, extra, level);
       if (!row) throw new Error("Ticket changed. Reload before editing.");
       if (outdated) forget(id!);
       const saved = storedRow.parse(row);
@@ -826,7 +830,7 @@ export function exportPlan(spec: StoredSpec & { tickets: StoredTicket[] }) {
     spec.body,
     ...spec.tickets.flatMap(t => [
       `## T-${t.id} · ${t.title}`,
-      [t.status, t.project ?? "Unassigned", t.after && `After T-${t.after}`, t.specialists.length && `Specialists ${t.specialists.join(", ")}`, t.pr].filter(Boolean).join(" · "),
+      [t.status, t.project ?? "Unassigned", t.after && `After T-${t.after}`, t.specialists.length && `Specialists ${t.specialists.join(", ")}`, t.effort && `Effort ${t.effort}`, t.pr].filter(Boolean).join(" · "),
       t.body,
     ]),
   ].join("\n\n");

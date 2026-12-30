@@ -5,7 +5,7 @@ import { datedLine, groupSpecs, progressOf, specState, ticketState, type PullFac
 
 const ticket = (id: number, over: Partial<TicketFacts> = {}): TicketFacts => ({
   id, spec: 7, revision: 1, title: `Ticket ${id}`, body: "", status: "ready", project: "proj_web", after: null,
-  specialists: [], pr: null, running: false, result: null, run: null, repository: null, unmerged: null, ...over,
+  specialists: [], effort: null, pr: null, running: false, result: null, run: null, repository: null, unmerged: null, ...over,
 });
 const PR = "https://github.com/team/web/pull/55";
 const API_PR = "https://github.com/team/api/pull/9";

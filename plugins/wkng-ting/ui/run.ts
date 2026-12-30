@@ -43,6 +43,20 @@ export function runNote(r: Run, now = Date.now()): string | null {
   }
 }
 
+/**
+ * The effort of a run's implementer. `planned`: what the ticket names now, else null. A run without a recorded
+ * effort is waiting for its implementer, or is from before Ting kept it, when every ticket followed the setting.
+ */
+export function usedEffort(r: Run, planned: string | null, setting: string) {
+  return r.effort ?? (r.implementer ? setting : planned ?? setting);
+}
+
+/** The ticket page's line on effort: what its next work uses, and what the last run used if that was something else. */
+export function effortText(planned: string | null, setting: string, r: Run | null) {
+  const used = r && usedEffort(r, planned, setting);
+  return (planned ?? `${setting}, from the setting`) + (used && used !== (planned ?? setting) ? ` · last run used ${used}` : "");
+}
+
 export type StepState = "done" | "active" | "todo" | "failed" | "findings";
 export type Step = { label: string; state: StepState; aside: string | null };
 

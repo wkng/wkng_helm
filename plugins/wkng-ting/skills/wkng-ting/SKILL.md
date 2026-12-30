@@ -45,6 +45,9 @@ When show-plan returns `specialists`, find the ticket's project ID and follow it
 `add-ticket` or `triage-ticket` with `--specialists name,name`, or `none` to clear. Assign them before
 requesting a spec workflow, because the change updates the ticket revision.
 
+show-plan also returns `effort`: the Implementer reasoning setting, the allowed levels and guidance. Follow it before you show
+the ticket breakdown. Pass an approved choice to `add-ticket` or `triage-ticket` with `--effort level`, or `none` to follow the setting again.
+
 ### Planning documents
 
 When the glossary or ADRs change, include the diff and draft PR in spec approval. In the linked

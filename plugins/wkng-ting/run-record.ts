@@ -92,6 +92,8 @@ export const runRecordShape = z.object({
   resolvedAt: z.string().nullable().default(null),
   /** Specialist skills Ting asked this run's workers to load. */
   specialists: z.array(z.string()).default([]),
+  /** The effort the implementer last worked with. Null before its first work, and in records from before Ting kept it. */
+  effort: z.string().nullable().default(null),
 });
 export type RunRecord = z.infer<typeof runRecordShape>;
 
@@ -110,6 +112,7 @@ export const runRecord = z.preprocess((raw) => {
 export type RunEvent =
   | { type: "started" }
   | { type: "specialists"; names: string[] }
+  | { type: "effort"; effort: string }
   | { type: "implementer"; threadId: string }
   | { type: "base"; commit: string }
   | { type: "worktree"; branch: string }
@@ -140,6 +143,7 @@ export function queuedRecord(project: string, t: RunTicket, notes: string | null
     tests: null,
     resolvedAt: null,
     specialists: [],
+    effort: null,
   };
 }
 
@@ -154,6 +158,8 @@ export function applyEvent(r: RunRecord, e: RunEvent, now: string): RunRecord {
       return { ...r, startedAt: now, phase: "implementing" };
     case "specialists":
       return { ...r, specialists: [...new Set([...r.specialists, ...e.names])] };
+    case "effort":
+      return { ...r, effort: e.effort };
     case "implementer":
       return { ...r, implementer: { threadId: e.threadId, startedAt: now } };
     case "base":

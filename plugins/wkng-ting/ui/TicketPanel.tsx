@@ -10,7 +10,7 @@ import { storiesOf, ticketSections, type Criterion } from "../board";
 import { rpcContract } from "../rpc";
 import { EvidenceTab } from "./EvidenceTab";
 import { CodeView } from "./CodeView";
-import { isActive } from "./run";
+import { effortText, isActive } from "./run";
 import { ImplementButton, ReviewTab, RunTab, useRun } from "./RunTabs";
 import { requestedChanges } from "../run-record";
 import { ago, canPlan, statusText } from "./status";
@@ -36,7 +36,7 @@ export function TicketPanel({
   onClose,
 }: {
   input: Key;
-  shared?: { detail: Detail; specialists: string[]; actions: ReactNode; approve(): Promise<void>; editor?: ReactNode; result: string | null };
+  shared?: { detail: Detail; specialists: string[]; effort: string | null; actions: ReactNode; approve(): Promise<void>; editor?: ReactNode; result: string | null };
   specLabel: string;
   canImplement: boolean;
   tab: PanelTab;
@@ -122,9 +122,9 @@ export function TicketPanel({
         ) : tab === "evidence" ? (
           <EvidenceTab key={JSON.stringify(input)} input={input} />
         ) : tab === "run" ? (
-          <RunTab input={input} canImplement={canImplement && data.status === "ready"} tracker={data.location.kind} />
+          <RunTab input={input} canImplement={canImplement && data.status === "ready"} tracker={data.location.kind} effort={shared?.effort ?? null} />
         ) : (
-          shared?.editor ?? <Details shared={shared} data={data} input={input} canImplement={canImplement && data.status === "ready" && !isActive(run)} onOpen={onOpen} onOpenSpec={onOpenSpec} />
+          shared?.editor ?? <Details shared={shared} runData={runData} data={data} input={input} canImplement={canImplement && data.status === "ready" && !isActive(run)} onOpen={onOpen} onOpenSpec={onOpenSpec} />
         ))}
     </aside>
   );
@@ -135,13 +135,15 @@ const prose =
 
 function Details({
   shared,
+  runData,
   data,
   input,
   canImplement,
   onOpen,
   onOpenSpec,
 }: {
-  shared?: { specialists: string[]; actions: ReactNode; result: string | null };
+  shared?: { specialists: string[]; effort: string | null; actions: ReactNode; result: string | null };
+  runData: ReturnType<typeof useRun>["data"];
   data: Detail;
   input: Key;
   canImplement: boolean;
@@ -200,6 +202,11 @@ function Details({
                     <Chip key={name} className="font-mono text-[11px] font-normal">{name}</Chip>
                   ))}
                 </span>
+              </Link>
+            )}
+            {shared && runData && (
+              <Link label="Effort" divider>
+                <span className="text-[13px] text-foreground/85">{effortText(shared.effort, runData.implementerReasoning, runData.record)}</span>
               </Link>
             )}
             {data.pr && (

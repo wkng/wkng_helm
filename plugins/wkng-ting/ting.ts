@@ -148,11 +148,12 @@ export type TingDeps = {
   pulls: PullRequests;
   agents: {
     /** Starts from `origin/<from>`, fetched fresh; `base` is the commit it starts at. */
-    spawnImplementer(ticket: Ticket, prompt: string, from: string, expectedTip?: string, anchor?: string): Promise<{ threadId: string; base: string }>;
+    spawnImplementer(ticket: Ticket, prompt: string, effort: string, from: string, expectedTip?: string, anchor?: string): Promise<{ threadId: string; base: string }>;
     spawnReviewer(ticket: Ticket, implementerId: string, baseBranch: string, round: number, prompt: string): Promise<string>;
     /** Resolves when the thread is idle; throws on timeout, error, or abort. */
     waitIdle(threadId: string, timeoutMs: number): Promise<void>;
-    send(threadId: string, text: string): Promise<void>;
+    /** Without `effort` the thread keeps the one it has. */
+    send(threadId: string, text: string, effort?: string): Promise<void>;
     output(threadId: string): Promise<string>;
     workspace(threadId: string): Promise<Workspace>;
     archive(threadId: string): Promise<void>;
@@ -181,6 +182,8 @@ export type TingDeps = {
 };
 
 export type TingConfig = {
+  /** How hard the implementer thinks, for the build and every fix. */
+  effort: string;
   skills?: ExecutionSkills;
   /** Extra skills chosen for this ticket, by the stage that loads them. */
   specialists?: Specialists;
@@ -378,6 +381,12 @@ async function runIssueSteps(
   // Cleanup cannot invalidate a verdict or undo publication.
   const archive = (id: string) => agents.archive(id).catch(error => deps.log(`Could not archive ${id}: ${error}`));
 
+  /** Give the implementer more work, with this run's effort. */
+  const tell = async (id: string, text: string) => {
+    await agents.send(id, text, cfg.effort);
+    deps.record(n, { type: "effort", effort: cfg.effort });
+  };
+
   // A worker that ran out of time is still working. Stop it before its slot goes to another ticket.
   const settled = async (id: string, timeoutMs: number) => {
     try {
@@ -464,12 +473,13 @@ async function runIssueSteps(
     }
     await deps.principles(); // a wrong path should not cost an implementation first
     signal.throwIfAborted();
-    const impl = reviewOnly ?? carryOn ?? await agents.spawnImplementer(ticket, implementerPrompt(ticket, notes, cfg.skills?.ticketSkill, specialists.implement, cfg.captureRules), from, parent?.parentTip ?? existing?.sha, parent?.anchor);
+    const impl = reviewOnly ?? carryOn ?? await agents.spawnImplementer(ticket, implementerPrompt(ticket, notes, cfg.skills?.ticketSkill, specialists.implement, cfg.captureRules), cfg.effort, from, parent?.parentTip ?? existing?.sha, parent?.anchor);
     implId = impl.threadId;
     let base = impl.base;
+    if (!reviewOnly && !carryOn) deps.record(n, { type: "effort", effort: cfg.effort });
     deps.record(n, { type: "implementer", threadId: implId });
     deps.log(`${label} implementer ${implId} ${carryOn ? "continues" : "started"}`);
-    if (carryOn) await agents.send(implId, carryOnPrompt());
+    if (carryOn) await tell(implId, carryOnPrompt());
     if (!reviewOnly) {
       await settled(implId, cfg.implementerTimeoutMs);
       const missing = specialists.implement.length ? unavailableSpecialist(await agents.output(implId), specialists.implement) : null;
@@ -481,7 +491,7 @@ async function runIssueSteps(
     deps.record(n, { type: "worktree", branch: ws.branch });
     let checked = await ensureCommitted(implId, ws, base, ticket.kind);
     if (!reviewOnly && checked.paths.some(path => UI_FILE.test(path)) && !SCREENSHOT_LINE.test(await agents.output(implId))) {
-      await agents.send(implId, screenshotNudgePrompt(cfg.captureRules));
+      await tell(implId, screenshotNudgePrompt(cfg.captureRules));
       await settled(implId, cfg.fixTimeoutMs);
       checked = await ensureCommitted(implId, ws, base, ticket.kind);
     }
@@ -577,7 +587,7 @@ async function runIssueSteps(
             await git.fetchParent(ws.path, parent?.base ?? latest.branch, tip, base);
             signal.throwIfAborted();
             implIsOurs = true;
-            await agents.send(implId, reconcilePrompt(tip));
+            await tell(implId, reconcilePrompt(tip));
             await settled(implId, cfg.fixTimeoutMs);
             signal.throwIfAborted();
             base = tip;
@@ -643,7 +653,7 @@ async function runIssueSteps(
       deps.record(n, { type: "fixing" });
       signal.throwIfAborted();
       implIsOurs = true;
-      await agents.send(implId, fixPrompt(findings, cfg.skills?.ticketSkill));
+      await tell(implId, fixPrompt(findings, cfg.skills?.ticketSkill));
       await settled(implId, cfg.fixTimeoutMs);
       signal.throwIfAborted();
       checked = await ensureCommitted(implId, ws, base, ticket.kind);
@@ -700,7 +710,7 @@ async function runIssueSteps(
       (await deps.git.commitsAhead(ws.path, base)) > 0;
     if (!(await ok())) {
       if (!implIsOurs) throw new IssueFailure("Commit your changes and leave the implementation worktree clean before re-review.");
-      await deps.agents.send(threadId, commitNudgePrompt());
+      await tell(threadId, commitNudgePrompt());
       await settled(threadId, cfg.fixTimeoutMs);
       if (!(await ok())) throw new IssueFailure("implementer left no clean commits");
     }

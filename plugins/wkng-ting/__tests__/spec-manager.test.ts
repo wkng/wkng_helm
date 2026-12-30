@@ -5,7 +5,7 @@ import { specManager, type Plan, type Item, type SavedRun } from "../spec-manage
 
 function fixture() {
   const item = (id: number): Item => ({ approved: true, id, spec: 7, revision: 1, title: "Work", body: "", status: "ready",
-    project: "proj_web", after: null, specialists: [], pr: null, repository: null, unmerged: null, running: false, result: null, run: null });
+    project: "proj_web", after: null, specialists: [], effort: null, pr: null, repository: null, unmerged: null, running: false, result: null, run: null });
   const a = item(1), b = item(2);
   const plan: Plan = { approved: true, id: 7, title: "Spec", body: "", revision: 1, docsCommit: null, docsPr: null,
     thread: "thr_spec", branch: "spec", planningProject: "proj_web", strategy: "single", tickets: [a, b] };

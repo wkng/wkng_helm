@@ -27,6 +27,7 @@ import { WorkerEnded } from "../worker-status.ts";
 import { createGitHub, isTrusted } from "../github.ts";
 
 const cfg: TingConfig = {
+  effort: "medium",
   maxIssues: 3,
   baseBranch: "main",
   implementerTimeoutMs: 1,
@@ -57,6 +58,8 @@ function fake(opts: FakeOpts = {}) {
   const calls: string[] = [];
   const events: string[] = [];
   const prompts: string[] = [];
+  /** The effort of everything the implementer was asked, in order. */
+  const efforts: (string | undefined)[] = [];
   const prs: { head: string; base: string; title: string; body: string }[] = [];
   const edits: { pr: number; body: string }[] = [];
   const bases: string[] = [];
@@ -93,7 +96,8 @@ function fake(opts: FakeOpts = {}) {
     tracker: md ? boardTracker(async () => md) : githubTracker(github),
     pulls: github,
     agents: {
-      spawnImplementer: async (ticket, prompt, from) => {
+      spawnImplementer: async (ticket, prompt, effort, from) => {
+        efforts.push(effort);
         prompts.push(prompt);
         calls.push(`spawn impl ${ticket.title} from ${from}`);
         return { threadId: `impl-${++spawned}`, base: `base-of-${from}` };
@@ -106,7 +110,8 @@ function fake(opts: FakeOpts = {}) {
         return id;
       },
       waitIdle: async (id) => opts.onWait?.(id),
-      send: async (id, text) => {
+      send: async (id, text, effort) => {
+        efforts.push(effort);
         if (text.startsWith("Your working tree")) nudges++;
         calls.push(`send ${id}`);
       },
@@ -132,7 +137,7 @@ function fake(opts: FakeOpts = {}) {
       push: async (_path, _commit, branch) => void calls.push(`push ${branch}`),
     },
   };
-  return { deps, github, calls, events, prompts, prs, edits, bases };
+  return { deps, github, calls, events, prompts, efforts, prs, edits, bases };
 }
 
 const one: RunTicket = { ticket: "1", spec: null };
@@ -313,11 +318,13 @@ test("a run reports its steps in order, ending in its outcome", async () => {
   await runIssue(deps, cfg, one, live());
   assert.deepEqual(events, [
     "#1 started",
+    "#1 effort",
     "#1 implementer",
     "#1 worktree",
     "#1 review-started 1",
     "#1 review 1",
     "#1 fixing",
+    "#1 effort",
     "#1 review-started 2",
     "#1 review 2",
     "#1 pushing",
@@ -1152,6 +1159,26 @@ test("custom skill settings drive the implementer, fixes and each review", async
   assert.equal(result.outcome, "pass");
   assert.deepEqual(prompts.map(p => p.split(" ")[0]), ["/local:build", "/local:check", "/local:build", "/local:check"]);
   assert.ok(prompts.every(p => p.includes("<ting>") && p.includes("</ting>")));
+});
+
+test("the implementer builds, continues and fixes with the run's effort, and the record says so once it was used", async () => {
+  const ticket = { kind: "ting" as const, spec: "S-3", ticket: "T-5", title: "Follow-up", text: "", specText: "" };
+  const reviewOnly = { threadId: "original", branch: "bb/feature", base: "before", previousRounds: 1 };
+  const run = async (verdicts: string[], extra: NonNullable<Parameters<typeof runIssue>[4]> = {}) => {
+    const f = fake({ verdicts });
+    f.deps.tracker = boardTracker(async () => ticket);
+    f.deps.git.requireAncestor = async () => {};
+    let record = { ...queuedRecord("proj", ticket, null, ""), effort: "low" };
+    f.deps.record = (_, e) => { record = applyEvent(record, e, "") as typeof record; };
+    await runIssue(f.deps, { ...cfg, effort: "max" }, ticket, live(), extra);
+    return { efforts: f.efforts, recorded: record.effort };
+  };
+  const failThenPass = ["bug\nVERDICT: FAIL", "VERDICT: PASS"];
+  assert.deepEqual(await run(failThenPass), { efforts: ["max", "max"], recorded: "max" });
+  assert.deepEqual(await run(["VERDICT: PASS"], { carryOn: { threadId: "impl-0", base: "before", rounds: [] } }), { efforts: ["max"], recorded: "max" });
+  assert.deepEqual(await run(failThenPass, { specPr, reviewOnly }), { efforts: ["max"], recorded: "max" });
+  // A re-review that asks the implementer for nothing keeps what built the ticket.
+  assert.deepEqual(await run(["VERDICT: PASS"], { specPr, reviewOnly }), { efforts: [], recorded: "low" });
 });
 
 test("specialists reach only the worker for their stage and are recorded once", async () => {

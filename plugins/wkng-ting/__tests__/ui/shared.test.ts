@@ -7,7 +7,7 @@ import { homeProject, projectPlans, searchBacklog, searchPlans, sharedPath, spec
 
 const projects = [{ id: "proj_a", name: "One" }, { id: "proj_b", name: "Two" }];
 const first = { id: 8, revision: 1, title: "Build API", body: "", status: "ready" as const, after: null,
-  project: "proj_a", spec: 7, specialists: [], pr: null, repository: null, unmerged: null, running: false, result: null, run: null };
+  project: "proj_a", spec: 7, specialists: [], effort: null, pr: null, repository: null, unmerged: null, running: false, result: null, run: null };
 const second = { ...first, id: 9, title: "Ship UI", project: "proj_b", after: 8 };
 const plan: Plan = { strategy: "single", docsCommit: null, docsPr: null, id: 7, branch: "test", title: "Release", body: "", thread: null, planningProject: null, revision: 1, tickets: [first, second], state: { state: "Ready to run", line: "" }, pullRequests: [] };
 const merged = { state: "Merged" as const, line: "Merged" };

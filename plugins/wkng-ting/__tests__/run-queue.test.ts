@@ -235,7 +235,7 @@ test("shared tickets on the same PR start concurrently up to the global cap", as
   const specPr = { branch: "ting/spec-a", base: "main", title: "Test" };
   const shared = (id: number): Job => ({
     ...job("T-" + id), spec: "S-3", specPr, resolveTarget: () => specPr, pullRequests: "spec",
-    tracker: { kind: "ting", id, specThread: null, item: { kind: "ting", spec: "S-3", ticket: "T-" + id,
+    tracker: { kind: "ting", id, specThread: null, effort: null, item: { kind: "ting", spec: "S-3", ticket: "T-" + id,
       title: "Test", text: "", specText: "" } },
   });
   await Promise.all([6,7,8,9].map(n => queue.enqueue(shared(n))));
@@ -250,12 +250,12 @@ test("a run that finishes an earlier publication or continues after a restart ke
   const queue = createRunQueue({ async save(r) { saved.push(r); }, async execute() {}, slotsChanged() {}, onError: assert.fail });
   const now = "2026-12-22T00:00:00Z";
   let earlier = queuedRecord("proj_test", { ticket: "1", spec: null }, null, now);
-  for (const e of [{ type: "implementer", threadId: "impl" }, { type: "base", commit: "base" }, { type: "worktree", branch: "bb/x" },
+  for (const e of [{ type: "implementer", threadId: "impl" }, { type: "base", commit: "base" }, { type: "worktree", branch: "bb/x" }, { type: "effort", effort: "max" },
     { type: "review-started", round: 1, threadId: "rev", files: 2 }] as const) earlier = applyEvent(earlier, e, now);
   await queue.enqueue({ ...job("1"), resume: earlier });
   await queue.enqueue({ ...job("2"), carryOn: earlier });
   assert.equal(saved.length, 2);
-  for (const { implementer, baseCommit, branch, rounds, outcome } of saved)
-    assert.deepEqual({ implementer, baseCommit, branch, rounds, outcome },
-      { implementer: earlier.implementer, baseCommit: "base", branch: "bb/x", rounds: earlier.rounds, outcome: null });
+  for (const { implementer, baseCommit, branch, rounds, effort, outcome } of saved)
+    assert.deepEqual({ implementer, baseCommit, branch, rounds, effort, outcome },
+      { implementer: earlier.implementer, effort: "max", baseCommit: "base", branch: "bb/x", rounds: earlier.rounds, outcome: null });
 });

@@ -29,10 +29,10 @@ import { backlogService } from "./backlog-service.ts";
 import { createSpecThreads } from "./spec-threads.ts";
 import { PROVIDER, workerParent, command, shellGuidance, DEFAULT_GRILL, skillThread, type GrillSkill, type Skill } from "./skill-thread.ts";
 import { catalog, providerCommands, executionSchema, resolveSkills, resolveSpecialists, isLoadable, defaultSpecialists, interfaceCheck, noSpecialists, type Role, defaultSkills, skillName } from "./execution-skills.ts";
+import { efforts } from "./effort.ts";
 import { PRINCIPLES_LABEL, principlesFile } from "./principles.ts";
 import { versionLine } from "./version.ts";
 
-const REASONING = ["low", "medium", "high", "xhigh", "max"];
 const LOG_LIMIT = 500;
 
 export default async function plugin(bb: BbPluginApi) {
@@ -50,14 +50,14 @@ export default async function plugin(bb: BbPluginApi) {
     implementerReasoning: {
       type: "select",
       label: "Implementer reasoning",
-      options: REASONING,
+      options: [...efforts],
       default: "medium",
     },
     reviewerModel: { type: "string", label: "Reviewer model", default: "claude-opus-5-5" },
     reviewerReasoning: {
       type: "select",
       label: "Reviewer reasoning",
-      options: REASONING,
+      options: [...efforts],
       default: "high",
     },
   });
@@ -129,7 +129,7 @@ export default async function plugin(bb: BbPluginApi) {
       log,
       record,
       agents: {
-        spawnImplementer: async (ticket, prompt, from, expectedTip, anchor) => {
+        spawnImplementer: async (ticket, prompt, effort, from, expectedTip, anchor) => {
           const s = await settings.get();
           // A default base is local main when it is ahead of origin, and a pass would push those commits.
           // The full ref skips bb's host fetch, which the host's git login may not be allowed to make,
@@ -144,7 +144,7 @@ export default async function plugin(bb: BbPluginApi) {
           const specThread = target.tracker.kind === "ting" ? target.tracker.specThread : target.specPr?.managed?.threadId;
           const parent = await availableSpecThread(specThread);
           const threadId = await spawn(`Ting ${runLabel(ticketRun(ticket))}: ${ticket.title}`.slice(0, 80),
-            prompt, s.implementerModel, s.implementerReasoning, `refs/remotes/origin/${from}`, parent);
+            prompt, s.implementerModel, effort, `refs/remotes/origin/${from}`, parent);
           return { threadId, base };
         },
         spawnReviewer: async (ticket, implementerId, branch, round, prompt) => {
@@ -152,8 +152,8 @@ export default async function plugin(bb: BbPluginApi) {
           return spawn(`Ting ${runLabel(ticketRun(ticket))} review ${round}`.slice(0, 80), prompt, s.reviewerModel, s.reviewerReasoning, branch, implementerId);
         },
         waitIdle: (threadId, timeoutMs) => waitIdle(threads, threadId, timeoutMs, signal),
-        async send(threadId, text) {
-          await threads.send({ threadId, mode: "auto", input: [{ type: "text", text, mentions: [] }] });
+        async send(threadId, text, effort) {
+          await threads.send({ threadId, ...(effort && { reasoningLevel: effort }), mode: "auto", input: [{ type: "text", text, mentions: [] }] });
         },
         async output(threadId) {
           return (await readWorker(() => threads.output({ threadId, signal }), signal)).output ?? "";
@@ -297,6 +297,7 @@ export default async function plugin(bb: BbPluginApi) {
       const { skills } = await skillCatalog(project);
       return { ...config, skills: config.skills.map(s => ({ ...s, description: skills.find(i => i.name === s.name)?.description ?? null })) };
     },
+    implementerEffort: async () => (await settings.get()).implementerReasoning,
     async fetchBase(project, repository, githubToken, base) {
       const source = (await bb.sdk.projects.get({ projectId: project })).sources.find(src => src.isDefault);
       if (!source) throw new Error(`Project ${project} has no default source`);
@@ -398,7 +399,7 @@ export default async function plugin(bb: BbPluginApi) {
       const specialists = job.tracker.kind === "ting" ? shared.specialists(job.tracker.id) : null;
       const result = await runIssue(
         deps,
-        { interfaceCheck: interfaceCheck((await savedTracker(job.project))?.specialists, specialists), skills: await skillsFor(job.project, prior && !job.specPr ? ["reviewSkill"] : ["ticketSkill", "reviewSkill"]), captureRules: (await requireTracker(job.project)).evidence === "automatic" ? evidenceRules : undefined, specialists: await specialistsFor(job.project, specialists ?? []), maxIssues: MAX_ISSUES_CAP, baseBranch: job.trunk ?? (job.tracker.kind === "markdown" ? job.tracker.baseBranch : BASE_BRANCH), implementerTimeoutMs: 2 * 60 * 60_000, fixTimeoutMs: 60 * 60_000, reviewerTimeoutMs: 45 * 60_000 },
+        { effort: (job.tracker.kind === "ting" ? job.tracker.effort : null) ?? (await settings.get()).implementerReasoning, interfaceCheck: interfaceCheck((await savedTracker(job.project))?.specialists, specialists), skills: await skillsFor(job.project, prior && !job.specPr ? ["reviewSkill"] : ["ticketSkill", "reviewSkill"]), captureRules: (await requireTracker(job.project)).evidence === "automatic" ? evidenceRules : undefined, specialists: await specialistsFor(job.project, specialists ?? []), maxIssues: MAX_ISSUES_CAP, baseBranch: job.trunk ?? (job.tracker.kind === "markdown" ? job.tracker.baseBranch : BASE_BRANCH), implementerTimeoutMs: 2 * 60 * 60_000, fixTimeoutMs: 60 * 60_000, reviewerTimeoutMs: 45 * 60_000 },
         { ticket: job.ticket, spec: job.spec },
         signal,
         { notes: job.notes ?? undefined, resume: !!job.resume, specPr: job.specPr, carryOn: cutOff && {

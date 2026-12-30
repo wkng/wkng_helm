@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { cliCommand, type BbPluginApi } from "@get-bb/plugin-sdk";
 import { createCodeReader, type TicketCode } from "./code.ts";
+import { effort, effortGuidance, efforts } from "./effort.ts";
 import { approvedSpecialists, resolveSpecialists, selectionGuidance, specialistNames, type SpecialistConfig } from "./execution-skills.ts";
 import { changedSince, specManager, type Headline, type Plan } from "./spec-manager.ts";
 import { approval, canSync, createBacklog, inRepository, isMerged, migrations, runId, type PullChecks, type StoredTicket } from "./backlog.ts";
@@ -40,6 +41,8 @@ export function reportStatus(t: StoredTicket, busy: boolean, run: Pick<RunRecord
 export function backlogService(bb: BbPluginApi, ops: {
   /** The project's specialist settings, with the description of each approved skill. */
   specialists(project: string): Promise<Omit<SpecialistConfig, "skills"> & { skills: (SpecialistConfig["skills"][number] & { description: string | null })[] }>;
+  /** The Implementer reasoning setting. */
+  implementerEffort(): Promise<string>;
   capacity(): boolean;
   stopManaged(id: number, session: object): Promise<void>;
   requireTracker(project: string): Promise<TrackerConfig>;
@@ -82,6 +85,13 @@ export function backlogService(bb: BbPluginApi, ops: {
     if (config.mode === "manual") throw Error("This project assigns specialists by hand in Ting.");
     resolveSpecialists(config, names);
     return names;
+  }
+
+  function chooseEffort(option: string) {
+    if (option === "none") return null;
+    const chosen = effort.safeParse(option);
+    if (!chosen.success) throw Error(chosen.error.issues[0]!.message);
+    return chosen.data;
   }
 
   // Pre-migration specs only stored the thread ID. Resolve their original project
@@ -577,7 +587,7 @@ export function backlogService(bb: BbPluginApi, ops: {
     store.launched.add(id);
     await ops.enqueue({
       manager: managed?.session, resume, carryOn: !interrupted && cutOff?.run?.implementer ? cutOff.run : undefined,
-      project, githubToken, repository: code.repository, tracker: { kind: "ting", item: ticket, id, specThread },
+      project, githubToken, repository: code.repository, tracker: { kind: "ting", item: ticket, id, specThread, effort: current.effort },
       pullRequests: "spec", specPr, resolveTarget, notes: cutOff?.run?.notes ?? ([findingNotes(current), retry?.notes].filter(Boolean).join("\n\n") || null), spec: ticket.spec, ticket: ticket.ticket,
     }).catch(error => {
       if (!busy(current)) store.launched.remove(id);
@@ -754,7 +764,7 @@ export function backlogService(bb: BbPluginApi, ops: {
     store.requireApproved(t.id);
     store.launched.remove(t.id); // a re-review that is cut off can simply be asked for again
     await ops.enqueue({ ...id, project: t.project, githubToken, repository: code.repository,
-      tracker: { kind: "ting", id: t.id, specThread: plan.thread, item: {
+      tracker: { kind: "ting", id: t.id, specThread: plan.thread, effort: t.effort, item: {
         ...id, kind: "ting", title: t.title, text: t.body, specText: plan.body,
       } },
       pullRequests: "spec", specPr, resolveTarget, trunk: base, notes: findingNotes(t), reviewOnly: previous });
@@ -833,6 +843,7 @@ ${spec.body}`,
   }
 
   const specialists = { type: "string", description: "Specialist skills that show-plan allows, separated by commas, or none" } as const;
+  const effortOption = { type: "string", description: `How hard the implementer thinks: ${efforts.join(", ")}, or none to follow the setting in show-plan` } as const;
   const readiness = { type: "enum", values: ["ready", "todo"], description: "Skill assessment of implementation readiness" } as const;
   const publishing = new Set<number>();
   async function publishDocs(threadId: string, revision: number, commit: string) {
@@ -996,7 +1007,7 @@ ${spec.body}`,
           const guidance = selectionGuidance(config);
           if (guidance) specialists[project] = { guidance, approved: approvedSpecialists(config.skills) };
         }
-        return { exitCode: 0, stdout: JSON.stringify({ ...plan, planningProject, ...(Object.keys(specialists).length && { specialists }) }) };
+        return { exitCode: 0, stdout: JSON.stringify({ ...plan, planningProject, effort: effortGuidance(await ops.implementerEffort()), ...(Object.keys(specialists).length && { specialists }) }) };
       },
     }),
     "save-plan": cliCommand({
@@ -1034,6 +1045,7 @@ ${spec.body}`,
         revision: { type: "integer", required: true, min: 1, max: 1000000000, description: "Ticket revision from show-plan" },
         status: { ...readiness, required: true },
         specialists,
+        effort: effortOption,
         "assign-default": { type: "boolean", description: "Assign the planning project if unassigned" },
       },
       async run({ options }, ctx) {
@@ -1044,7 +1056,8 @@ ${spec.body}`,
         const project = ticket.project ?? (options["assign-default"] ? spec.planningProject ?? ctx.projectId ?? null : null);
         if (!project && options.status === "ready") throw new Error("Assign a project before marking Ready.");
         const chosen = options.specialists === undefined ? ticket.specialists : await chooseSpecialists(project, options.specialists);
-        const saved = saveTicket({ ...ticket, revision: options.revision, project, status: options.status, specialists: chosen });
+        const saved = saveTicket({ ...ticket, revision: options.revision, project, status: options.status, specialists: chosen,
+          effort: options.effort === undefined ? ticket.effort : chooseEffort(options.effort) });
         return { exitCode: 0, stdout: `T-${saved.id} · ${saved.status}` };
       },
     }),
@@ -1055,6 +1068,7 @@ ${spec.body}`,
         body: { type: "string", required: true, description: "Ticket text" },
         status: readiness,
         specialists,
+        effort: effortOption,
         after: { type: "integer", min: 1, max: 1000000000, description: "Prerequisite ticket number in this spec" },
       },
       async run(input, ctx) {
@@ -1062,7 +1076,8 @@ ${spec.body}`,
         const project = spec.planningProject ?? ctx.projectId ?? null;
         const status = project && input.options.status === "ready" ? "ready" : "todo";
         const chosen = input.options.specialists === undefined ? [] : await chooseSpecialists(project, input.options.specialists);
-        const saved = saveTicket({ ...input.options, spec: spec.id, project, status, specialists: chosen });
+        const saved = saveTicket({ ...input.options, spec: spec.id, project, status, specialists: chosen,
+          effort: input.options.effort === undefined ? null : chooseEffort(input.options.effort) });
         return { exitCode: 0, stdout: `Created T-${saved.id}` };
       },
     }),
