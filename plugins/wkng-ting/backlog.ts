@@ -620,8 +620,8 @@ export function createBacklog(db: Database, busy: (ticket: StoredTicket) => bool
     const last = commitsOf([ticket]).at(-1);
     if (last?.repository.toLowerCase() === repository.toLowerCase() && (last.base === base || last.tip === base))
       db.prepare("UPDATE ticket_commits SET tip=? WHERE id=(SELECT max(id) FROM ticket_commits WHERE ticket=?)").run(tip, ticket);
-    // Only a ticket that was published before has an old run.
-    else db.prepare("INSERT INTO ticket_commits(ticket,repository,base,tip,earlierMissing) VALUES(?,?,?,?,(SELECT oldRun IS NOT NULL AND ? FROM tickets WHERE id=?))")
+    // Only a ticket that was published before has an old run or a PR.
+    else db.prepare("INSERT INTO ticket_commits(ticket,repository,base,tip,earlierMissing) VALUES(?,?,?,?,(SELECT (oldRun IS NOT NULL OR pr IS NOT NULL) AND ? FROM tickets WHERE id=?))")
       .run(ticket, repository, base, tip, last ? 0 : 1, ticket);
   }
   function passed(id: number, repo: string, pr: number, commits: Commits | null = null) {

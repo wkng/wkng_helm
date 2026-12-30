@@ -12,7 +12,7 @@ import { ticketStack } from "./stack.ts";
 import { inspectPull, pullState, type Review } from "./ticket-sync.ts";
 import { createGitHub, githubAnswers } from "./github.ts";
 import { createGit, requireSpecBranch, fetchBranch, fetchPull, githubRepository, originUrl } from "./git.ts";
-import { combine, missingCommits, pullChanges, ticketChanges, worktreeBase } from "./ticket-changes.ts";
+import { combine, heldBy, missingCommits, pullChanges, ticketChanges, worktreeBase } from "./ticket-changes.ts";
 import { defaultBranch } from "./remote-files.ts";
 import type { ChangesOfSpec, ChangesOfTicket, TrackerConfig } from "./rpc.ts";
 import type { Job } from "./run-queue.ts";
@@ -646,7 +646,7 @@ export function backlogService(bb: BbPluginApi, ops: {
     const groups: ChangesOfSpec["groups"] = [];
     const pulls = store.pullsOf(plan).filter(p => p.state !== "closed").sort((a, b) => a.number - b.number);
     const same = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
-    const heads: { repository: string; head: string }[] = [];
+    const earlier = new Set<string>();
     for (const [i, pull] of pulls.entries()) {
       const project = pull.project ?? await planningProject(plan);
       if (!project) throw Error(`Choose a project for ${pull.repository}.`);
@@ -661,7 +661,7 @@ export function backlogService(bb: BbPluginApi, ops: {
       if ((await missingCommits(checkout, [baseCommit])).length)
         await fetchBranch(checkout, `https://github.com/${pull.repository}.git`, githubToken, trunk, signal);
       const gone = new Set(await missingCommits(checkout, commits.flatMap(c => [c.base, c.tip])));
-      const found = await pullChanges(checkout, { head, baseCommit, trunk, ignoreWhitespace, earlier: heads.filter(h => same(h.repository, pull.repository)).map(h => h.head), tickets: plan.tickets.map(t => ({
+      const found = await pullChanges(checkout, { head, baseCommit, trunk, ignoreWhitespace, earlier, tickets: plan.tickets.map(t => ({
         // Work that is in no pull request shows once, with the last one.
         id: t.id, done: t.status === "done" || pulls.slice(i + 1).some(p => same(p.repository, pull.repository)), ranges: commits.filter(c => c.ticket === t.id && !gone.has(c.base) && !gone.has(c.tip)),
       })) });
@@ -674,7 +674,8 @@ export function backlogService(bb: BbPluginApi, ops: {
         const t = plan.tickets.find(t => t.id === g.ticket);
         groups.push({ ...g, repository: pull.repository, look: t ? lookOf(await recordOf(t)) : [] });
       }
-      heads.push({ repository: pull.repository, head });
+      // Asked here, because the next PR can be in another project, whose checkout may not have these commits.
+      for (const tip of await heldBy(checkout, head, commits.map(c => c.tip).filter(tip => !gone.has(tip)))) earlier.add(tip);
     }
     return { groups: groups.sort((a, b) => Number(a.ticket === null) - Number(b.ticket === null)) };
   }

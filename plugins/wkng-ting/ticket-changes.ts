@@ -193,6 +193,15 @@ export function missingCommits(checkout: string, commits: string[]): Promise<str
   });
 }
 
+/** Which of `commits` are in `head`. The checkout has them all. */
+export function heldBy(checkout: string, head: string, commits: string[]): Promise<string[]> {
+  return withObjects(checkout, async repo => {
+    const held: string[] = [];
+    for (const commit of commits) if (await repo.contains(head, commit)) held.push(commit);
+    return held;
+  });
+}
+
 type Options = {
   /** The other tickets' work, which must not show. */
   others: CommitRange[];
@@ -230,8 +239,8 @@ export function worktreeBase(checkout: string, { base, branch, others, trunk }: 
 /** A pull request's changes per ticket, in the order they were published. `ticket: null` holds what belongs to none of them. */
 export function pullChanges(checkout: string, { head, baseCommit, earlier, tickets, trunk, ignoreWhitespace }: Omit<Options, "others"> & {
   head: string; baseCommit: string;
-  /** The last commits of the spec's earlier pull requests in this repository. What they hold is shown there. */
-  earlier: string[];
+  /** Published commits that an earlier pull request of the spec holds. They are shown there. */
+  earlier: ReadonlySet<string>;
   /** `done`: its work has reached the pull request. */
   tickets: { id: number; ranges: CommitRange[]; done: boolean }[];
 }): Promise<{ ticket: number | null; files: FileChange[] }[]> {
@@ -241,9 +250,7 @@ export function pullChanges(checkout: string, { head, baseCommit, earlier, ticke
     const inPull: (typeof all[number] & { position: number })[] = [];
     const waiting: typeof all = [];
     for (const range of all) {
-      let before = false;
-      for (const other of earlier) before ||= await repo.contains(other, range.tip);
-      if (before) continue;
+      if (earlier.has(range.tip)) continue;
       if (await repo.contains(head, range.tip)) inPull.push({ ...range, position: Number(await repo.git("rev-list", "--count", range.tip)) });
       else if (!range.done) waiting.push(range);
     }

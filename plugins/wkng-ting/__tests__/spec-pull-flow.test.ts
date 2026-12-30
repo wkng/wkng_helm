@@ -2475,3 +2475,54 @@ test("a ticket published before Ting kept commits still says so after it was sen
   f.pass({ base: one!, tip: fix! });
   assert.equal(await kind(), "unsaved");
 });
+
+test("a ticket published before Ting kept commits still says so after the user reopened it", async t => {
+  for (const how of ["pass", "re-review"]) {
+    const f = setup(t);
+    const add = await f.shared();
+    const a = await add("Pay", "proj_web");
+    const [main, one, fix] = commitsIn(f.paths.proj_web, "readme.md", "pay.ts", "fix.ts");
+    f.hub.refs.set("main", main!);
+    await f.run(a.id);
+    const { branch } = f.jobs.at(-1)!.resolveTarget!();
+    f.pass();
+    const { running: _, result: __, ...done } = await f.ticket(a.id);
+    await f.handlers.saveTicket({ ...done, status: "ready" });
+    await f.run(a.id);
+    if (how === "pass") f.pass({ base: one!, tip: fix! });
+    else {
+      // Changes requested, then a re-review of the same work that approves it.
+      f.changesRequested();
+      await f.handlers.syncTicket({ id: a.id });
+      f.hub.refs.set(branch, fix!);
+      Object.assign(f.records.get(f.jobs.at(-1)!.ticket)!, { baseCommit: one, outcome: { kind: "approved", commit: fix } });
+      await f.handlers.syncTicket({ id: a.id });
+      assert.equal(f.db.prepare("SELECT count(*) AS n FROM ticket_commits").get()!.n, 1);
+    }
+    const now = await f.changes(a.id);
+    assert.equal(Array.isArray(now) ? now : now.kind, "unsaved", how);
+  }
+});
+
+test("a spec shows its changes when two projects have their own checkout of one repository", async t => {
+  const f = setup(t);
+  const add = await f.shared();
+  const a = await add("Pay", "proj_web");
+  const b = await add("Refund", "proj_web2");
+  const [main] = commitsIn(f.paths.proj_web, "readme.md");
+  f.paths.proj_web2 = f.paths.proj_web + "-2";
+  execFileSync("git", ["clone", "-q", f.paths.proj_web, f.paths.proj_web2]);
+  execFileSync("git", ["-C", f.paths.proj_web2, "remote", "set-url", "origin", "https://github.com/team/web.git"]);
+  f.hub.refs.set("main", main!);
+  const [one] = commitsIn(f.paths.proj_web, "pay.ts");
+  await f.run(a.id);
+  const first = f.pass({ base: main!, tip: one! });
+  f.hub.squash(first);
+  // The squashed commit, which the first checkout does not need.
+  const [squashed, two] = commitsIn(f.paths.proj_web2, "squashed.ts", "refund.ts");
+  f.hub.refs.set("main", squashed!);
+  await f.reconcile();
+  await f.run(b.id);
+  f.pass({ base: squashed!, tip: two! });
+  assert.deepEqual(await f.specChanges(a.spec), [[a.id, ["pay.ts"]], [b.id, ["refund.ts"]]]);
+});
