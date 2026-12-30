@@ -144,6 +144,8 @@ function setup(t: TestContext) {
   const logged: string[] = [];
   let worktree: string | null = null;
   let migrated = 0;
+  /** What bb says is left for the account that does the work. Null: unknown. */
+  let tokens: { left: number; resetsAt: string | null } | null = null;
   /** The tickets with evidence that nobody has published. */
   const evidence = new Set<string>();
   /** Turns asked for in the builder's thread, as bb records them. */
@@ -176,6 +178,7 @@ function setup(t: TestContext) {
     specialists: async () => ({ mode: "suggest", skills: [] }), implementerEffort: async () => "medium", hasUnpublishedEvidence: async (_, t) => evidence.has(t.ticket), capacity: () => true, stopManaged: async () => stopWorker(), stopJob: async () => stopWorker(),
     isBusy: (_, t) => t.ticket === busy,
     token: async () => "token",
+    tokens: { known: () => tokens, read: async () => tokens },
     fetchBase: async (_, repository) => (repository === "team/api" ? api : hub).refs.get("main")!,
     finalReviewer: {
       settings: async () => ({ model: "model", reasoningLevel: "high" }),
@@ -243,7 +246,8 @@ function setup(t: TestContext) {
     assert.equal(finals.length, count);
     return finals.at(-1)!;
   }
-  return { evidence, reviewers, finals, settle, logged, stopped, fetched, reviewerEdits() { edits = true; }, hub, api, db, records, pass, sent, pushes, jobs, work, board, ticket, approve, approvePlan,
+  return { tokens(left: number | null, resetsAt: string | null = null) { tokens = left === null ? null : { left, resetsAt }; }, wake: () => service.wakeForTokens(),
+    evidence, reviewers, finals, settle, logged, stopped, fetched, reviewerEdits() { edits = true; }, hub, api, db, records, pass, sent, pushes, jobs, work, board, ticket, approve, approvePlan,
     get handlers() { return service.handlers; }, get commands() { return service.commands; },
     reviewed: (id: number) => service.ended(id, true), ended: (id: number) => service.ended(id, false), answered: (thread: string) => service.answered(thread), reconcile: () => service.reconcile(), stopRuns: () => service.stopRuns(), resume: () => service.resume(),
     stopRun: (id: number, spec: number, project = "proj_web") => service.stopRun({ project, spec: `S-${spec}`, ticket: `T-${id}` }),
@@ -2338,4 +2342,114 @@ test("a thread with uncommitted code that becomes a spec is told that the code d
   assert.equal(await create("thr_other"), "Created S-1");
   f.uncommitted();
   assert.match((await create("thr_w"))!, /^Created S-2\n.*not committed.*will not be part of the spec/);
+});
+
+test("under 20% nothing new starts, and at 20% or when nobody knows it does", async t => {
+  for (const [left, state, jobs] of [[19, "Waiting for tokens", 0], [0, "Waiting for tokens", 0], [20, "Running", 1], [null, "Running", 1]] as const) {
+    const f = await planned(t);
+    f.tokens(left);
+    await f.start();
+    assert.equal((await f.queued(jobs)).length, jobs);
+    const { state: s, tickets } = await f.board();
+    assert.equal(s.state, state);
+    assert.deepEqual(tickets[0]!.tokens, left === null ? null : { left, resetsAt: null });
+  }
+});
+
+test("running work finishes when tokens run low, and the next ticket starts by itself after the reset", async t => {
+  for (const restarts of [false, true]) {
+    const f = await planned(t);
+    await f.start();
+    await f.queued(1);
+    f.tokens(12);
+    f.pass();
+    await f.reconcile();
+    assert.deepEqual(await f.queued(1), ["T-1"]);
+    assert.equal((await f.board()).state.state, "Waiting for tokens");
+    const told = f.sent.length + f.pushes.length;
+    if (restarts) await f.restart();
+    f.wake();
+    assert.deepEqual(await f.queued(1), ["T-1"]);
+    f.tokens(100);
+    f.wake();
+    assert.deepEqual(await f.queued(2), ["T-1", "T-2"]);
+    assert.equal(f.sent.length + f.pushes.length, told);
+  }
+});
+
+test("a ticket that a restart cut off goes on with few tokens left", async t => {
+  const f = await planned(t);
+  await f.start();
+  await f.queued(1);
+  f.tokens(5);
+  await f.restart();
+  assert.deepEqual(await f.queued(2), ["T-1", "T-1"]);
+});
+
+test("a spec that was paused while it waited for tokens stays paused after the reset", async t => {
+  for (const restarts of [false, true]) {
+    const f = await planned(t);
+    f.tokens(12);
+    await f.start();
+    await f.queued(0);
+    await f.control("pause");
+    assert.equal((await f.board()).state.state, "Paused");
+    if (restarts) await f.restart();
+    f.tokens(100);
+    f.wake();
+    await f.reconcile();
+    assert.deepEqual(await f.queued(0), []);
+    assert.equal((await f.board()).state.state, "Paused");
+  }
+});
+
+test("the user can go on with few tokens left, and that holds until the reset", async t => {
+  for (const how of ["at once", "later"] as const) {
+    const f = await planned(t);
+    f.tokens(12);
+    await f.approvePlan();
+    const { id, revision, tickets: all } = await f.board();
+    const input = { id, revision, limit: 1, tickets: all.map(x => ({ id: x.id, revision: x.revision })) };
+    await f.handlers.manageSpec({ ...input, action: "start" });
+    if (how === "later") assert.deepEqual(await f.queued(0), []);
+    await f.handlers.manageSpec({ ...input, action: "continue", tickets: [] });
+    assert.deepEqual(await f.queued(1), ["T-1"]);
+    assert.equal((await f.board()).state.state, "Running");
+    // The next period starts with a full limit, so what the user chose in the last one is over.
+    f.tokens(100);
+    await f.wake();
+    f.tokens(12);
+    f.pass();
+    await f.reconcile();
+    assert.deepEqual(await f.queued(1), ["T-1"]);
+    assert.equal((await f.board()).state.state, "Waiting for tokens");
+  }
+});
+
+test("starting a ticket by hand with few tokens left is refused until the user has said yes", async t => {
+  const f = await planned(t);
+  await f.approvePlan();
+  f.tokens(14);
+  const { revision } = await f.ticket(f.a);
+  await assert.rejects(f.handlers.runTicket({ id: f.a, revision }), /14% of your tokens left/);
+  assert.deepEqual(await f.queued(0), []);
+  await f.handlers.runTicketAnyway({ id: f.a, revision });
+  assert.deepEqual(await f.queued(1), ["T-1"]);
+  f.failed();
+  const options = { spec: 1, ticket: f.a, revision: (await f.ticket(f.a)).revision, project: "proj_web", notes: "Again" };
+  await assert.rejects(async () => f.commands["retry-ticket"].run({ options, positionals: {}, passthrough: [], help: "" } as never, {} as never), /14% of your tokens left/);
+});
+
+test("a finished ticket that has to be fixed is not new work, so few tokens do not hold it", async t => {
+  const check = await single(t);
+  check.hub.checks(100, FAILED);
+  check.tokens(5);
+  assert.equal((await check.sync()).state, "Running");
+  assert.deepEqual(await check.queued(2), ["T-1", "T-1"]);
+
+  const review = await finished(t);
+  const reviewer = await review.reviewers(1);
+  review.tokens(5);
+  reviewer.end(problem(review.a));
+  assert.deepEqual(await review.queued(3), ["T-1", "T-2", "T-1"]);
 });

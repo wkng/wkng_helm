@@ -1,5 +1,6 @@
 // The one place that decides the state of a spec and the column of a ticket. It only reads the facts it is given.
 import { dependencyReady, unmergedPull, type Placement, type StoredSpec, type StoredTicket } from "./backlog.ts";
+import { isLow, resetTime, type Tokens } from "./tokens.ts";
 import { canGoOn, MAX_REVIEW_ROUNDS, questionOf, requestedChanges, type RunRecord } from "./run-record.ts";
 
 export const columns = ["To do", "Ready", "Running", "Review", "Done"] as const;
@@ -34,6 +35,8 @@ export type TicketFacts = StoredTicket & Placement & {
   running: boolean;
   /** The user approved this exact revision. */
   approved: boolean;
+  /** What is left for the account that would build it. Null while Ting does not know. */
+  tokens: Tokens | null;
   /** What the last run left to look at; null when nothing keeps the ticket from starting. */
   result: string | null;
   /** `since`: when this phase started or the run ended. `bugs`: how many the last review found, when Ting could count them. */
@@ -68,9 +71,7 @@ export type SpecFacts = Tickets & {
   reworded: boolean;
   droppedAt: string | null;
   /** `halted`: who stopped new starts. `blocked` means that `message` says what a person has to decide. `queue`: tickets the run has yet to start. */
-  session: { paused: boolean; halted: "user" | "blocked" | null; haltedAt: string | null; remaining: number; queue: number[]; message: string } | null;
-  /** Set while too few tokens are left to start a ticket. */
-  lowTokens: { left: number; resetsAt: string | null } | null;
+  session: { paused: boolean; halted: "user" | "blocked" | null; haltedAt: string | null; remaining: number; queue: number[]; message: string; /** The user let it start work with few tokens left. */ anyway: boolean } | null;
   /** `stopped`: why it does not go on without the user. `due`: one ran before and the code needs another. `turnedDown`: its findings were closed without a fix. `passed` holds only for the commits the PRs have now. */
   finalReview: "running" | "passed" | "turnedDown" | "due" | { stopped: string } | null;
 };
@@ -84,6 +85,16 @@ export function eligible(t: TicketFacts) {
 
 export function runnable(plan: Tickets, t: TicketFacts) {
   return eligible(t) && !waitsFor(plan, t);
+}
+
+/** Finished work that was sent back. Fixing it is not a new ticket, so it does not wait for tokens. */
+export const isFix = (t: StoredTicket) => t.oldRun != null;
+
+/** What is left, while that is too little for everything a live run has yet to start. */
+function lowTokens({ tickets, session }: SpecFacts) {
+  if (!session || session.anyway) return null;
+  const queue = tickets.filter(t => session.queue.includes(t.id));
+  return queue.length && queue.every(t => isLow(t.tokens) && !isFix(t)) ? queue.map(t => t.tokens!).reduce((a, b) => b.left < a.left ? b : a) : null;
 }
 
 /** Tickets that only the user's approval keeps from being started. */
@@ -317,10 +328,10 @@ function decide(facts: SpecFacts): StateOfSpec & { pull?: string; ticket?: numbe
   if (session?.halted === "user" && !finished)
     return running.length ? { state: "Paused", line: `${running.length} ${running.length === 1 ? "ticket" : "tickets"} still finishing` }
       : { state: "Paused", line: "You paused it", ...(session.haltedAt && { at: session.haltedAt }) };
-  if (facts.lowTokens && live) {
-    const { left, resetsAt } = facts.lowTokens;
-    const time = resetsAt && new Date(resetsAt).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" });
-    return { state: "Waiting for tokens", line: `${left}% left${time ? `. Starts again at ${time}` : ""}` };
+  const low = live && lowTokens(facts);
+  if (low) {
+    const reset = low.resetsAt && resetTime(low.resetsAt, new Date());
+    return { state: "Waiting for tokens", line: `${low.left}% left${reset ? `. Starts again ${reset.on}` : ""}` };
   }
   if (running[0]) return { state: "Running", line: activity(running[0]).spec };
   if (holdsMerge) return { state: "Fixing checks", line: holdsMerge };

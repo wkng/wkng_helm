@@ -5,7 +5,7 @@ import { datedLine, timedLine, groupSpecs, progressOf, specState, ticketState, t
 
 const ticket = (id: number, over: Partial<TicketFacts> = {}): TicketFacts => ({
   id, spec: 7, revision: 1, title: `Ticket ${id}`, body: "", status: "ready", project: "proj_web", after: null,
-  specialists: [], effort: null, pr: null, running: false, approved: true, result: null, run: null, repository: null, unmerged: null, ...over,
+  specialists: [], effort: null, pr: null, running: false, approved: true, result: null, run: null, repository: null, unmerged: null, tokens: null, ...over,
 });
 const PR = "https://github.com/team/web/pull/55";
 const API_PR = "https://github.com/team/api/pull/9";
@@ -21,9 +21,13 @@ const pull = (over: Partial<PullFact> = {}): PullFact => ({
 });
 const facts = (over: Partial<SpecFacts> = {}): SpecFacts => ({
   strategy: "single", tickets: [ticket(1), ticket(2)], pulls: [], approved: true, reworded: false, droppedAt: null,
-  session: null, lowTokens: null, finalReview: null, ...over,
+  session: null, finalReview: null, ...over,
 });
-const live = { paused: false, halted: null, haltedAt: null, remaining: 1, queue: [2], message: "" };
+const low = { left: 18, resetsAt: null };
+const low5 = ticket(5, { tokens: { left: 5, resetsAt: null } });
+const soon = new Date(Date.now() + 3 * 3_600_000).toISOString();
+const clock = (at: string) => new Date(Math.round(Date.parse(at) / 60_000) * 60_000).toTimeString().slice(0, 5);
+const live = { paused: false, halted: null, haltedAt: null, remaining: 1, queue: [2], message: "", anyway: false };
 const paused = { ...live, paused: true, halted: "user" as const };
 const allDone = [done(1), done(2)];
 
@@ -44,8 +48,12 @@ const table: [name: string, facts: Partial<SpecFacts>, state: string, line: stri
     tickets: [done(1), ticket(2, { after: 1, project: "proj_api" }), ticket(3)] }, "Needs you", "Merge PR #55 to continue"],
   ["two merges, one held up by its checks", { pulls: [pull({ checks: "failing" }), pull({ url: API_PR, repository: "team/api", number: 9 })],
     tickets: [done(1), ticket(2, { after: 1, project: "proj_api" }), done(3, { project: "proj_api", pr: API_PR, unmerged: API_PR }), ticket(4, { after: 3 })] }, "Needs you", "Merge PR #9 to continue"],
-  ["low on tokens during a run", { session: live, lowTokens: { left: 18, resetsAt: null } }, "Waiting for tokens", "18% left"],
-  ["low on tokens without a run", { lowTokens: { left: 18, resetsAt: null } }, "Ready to run", "Ready to run"],
+  ["low on tokens during a run", { session: live, tickets: [ticket(1), ticket(2, { tokens: low })] }, "Waiting for tokens", "18% left"],
+  ["low on tokens until 21:00", { session: live, tickets: [writing(1), ticket(2, { tokens: { left: 18, resetsAt: soon } })] }, "Waiting for tokens", `18% left. Starts again at ${clock(soon)}`],
+  ["low on tokens until next week", { session: live, tickets: [ticket(1), ticket(2, { tokens: { left: 18, resetsAt: new Date(2099, 0, 6, 17).toISOString() } })] }, "Waiting for tokens", "18% left. Starts again on 6 Jan at 17:00"],
+  ["low on tokens, and the user goes on", { session: { ...live, anyway: true }, tickets: [ticket(1), ticket(2, { tokens: low })] }, "Running", "Starting the next ticket"],
+  ["low on tokens with a fix to start", { session: live, tickets: [ticket(1), ticket(2, { tokens: low, oldRun: "run 1" })] }, "Running", "Starting the next ticket"],
+  ["low on tokens without a run", { tickets: [ticket(1, { tokens: low }), ticket(2, { tokens: low })] }, "Ready to run", "Ready to run"],
   ["paused by the user", { session: paused }, "Paused", "You paused it"],
   ["paused while a ticket finishes", { session: paused, tickets: [writing(1), ticket(2)] }, "Paused", "1 ticket still finishing"],
   ["one failure and nothing running", { tickets: [stuck(1), ticket(2)] }, "Stopped", "T-1 “Ticket 1” still had bugs after 5 reviews"],
@@ -113,11 +121,11 @@ test("when several states apply, the first in the spec's order wins", () => {
   const steps: [string, Partial<SpecFacts>][] = [
     ["Dropped", { droppedAt: "2026-12-18T09:00:00Z", tickets: allDone, pulls: [pull({ state: "merged" })], session: { ...live, paused: true, halted: "blocked", message: "Spec changed." } }],
     ["Merged", { droppedAt: null }],
-    ["Needs you", { pulls: [pull({ checks: "failing" })], tickets: [asking(1), stuck(2), stuck(3), writing(4), ticket(5)], session: paused, lowTokens: { left: 5, resetsAt: null } }],
-    ["Stopped", { tickets: [stuck(2), stuck(3), writing(4), ticket(5)] }],
-    ["Paused", { tickets: [stuck(2), writing(4), ticket(5)] }],
-    ["Waiting for tokens", { session: live }],
-    ["Running", { lowTokens: null }],
+    ["Needs you", { pulls: [pull({ checks: "failing" })], tickets: [asking(1), stuck(2), stuck(3), writing(4), low5], session: paused }],
+    ["Stopped", { tickets: [stuck(2), stuck(3), writing(4), low5] }],
+    ["Paused", { tickets: [stuck(2), writing(4), low5] }],
+    ["Waiting for tokens", { session: { ...live, queue: [5] } }],
+    ["Running", { tickets: [stuck(2), writing(4), ticket(5)] }],
     ["Fixing checks", { session: null, tickets: allDone }],
     ["Final review", { pulls: [pull()] }],
     ["Ready to merge", { finalReview: "passed", approved: false }],

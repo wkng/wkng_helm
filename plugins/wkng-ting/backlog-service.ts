@@ -6,11 +6,12 @@ import { approvedSpecialists, resolveSpecialists, selectionGuidance, specialistN
 import { changedSince, specManager, type Headline, type Plan } from "./spec-manager.ts";
 import { approval, canSync, createBacklog, inRepository, isMerged, migrations, runId, type PullChecks, type StoredTicket } from "./backlog.ts";
 import { readChecks } from "./checks.ts";
-import { isMergedSpec, mergeHeldBy, pullForUser, pullNeedsUser, pullsToFix, specState, ticketForUser, ticketState, type PullFact, type SpecFacts } from "./states.ts";
+import { isFix, isMergedSpec, mergeHeldBy, pullForUser, pullNeedsUser, pullsToFix, specState, ticketForUser, ticketState, type PullFact, type SpecFacts } from "./states.ts";
 import { createFinalReviews, type FinalReviewer } from "./final-review.ts";
 import { openSpecPull, readSpecPull, openPlanningDraft } from "./shared-pr.ts";
 import { ticketStack } from "./stack.ts";
 import { inspectPull, pullState, type Review } from "./ticket-sync.ts";
+import { isLow, resetTime, type TokenReader } from "./tokens.ts";
 import { createGitHub, githubAnswers } from "./github.ts";
 import { createGit, requireSpecBranch, fetchBranch, githubRepository, originUrl } from "./git.ts";
 import { defaultBranch } from "./remote-files.ts";
@@ -49,6 +50,7 @@ export function backlogService(bb: BbPluginApi, ops: {
   /** The Implementer reasoning setting. */
   implementerEffort(): Promise<string>;
   capacity(): boolean;
+  tokens: TokenReader;
   stopManaged(id: number, session: object): Promise<void>;
   requireTracker(project: string): Promise<TrackerConfig>;
   isBusy(project: string, ticket: RunTicket): boolean;
@@ -122,7 +124,7 @@ export function backlogService(bb: BbPluginApi, ops: {
   }
 
   const manager = specManager({
-    changed, capacity: ops.capacity, saved: store.savedRuns, save: store.saveRun,
+    changed, capacity: ops.capacity, tokens: t => ops.tokens.read(t.project!), saved: store.savedRuns, save: store.saveRun,
     async stop(id, session) {
       store.launched.remove(id);
       await ops.stopManaged(id, session);
@@ -260,7 +262,7 @@ export function backlogService(bb: BbPluginApi, ops: {
           : requestedChanges(run.outcome) ? "Changes requested" : run.outcome?.kind === "approved" ? "Approved"
           : run.outcome?.kind === "fail" ? run.outcome.reason
           : run.outcome?.kind === "pass" ? null : run.outcome?.kind ?? "Interrupted";
-        return { ...t, approved: store.isApproved.ticket(t), running, result, repository: t.project && (repositories.get(t.project) ?? null), unmerged: store.unmerged(s, t), run: run ? { phase: run.phase, rounds: run.rounds.length, outcome: run.outcome, thread: run.implementer?.threadId ?? null, since: phaseSince(run), bugs: bugsIn(run.rounds.filter(r => r.finishedAt).at(-1)?.findings ?? null), reviewable: !running && t.status !== "done" && await canReview(t.project, run) } : null };
+        return { ...t, approved: store.isApproved.ticket(t), tokens: t.project && t.status !== "done" ? ops.tokens.known(t.project) : null, running, result, repository: t.project && (repositories.get(t.project) ?? null), unmerged: store.unmerged(s, t), run: run ? { phase: run.phase, rounds: run.rounds.length, outcome: run.outcome, thread: run.implementer?.threadId ?? null, since: phaseSince(run), bugs: bugsIn(run.rounds.filter(r => r.finishedAt).at(-1)?.findings ?? null), reviewable: !running && t.status !== "done" && await canReview(t.project, run) } : null };
       })),
     })).map(async read => {
       const s = await read;
@@ -276,7 +278,7 @@ export function backlogService(bb: BbPluginApi, ops: {
     }));
   }
 
-  /** What Ting does not know yet is said as unknown. Tokens have no source so far. */
+  /** What Ting does not know yet is said as unknown. */
   function factsOf(s: ReturnType<typeof store.list>[number], tickets: SpecFacts["tickets"]): Omit<SpecFacts, "strategy" | "tickets"> {
     /** Whether the one try is over. A ticket the user stopped can still go on with it. */
     function tried({ fix }: ReturnType<typeof store.pullsOf>[number]["followUp"]) {
@@ -286,7 +288,7 @@ export function backlogService(bb: BbPluginApi, ops: {
     return {
       pulls: store.pullsOf(s).map(({ url, repository, number, project, state, known, followUp, mergedAt }): PullFact => ({ url, repository, number, project, state, mergedAt,
         checks: known?.checks ?? "unknown", failing: known?.failing ?? [], total: known?.total ?? null, conflict: known ? known.conflict : null, fixFailed: tried(followUp), fixTicket: followUp.fix?.ticket ?? null })),
-      approved: store.isApproved.spec(s), reworded: !!store.oldText(s), droppedAt: s.droppedAt ?? null, session: manager.state(s.id), lowTokens: null, finalReview: finals.fact(s),
+      approved: store.isApproved.spec(s), reworded: !!store.oldText(s), droppedAt: s.droppedAt ?? null, session: manager.state(s.id), finalReview: finals.fact(s),
     };
   }
 
@@ -578,6 +580,18 @@ export function backlogService(bb: BbPluginApi, ops: {
   }
   const runTicket = (input: Parameters<typeof launchTicket>[0], managed?: Parameters<typeof launchTicket>[1]) =>
     startOne(input.id, () => launchTicket(input, managed));
+  /** Someone starts this ticket by hand. With few tokens left that is the user's decision, which only `runTicketAnyway` takes as made. */
+  async function runByHand(input: Parameters<typeof launchTicket>[0]) {
+    store.requireApproved(input.id);
+    const t = store.ticket(input.id);
+    // Finishing an interrupted publication takes no tokens, and a fix is not held back.
+    const tokens = t.project && !store.pending(t.id) && !isFix(t) ? await ops.tokens.read(t.project) : null;
+    if (tokens && isLow(tokens)) {
+      const reset = tokens.resetsAt && resetTime(tokens.resetsAt, new Date());
+      throw Error(`You have ${tokens.left}% of your tokens left${reset ? ` until ${reset.time}` : ""}. Choose Run on the ticket in Ting to start it anyway.`);
+    }
+    return runTicket(input);
+  }
   const reReview = (key: Parameters<typeof launchReview>[0]) => startOne(Number(key.ticket.slice(2)), () => launchReview(key));
 
   /**
@@ -1081,7 +1095,7 @@ ${spec.body}`,
         notes: { type: "string", required: true, description: "Recovery instructions for the new worker" },
       },
       async run({ options }) {
-        await runTicket({ id: options.ticket, revision: options.revision, retry: options });
+        await runByHand({ id: options.ticket, revision: options.revision, retry: options });
         return { exitCode: 0, stdout: `Queued S-${options.spec}/T-${options.ticket}` };
       },
     }),
@@ -1235,7 +1249,7 @@ ${spec.body}`,
   };
   return {
     dispose() { finals.dispose(); manager.dispose(); },
-    reconcile, manager, ended, answered, resume, stopRuns, stopRun,
+    reconcile, manager, ended, answered, resume, stopRuns, stopRun, wakeForTokens: () => manager.wakeForTokens(),
     handlers: {
       manageSpec,
       async bringBack({ id }: { id: number }) {
@@ -1243,7 +1257,8 @@ ${spec.body}`,
         changed();
         return null;
       },
-      syncTicket: (input: { id: number }) => syncTicket(input), backlog, runTicket: ({ id, revision }: { id: number; revision: number }) => runTicket({ id, revision }), reReview, stopTicket, planSpec, planStep, linkSpecPr,
+      syncTicket: (input: { id: number }) => syncTicket(input), backlog, runTicket: ({ id, revision }: { id: number; revision: number }) => runByHand({ id, revision }),
+      runTicketAnyway: ({ id, revision }: { id: number; revision: number }) => runTicket({ id, revision }), reReview, stopTicket, planSpec, planStep, linkSpecPr,
       async deleteBacklogItem(target: Parameters<typeof store.remove>[0]) {
         const id = target.kind === "spec" ? target.id : target.spec;
         const thread = store.spec(id).thread;

@@ -235,6 +235,13 @@ it wait. Choose **Answer** and reply in the builder’s thread. That ticket cont
 **Pause** lets running tickets finish and starts no new ones. **Stop** ends running work at once and keeps its code. **Retry** goes on from
 there, in the same thread and worktree. When saved code only waits for a new review, **Re-review** is the main button on the ticket and its spec, as long as the builder’s thread isn’t archived. **Retry** is then under ⋯ on a ticket without a pull request.
 
+### Tokens
+
+Next to **Run**, Ting shows how much is left of the Claude Code limit on the machine that builds the ticket, from bb's provider usage. The
+limit with the least left counts. With less than 20% left a run starts no new tickets, and goes on by itself after the reset. Running
+tickets, their reviews and fixes finish. **Continue now** goes on without waiting, and starting by hand asks first. When usage is
+unknown, or comes from a pool of accounts, Ting shows nothing and holds nothing back.
+
 ### Final review
 
 When every ticket in a spec with two or more tickets is Done, one fresh reviewer reads the spec and the whole change in all its

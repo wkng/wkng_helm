@@ -9,6 +9,7 @@ const pins = (tickets: Ticket[]) => tickets.map(({ id, revision }) => ({ id, rev
 
 export function useWork(spec: Spec) {
   const manage = experimental_useRpcMutation({ contract: rpcContract, method: "manageSpec" });
+  const runAnyway = experimental_useRpcMutation({ contract: rpcContract, method: "runTicketAnyway" });
   const run = experimental_useRpcMutation({ contract: rpcContract, method: "runTicket" });
   const reReview = experimental_useRpcMutation({ contract: rpcContract, method: "reReview" });
   const stop = experimental_useRpcMutation({ contract: rpcContract, method: "stopTicket" });
@@ -27,9 +28,10 @@ export function useWork(spec: Spec) {
       setBusy(false);
     }
   }
-  const control = (action: "next" | "start" | "pause" | "stop", tickets: Ticket[]) =>
+  const control = (action: "next" | "start" | "continue" | "pause" | "stop", tickets: Ticket[]) =>
     manage.mutate({ id: spec.id, revision: spec.revision, action, limit: MAX_PARALLEL, tickets: pins(tickets) });
   const startTicket = (t: Ticket) => run.mutate({ id: t.id, revision: t.revision });
+  const startTicketAnyway = (t: Ticket) => runAnyway.mutate({ id: t.id, revision: t.revision });
   /** Approves the spec's text and these tickets. Only a run that was already going, and stood still for this, goes on. */
   const approveTickets = async (ids: number[]) => {
     const left = goesOnWith(spec, ids);
@@ -44,10 +46,23 @@ export function useWork(spec: Spec) {
     }
     await control(action, tickets);
   });
+  /** The same, when the user chose to with few tokens left. */
+  const startAnyway = (action: "next" | "start") => (tickets: Ticket[]) => attempt(async () => {
+    if (!spec.thread) {
+      for (const t of tickets) await startTicketAnyway(t);
+      return;
+    }
+    await control(action, tickets);
+    await control("continue", []);
+  });
   return {
     error, busy, attempt,
     runNext: start("next"),
     runAll: start("start"),
+    runNextAnyway: startAnyway("next"),
+    runAllAnyway: startAnyway("start"),
+    /** Lets a run that waits for tokens go on. */
+    goOnAnyway: () => attempt(() => control("continue", [])),
     pause: () => attempt(() => control("pause", [])),
     stop: () => attempt(() => control("stop", [])),
     bringBack: () => attempt(() => back.mutate({ id: spec.id })),
@@ -55,6 +70,7 @@ export function useWork(spec: Spec) {
     approveReview: () => attempt(() => approve(spec, [])),
     approve: (ids: number[]) => attempt(() => approveTickets(ids)),
     startTicket: (t: Ticket) => attempt(() => startTicket(t)),
+    startTicketAnyway: (t: Ticket) => attempt(() => startTicketAnyway(t)),
     /** Reviews the saved code again. */
     reviewTicket: (t: Ticket) => attempt(() => reReview.mutate({ project: t.project!, spec: `S-${spec.id}`, ticket: `T-${t.id}` })),
     stopTicket: (t: Ticket) => attempt(() => stop.mutate({ id: t.id })),
