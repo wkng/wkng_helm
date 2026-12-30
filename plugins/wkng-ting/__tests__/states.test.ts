@@ -16,7 +16,7 @@ const ended = (id: number, outcome: NonNullable<TicketFacts["run"]>["outcome"], 
 const stuck = (id: number) => ended(id, { kind: "changes", updated: true }, 5);
 const asking = (id: number) => ended(id, { kind: "changes", updated: false, reason: "A bug needs your decision." });
 const pull = (over: Partial<PullFact> = {}): PullFact => ({
-  url: PR, repository: "team/web", number: 55, project: "proj_web", state: "open", checks: "passing", failing: [], conflict: false, fixFailed: false, ...over,
+  url: PR, repository: "team/web", number: 55, project: "proj_web", state: "open", checks: "passing", failing: [], conflict: false, fixFailed: false, fixTicket: null, ...over,
 });
 const facts = (over: Partial<SpecFacts> = {}): SpecFacts => ({
   strategy: "single", tickets: [ticket(1), ticket(2)], pulls: [], approved: true, dropped: false,
@@ -73,6 +73,8 @@ const table: [name: string, facts: Partial<SpecFacts>, state: string, line: stri
   ["the check that failed", { tickets: allDone, pulls: [pull({ checks: "failing", failing: ["test", "lint"] })], finalReview: "passed" }, "Fixing checks", "Checks failed on PR #55: test, lint"],
   ["a check that still fails", { tickets: allDone, pulls: [pull({ checks: "failing", failing: ["test"], fixFailed: true })], finalReview: "passed" }, "Needs you", "Checks still fail on PR #55: test"],
   ["a conflict the agent could not fix", { tickets: allDone, pulls: [pull({ conflict: true, fixFailed: true })], finalReview: "passed" }, "Needs you", "PR #55 still has conflicts"],
+  ["a check that still fails, with something to ask about another ticket", { pulls: [pull({ checks: "failing", fixFailed: true, fixTicket: 1 })],
+    tickets: [{ ...stuck(1), syncNote: "Awaiting re-review" }, asking(2)] }, "Needs you", "“Ticket 2”: A bug needs your decision."],
   ["conflicts nobody knows about", { tickets: allDone, pulls: [pull({ conflict: null })], finalReview: "passed" }, "Fixing checks", "Waiting for GitHub to look for conflicts on PR #55"],
   ["checks Ting may not read", { tickets: allDone, pulls: [pull({ checks: "unreadable" })], finalReview: "passed" }, "Needs you", /can't read the checks on PR #55/],
   ["checks Ting may not read, on a pull request that holds up the rest", { pulls: [pull({ checks: "unreadable" })],

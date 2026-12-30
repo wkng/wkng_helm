@@ -29,6 +29,8 @@ export type PullFact = {
   conflict: boolean | null;
   /** The agent has used its one try to fix the checks or the conflict. */
   fixFailed: boolean;
+  /** The ticket that had to fix it. */
+  fixTicket: number | null;
 };
 
 export type SpecFacts = Tickets & {
@@ -192,13 +194,14 @@ export function specState(facts: SpecFacts): { state: SpecState; line: string } 
   // Tickets finished by hand can leave a spec without any pull request, and then nothing is left to merge.
   if (finished && !open.length) return { state: "Merged", line: "Merged" };
 
-  const asks = problems.find(p => p.kind === "person");
+  const unfixed = open.filter(p => p.fixFailed && pullProblem(p));
+  // What is still wrong with a pull request says more than the state of the ticket that could not fix it.
+  const asks = problems.find(p => p.kind === "person" && !unfixed.some(o => o.fixTicket === p.t.id));
   if (asks) return { state: "Needs you", line: `${named(asks.t)}: ${asks.line}` };
   const closed = open.find(p => p.state === "closed");
   if (closed) return { state: "Needs you", line: `PR #${closed.number} was closed without a merge` };
   if (facts.finalReview === "turnedDown") return { state: "Needs you", line: "What the final review asked for was closed without a fix" };
-  const unfixed = open.find(p => p.fixFailed && pullProblem(p));
-  if (unfixed) return { state: "Needs you", line: pullNeedsUser(unfixed)! };
+  if (unfixed[0]) return { state: "Needs you", line: pullNeedsUser(unfixed[0])! };
   const merge = mergeToContinue(facts, live);
   const holdsMerge = merge?.heldBy;
   const unreadable = (finished ? open : merge?.pull ? [merge.pull] : []).find(isUnreadable);

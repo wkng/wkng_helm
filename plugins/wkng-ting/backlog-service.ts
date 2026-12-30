@@ -243,7 +243,7 @@ export function backlogService(bb: BbPluginApi, ops: {
     }
     return {
       pulls: store.pullsOf(s).map(({ url, repository, number, project, state, known, followUp }): PullFact => ({ url, repository, number, project, state,
-        checks: known?.checks ?? "unknown", failing: known?.failing ?? [], conflict: known ? known.conflict : null, fixFailed: tried(followUp) })),
+        checks: known?.checks ?? "unknown", failing: known?.failing ?? [], conflict: known ? known.conflict : null, fixFailed: tried(followUp), fixTicket: followUp.fix?.ticket ?? null })),
       approved: store.isApproved.spec(s), dropped: false, session: manager.state(s.id), lowTokens: null, finalReview: finals.fact(s),
     };
   }

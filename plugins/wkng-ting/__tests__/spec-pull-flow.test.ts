@@ -135,6 +135,7 @@ function setup(t: TestContext) {
   const fetched: { number: number; tip: string; since: string | null }[] = [];
   let edits = false;
   const logged: string[] = [];
+  let worktree: string | null = null;
   let migrated = 0;
   let page: (c: unknown) => Promise<Response>;
   const bb = {
@@ -146,7 +147,7 @@ function setup(t: TestContext) {
       get: async (o: { threadId: string; signal?: AbortSignal }) => {
         const final = finals.find(x => x.id === o.threadId);
         const status = !final ? "idle" : !o.signal ? "active" : await Promise.race([final.ended, new Promise<string>((_, no) => o.signal?.addEventListener("abort", () => no(o.signal!.reason)))]);
-        return { projectId: "proj_web", status, archivedAt: null };
+        return { projectId: "proj_web", status, archivedAt: null, environmentId: worktree && o.threadId === "thr_w" ? "env_w" : null };
       },
       spawn: async (o: { prompt: string; parentThreadId?: string; parentNotifications?: string }) => {
         let finish!: (status: string) => void;
@@ -157,7 +158,7 @@ function setup(t: TestContext) {
       },
       output: async (o: { threadId: string }) => ({ output: finals.find(x => x.id === o.threadId)!.output }),
       stop: async (o: { threadId: string }) => void stopped.push(o.threadId), archive: async () => {},
-      queuedMessages: { list: async () => [] } }, projects: { get: async (o: { projectId: keyof typeof paths }) => ({ sources: [{ isDefault: true, hostId: "host", path: paths[o.projectId] }] }) } },
+      queuedMessages: { list: async () => [] } }, environments: { get: async () => ({ path: worktree, isWorktree: true, branchName: "bb/work" }) }, projects: { get: async (o: { projectId: keyof typeof paths }) => ({ sources: [{ isDefault: true, hostId: "host", path: paths[o.projectId] }] }) } },
   };
   const start = () => backlogService(bb as unknown as BbPluginApi, {
     specialists: async () => ({ mode: "suggest", skills: [] }), capacity: () => true, stopManaged: async () => stopWorker(), stopJob: async () => stopWorker(),
@@ -248,6 +249,15 @@ function setup(t: TestContext) {
       records.set(job.ticket, { implementer: { threadId: "thr_w" }, branch: "bb/work", baseCommit: "1", queuedAt: `run ${jobs.length}`,
         outcome: { kind: "changes", updated: true }, rounds: [{ pass: false }] } as unknown as RunRecord);
       busy = null;
+    },
+    /** The same, with a worktree whose last commit came after the last review. */
+    changedAfterReview() {
+      const path = worktree = join(root, "worktree");
+      const git = (...args: string[]) => execFileSync("git", ["-C", path, "-c", "user.name=Test", "-c", "user.email=test@example.com", "-c", "commit.gpgsign=false", ...args], { encoding: "utf8" }).trim();
+      execFileSync("git", ["init", "-q", "-b", "bb/work", path]);
+      const [baseCommit, commit] = ["Base", "Reviewed", "Newer"].map(message => { git("commit", "-q", "--allow-empty", "-m", message); return git("rev-parse", "HEAD"); });
+      this.changesRequested();
+      Object.assign(records.get(jobs.at(-1)!.ticket)!, { baseCommit, rounds: [{ pass: false, commit }] });
     },
     /** The current run ends without a commit. */
     failed() {
@@ -1680,6 +1690,23 @@ test("a fix whose review does not pass needs the user and names the check", asyn
   assert.deepEqual(await f.sync(), { state: "Needs you", line: "Checks still fail on PR #100: test" });
   assert.equal((await f.queued(2)).length, 2);
   assert.deepEqual(f.titles(), ["needs you"]);
+});
+
+test("commits after the last review of a failed fix do not hide what is wrong with the PR", async t => {
+  const f = await single(t);
+  f.hub.checks(100, FAILED);
+  await f.sync();
+  await f.queued(2);
+  f.changedAfterReview();
+  assert.deepEqual(await f.sync(), { state: "Needs you", line: "Checks still fail on PR #100: test" });
+  assert.equal((await f.ticket(f.a)).syncNote, "Awaiting re-review");
+  assert.equal((await f.queued(2)).length, 2);
+  assert.deepEqual(f.titles(), ["needs you"]);
+  f.hub.checks(100, { runs: [{}] });
+  f.hub.conflicts(100, true);
+  assert.deepEqual(await f.sync(), { state: "Needs you", line: "PR #100 still has conflicts" });
+  f.hub.conflicts(100, false);
+  assert.deepEqual(await f.sync(), READY);
 });
 
 test("one fix is tried also when Ting asks twice at once or restarts", async t => {
