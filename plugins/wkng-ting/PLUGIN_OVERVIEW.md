@@ -193,7 +193,7 @@ or marking it Done, drops the reviewed commit and Retry starts over. On a GitHub
 ### Final review
 
 When every ticket in a spec with two or more tickets is Done, one fresh reviewer reads the spec and the whole change in all its
-PRs. It looks only for tickets that clash and parts of the spec nobody built, and changes nothing. It runs in a thread under the
+PRs. Deleting tickets until one is left does not skip a review that already started once. It looks only for tickets that clash and parts of the spec nobody built, and changes nothing. It runs in a thread under the
 spec's thread without waking it. Final reviews run one at a time across all specs and use none of the three slots.
 
 - A problem sends its own ticket back with the finding, to be fixed and reviewed as usual. If that ticket's PR is already merged, or
@@ -202,7 +202,8 @@ spec's thread without waking it. Final reviews run one at a time across all spec
   marking it Done turns it down.
 - When a request is turned down without new code, the spec needs you until you choose **Accept without changes**. An agent can
   close a ticket, but cannot accept that.
-- A pass counts only for the commits it reviewed. After new code the review runs again and looks at what changed.
+- A pass counts only for the commits and base branch it reviewed. After new code the review runs again and looks at what changed.
+  A PR that targets another base branch than the project's settings stops the spec.
 - A reviewer that is cut off is replaced once. After that, after five final reviews without a pass, or when you choose
   **Stop spec**, the spec stops. **Run final review** or **Start spec** lets it go on.
 

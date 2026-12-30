@@ -36,8 +36,8 @@ export type SpecFacts = Tickets & {
   session: { paused: boolean; halted: "user" | "blocked" | null; remaining: number; queue: number[]; message: string } | null;
   /** Set while too few tokens are left to start a ticket. */
   lowTokens: { left: number; resetsAt: string | null } | null;
-  /** `stopped`: why it does not go on without the user. `turnedDown`: its findings were closed without new code. `passed` holds only for the commits the PRs have now. */
-  finalReview: "running" | "passed" | "turnedDown" | { stopped: string } | null;
+  /** `stopped`: why it does not go on without the user. `due`: one ran before and the code needs another. `turnedDown`: its findings were closed without new code. `passed` holds only for the commits the PRs have now. */
+  finalReview: "running" | "passed" | "turnedDown" | "due" | { stopped: string } | null;
 };
 
 const named = (t: StoredTicket) => `“${t.title}”`;
@@ -194,9 +194,9 @@ export function specState(facts: SpecFacts): { state: SpecState; line: string } 
   if (finished) {
     const broken = open.map(pullProblem).find(Boolean);
     if (broken) return { state: "Fixing checks", line: broken };
-    if (tickets.length > 1 && facts.finalReview !== "passed")
-      return { state: "Final review", line: facts.finalReview ? `Checking that the ${tickets.length} tickets work together`
-        : `All ${tickets.length} tickets are Done. The final review has not run yet` };
+    if (facts.finalReview === "running") return { state: "Final review", line: tickets.length > 1 ? `Checking that the ${tickets.length} tickets work together` : "Checking the whole spec" };
+    if (facts.finalReview === "due" || (tickets.length > 1 && !facts.finalReview))
+      return { state: "Final review", line: `${tickets.length > 1 ? `All ${tickets.length} tickets are` : "The ticket is"} Done. The final review has not run yet` };
     const unknown = open.find(p => p.checks !== "passing");
     if (unknown) return { state: "Fixing checks", line: `Waiting for checks on PR #${unknown.number}` };
     return { state: "Ready to merge", line: open.length === 1 ? `PR #${open[0]!.number} is ready to merge`

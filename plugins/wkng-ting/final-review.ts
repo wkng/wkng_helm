@@ -88,15 +88,18 @@ export function createFinalReviews(bb: BbPluginApi, store: ReturnType<typeof cre
   let draining = false, again = false, disposed = false;
   const tries = new Map<number, number>();
 
+  /** A PR that is pointed at another base branch counts as one nobody reviewed. */
+  const reviewKey = (url: string, base: string) => `${url.toLowerCase()} into ${base}`;
   /** The latest commit of each PR, or null while one is unknown. */
   function heads(s: Plan) {
     const pulls = store.pullsOf(s);
-    return pulls.every(p => p.head) ? Object.fromEntries(pulls.map(p => [p.url.toLowerCase(), p.head!])) : null;
+    return pulls.every(p => p.head && p.target) ? Object.fromEntries(pulls.map(p => [reviewKey(p.url, p.target!), p.head!])) : null;
   }
   const same = (a: Record<string, string>, b: Record<string, string> | null) =>
-    !!b && Object.keys(a).length === Object.keys(b).length && Object.entries(a).every(([url, commit]) => b[url] === commit);
+    !!b && Object.keys(a).length === Object.keys(b).length && Object.entries(a).every(([key, commit]) => b[key] === commit);
 
-  const finished = (s: Plan) => s.tickets.length > 1 && s.tickets.every(t => t.status === "done" && !ops.busy(t));
+  /** A spec with one ticket needs no final review, unless one started before its other tickets were deleted. */
+  const finished = (s: Plan) => (s.tickets.length > 1 || (s.tickets.length === 1 && !!store.finalReviewOf(s.id))) && s.tickets.every(t => t.status === "done" && !ops.busy(t));
   /** The code is what the last review passed. */
   const settled = (s: Plan, r: FinalReview | null) => r?.status === "passed" && same(r.reviewed, heads(s));
   /**
@@ -104,7 +107,7 @@ export function createFinalReviews(bb: BbPluginApi, store: ReturnType<typeof cre
    * too, so only the user can accept it.
    */
   const turnedDown = (s: Plan, r: FinalReview | null) => r?.status === "findings" && same(r.reviewed, heads(s))
-    && s.tickets.length > 0 && s.tickets.every(t => t.status === "done" && !ops.busy(t));
+    && finished(s);
   /** Why the review does not go on without the user. */
   function halted(s: Plan, r: FinalReview | null) {
     if (!r || r.status === "running") return null;
@@ -118,13 +121,13 @@ export function createFinalReviews(bb: BbPluginApi, store: ReturnType<typeof cre
     return finished(s) && pulls.some(p => p.state === "open") && !pulls.some(p => p.state === "closed") && !settled(s, r) && !turnedDown(s, r);
   }
 
-  function fact(s: Plan): "running" | "passed" | "turnedDown" | { stopped: string } | null {
+  function fact(s: Plan): "running" | "passed" | "turnedDown" | "due" | { stopped: string } | null {
     const r = store.finalReviewOf(s.id);
     if (r?.status === "running") return "running";
     if (finished(s) && settled(s, r)) return "passed";
     if (turnedDown(s, r)) return "turnedDown";
     const stopped = halted(s, r);
-    return stopped ? { stopped } : null;
+    return stopped ? { stopped } : r && finished(s) ? "due" : null;
   }
 
   // shortcut: one final review at a time over all specs; run one per spec if they start to wait for each other.
@@ -190,22 +193,24 @@ export function createFinalReviews(bb: BbPluginApi, store: ReturnType<typeof cre
     const read = await Promise.all(pulls.map(async p => {
       const { project, githubToken, base: expected } = await ops.destination(p, id);
       const { state, head, branch, base, baseCommit } = await pullState(p.repository, githubToken, p.number);
-      store.savePullState(p.repository, p.number, state, head);
-      // Whoever can edit the PR picks its base. Compared with the wrong one, changes would stay out of the review.
-      if (state === "open" && base !== expected) throw new FinalReviewRefused(`PR #${p.number} targets ${base}, expected ${expected}.`);
-      return { url: p.url.toLowerCase(), project, githubToken, repository: p.repository, number: p.number, merged: state === "merged", branch, base, baseCommit, tip: head };
+      store.savePullState(p.repository, p.number, state, head, base);
+      return { key: reviewKey(p.url, base), expected, project, githubToken, repository: p.repository, number: p.number, merged: state === "merged", branch, base, baseCommit, tip: head };
     }));
     signal.throwIfAborted();
     const s = plan(id);
     if (!s || !due(s)) return null;
+    // Whoever can edit the PR picks its base. Compared with the wrong one, changes would stay out of the review.
+    // Checked once every PR is saved, so the refusal holds until one of them changes.
+    const moved = read.find(c => c.base !== c.expected);
+    if (moved) throw new FinalReviewRefused(`PR #${moved.number} targets ${moved.base}, expected ${moved.expected}.`);
     const last = before ?? none;
     // The reviewer's own worktree starts from an open PR, so that one comes first.
-    const changes = read.map(({ url, ...c }) => ({ ...c, since: last.reviewed[url] ?? null })).sort((a, b) => Number(a.merged) - Number(b.merged));
+    const changes = read.map(({ key, expected: _, ...c }) => ({ ...c, since: last.reviewed[key] ?? null })).sort((a, b) => Number(a.merged) - Number(b.merged));
     const fetched: FetchedChange[] = [];
     for (const c of changes) fetched.push(await ops.fetch(c, signal));
     signal.throwIfAborted();
     tries.delete(id);
-    const row: FinalReview = { ...last, status: "running", started: Object.fromEntries(read.map(c => [c.url, c.tip])), thread: null, reason: null };
+    const row: FinalReview = { ...last, status: "running", started: Object.fromEntries(read.map(c => [c.key, c.tip])), thread: null, reason: null };
     store.saveFinalReview(id, row);
     ops.changed();
     return { s, row, changes, fetched };

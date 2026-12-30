@@ -102,6 +102,8 @@ export const migrations = [
   "ALTER TABLE tickets ADD COLUMN oldRun TEXT",
   // A spec's final review as JSON.
   "CREATE TABLE final_reviews (spec INTEGER PRIMARY KEY REFERENCES specs(id) ON DELETE CASCADE, review TEXT NOT NULL)",
+  // The branch the PR merges into, as GitHub last said.
+  "ALTER TABLE pull_states ADD COLUMN target TEXT",
 ];
 
 /** A spec's run as it is stored. `ask`: the user chose one ticket. `remaining`: tickets it has yet to start. */
@@ -110,7 +112,7 @@ export const savedRun = z.object({
   paused: z.boolean(), halted: z.enum(["user", "blocked"]).nullable(), message: z.string(),
 });
 export type SavedRun = z.infer<typeof savedRun>;
-/** Commits by the URL of their PR, in lower case. */
+/** Commits by `reviewKey`. */
 const commits = z.record(z.string(), z.string());
 /** The final review of a spec. `findings` is a review that found problems or missing parts. */
 export const finalReview = z.object({
@@ -572,9 +574,9 @@ export function createBacklog(db: Database, busy: (ticket: StoredTicket) => bool
   /** The PRs that ship a spec, with what GitHub last said about them. */
   function pullsOf(plan: ReturnType<typeof list>[number]) {
     return specPulls(plan).map(p => {
-      const row = db.prepare("SELECT state, head FROM pull_states WHERE repository=? AND number=?").get(p.repository, p.number);
-      const saved = row == null ? { state: p.state, head: null } : z.object({ state: z.enum(["open", "merged", "closed"]), head: z.string().nullable() }).parse(row);
-      return { ...p, state: p.state === "merged" ? p.state : saved.state, head: saved.head };
+      const row = db.prepare("SELECT state, head, target FROM pull_states WHERE repository=? AND number=?").get(p.repository, p.number);
+      const saved = row == null ? { state: p.state, head: null, target: null } : z.object({ state: z.enum(["open", "merged", "closed"]), head: z.string().nullable(), target: z.string().nullable() }).parse(row);
+      return { ...p, state: p.state === "merged" ? p.state : saved.state, head: saved.head, target: saved.target };
     });
   }
   /** The PR that ships a Done ticket's work, while it is not merged. A ticket's own PR may only lead into the spec PR. */
@@ -584,8 +586,8 @@ export function createBacklog(db: Database, busy: (ticket: StoredTicket) => bool
     const own = pulls.find(p => p.url.toLowerCase() === t.pr!.toLowerCase());
     return (own ? [own] : pulls.filter(p => inRepository(t.pr, p.repository))).find(p => p.state !== "merged")?.url ?? null;
   }
-  function savePullState(repository: string, number: number, state: "open" | "merged" | "closed", head: string) {
-    db.prepare("INSERT INTO pull_states(repository,number,state,head) VALUES(?,?,?,?) ON CONFLICT DO UPDATE SET state=excluded.state, head=excluded.head").run(repository, number, state, head);
+  function savePullState(repository: string, number: number, state: "open" | "merged" | "closed", head: string, target: string) {
+    db.prepare("INSERT INTO pull_states(repository,number,state,head,target) VALUES(?,?,?,?,?) ON CONFLICT DO UPDATE SET state=excluded.state, head=excluded.head, target=excluded.target").run(repository, number, state, head, target);
   }
   function finalReviewOf(id: number): FinalReview | null {
     const row = db.prepare("SELECT review FROM final_reviews WHERE spec=?").get(id);

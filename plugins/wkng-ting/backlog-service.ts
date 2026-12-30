@@ -357,9 +357,9 @@ export function backlogService(bb: BbPluginApi, ops: {
         try {
           const { code, githubToken } = await destination(project);
           if (code.repository.toLowerCase() !== p.repository.toLowerCase()) throw Error("The project uses another repository.");
-          const { state, head } = await pullState(p.repository, githubToken, p.number);
-          if (state === p.state && head === p.head) continue;
-          store.savePullState(p.repository, p.number, state, head);
+          const { state, head, base } = await pullState(p.repository, githubToken, p.number);
+          if (state === p.state && head === p.head && base === p.target) continue;
+          store.savePullState(p.repository, p.number, state, head, base);
           changed();
           manager.refresh();
         } catch (e) {

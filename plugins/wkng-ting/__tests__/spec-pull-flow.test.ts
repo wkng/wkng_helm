@@ -1154,6 +1154,35 @@ test("a PR that was pointed at another base branch gets no final review", async 
   assert.match(state.line, /targets other, expected main/);
 });
 
+test("a pass does not hold after the PR is pointed at another base branch", async t => {
+  const f = await finished(t);
+  (await f.reviewers(1)).end(PASS);
+  await f.settle();
+  f.hub.pulls[0]!.base.ref = "other";
+  await f.reconcile();
+  await f.settle();
+  await f.reviewers(1);
+  const { state } = await f.board();
+  assert.equal(state.state, "Stopped");
+  assert.match(state.line, /targets other, expected main/);
+});
+
+test("deleting tickets until one is left does not skip a final review that had findings", async t => {
+  const f = await finished(t);
+  (await f.reviewers(1)).end(problem(f.b));
+  await f.queued(3);
+  await f.handlers.stopTicket({ id: f.b });
+  const { id, branch } = await f.board();
+  await f.handlers.deleteBacklogItem({ kind: "ticket", spec: id, id: f.b, revision: (await f.ticket(f.b)).revision });
+  f.hub.land(branch, "A commit pushed by hand");
+  await f.reconcile();
+  const again = await f.reviewers(2);
+  assert.equal((await f.board()).state.state, "Final review");
+  again.end(PASS);
+  await f.settle();
+  assert.notEqual((await f.board()).state.state, "Final review");
+});
+
 test("marking a sent-back ticket Done does not pass the final review", async t => {
   const f = await finished(t);
   (await f.reviewers(1)).end(problem(f.a));

@@ -61,6 +61,7 @@ const table: [name: string, facts: Partial<SpecFacts>, state: string, line: stri
   ["all Done, before the final review", { tickets: allDone, pulls: [pull()] }, "Final review", /2 tickets/],
   ["the final review runs", { tickets: allDone, pulls: [pull({ checks: "pending" })], finalReview: "running" }, "Final review", "Checking that the 2 tickets work together"],
   ["a final review that stopped", { tickets: allDone, pulls: [pull()], finalReview: { stopped: "The final review was stopped" } }, "Stopped", "The final review was stopped"],
+  ["one ticket left after a final review had findings", { tickets: [done(1)], pulls: [pull()], finalReview: "due" }, "Final review", "The ticket is Done. The final review has not run yet"],
   ["a finding closed without new code", { tickets: allDone, pulls: [pull()], finalReview: "turnedDown" }, "Needs you", /closed without new code/],
   ["too many final reviews, with a ticket sent back", { tickets: [done(1), ticket(2, { finding: "Wrong total" })], pulls: [pull()], finalReview: { stopped: "Still had problems after 5 final reviews" } }, "Stopped", /5 final reviews/],
   ["a ticket the final review asks for", { tickets: [done(1), done(2), ticket(3, { status: "todo", finding: "Missing" })], pulls: [pull()] }, "Needs you", "“Ticket 3”: The final review asks for this ticket"],
