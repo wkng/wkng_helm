@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import assert from "node:assert/strict";
@@ -26,7 +26,7 @@ function project(t: TestContext) {
         commit(files: Record<string, string>) {
           for (const [name, text] of Object.entries(files)) writeFileSync(join(path, name), text);
           sh(path, "add", ".");
-          sh(path, "commit", "-q", "-m", Object.keys(files).join(" "));
+          sh(path, "commit", "-q", "-m", Object.keys(files).join(" ") || "work");
           return this.head();
         },
         merge(commit: string) { sh(path, "merge", "-q", "--no-ff", "--no-edit", commit); return this.head(); },
@@ -168,4 +168,40 @@ test("a pull request whose history was rewritten shows everything as other chang
   const head = p.worktree("new", p.main).commit({ "one.ts": "1\n", "two.ts": "2\n" });
   const groups = await pullChanges(p.dir, { head, baseCommit: p.main, trunk: "main", ignoreWhitespace: false, tickets: [{ id: 1, ranges: [{ base: p.main, tip: old }], done: true }] });
   assert.deepEqual(groups.map(g => [g.ticket, paths(g.files)]), [[null, ["one.ts", "two.ts"]]]);
+});
+
+test("a file's own text can't pass for another file's changes", async t => {
+  const p = project(t);
+  const fake = "diff --git a/a.txt b/a.txt";
+  const tip = p.worktree("one", p.main).commit({ "a.txt": "a\nreal\n", "z.txt": ["\r", "\u2028", "\u2029"].map(end => `x${end}${fake}\n`).join("") });
+  const shown = await ticketChanges(p.dir, { ...options, ranges: [{ base: p.main, tip }] });
+  assert.deepEqual(shown.map(f => [f.path, f.patches!.length]), [["a.txt", 1], ["z.txt", 1]]);
+  assert.match(shown[0]!.patches![0]!, /\n\+real\n$/);
+  assert.equal(shown[1]!.patches![0]!.split(fake).length, 4);
+});
+
+test("a file replaced by a link shows both what went and what came", async t => {
+  const p = project(t);
+  const work = p.worktree("one", p.main);
+  rmSync(join(work.path, "a.txt"));
+  symlinkSync("elsewhere", join(work.path, "a.txt"));
+  const [file] = await ticketChanges(p.dir, { ...options, ranges: [{ base: p.main, tip: work.commit({}) }] });
+  assert.equal(file!.changeKind, "type_changed");
+  assert.match(file!.patches![0]!, /\n-a\n/);
+  assert.match(file!.patches![1]!, /\n\+elsewhere\n/);
+});
+
+test("a submodule's new commit shows, also when the repository asks git to ignore it", async t => {
+  const p = project(t);
+  const work = p.worktree("one", p.main);
+  const link = (commit: string) => {
+    sh(work.path, "update-index", "--add", "--cacheinfo", `160000,${commit},lib`);
+    sh(work.path, "commit", "-q", "-m", "lib");
+    return work.head();
+  };
+  work.commit({ ".gitmodules": '[submodule "lib"]\n\tpath = lib\n\turl = ./lib\n\tignore = all\n' });
+  const base = link("1".repeat(40));
+  const [file, ...rest] = await ticketChanges(p.dir, { ...options, ranges: [{ base, tip: link("2".repeat(40)) }] });
+  assert.deepEqual([file!.path, rest.length], ["lib", 0]);
+  assert.match(file!.patches![0]!, /\n-Subproject commit 1+\n\+Subproject commit 2+\n$/);
 });

@@ -106,6 +106,8 @@ function objects(bare: string) {
 
 async function readDiff(bare: string, from: string, to: string, ignoreWhitespace: boolean): Promise<FileChange[]> {
   const diff = (...args: string[]) => runGit(["--git-dir", bare, "diff", "--find-renames", "--no-ext-diff", "--no-textconv", "--no-abbrev",
+    // The repository's .gitmodules can ask git to leave submodules out.
+    "--ignore-submodules=none", "--submodule=short",
     ...(ignoreWhitespace ? ["--ignore-all-space"] : []), ...args]);
   const counts = new Map<string, { additions: number; deletions: number; binary: boolean }>();
   const stats = (await diff("--numstat", "-z", from, to, "--")).split("\0");
@@ -138,12 +140,14 @@ async function readDiff(bare: string, from: string, to: string, ignoreWhitespace
   if (shown.length) {
     const skipped = files.filter(f => !shown.includes(f)).flatMap(f => [f.path, ...(f.previousPath ? [f.previousPath] : [])]);
     const patch = await diff("--patch", from, to, "--", ":(top)", ...skipped.map(path => `:(top,exclude,literal)${path}`));
-    // Every line of a file's content starts with a space, + or -, so this only matches headers.
-    const patches = new Map(patch.split(/^(?=diff --git )/m).map(text => [text.slice(0, text.indexOf("\n")), text]));
-    for (const file of shown) {
-      const text = patches.get(file.header);
-      file.patches = text === undefined ? null : [text];
+    // Every line of a file's content starts with a space, + or -, so this only matches headers. Not ^, which also matches after \r and U+2028.
+    // A file that became a link has two patches with the same header: one that removes it and one that adds it.
+    const patches = new Map<string, string[]>();
+    for (const text of patch.split(/(?<=\n)(?=diff --git )/)) {
+      const header = text.slice(0, text.indexOf("\n"));
+      patches.set(header, [...patches.get(header) ?? [], text]);
     }
+    for (const file of shown) file.patches = patches.get(file.header) ?? null;
   }
   return files.map(({ header: _, ...file }) => file);
 }

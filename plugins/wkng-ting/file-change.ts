@@ -10,7 +10,7 @@ export const fileChange = z.object({
   binary: z.boolean(),
   /** Changes when the file's content does, so a Viewed mark lapses. */
   revision: z.string(),
-  /** One patch per run that touched the file, oldest first. Null when it is too large to show. */
+  /** One patch per run that touched the file, oldest first; two for a run that made it a link. Null when it is too large to show. */
   patches: z.array(z.string()).nullable(),
 });
 export type FileChange = z.infer<typeof fileChange>;

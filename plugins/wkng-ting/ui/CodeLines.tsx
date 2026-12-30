@@ -26,7 +26,7 @@ export function Notice({ children }: { children: ReactNode }) {
   return <p className={cn("px-4 py-3 text-[13px] leading-5", secondary)}>{children}</p>;
 }
 
-/** `patches`: one per run that touched the file. `ask` is missing where the page is read-only. */
+/** `patches`: one per run that touched the file, or two when it became a link. `ask` is missing where the page is read-only. */
 export const CodeLines = memo(function CodeLines({ path, patches, notes, view, ask }: { path: string; patches: readonly string[]; notes: readonly Note[]; view: View; ask: Ask | undefined }) {
   const runs = useMemo(() => patches.map(patchLines), [patches]);
   // A note belongs to the newest lines that have its number.
@@ -37,7 +37,7 @@ export const CodeLines = memo(function CodeLines({ path, patches, notes, view, a
       {lost.map(({ note }, i) => <ReviewerNote key={i}>Line {note.line}: {note.text}</ReviewerNote>)}
       {runs.map((lines, i) => (
         <div key={i}>
-          {i > 0 && <p className={cn("px-4 pt-3 pb-1 text-[13px] leading-5", secondary)}>Changed again after it was sent back</p>}
+          {i > 0 && <p className={cn("px-4 pt-3 pb-1 text-[13px] leading-5", secondary)}>Another change to this file</p>}
           {lines.length ? <Lines path={path} lines={lines} notes={placed.filter(p => p.run === i).map(p => p.note)} view={view} ask={ask} /> : <Notice>No lines changed.</Notice>}
         </div>
       ))}
