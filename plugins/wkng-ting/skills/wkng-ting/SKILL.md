@@ -143,17 +143,22 @@ After publishing tickets or when asked to coordinate an existing spec, run
 Ask “Should I ask before each ticket, or run these automatically until blocked or finished?”
 Default to asking. Planning approval alone never starts work.
 
+Only the user can approve, on the Ting page. No command can. `show-plan` gives `approved` for the spec and for each ticket.
+Until both are true, `spec-workflow`, `review-ticket` and `retry-ticket` are refused. Ask the user to open the spec in Ting
+and choose **Start spec**, which approves the tickets it starts, or **Implement** on one ticket. Any change to the spec or a ticket needs approval again.
+
 Starting a workflow checks the approved revisions and dependencies and queues the first ticket at once.
 Check the dependency graph before requesting it, then end the turn.
 Do not start a second workflow. Ting runs the queue, workers, review and publication.
 
-After explicit human approval, use the actual IDs and revisions from show-plan.
+For approved work, use the actual IDs and revisions from show-plan.
 For example, for spec revision 4 and ticket 38 revision 2 use
 `bb wkng-ting spec-workflow --mode next --revision 4 --tickets 38:2`.
 For an approved set use `bb wkng-ting spec-workflow --mode auto --revision 4 --tickets 38:2,39:1`.
 Only add `--parallel 2` or `--parallel 3` on request. Exclude attempted, human,
 unassigned or blocked work. Use `--mode pause` to drain current work and
-`--mode stop` to cancel this spec run. A restart needs fresh approval.
+`--mode stop` to cancel this spec run. After bb restarts, an active run continues by itself if nothing changed since
+the approval. A paused or stopped run does not.
 Ting sends the user a notification when a run stops or is complete. Ping them yourself for a big decision that
 does not stop the run, as the manager report describes.
 On a manager report, summarize PRs and blockers and ask the user before the

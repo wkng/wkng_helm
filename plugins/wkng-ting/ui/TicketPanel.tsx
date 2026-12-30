@@ -36,7 +36,7 @@ export function TicketPanel({
   onClose,
 }: {
   input: Key;
-  shared?: { detail: Detail; specialists: string[]; actions: ReactNode; editor?: ReactNode; result: string | null };
+  shared?: { detail: Detail; specialists: string[]; actions: ReactNode; approve(): Promise<void>; editor?: ReactNode; result: string | null };
   specLabel: string;
   canImplement: boolean;
   tab: PanelTab;
@@ -118,7 +118,7 @@ export function TicketPanel({
         (tab === "code" ? (
           <CodeView input={input} canSplit={canPlan(data)} />
         ) : tab === "review" ? (
-          <ReviewTab key={JSON.stringify(input)} synced={shared && (data.status === "review" || data.status === "done" || data.note === "Awaiting re-review") ? data.note : null} done={data.status === "done" && data.pr?.state !== "open"} input={input} pr={shared ? null : data.pr} canRetry={!shared && data.status === "failed"} canResolve={data.status === "failed" && data.location.kind === "local"} onClose={onClose} />
+          <ReviewTab key={JSON.stringify(input)} approve={shared?.approve} synced={shared && (data.status === "review" || data.status === "done" || data.note === "Awaiting re-review") ? data.note : null} done={data.status === "done" && data.pr?.state !== "open"} input={input} pr={shared ? null : data.pr} canRetry={!shared && data.status === "failed"} canResolve={data.status === "failed" && data.location.kind === "local"} onClose={onClose} />
         ) : tab === "evidence" ? (
           <EvidenceTab key={JSON.stringify(input)} input={input} />
         ) : tab === "run" ? (

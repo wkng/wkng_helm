@@ -354,6 +354,11 @@ export default async function plugin(bb: BbPluginApi) {
         return resolve();
       };
       const prior = job.reviewOnly;
+      const cutOff = job.carryOn;
+      if (cutOff) {
+        const owner = await bb.sdk.threads.get({ threadId: cutOff.implementer!.threadId, signal });
+        if (owner.projectId !== job.project || owner.archivedAt != null) throw new Error("The implementation thread is no longer available to continue.");
+      }
       if (prior) {
         const owner = await bb.sdk.threads.get({ threadId: prior.implementer!.threadId, signal });
         if (owner.status !== "idle" || owner.projectId !== job.project || owner.archivedAt != null)
@@ -365,7 +370,9 @@ export default async function plugin(bb: BbPluginApi) {
         { interfaceCheck: interfaceCheck((await savedTracker(job.project))?.specialists, specialists), skills: await skillsFor(job.project, prior && !job.specPr ? ["reviewSkill"] : ["ticketSkill", "reviewSkill"]), captureRules: (await requireTracker(job.project)).evidence === "automatic" ? evidenceRules : undefined, specialists: await specialistsFor(job.project, specialists ?? []), maxIssues: MAX_ISSUES_CAP, baseBranch: job.trunk ?? (job.tracker.kind === "markdown" ? job.tracker.baseBranch : BASE_BRANCH), implementerTimeoutMs: 2 * 60 * 60_000, fixTimeoutMs: 60 * 60_000, reviewerTimeoutMs: 45 * 60_000 },
         { ticket: job.ticket, spec: job.spec },
         signal,
-        { notes: job.notes ?? undefined, resume: !!job.resume, specPr: job.specPr, reviewOnly: prior && {
+        { notes: job.notes ?? undefined, resume: !!job.resume, specPr: job.specPr, carryOn: cutOff && {
+          threadId: cutOff.implementer!.threadId, base: cutOff.baseCommit!, rounds: cutOff.rounds,
+        }, reviewOnly: prior && {
           threadId: prior.implementer!.threadId, branch: prior.branch!, base: prior.baseCommit!, previousRounds: prior.rounds.length, interfaceReview: interfaceReview(prior.rounds),
         } },
       );
@@ -857,8 +864,7 @@ export default async function plugin(bb: BbPluginApi) {
         stop: cliCommand({
           summary: "Stop every run and clear the queue: stops their threads and removes GitHub issues' in-progress labels",
           async run() {
-            shared.manager.dispose();
-            bb.rpc.experimental_invalidate(["backlog"]);
+            shared.stopRuns();
             if (!active.size && !queued().length) return { exitCode: 0, stdout: "No run in progress." };
             await stopAll();
             return { exitCode: 0, stdout: "Stopping. Check with: bb wkng-ting status" };
@@ -903,6 +909,7 @@ export default async function plugin(bb: BbPluginApi) {
       },
       log,
     });
+    if (recovered) await shared.resume();
   });
 
   bb.background.schedule("nightly", "0 2 * * *", async () => {

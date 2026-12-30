@@ -3,10 +3,10 @@
 import { ticketSections } from "./board.ts";
 import { INTERFACE_SKILL, noSpecialists, type ExecutionSkills, type InterfaceCheck, type Specialists } from "./execution-skills.ts";
 import type { ticketStack } from "./stack.ts";
-import { reconcilePrompt, commitNudgePrompt, fixPrompt, implementerPrompt, reviewerPrompt, screenshotNudgePrompt, type EarlierReview } from "./prompts.ts";
+import { carryOnPrompt, reconcilePrompt, commitNudgePrompt, fixPrompt, implementerPrompt, reviewerPrompt, screenshotNudgePrompt, type EarlierReview } from "./prompts.ts";
 import { canMerge, isTerraformState } from "./spec-rules.ts";
 import { WorkerEnded } from "./worker-status.ts";
-import { MAX_REVIEW_ROUNDS, runLabel, type LookLine, type RunEvent, type RunTicket } from "./run-record.ts";
+import { MAX_REVIEW_ROUNDS, runLabel, type LookLine, type RunEvent, type RunRecord, type RunTicket } from "./run-record.ts";
 
 export const SPEC_STOPPED = "spec-stopped";
 export const MAX_ISSUES_CAP = 3;
@@ -310,11 +310,13 @@ export async function runIssue(
     /** Finish the saved publication of an earlier run instead of implementing again. */
     resume?: boolean;
     reviewOnly?: ReviewOnly;
+    /** Continue a run that a restart cut off, with the implementer it had. */
+    carryOn?: CarryOn;
     /** Set: the run adds to its spec's PR instead of opening its own. */
     specPr?: SpecPr | null;
   } = {},
 ): Promise<RunResult> {
-  const result = await runIssueSteps(deps, cfg, id, signal, opts.notes, opts.specPr ?? null, opts.reviewOnly, opts.resume);
+  const result = await runIssueSteps(deps, cfg, id, signal, opts.notes, opts.specPr ?? null, opts.reviewOnly, opts.resume, opts.carryOn);
   const managed = opts.specPr?.managed;
   if (managed) {
     const notes: string[] = [];
@@ -350,6 +352,8 @@ export async function runIssue(
 
 type ReviewOnly = { threadId: string; branch: string; base: string; previousRounds: number; /** An earlier run's review that had the interface check. */ interfaceReview?: EarlierReview };
 
+type CarryOn = { threadId: string; base: string; rounds: RunRecord["rounds"] };
+
 async function runIssueSteps(
   deps: TingDeps,
   cfg: TingConfig,
@@ -359,6 +363,7 @@ async function runIssueSteps(
   specPr: SpecPr | null,
   reviewOnly?: ReviewOnly,
   resume = false,
+  carryOn?: CarryOn,
 ): Promise<RunResult & { pushed?: string }> {
   // A later PR edit or archive failure cannot undo a successful push.
   let pushed: string | undefined;
@@ -459,11 +464,12 @@ async function runIssueSteps(
     }
     await deps.principles(); // a wrong path should not cost an implementation first
     signal.throwIfAborted();
-    const impl = reviewOnly ?? await agents.spawnImplementer(ticket, implementerPrompt(ticket, notes, cfg.skills?.ticketSkill, specialists.implement, cfg.captureRules), from, parent?.parentTip ?? existing?.sha, parent?.anchor);
+    const impl = reviewOnly ?? carryOn ?? await agents.spawnImplementer(ticket, implementerPrompt(ticket, notes, cfg.skills?.ticketSkill, specialists.implement, cfg.captureRules), from, parent?.parentTip ?? existing?.sha, parent?.anchor);
     implId = impl.threadId;
     let base = impl.base;
     deps.record(n, { type: "implementer", threadId: implId });
-    deps.log(`${label} implementer ${implId} started`);
+    deps.log(`${label} implementer ${implId} ${carryOn ? "continues" : "started"}`);
+    if (carryOn) await agents.send(implId, carryOnPrompt());
     if (!reviewOnly) {
       await settled(implId, cfg.implementerTimeoutMs);
       const missing = specialists.implement.length ? unavailableSpecialist(await agents.output(implId), specialists.implement) : null;
@@ -481,15 +487,18 @@ async function runIssueSteps(
     }
 
     /** What each earlier review of this same change found, oldest first. */
-    let earlier: EarlierReview[] = reviewOnly?.interfaceReview ? [reviewOnly.interfaceReview] : [];
-    let interfaceDone = !!reviewOnly?.interfaceReview;
+    const completed = carryOn?.rounds.filter(r => r.finishedAt) ?? [];
+    let earlier: EarlierReview[] = reviewOnly?.interfaceReview ? [reviewOnly.interfaceReview]
+      : completed.map(r => ({ round: r.round, findings: r.findings ?? "" }));
+    let interfaceDone = !!reviewOnly?.interfaceReview || completed.some(r => r.interfaceChecked);
     let interfaceRequested = false;
     /** The last commit whose review was completed. Unset: the next round reviews the whole change. */
     let reviewed: string | undefined;
     /** The change's size when its first review started. */
     let firstLines: number | undefined;
-    const first = reviewOnly ? reviewOnly.previousRounds + 1 : 1;
-    let limit = first + MAX_REVIEW_ROUNDS - 1;
+    const first = reviewOnly ? reviewOnly.previousRounds + 1 : (completed.at(-1)?.round ?? 0) + 1;
+    // A restart does not buy a ticket more reviews, except the one that its last fix still needs.
+    let limit = carryOn ? Math.max(first, MAX_REVIEW_ROUNDS) : first + MAX_REVIEW_ROUNDS - 1;
     let reserved = false;
     let reconciled: string | undefined;
     for (let round = first; round <= limit; round++) {

@@ -4,6 +4,7 @@ import { exportPlan, unmergedPull, type deletion } from "../backlog";
 import { rpcContract } from "../rpc";
 import { approvedSpecialists, defaultSpecialists, INTERFACE_SKILL } from "../execution-skills";
 import { eligible, mergeBefore, runnable } from "../states";
+import { approve } from "./approve";
 import { setupPrompt } from "./setup-prompt";
 import { PANEL_PATH } from "./route";
 import { DocsToggle } from "./DocsToggle";
@@ -136,6 +137,8 @@ export type SharedProps = {
     detail: ReturnType<typeof ticketView>;
     specialists: string[];
     actions: React.ReactNode;
+    /** Approve this ticket and the spec as shown, before starting work on it. */
+    approve(): Promise<void>;
     editor?: React.ReactNode;
     result: string | null;
   };
@@ -168,7 +171,8 @@ function SharedActions({ spec, projects, project, ticket, children }: {
   const { data: slots } = experimental_useRpcQuery({ contract: rpcContract, method: "slots", input: null });
   const run = experimental_useRpcMutation({ contract: rpcContract, method: "runTicket" });
   const stop = experimental_useRpcMutation({ contract: rpcContract, method: "stopTicket" });
-  const error = save.error ?? run.error ?? stop.error;
+  const [refused, setRefused] = useState<Error | null>(null);
+  const error = save.error ?? refused ?? run.error ?? stop.error;
   const editor = (t?: Ticket) => <Editor ticket key={t?.id ?? "new"} initial={t} pending={save.isPending} cancel={() => edit(null)}
     submit={fields => save.mutate({ ...fields, ...(t && { id: t.id, revision: t.revision }), spec: spec.id, project: target || null, status, after, specialists })
       .then(() => edit(null)).catch(() => undefined)}>
@@ -230,8 +234,17 @@ function SharedActions({ spec, projects, project, ticket, children }: {
   const selected = spec.tickets.find(t => "T-" + t.id === ticket);
   const implement = (id: string) => {
     const t = spec.tickets.find(t => "T-" + t.id === id);
-    if (t && !run.isPending) void run.mutate({ id: t.id, revision: t.revision }).catch(() => undefined);
+    if (t && !run.isPending) void approveTicket(t).then(() => run.mutate({ id: t.id, revision: t.revision })).catch(() => undefined);
   };
+  async function approveTicket(t: Ticket) {
+    setRefused(null);
+    try {
+      await approve(spec, [t]);
+    } catch (reason) {
+      setRefused(reason instanceof Error ? reason : Error(String(reason)));
+      throw reason;
+    }
+  }
   const detail = selected && ticketView(spec, selected, projects);
   const alert = error && <p role="alert" className="text-sm text-destructive">{error.message}</p>;
   return children({
@@ -239,7 +252,7 @@ function SharedActions({ spec, projects, project, ticket, children }: {
     add: <Button variant="primary" disabled={!!editing} onClick={() => begin()}>Add ticket</Button>,
     extra: <>{alert}{editing === "new" && editor()}</>,
     panel: selected && detail ? {
-      project: selected.project ?? project, detail, specialists: selected.specialists, result: reviewText(selected, selected.result),
+      project: selected.project ?? project, detail, approve: () => approveTicket(selected), specialists: selected.specialists, result: reviewText(selected, selected.result),
       editor: editing && editing !== "new" && editing.id === selected.id ? <div className="overflow-y-auto p-5">{alert}{editor(editing)}</div> : undefined,
       actions: <>
         <span className="min-w-0 flex-1 truncate text-xs text-muted-foreground">
@@ -320,6 +333,8 @@ function DeleteItem({ project, spec, ticket }: { project: string; spec: Spec; ti
 function Workflow({ spec }: { spec: Spec }) {
   const request = experimental_useRpcMutation({ contract: rpcContract, method: "manageSpec" });
   const [choosing, choose] = useState(false);
+  const [refused, setRefused] = useState<Error | null>(null);
+  const error = refused ?? request.error;
   const [limit, setLimit] = useState(1);
   const session = spec.manager;
   const tickets = spec.tickets.filter(eligible);
@@ -332,9 +347,12 @@ function Workflow({ spec }: { spec: Spec }) {
   if ((!spec.thread && !elsewhere) || (!session && !next && !merge)) return null;
   const control = (action: "start" | "next" | "pause" | "stop") => {
     const selection = action === "next" && next ? [next] : action === "start" ? tickets : [];
-    void request.mutate({ id: spec.id, revision: spec.revision, action, limit,
-      tickets: selection.map(({ id, revision }) => ({ id, revision })) })
-      .then(() => choose(false)).catch(() => undefined);
+    setRefused(null);
+    // Until there is an approval page, starting is what approves the plan.
+    const approved = action === "next" || action === "start" ? approve(spec, selection) : Promise.resolve();
+    void approved.then(() => request.mutate({ id: spec.id, revision: spec.revision, action, limit,
+      tickets: selection.map(({ id, revision }) => ({ id, revision })) }).then(() => choose(false)).catch(() => undefined),
+      reason => setRefused(reason instanceof Error ? reason : Error(String(reason))));
   };
   return <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
     {session && !session.paused ? <>
@@ -355,6 +373,6 @@ function Workflow({ spec }: { spec: Spec }) {
       </div>}
     </>}
     {session && (!session.paused || active) && <Button size="sm" variant="ghost" disabled={request.isPending} onClick={() => control("stop")}>Stop spec</Button>}
-    {request.error && <p className="w-full text-destructive" role="alert">{request.error.message}</p>}
+    {error && <p className="w-full text-destructive" role="alert">{error.message}</p>}
   </div>;
 }

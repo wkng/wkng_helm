@@ -16,7 +16,7 @@ function fixture(approved: Approved = { mode: "suggest", skills: [] }) {
   let status = "idle";
   const bb = {
     storage: { database: () => db, migrate: (_: unknown, sql: string[]) => sql.forEach(s => db.exec(s)) },
-    rpc: { experimental_invalidate() {} },
+    rpc: { experimental_invalidate() {} }, http: { route() {} },
     log: { warn() {} },
     sdk: {
       plugins: { callRpc: async (o: { input: typeof pushes[number] }) => { pushes.push(o.input); return { ok: true, channels: ["mobile"] }; } },
@@ -151,7 +151,7 @@ test("the skill chooses readiness, a project override only affects future ticket
   assert.deepEqual(updated.tickets.map(t => [t.project, t.status, t.after]), [
     ["proj_a", "ready", null], ["proj_b", "todo", null], ["proj_b", "ready", 1],
   ]);
-  await assert.rejects(handlers.runTicket({ id: 3, revision: 1 }), /Waiting for T-1/);
+  await assert.rejects(handlers.runTicket({ id: 3, revision: 1 }), /S-1 is not approved/);
   assert.deepEqual(sent, []);
 });
 

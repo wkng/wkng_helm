@@ -108,20 +108,37 @@ function setup(t: TestContext) {
   let busy: string | null = null;
   const sent: string[] = [];
   const pushes: { title: string; body: string }[] = [];
+  let migrated = 0;
+  let page: (c: unknown) => Promise<Response>;
   const bb = {
     log: { warn() {} },
-    storage: { database: () => db, migrate: (_: unknown, sql: string[]) => sql.forEach(s => db.exec(s)) },
+    http: { route(method: string, path: string, handler: typeof page) { assert.equal(`${method} ${path}`, "POST /approve"); page = handler; } },
+    storage: { database: () => db, migrate(_: unknown, sql: string[]) { sql.slice(migrated).forEach(s => db.exec(s)); migrated = sql.length; } },
     rpc: { experimental_invalidate() {} },
     sdk: { plugins: { callRpc: async (o: { input: typeof pushes[number] }) => { pushes.push(o.input); throw Error("offline"); } }, threads: { send: async (o: { input: { text: string }[] }) => void sent.push(o.input[0]!.text), get: async () => ({ projectId: "proj_web", status: "idle", archivedAt: null }) }, projects: { get: async (o: { projectId: keyof typeof paths }) => ({ sources: [{ isDefault: true, hostId: "host", path: paths[o.projectId] }] }) } },
   };
-  const service = backlogService(bb as unknown as BbPluginApi, {
-    specialists: async () => ({ mode: "suggest", skills: [] }), capacity: () => true, stopManaged: async () => {}, stopJob: async () => {},
+  const start = () => backlogService(bb as unknown as BbPluginApi, {
+    specialists: async () => ({ mode: "suggest", skills: [] }), capacity: () => true, stopManaged: async () => stopWorker(), stopJob: async () => stopWorker(),
     isBusy: (_, t) => t.ticket === busy,
     token: async () => "token",
     requireTracker: async project => ({ kind: "local", code: { repository: project === "proj_api" ? "team/api" : "team/web", githubUser: "me", baseBranch: "main" } }) as unknown as TrackerConfig,
     readRecord: async (_, t) => records.get(t.ticket) ?? null,
     enqueue: async job => { jobs.push(job); busy = job.ticket; },
   });
+  let service = start();
+  /** Ends the current run the way a stop or a restart does, with an implementer at work. */
+  function stopWorker(progress: Partial<RunRecord> = {}) {
+    if (!busy) return;
+    const job = jobs.at(-1)!;
+    records.set(job.ticket, { implementer: { threadId: "thr_w" }, branch: null, baseCommit: "1", queuedAt: 1, notes: job.notes, phase: "done",
+      outcome: { kind: "stopped" }, rounds: [], ...progress } as unknown as RunRecord);
+    busy = null;
+  }
+  /** What the Ting page sends when the user approves. `origin` is missing for anything that is not a browser. */
+  async function approve(input: unknown, origin: string | undefined = "http://127.0.0.1:38886") {
+    const response = await page({ req: { header: (name: string) => name === "origin" ? origin : undefined, json: async () => input } });
+    if (!response.ok) throw Error((await response.json() as { error: string }).error);
+  }
   /** What a worker does after its review passes: commit on the parent, push and open the PR. */
   async function work() {
     const job = jobs.at(-1)!;
@@ -150,10 +167,24 @@ function setup(t: TestContext) {
     busy = null;
     return number;
   }
-  const { handlers } = service;
-  const board = async () => (await handlers.backlog())[0]!;
+  const board = async () => (await service.handlers.backlog())[0]!;
   const ticket = async (id: number) => (await board()).tickets.find(t => t.id === id)!;
-  return { hub, api, db, records, pass, handlers, commands: service.commands, reviewed: service.reviewed, sent, pushes, jobs, work, board, ticket, reconcile: service.reconcile,
+  /** Approve the plan as it is now, or only some of its tickets. */
+  async function approvePlan(ids?: number[]) {
+    const { id, revision, tickets } = await board();
+    await approve({ id, revision, tickets: tickets.filter(t => !ids || ids.includes(t.id)).map(t => ({ id: t.id, revision: t.revision })) });
+  }
+  return { hub, api, db, records, pass, sent, pushes, jobs, work, board, ticket, approve, approvePlan,
+    get handlers() { return service.handlers; }, get commands() { return service.commands; },
+    reviewed: (id: number) => service.reviewed(id), reconcile: () => service.reconcile(), stopRuns: () => service.stopRuns(),
+    /** bb or the plugin restarts: the worker is cut off, and Ting settles its record before it resumes. */
+    async restart(progress?: Partial<RunRecord>, meanwhile: () => Promise<unknown> = async () => {}) {
+      service.manager.dispose();
+      stopWorker(progress);
+      service = start();
+      await meanwhile();
+      await service.resume();
+    },
     /** The current run ends with findings and leaves its commits in the worktree. */
     changesRequested() {
       const job = jobs.at(-1)!;
@@ -161,19 +192,20 @@ function setup(t: TestContext) {
         outcome: { kind: "changes", updated: true }, rounds: [{ pass: false }] } as unknown as RunRecord);
       busy = null;
     },
-    reReview(id: number, spec: number) { return handlers.reReview({ project: "proj_web", spec: `S-${spec}`, ticket: `T-${id}` }); },
+    reReview(id: number, spec: number) { return service.handlers.reReview({ project: "proj_web", spec: `S-${spec}`, ticket: `T-${id}` }); },
     async plan() {
-      const spec = await handlers.saveSpec({ title: "Checkout", body: "", strategy: "stacked" });
-      const add = (title: string) => handlers.saveTicket({ spec: spec.id, title, body: "", project: "proj_web", status: "ready" });
+      const spec = await service.handlers.saveSpec({ title: "Checkout", body: "", strategy: "stacked" });
+      const add = (title: string) => service.handlers.saveTicket({ spec: spec.id, title, body: "", project: "proj_web", status: "ready" });
       return [await add("First"), await add("Second")] as const;
     },
     async shared() {
-      const spec = await handlers.saveSpec({ title: "Checkout", body: "" });
+      const spec = await service.handlers.saveSpec({ title: "Checkout", body: "" });
       return (title: string, project: "proj_web" | "proj_web2" | "proj_api", after: number | null = null) =>
-        handlers.saveTicket({ spec: spec.id, title, body: "", project, status: "ready", after });
+        service.handlers.saveTicket({ spec: spec.id, title, body: "", project, status: "ready", after });
     },
-    async run(id: number) { await handlers.runTicket({ id, revision: (await ticket(id)).revision }); },
-    async set(id: number, status: "todo" | "done") { const { running: _, result: __, ...t } = await ticket(id); return handlers.saveTicket({ ...t, status }); },
+    /** The user clicks Implement. */
+    async run(id: number) { await approvePlan([id]); await service.handlers.runTicket({ id, revision: (await ticket(id)).revision }); },
+    async set(id: number, status: "todo" | "done") { const { running: _, result: __, ...t } = await ticket(id); return service.handlers.saveTicket({ ...t, status }); },
     async done(id: number) { return this.set(id, "done"); },
   };
 }
@@ -286,6 +318,7 @@ test("starting a spec queues its first ticket without a turn in the spec thread"
   await f.commands["create-plan"].run({ ...args, options: { title: "Checkout", body: "Scope" } } as never, ctx);
   await f.commands["add-ticket"].run({ ...args, options: { title: "First", body: "Task", status: "ready" } } as never, ctx);
   const { id, revision, tickets: [first] } = await f.board();
+  await f.approvePlan();
   await f.handlers.manageSpec({ id, revision, action: "next", limit: 1, tickets: [{ id: first!.id, revision: first!.revision }] });
   for (let i = 0; i < 100 && !f.jobs.length; i++) await new Promise(r => setTimeout(r, 10));
   assert.deepEqual(f.jobs.map(j => j.ticket), [`T-${first!.id}`]);
@@ -625,10 +658,191 @@ test("a run that waits for a merge needs you, also when a ticket outside the run
   const { id, revision } = await f.board();
   const add = (title: string, project: string, after: number | null = null) => f.handlers.saveTicket({ spec: id, title, body: "", project, status: "ready", after });
   const a = await add("API", "proj_api"), b = await add("Form", "proj_web", a.id);
+  await f.approvePlan();
   await f.handlers.manageSpec({ id, revision, action: "start", limit: 1, tickets: [a, b].map(t => ({ id: t.id, revision: t.revision })) });
   for (let i = 0; i < 100 && !f.jobs.length; i++) await new Promise(r => setTimeout(r, 10));
   await add("Added later", "proj_web");
   f.pass();
   await f.reconcile();
   assert.deepEqual((await f.board()).state, { state: "Needs you", line: "Merge PR #200 to continue" });
+});
+
+/** A planned spec with two tickets, the second waiting for the first, in the thread that owns it. */
+async function planned(t: TestContext) {
+  const f = setup(t);
+  const args = { positionals: {}, passthrough: [], help: "" };
+  const ctx = { threadId: "thr_spec", projectId: "proj_web" } as never;
+  await f.commands["create-plan"].run({ ...args, options: { title: "Checkout", body: "Scope" } } as never, ctx);
+  await f.commands["add-ticket"].run({ ...args, options: { title: "First", body: "", status: "ready" } } as never, ctx);
+  const first = (await f.board()).tickets[0]!.id;
+  await f.commands["add-ticket"].run({ ...args, options: { title: "Second", body: "", status: "ready", after: first } } as never, ctx);
+  const [a, b] = (await f.board()).tickets.map(x => x.id) as [number, number];
+  const selection = async (ids = [a, b]) => (await f.board()).tickets.filter(x => ids.includes(x.id)).map(x => ({ id: x.id, revision: x.revision }));
+  /** Jobs are queued a moment after the call that causes them. */
+  const queued = async (count: number) => {
+    for (let i = 0; i < 100 && f.jobs.length < count; i++) await new Promise(r => setTimeout(r, 5));
+    await new Promise(r => setTimeout(r, 20));
+    return f.jobs.map(j => j.ticket);
+  };
+  return { ...f, a, b, queued,
+    get handlers() { return f.handlers; }, get commands() { return f.commands; },
+    async start() {
+      await f.approvePlan();
+      const { id, revision } = await f.board();
+      await f.handlers.manageSpec({ id, revision, action: "start", limit: 1, tickets: await selection() });
+    },
+    async control(action: "pause" | "stop") { await f.handlers.manageSpec({ id: (await f.board()).id, revision: 1, action, limit: 1, tickets: [] }); },
+    /** The spec's own thread asks for the whole run. */
+    async workflow() {
+      const { revision } = await f.board();
+      const tickets = (await selection()).map(x => `${x.id}:${x.revision}`).join(",");
+      return f.commands["spec-workflow"].run({ ...args, options: { mode: "auto", revision, tickets } } as never, ctx);
+    },
+    async editSpec(body: string) { const { id, revision, title } = await f.board(); await f.handlers.saveSpec({ id, revision, title, body }); },
+    async editTicket(id: number, body: string) { const { running: _, result: __, ...x } = await f.ticket(id); await f.handlers.saveTicket({ ...x, body }); },
+  };
+}
+
+test("no command or RPC call starts work that the user has not approved on the Ting page", async t => {
+  const f = await planned(t);
+  assert.equal((await f.board()).state.state, "Waiting for approval");
+  const { id, revision, tickets } = await f.board();
+  const all = { id, revision, tickets: tickets.map(x => ({ id: x.id, revision: x.revision })) };
+  await assert.rejects(f.workflow(), /S-1 is not approved.*Ting page.*S-1/);
+  await assert.rejects(f.handlers.manageSpec({ ...all, action: "start", limit: 1 }), /not approved/);
+  await assert.rejects(f.handlers.runTicket(all.tickets[0]!), /not approved/);
+  const retry = { spec: id, ticket: f.a, revision: 1, project: "proj_web", notes: "Again" };
+  await assert.rejects(async () => f.commands["retry-ticket"].run({ options: retry, positionals: {}, passthrough: [], help: "" } as never, {} as never), /not approved/);
+  await assert.rejects(f.approve(all, ""), /Only the Ting page/);
+  assert.ok(!Object.keys(f.handlers).some(name => /approve/i.test(name)));
+  assert.deepEqual(await f.queued(0), []);
+
+  await f.approve(all);
+  assert.equal((await f.board()).state.state, "Ready to run");
+  await f.workflow();
+  assert.deepEqual(await f.queued(1), ["T-1"]);
+});
+
+test("approving a plan that changed meanwhile is refused", async t => {
+  const f = await planned(t);
+  const { id, revision, tickets } = await f.board();
+  await f.editTicket(f.b, "New text");
+  await assert.rejects(f.approve({ id, revision, tickets: tickets.map(x => ({ id: x.id, revision: x.revision })) }), /plan changed/i);
+  await assert.rejects(f.workflow(), /not approved/);
+});
+
+test("a run continues after a restart: the ticket that was cut off in its own thread, then the next, each once", async t => {
+  const f = await planned(t);
+  await f.start();
+  assert.deepEqual(await f.queued(1), ["T-1"]);
+  await f.restart();
+  assert.deepEqual(await f.queued(2), ["T-1", "T-1"]);
+  assert.equal(f.jobs[1]!.carryOn?.implementer?.threadId, "thr_w");
+  f.pass();
+  await f.reconcile();
+  assert.deepEqual(await f.queued(3), ["T-1", "T-1", "T-2"]);
+  assert.equal(f.jobs[2]!.carryOn, undefined);
+  f.pass();
+  await f.restart();
+  await f.reconcile();
+  assert.equal((await f.queued(3)).length, 3);
+});
+
+test("a ticket that was still in line starts afresh after a restart, and one whose worker is unknown stays stopped", async t => {
+  for (const [baseCommit, jobs] of [[null, 2], ["1", 1]] as const) {
+    const f = await planned(t);
+    await f.start();
+    await f.queued(1);
+    await f.restart({ implementer: null, baseCommit });
+    assert.equal((await f.queued(jobs)).length, jobs);
+    assert.equal(f.jobs.at(-1)!.carryOn, undefined);
+    if (jobs === 1) assert.match((await f.board()).state.line, /First.*stopped/);
+  }
+});
+
+test("a run does not continue after a restart when the spec or a ticket changed, and the spec says why", async t => {
+  for (const [change, why] of [["spec", /spec changed after you approved it/i], ["ticket", /T-2 changed after you approved it/]] as const) {
+    const f = await planned(t);
+    await f.start();
+    await f.queued(1);
+    await f.restart({}, () => change === "spec" ? f.editSpec("New scope") : f.editTicket(f.b, "New text"));
+    assert.equal((await f.queued(1)).length, 1);
+    const { state } = await f.board();
+    assert.equal(state.state, "Needs you");
+    assert.match(state.line, why);
+  }
+});
+
+test("a paused or stopped spec stays that way after a restart", async t => {
+  for (const [how, state] of [["pause", "Paused"], ["stop", "Ready to run"], ["all", "Ready to run"]] as const) {
+    const f = await planned(t);
+    await f.start();
+    await f.queued(1);
+    if (how === "all") f.stopRuns(); else await f.control(how);
+    if (how === "pause") { f.pass(); await f.reconcile(); }
+    await f.restart(how === "all" ? {} : undefined);
+    assert.equal((await f.queued(1)).length, 1);
+    if (how === "pause") assert.equal((await f.board()).state.state, state);
+    else assert.equal((await f.ticket(f.a)).state.line, "Stopped, code is saved");
+  }
+});
+
+test("a ticket started on its own continues after a restart, unless the user stopped it or the spec changed", async t => {
+  for (const [how, jobs] of [["nothing", 2], ["stopped", 1], ["spec changed", 1]] as const) {
+    const f = setup(t);
+    const add = await f.shared();
+    const a = await add("First", "proj_web");
+    await f.run(a.id);
+    if (how === "stopped") await f.handlers.stopTicket({ id: a.id });
+    await f.restart({}, async () => {
+      const { id, revision, title } = await f.board();
+      if (how === "spec changed") await f.handlers.saveSpec({ id, revision, title, body: "New scope" });
+    });
+    assert.equal(f.jobs.length, jobs, how);
+    if (how === "spec changed") assert.match((await f.board()).state.line, /spec changed after you approved it/i);
+    await f.restart();
+    assert.equal(f.jobs.length, how === "nothing" ? 3 : jobs, "a ticket that was left stopped does not start at the next restart");
+  }
+});
+
+test("changing the spec stops new starts until the user approves the new text, and running work finishes", async t => {
+  const f = await planned(t);
+  await f.start();
+  await f.queued(1);
+  await f.editSpec("New scope");
+  await f.queued(1);
+  assert.match((await f.board()).state.line, /spec changed after you approved it/i);
+  f.pass();
+  await f.reconcile();
+  assert.equal((await f.ticket(f.a)).state.column, "Done");
+  assert.equal((await f.queued(1)).length, 1);
+  await assert.rejects(f.workflow(), /not approved/);
+  await f.approvePlan([]);
+  const { id, revision } = await f.board();
+  await f.handlers.manageSpec({ id, revision, action: "next", limit: 1, tickets: [{ id: f.b, revision: (await f.ticket(f.b)).revision }] });
+  assert.deepEqual(await f.queued(2), ["T-1", "T-2"]);
+});
+
+test("a ticket added or changed after approval must be approved before it runs", async t => {
+  const f = setup(t);
+  const add = await f.shared();
+  const a = await add("First", "proj_web");
+  await f.approvePlan();
+  const later = await add("Added later", "proj_web");
+  await assert.rejects(f.handlers.runTicket({ id: later.id, revision: later.revision }), /T-2 is not approved/);
+  const changed = await f.handlers.saveTicket({ ...a, body: "More work" });
+  await assert.rejects(f.handlers.runTicket({ id: a.id, revision: changed.revision }), /T-1 is not approved/);
+  await f.run(a.id);
+  assert.equal(f.jobs.length, 1);
+});
+
+test("work that started before approval was stored counts as approved, also with only a run record", async t => {
+  const f = setup(t);
+  const add = await f.shared();
+  const a = await add("Started", "proj_web"), b = await add("Next", "proj_web");
+  f.records.set(`T-${a.id}`, { rounds: [], outcome: { kind: "fail", reason: "The token expired" } } as unknown as RunRecord);
+  await assert.rejects(f.handlers.runTicket({ id: b.id, revision: b.revision }), /not approved/);
+  await f.restart();
+  await f.handlers.runTicket({ id: b.id, revision: b.revision });
+  assert.equal(f.jobs.length, 1);
 });

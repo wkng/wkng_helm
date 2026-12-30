@@ -81,7 +81,28 @@ export const migrations = [
   `CREATE TABLE pull_states (
     repository TEXT NOT NULL COLLATE NOCASE, number INTEGER NOT NULL, state TEXT NOT NULL, PRIMARY KEY(repository, number)
   )`,
+  // The revisions the user approved. Any other revision is a change that nobody has approved yet.
+  "CREATE TABLE spec_approvals (spec INTEGER PRIMARY KEY REFERENCES specs(id) ON DELETE CASCADE, revision INTEGER NOT NULL)",
+  "CREATE TABLE ticket_approvals (ticket INTEGER PRIMARY KEY REFERENCES tickets(id) ON DELETE CASCADE, revision INTEGER NOT NULL)",
+  // A spec's run as JSON, so it can continue after a restart.
+  "CREATE TABLE spec_runs (spec INTEGER PRIMARY KEY REFERENCES specs(id) ON DELETE CASCADE, run TEXT NOT NULL)",
+  // Tickets Ting started and nobody stopped. After a restart, the unfinished ones were cut off.
+  "CREATE TABLE launched_tickets (ticket INTEGER PRIMARY KEY REFERENCES tickets(id) ON DELETE CASCADE)",
+  // Work that started before approval was stored was approved by starting it. Tickets with only a run record follow in approveStarted.
+  `INSERT INTO spec_approvals SELECT id, revision FROM specs
+    WHERE id IN (SELECT spec FROM tickets WHERE pr IS NOT NULL OR status IN ('review','done'))`,
+  "INSERT INTO ticket_approvals SELECT id, revision FROM tickets WHERE spec IN (SELECT spec FROM spec_approvals)",
 ];
+
+/** A spec's run as it is stored. `ask`: the user chose one ticket. `remaining`: tickets it has yet to start. */
+export const savedRun = z.object({
+  limit: z.number(), ask: z.boolean(), remaining: z.array(id), started: z.array(id),
+  paused: z.boolean(), halted: z.enum(["user", "blocked"]).nullable(), message: z.string(),
+});
+export type SavedRun = z.infer<typeof savedRun>;
+/** What the user saw and approved. */
+export const approval = z.object({ ...saved, tickets: z.array(z.object(saved)) });
+export type Approval = z.infer<typeof approval>;
 
 // SQLite holds the list as JSON text.
 const storedRow = z.object({ specialists: z.string() }).loose()
@@ -153,6 +174,9 @@ export function specPulls(plan: StoredSpec & { pulls: SpecPull[]; tickets: Store
   }
   return [...found.values()];
 }
+
+export const notApproved = (what: string, spec: number) =>
+  `${what} is not approved. Only the user can approve it, on the Ting page: open S-${spec}, then choose Start spec or Implement.`;
 
 export function createBacklog(db: Database, busy: (ticket: StoredTicket) => boolean = () => false) {
   function spec(id: number) {
@@ -249,14 +273,17 @@ export function createBacklog(db: Database, busy: (ticket: StoredTicket) => bool
         if (busy(current)) throw active;
         const dependents = parent.tickets.filter(t => t.after === target.id).map(t => `T-${t.id}`);
         if (dependents.length) throw new Error(`Change the dependency on ${dependents.join(", ")} before deleting T-${target.id}.`);
-        db.prepare("DELETE FROM stack_pending WHERE ticket=?").run(target.id);
+        for (const table of ["stack_pending", "ticket_approvals", "launched_tickets"]) db.prepare(`DELETE FROM ${table} WHERE ticket=?`).run(target.id);
         db.prepare("DELETE FROM tickets WHERE id=?").run(target.id);
       } else {
         const revisions = new Map(target.tickets.map(t => [t.id, t.revision]));
         if (parent.revision !== target.revision || revisions.size !== parent.tickets.length ||
             parent.tickets.some(t => revisions.get(t.id) !== t.revision)) throw stale;
         if (parent.tickets.some(busy)) throw active;
-        db.prepare("DELETE FROM stack_pending WHERE ticket IN (SELECT id FROM tickets WHERE spec=?)").run(target.id);
+        for (const table of ["stack_pending", "ticket_approvals", "launched_tickets"])
+          db.prepare(`DELETE FROM ${table} WHERE ticket IN (SELECT id FROM tickets WHERE spec=?)`).run(target.id);
+        db.prepare("DELETE FROM spec_approvals WHERE spec=?").run(target.id);
+        db.prepare("DELETE FROM spec_runs WHERE spec=?").run(target.id);
         db.prepare("DELETE FROM stack_layers WHERE spec=?").run(target.id);
         db.prepare("DELETE FROM spec_pulls WHERE spec=?").run(target.id);
         db.prepare("DELETE FROM scratch_imports WHERE spec=?").run(target.id);
@@ -449,7 +476,10 @@ export function createBacklog(db: Database, busy: (ticket: StoredTicket) => bool
           (root && (root.number !== link.number || root.branch !== link.branch || root.base !== link.base || root.project !== link.project)) ||
           (plan.strategy === "stacked" && plan.tickets.some(other => other.pr?.toLowerCase() === `https://github.com/${link.repository}/pull/${link.number}`.toLowerCase())))
         throw Error("Check the existing spec PR before linking this ticket.");
-      if (!root) linkPull(link, plan.revision);
+      if (!root) {
+        linkPull(link, plan.revision);
+        db.prepare("UPDATE spec_approvals SET revision=revision+1 WHERE spec=? AND revision=?").run(plan.id, plan.revision);
+      }
     }
     const pr = link ? `https://github.com/${link.repository}/pull/${link.number}` : t.pr;
     // With a PR per ticket, an approved one still has to merge into the spec PR.
@@ -458,12 +488,18 @@ export function createBacklog(db: Database, busy: (ticket: StoredTicket) => bool
     if (t.syncNote === note && t.syncedHead === head && t.status === status && t.pr === pr) return false;
     db.prepare("UPDATE tickets SET status=?, pr=?, syncNote=?, syncedHead=?, revision=revision+1 WHERE id=? AND revision=?")
       .run(status, pr, note, head, t.id, t.revision);
+    keepApproval(t);
     return true;
+  }
+  /** Ting recorded progress on `t`, as it was before. The work is still what the user approved. */
+  function keepApproval(t: Pick<StoredTicket, "id" | "revision">) {
+    db.prepare("UPDATE ticket_approvals SET revision=revision+1 WHERE ticket=? AND revision=?").run(t.id, t.revision);
   }
   function passed(id: number, repo: string, pr: number) {
     db.exec("BEGIN IMMEDIATE");
     try {
-      const parent = spec(ticket(id).spec);
+      const before = ticket(id);
+      const parent = spec(before.spec);
       const result = storedRow.parse(db.prepare("UPDATE tickets SET status=?, syncNote=NULL, syncedHead=NULL, pr=?, revision=revision+1 WHERE id=? RETURNING *")
         .get(parent.strategy === "stacked" ? "review" : "done", `https://github.com/${repo}/pull/${pr}`, id));
       if (parent.strategy === "stacked") {
@@ -471,6 +507,7 @@ export function createBacklog(db: Database, busy: (ticket: StoredTicket) => bool
           .run(parent.id, repo, result.project, pr, `${parent.branch}-t${id}`);
       }
       forget(id);
+      keepApproval(before);
       db.exec("COMMIT");
       return result;
     } catch (error) {
@@ -512,7 +549,54 @@ export function createBacklog(db: Database, busy: (ticket: StoredTicket) => bool
   function savePullState(repository: string, number: number, state: "open" | "merged" | "closed") {
     db.prepare("INSERT INTO pull_states(repository,number,state) VALUES(?,?,?) ON CONFLICT DO UPDATE SET state=excluded.state").run(repository, number, state);
   }
-  return { pullsOf, unmerged, savePullState, needsSpecPull, recordSpecPull, syncLayer, sync, codePull, stackPlan, pending, remember, forget, linkPull, runBranch, remove, recordDocs, linkedPlan, list, spec, ticket, createPlan, saveSpec, saveTicket, prepareRun, passed, attach, forThread };
+  const revisionRow = z.object({ revision: id });
+  const approvedSpec = (id: number) => {
+    const row = db.prepare("SELECT revision FROM spec_approvals WHERE spec=?").get(id);
+    return row == null ? null : revisionRow.parse(row).revision;
+  };
+  const isApproved = {
+    spec: (s: Pick<StoredSpec, "id" | "revision">) => approvedSpec(s.id) === s.revision,
+    ticket(t: Pick<StoredTicket, "id" | "revision">) {
+      const row = db.prepare("SELECT revision FROM ticket_approvals WHERE ticket=?").get(t.id);
+      return row != null && revisionRow.parse(row).revision === t.revision;
+    },
+  };
+  function approve(input: Approval) {
+    db.exec("BEGIN IMMEDIATE");
+    try {
+      const plan = list().find(s => s.id === input.id);
+      if (!plan || plan.revision !== input.revision || input.tickets.some(a => !plan.tickets.some(t => t.id === a.id && t.revision === a.revision)))
+        throw new Error("The plan changed. Read it again before approving.");
+      db.prepare("INSERT INTO spec_approvals(spec,revision) VALUES(?,?) ON CONFLICT DO UPDATE SET revision=excluded.revision").run(plan.id, plan.revision);
+      for (const t of input.tickets)
+        db.prepare("INSERT INTO ticket_approvals(ticket,revision) VALUES(?,?) ON CONFLICT DO UPDATE SET revision=excluded.revision").run(t.id, t.revision);
+      db.exec("COMMIT");
+    } catch (error) {
+      db.exec("ROLLBACK");
+      throw error;
+    }
+  }
+  /** Before every start. Only `approve` can make this pass, and only the Ting page can call that. */
+  function requireApproved(id: number) {
+    const t = ticket(id), plan = spec(t.spec);
+    if (!isApproved.spec(plan)) throw new Error(notApproved(`S-${plan.id}`, plan.id));
+    if (!isApproved.ticket(t)) throw new Error(notApproved(`T-${id}`, plan.id));
+  }
+  function saveRun(id: number, run: SavedRun | null) {
+    if (run) db.prepare("INSERT INTO spec_runs(spec,run) VALUES(?,?) ON CONFLICT DO UPDATE SET run=excluded.run").run(id, JSON.stringify(run));
+    else db.prepare("DELETE FROM spec_runs WHERE spec=?").run(id);
+  }
+  function savedRuns() {
+    const rows = z.array(z.object({ spec: id, run: z.string() })).parse(db.prepare("SELECT spec,run FROM spec_runs").all());
+    return new Map(rows.map(row => [row.spec, savedRun.parse(JSON.parse(row.run))]));
+  }
+  const launched = {
+    add(id: number) { db.prepare("INSERT INTO launched_tickets(ticket) VALUES(?) ON CONFLICT DO NOTHING").run(id); },
+    remove(id: number) { db.prepare("DELETE FROM launched_tickets WHERE ticket=?").run(id); },
+    clear() { db.exec("DELETE FROM launched_tickets"); },
+    list: () => z.array(z.object({ ticket: id })).parse(db.prepare("SELECT ticket FROM launched_tickets ORDER BY ticket").all()).map(row => row.ticket),
+  };
+  return { approve, approvedSpec, isApproved, requireApproved, saveRun, savedRuns, launched, pullsOf, unmerged, savePullState, needsSpecPull, recordSpecPull, syncLayer, sync, codePull, stackPlan, pending, remember, forget, linkPull, runBranch, remove, recordDocs, linkedPlan, list, spec, ticket, createPlan, saveSpec, saveTicket, prepareRun, passed, attach, forThread };
 }
 
 export function exportPlan(spec: StoredSpec & { tickets: StoredTicket[] }) {

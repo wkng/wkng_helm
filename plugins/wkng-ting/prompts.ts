@@ -239,6 +239,10 @@ ${earlier.map(e => `Round ${e.round}:\n${e.findings}`).join("\n\n")}
 </earlier-reviews>` : ""}`);
 }
 
+export function carryOnPrompt(): string {
+  return `bb restarted and cut you off. Continue your last task from where it stopped, in this worktree and on this branch. Check git status and git log first, and do not redo finished work. If everything was already done, change nothing. The earlier instructions still hold. Run ${requiredChecks}. Commit, leave the working tree clean, and end with the full summary you were asked for. ${commitRules} ${infrastructureRules} ${checkRules}`;
+}
+
 export function reconcilePrompt(commit: string) {
   return `The spec advanced while you worked. Merge commit ${commit} into your current ticket branch with git merge --no-edit ${commit}. Preserve both tickets. Resolve conflicts only within the approved scope. If blocked, leave the worktree intact and report why. Run the required checks again and leave clean commits. No push, reset, rebase or gh. Ting reviews the combined result. ${checkRules} ${infrastructureRules} ${commitRules}`;
 }

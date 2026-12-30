@@ -130,6 +130,19 @@ test("upgrading makes only the tickets that wait for a merge Done, and keeps eve
   assert.equal(createBacklog(db).list().flatMap(s => s.tickets).length, waiting.length + others.length);
 });
 
+test("upgrading counts specs with started work as approved at their current revision, and no others", () => {
+  const db = new DatabaseSync(":memory:");
+  const old = migrations.slice(0, migrations.findIndex(sql => sql.startsWith("CREATE TABLE spec_approvals")));
+  for (const sql of old) db.exec(sql);
+  db.exec("INSERT INTO specs(title,body,revision) VALUES ('Started','',4), ('Planned','',2)");
+  db.exec("INSERT INTO tickets(spec,title,body,status,pr,revision) VALUES (1,'Passed','','done','https://github.com/o/r/pull/7',3), (1,'Next','','ready',NULL,2), (2,'First','','ready',NULL,1)");
+  for (const sql of migrations.slice(old.length)) db.exec(sql);
+  const store = createBacklog(db);
+  assert.doesNotThrow(() => store.requireApproved(2));
+  assert.throws(() => store.requireApproved(3), /S-2 is not approved/);
+  assert.equal(store.ticket(2).title, "Next");
+});
+
 test("ticket deletion checks ownership, dependencies and revision, and never recycles IDs", () => {
   const { store, spec } = setup();
   const add = (after?: number) => store.saveTicket({ spec: spec.id, title: "Work", body: "", status: "todo", project: null, after });

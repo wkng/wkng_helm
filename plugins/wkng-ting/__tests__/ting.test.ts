@@ -826,6 +826,22 @@ test("manual review uses the existing implementation, and only a pass publishes 
   }
 });
 
+test("a run that a restart cut off continues with its own implementer, and keeps the reviews it had", async () => {
+  const round = (n: number, findings: string | null) => ({ round: n, threadId: "r", startedAt: "", files: 1, finishedAt: findings && "2026-12-30", pass: findings ? false : null, findings, look: [], summary: null, confirmed: null });
+  const carryOn = { threadId: "impl-0", base: "before", rounds: [round(1, "1. Off by one"), round(2, null)] };
+  const f = fake();
+  assert.deepEqual(await runIssue(f.deps, cfg, one, live(), { carryOn }), { id: one, outcome: "pass", pr: 99, rounds: 2 });
+  assert.ok(!f.calls.some(c => c.startsWith("spawn impl")));
+  assert.equal(f.calls.filter(c => c === "send impl-0").length, 1);
+  assert.match(f.prompts[0]!, /Off by one/);
+  assert.ok(f.bases.every(base => base === "before"));
+
+  // The last fix still gets its review, and no more than that.
+  const last = fake({ verdicts: ["1. Bug\nVERDICT: FAIL", "VERDICT: PASS"] });
+  const result = await runIssue(last.deps, cfg, one, live(), { carryOn: { ...carryOn, rounds: [1, 2, 3, 4, 5].map(n => round(n, "Bug")) } });
+  assert.deepEqual([result.outcome, result.rounds], ["changes", 6]);
+});
+
 test("a manual review without a destination approves the commit and never sends, pushes or archives the worker", async () => {
   for (const verdict of ["PASS", "FAIL", "INTERRUPTED"]) {
     const { deps, calls, events } = fake({ verdicts: ["check\nVERDICT: " + verdict] });
