@@ -275,8 +275,17 @@ export function backlogService(bb: BbPluginApi, ops: {
     if (note !== "In review" && note !== "Approved") return note;
     const { outcome } = run;
     const own = outcome?.kind === "approved" ? outcome.commit : run.rounds.at(-1)?.commit;
+    const approvals: Review[] = [];
+    for (const r of votes) if (r.state === "APPROVED" && own && await holds(r.commit_id, own) && await holds(head, r.commit_id)) approvals.push(r);
+    // A later approval of a newer commit answers a request. On the same commit the request wins, as it does on the PR's head.
+    async function answered(r: Review) {
+      for (const a of approvals) if (a.commit_id !== r.commit_id && Date.parse(a.submitted_at) >= Date.parse(r.submitted_at) &&
+        await holds(a.commit_id, r.commit_id)) return true;
+      return false;
+    }
     // A commit without the reviewed one is older than this ticket's code or its fix, so the request is not about it.
-    if (note === "In review") for (const r of votes) if (r.state === "CHANGES_REQUESTED" && (!own || await holds(r.commit_id, own))) return "Awaiting re-review";
+    if (note === "In review") for (const r of votes) if (r.state === "CHANGES_REQUESTED" && (!own || await holds(r.commit_id, own)) &&
+      !await answered(r)) return "Awaiting re-review";
     if (!own) return note;
     // A re-review that was stopped says nothing, so an earlier pass of the same commit stands.
     const verdict = run.rounds.filter(r => r.pass !== null).at(-1);
@@ -284,8 +293,7 @@ export function backlogService(bb: BbPluginApi, ops: {
     // A person can stand in for a missing verdict, or overrule a failed one afterwards, on a commit that has this ticket's code.
     const failed = verdict?.pass === false || requestedChanges(outcome);
     const since = Date.parse((verdict?.pass === false && verdict.finishedAt) || run.finishedAt || "");
-    for (const r of votes) if (r.state === "APPROVED" && (!failed || Date.parse(r.submitted_at) >= since) &&
-      await holds(r.commit_id, own) && await holds(head, r.commit_id)) return "Approved";
+    if (approvals.some(r => !failed || Date.parse(r.submitted_at) >= since)) return "Approved";
     return requestedChanges(outcome) ? "Awaiting re-review" : "In review";
   }
 

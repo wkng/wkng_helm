@@ -446,6 +446,44 @@ test("an approval of an older commit does not hide a valid one", async t => {
   assert.equal((await f.ticket(b.id)).state.column, "Done");
 });
 
+test("a member's approval of the fix answers someone else's change request, also after the PR moves on", async t => {
+  for (const [requester, fixed, column] of [["MEMBER", true, "Done"], ["NONE", true, "Done"], ["MEMBER", false, "Review"]] as const) {
+    const f = setup(t);
+    const add = await f.shared();
+    const a = await add("First", "proj_web"), b = await add("Second", "proj_web"), c = await add("Third", "proj_web", a.id);
+    await f.run(a.id);
+    f.pass();
+    f.hub.requestChanges(100, requester);
+    if (fixed) f.hub.land((await f.board()).branch, "Fix");
+    f.hub.approve(100, "MEMBER", 3);
+    await f.reconcile();
+    assert.equal((await f.ticket(a.id)).state.column, column);
+    await f.run(b.id);
+    f.pass();
+    await f.reconcile();
+    assert.equal((await f.ticket(a.id)).state.column, column);
+    if (fixed) await f.run(c.id);
+    else await assert.rejects(f.run(c.id), /Waiting for T-1/);
+  }
+});
+
+test("approving an older commit does not answer a change request", async t => {
+  const f = setup(t);
+  const add = await f.shared();
+  const a = await add("First", "proj_web");
+  await f.run(a.id);
+  f.pass();
+  const { branch } = await f.board(), old = f.hub.refs.get(branch)!;
+  const { tip } = f.hub.land(branch, "Later ticket");
+  f.hub.requestChanges(100);
+  f.hub.refs.set(branch, old);
+  f.hub.approve(100, "MEMBER", 3);
+  f.hub.refs.set(branch, tip);
+  f.hub.land(branch, "Another ticket");
+  await f.reconcile();
+  assert.equal((await f.ticket(a.id)).state.column, "Review");
+});
+
 test("votes on a commit without a ticket's code say nothing about that ticket", async t => {
   for (const vote of ["requestChanges", "approve"] as const) {
     const f = setup(t);
