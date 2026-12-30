@@ -28,8 +28,8 @@ function rows(tracker: Choices, defaults: ExecutionSkills, installed: InstalledS
   const chosen = approvedSpecialists(config.skills);
   const main = { ...defaults, ...tracker.skills };
   const leads = (name: string, stage: Stage) => bare(main[roleOf[stage]]) === name;
-  // A project has the interface check unless it turns it off, so it only counts as chosen when that was saved.
-  const wanted = [...stages.map(stage => bare(main[roleOf[stage]])), ...chosen.map(s => s.name), ...(config.interfaceCheck === "automatic" ? [INTERFACE_SKILL] : [])];
+  // The interface check is a setting of its own, so it has a row whether or not its skill is installed.
+  const wanted = [...stages.map(stage => bare(main[roleOf[stage]])), ...chosen.map(s => s.name), INTERFACE_SKILL];
   const missing = [...new Set(wanted)].filter(name => !installed.some(s => s.name === name));
 
   return [...installed, ...missing.map(name => ({ name, description: null }))].map(({ name, description }) => {
@@ -39,18 +39,18 @@ function rows(tracker: Choices, defaults: ExecutionSkills, installed: InstalledS
       if (leads(name, stage)) return { on: true, locked: `Every ${stage === "implement" ? "build" : "review"} runs this skill. Choose another one in Settings.` };
       const on = isCheck ? stage === "review" && checkIsOn(config) : chosen.some(s => s.name === name && s.stage === stage);
       // What is on can always be turned off.
-      const locked = on ? null
+      const locked = on || (isCheck && stage === "review") ? null
         : isCheck && stage === "implement" ? "This skill checks changed screens, so it only works in review."
         : gone ? "This skill is not installed in this project."
         : reserved.has(name) ? `${PERSON_ONLY}.` : null;
       return { on, locked };
     }) as [SkillRow["implement"], SkillRow["review"]];
     const led = stages.filter(stage => leads(name, stage)).map(stage => stage === "implement" ? "build" : "review");
-    const note = gone ? led.length ? "Missing, so runs stop" : isCheck ? "Missing, so the check is skipped" : "Missing, so tickets that use it stop"
+    const note = gone ? led.length ? "Missing, so runs stop" : isCheck ? checkIsOn(config) ? "Not installed, so the check is skipped" : "Not installed" : "Missing, so tickets that use it stop"
       : led.length ? `Runs every ${led.join(" and ")}`
       : reserved.has(name) ? PERSON_ONLY
       : isCheck ? "UI tickets only" : null;
-    return { name, description, missing: gone, note, implement, review };
+    return { name, description, missing: gone && (!isCheck || led.length > 0 || config.interfaceCheck === "automatic"), note, implement, review };
   });
 }
 

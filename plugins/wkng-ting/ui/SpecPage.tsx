@@ -89,9 +89,13 @@ function ProjectPage({ project, route }: { project: Project; route: Route & { pr
   const toSettings = () => navigate.toPluginPanel(PANEL_PATH, { subPath: routePath({ project: project.id, spec: null, ticket: null, settings: true }) });
 
   // With no tracker yet there are no specs to go back to: settings is the page until one is saved.
-  if (project.tracker && route.skills) return <SkillsPage project={project} onBack={toSettings} />;
   if (!project.tracker || route.settings) {
-    return <SettingsPage project={project} onDone={toSpecs} />;
+    const skills = !!project.tracker && !!route.skills;
+    return <>
+      {/* Stays behind the skills page, so what is not saved yet is still there on the way back. */}
+      <div className={skills ? "hidden" : "h-full"}><SettingsPage project={project} onDone={skills ? undefined : toSpecs} /></div>
+      {skills && <SkillsPage project={project} onBack={toSettings} />}
+    </>;
   }
   if (route.spec === null) {
     if (!list.data && list.error) return <Empty>{list.error.message}</Empty>;

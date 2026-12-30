@@ -113,9 +113,21 @@ test("a chosen skill that was uninstalled shows as missing and can only be switc
   assert.equal(await row("proj_a", "polish"), undefined);
 });
 
-test("a missing skill that leads a stage is shown, and an interface check nobody asked for is not", async () => {
+test("a missing skill that leads a stage is shown", async () => {
   const { row } = fixture({ proj_a: [IMPLEMENT] });
-  assert.deepEqual([(await row("proj_a", REVIEW))?.missing, await row("proj_a", CHECK)], [true, undefined]);
+  assert.equal((await row("proj_a", REVIEW))?.missing, true);
+});
+
+test("the interface check can be seen and changed while its skill is not installed", async () => {
+  const { handlers, row } = fixture({ proj_a: [IMPLEMENT, REVIEW], proj_off: [IMPLEMENT, REVIEW] }, { proj_off: chosen });
+  assert.equal((await row("proj_off", CHECK))?.review.on, false);
+  const check = async () => { const s = await row("proj_a", CHECK); return [s?.missing, s?.review.on, s?.review.locked]; };
+  // Nobody asked for the default, so it is not a chosen skill that went missing.
+  assert.deepEqual(await check(), [false, true, null]);
+  await handlers.chooseSkill({ project: "proj_a", name: CHECK, stage: "review", on: false });
+  assert.deepEqual(await check(), [false, false, null]);
+  await handlers.chooseSkill({ project: "proj_a", name: CHECK, stage: "review", on: true });
+  assert.deepEqual(await check(), [true, true, null]);
 });
 
 test("a project can use 20 extra skills, and one in both stages counts once", async () => {
