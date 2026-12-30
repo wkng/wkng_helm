@@ -420,6 +420,7 @@ export function backlogService(bb: BbPluginApi, ops: {
       if (!busy(current)) store.launched.remove(id);
       throw error;
     });
+    if (!managed && !cutOff) manager.unblock(parent);
     changed();
     return null;
   }
@@ -451,7 +452,6 @@ export function backlogService(bb: BbPluginApi, ops: {
     }
     for (const id of await manager.resume(cut)) {
       const { spec } = store.ticket(id);
-      if (manager.state(spec)?.halted) continue;
       try {
         const reason = changedSince((await backlog()).find(s => s.id === spec)!, [id]);
         if (reason) throw Error(reason);
@@ -482,7 +482,7 @@ export function backlogService(bb: BbPluginApi, ops: {
     } catch (error) {
       return Response.json({ error: error instanceof Error ? error.message : String(error) }, { status: 409 });
     }
-    manager.refresh();
+    // The page starts the work itself. A live run that did so too would start the same ticket twice.
     changed();
     return Response.json({});
   });
@@ -568,6 +568,7 @@ export function backlogService(bb: BbPluginApi, ops: {
         ...id, kind: "ting", title: t.title, text: t.body, specText: plan.body,
       } },
       pullRequests: "spec", specPr, resolveTarget, trunk: base, notes: null, reviewOnly: previous });
+    manager.unblock(t.spec);
     changed();
     return null;
   }

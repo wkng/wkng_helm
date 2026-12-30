@@ -233,7 +233,7 @@ test("a changed spec or ticket keeps a run from continuing after a restart, and 
   }
 });
 
-test("a paused or stopped run stays that way after a restart", async () => {
+test("a paused or stopped run stays that way after a restart, and a paused one finishes its running ticket", async () => {
   for (const action of ["pause", "stop"] as const) {
     const f = fixture();
     await f.control("start");
@@ -243,12 +243,12 @@ test("a paused or stopped run stays that way after a restart", async () => {
     await resume();
     f.manager.refresh();
     await tick();
-    assert.deepEqual(f.events.filter(e => /^(start|carry)/.test(e)), ["start 1"]);
+    assert.deepEqual(f.events.filter(e => /^(start|carry)/.test(e)), action === "pause" ? ["start 1", "carry on 1"] : ["start 1"]);
     assert.equal(f.manager.state(7)?.halted, action === "pause" ? "user" : undefined);
   }
 });
 
-test("pausing or stopping before the interrupted work is settled keeps it from continuing", async () => {
+test("pausing or stopping before the interrupted work is settled works as it does during the run", async () => {
   for (const action of ["pause", "stop"] as const) {
     const f = fixture();
     await f.control("start");
@@ -256,7 +256,7 @@ test("pausing or stopping before the interrupted work is settled keeps it from c
     const { resume } = await f.restart();
     await f.control(action);
     await resume();
-    assert.deepEqual(f.events.filter(e => /^(start|carry)/.test(e)), ["start 1"]);
+    assert.deepEqual(f.events.filter(e => /^(start|carry)/.test(e)), action === "pause" ? ["start 1", "carry on 1"] : ["start 1"]);
   }
 });
 

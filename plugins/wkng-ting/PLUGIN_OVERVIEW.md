@@ -201,7 +201,7 @@ until you start it again. A ticket that was added or changed waits for its own a
 
 When bb or the plugin restarts, a run continues by itself if nothing changed. A ticket that was cut off goes on in the
 same thread and worktree. If the spec or a ticket changed, the spec needs you and says why. Paused and stopped
-specs stay that way. A ticket stays stopped if Ting can't tell whether its worker had started. A re-review that was cut off does too.
+specs stay that way, and a paused one still finishes its running tickets. A ticket stays stopped if Ting can't tell whether its worker had started. A re-review that was cut off does too.
 
 ### One spec PR with a PR per ticket
 

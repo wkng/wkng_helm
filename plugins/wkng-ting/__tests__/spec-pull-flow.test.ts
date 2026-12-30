@@ -668,6 +668,8 @@ test("a run that waits for a merge needs you, also when a ticket outside the run
   assert.deepEqual((await f.board()).state, { state: "Needs you", line: "Merge PR #200 to continue" });
 });
 
+const withoutState = ({ running: _, result: __, ...ticket }: Awaited<ReturnType<ReturnType<typeof setup>["ticket"]>>) => ticket;
+
 /** A planned spec with two tickets, the second waiting for the first, in the thread that owns it. */
 async function planned(t: TestContext) {
   const f = setup(t);
@@ -786,6 +788,70 @@ test("a paused or stopped spec stays that way after a restart", async t => {
     if (how === "pause") assert.equal((await f.board()).state.state, state);
     else assert.equal((await f.ticket(f.a)).state.line, "Stopped, code is saved");
   }
+});
+
+test("a paused spec finishes the ticket that a restart cut off, starts nothing new, and can still be stopped", async t => {
+  const f = await planned(t);
+  await f.start();
+  await f.queued(1);
+  await f.control("pause");
+  await f.restart();
+  assert.deepEqual(await f.queued(2), ["T-1", "T-1"]);
+  assert.equal(f.jobs[1]!.carryOn?.implementer?.threadId, "thr_w");
+  assert.deepEqual((await f.board()).state, { state: "Paused", line: "1 ticket still finishing" });
+  f.pass();
+  await f.reconcile();
+  assert.equal((await f.queued(2)).length, 2);
+  assert.equal((await f.board()).state.state, "Paused");
+
+  const changed = await planned(t);
+  await changed.start();
+  await changed.queued(1);
+  await changed.control("pause");
+  await changed.restart({}, () => changed.editSpec("New scope"));
+  assert.equal((await changed.queued(1)).length, 1);
+  assert.match((await changed.board()).state.line, /spec changed after you approved it/i);
+
+  const stopped = await planned(t);
+  await stopped.start();
+  await stopped.queued(1);
+  await stopped.control("pause");
+  await stopped.restart();
+  await stopped.queued(2);
+  await stopped.control("stop");
+  assert.equal((await stopped.ticket(stopped.a)).running, false);
+  await stopped.restart();
+  assert.equal((await stopped.queued(2)).length, 2);
+});
+
+test("starting a ticket again after a change clears the old reason, and it continues after the next restart", async t => {
+  for (const how of ["spec run", "single ticket"]) {
+    const f = await planned(t);
+    if (how === "spec run") await f.start(); else await f.run(f.a);
+    await f.queued(1);
+    await f.restart({}, () => f.editSpec("New scope"));
+    assert.match((await f.board()).state.line, /spec changed after you approved it/i, how);
+    await f.run(f.a);
+    assert.equal((await f.board()).state.state, "Running", how);
+    await f.restart();
+    assert.equal((await f.queued(3)).length, 3, how);
+    assert.equal((await f.board()).state.state, "Running", how);
+  }
+});
+
+test("starting a changed ticket by hand runs it once and leaves the live run going", async t => {
+  const f = await planned(t);
+  const { id, revision } = await f.board();
+  const c = await f.handlers.saveTicket({ spec: id, title: "Third", body: "", project: "proj_web2", status: "ready", after: f.a });
+  await f.approvePlan();
+  await f.handlers.manageSpec({ id, revision, action: "start", limit: 2, tickets: (await f.board()).tickets.map(x => ({ id: x.id, revision: x.revision })) });
+  await f.queued(1);
+  await f.editTicket(c.id, "More work");
+  await f.handlers.saveTicket({ ...withoutState(await f.ticket(c.id)), after: null });
+  await f.run(c.id);
+  assert.deepEqual(await f.queued(2), ["T-1", `T-${c.id}`]);
+  const { manager } = await f.board();
+  assert.deepEqual([manager?.paused, manager?.halted], [false, null]);
 });
 
 test("a ticket started on its own continues after a restart, unless the user stopped it or the spec changed", async t => {

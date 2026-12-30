@@ -216,27 +216,53 @@ export function specManager(ops: {
   async function resume(cut: number[]) {
     const outside = new Set(cut);
     for (const [id, s] of [...sessions]) {
-      for (const t of cut) if (s.remaining.has(t) || s.started.has(t)) outside.delete(t);
-      if (!s.waking) continue;
+      const own = cut.filter(t => s.remaining.has(t) || s.started.has(t));
+      for (const t of own) outside.delete(t);
+      if (!s.paused && !s.waking) continue;
+      for (const t of own) { s.remaining.delete(t); s.started.add(t); }
       s.waking = false;
-      s.cut = cut.filter(t => s.remaining.has(t) || s.started.has(t));
-      for (const t of s.cut) { s.remaining.delete(t); s.started.add(t); }
-      if (sessions.get(id) === s && !s.paused) await advance(id, s);
+      if (s.paused) await finish(id, s, own);
+      else { s.cut = own; await advance(id, s); }
     }
     return [...outside];
+  }
+  /** A paused run starts nothing new, but its running tickets finish, also after a restart. */
+  async function finish(id: number, s: Session, cut: number[]) {
+    const current = () => sessions.get(id) === s;
+    for (const ticket of cut) {
+      try {
+        const plan = await ops.read(id);
+        const reason = changedSince(plan, [ticket]);
+        if (reason) throw Error(reason);
+        if (current()) await ops.carryOn(plan.tickets.find(t => t.id === ticket)!, current, s);
+      } catch (error) {
+        if (current()) await hold(id, ticket, error instanceof Error ? error.message : String(error));
+      }
+    }
   }
   /** Say why a ticket that was started on its own did not continue. A run that is still going keeps its own message. */
   async function hold(id: number, ticket: number, reason: string) {
     const current = sessions.get(id);
-    if (current && !current.paused) return;
-    const s: Session = { limit: 1, ask: true, remaining: new Set(), started: new Set([ticket]), followUp: false, paused: true, halted: "blocked",
-      message: reason, draining: false, again: false, waking: false, cut: [] };
+    if (current && (!current.paused || current.message.startsWith(reason))) return;
+    const s: Session = current ?? { limit: 1, ask: true, remaining: new Set(), started: new Set(), followUp: false, paused: true, halted: null,
+      message: "", draining: false, again: false, waking: false, cut: [] };
+    s.started.add(ticket);
+    s.halted = "blocked";
+    s.message = reason;
     sessions.set(id, s);
     changed(id, s);
     await ops.report(id, [ticket], reason).catch(() => undefined);
     await ops.notify(id, [ticket], "needs you", reason);
   }
-  return { control, state, checkSlot, forget, resume, hold,
+  /** The user started a ticket of this spec again, so what blocked its run before is out of date. */
+  function unblock(id: number) {
+    const s = sessions.get(id);
+    if (s?.halted !== "blocked") return;
+    s.halted = null;
+    s.message = "";
+    changed(id, s);
+  }
+  return { control, state, checkSlot, forget, resume, hold, unblock,
     forgetAll() { for (const id of [...sessions.keys(), ...starting.keys()]) forget(id); },
     refresh() { for (const [id, s] of sessions) if (!s.paused || s.followUp) void advance(id, s); },
     dispose() { starting.clear(); sessions.clear(); } };
