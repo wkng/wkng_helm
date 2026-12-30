@@ -1,4 +1,4 @@
-import { executionSchema, specialistConfig } from "./execution-skills.ts";
+import { executionSchema, skillName, specialistConfig } from "./execution-skills.ts";
 // RPC contract between the Ting page (app.tsx) and the server. The app imports only its type.
 import { defineRpcContract } from "@get-bb/plugin-sdk";
 import { specPull, deletion, linkedPlanShape, specInput, ticketInput as sharedTicketInput, storedSpec, storedTicket } from "./backlog.ts";
@@ -66,6 +66,11 @@ export const slotsTag = "slots";
  */
 export const runView = runRecordShape.extend({ interrupted: z.boolean() });
 const fileStat = z.object({ path: z.string(), additions: z.number(), deletions: z.number() });
+
+/** `locked`: why the switch cannot be changed now. */
+const skillSwitch = z.object({ on: z.boolean(), locked: z.string().nullable() });
+const skillRow = z.object({ name: z.string(), description: z.string().nullable(), missing: z.boolean(), note: z.string().nullable(), implement: skillSwitch, review: skillSwitch });
+export type SkillRow = z.infer<typeof skillRow>;
 
 /** How many tickets of a spec run at once at most. */
 export const MAX_PARALLEL = 3;
@@ -148,8 +153,30 @@ export const rpcContract = defineRpcContract({
     input: z.object({ project: projectId }).strict(),
     output: z.object({ defaults: executionSchema, skills: z.array(z.object({
       name: z.string(), description: z.string().nullable(), providers: z.array(z.string()),
-    })), specialists: z.array(z.string()) }),
+    })) }),
   },
+  /** The skills workers can use in a project, and the ones it chose, with what each is used for. */
+  skills: {
+    input: z.object({ project: projectId }).strict(),
+    output: z.object({ skills: z.array(skillRow), /** The skill that adds other skills is installed. */ canAdd: z.boolean() }),
+    tags: () => [trackersTag],
+  },
+  chooseSkill: {
+    input: z.object({ project: projectId, name: skillName, stage: z.enum(["implement", "review"]), on: z.boolean() }).strict(),
+    output: z.null(),
+  },
+  /** What using this project's skills in all projects would change. */
+  skillsForAll: {
+    input: z.object({ project: projectId }).strict(),
+    output: z.object({
+      digest: z.string(),
+      /** `own`: what the project chose itself. `leftOut`: what it cannot use. */
+      projects: z.array(z.object({ id: z.string(), name: z.string(), own: z.array(z.string()), leftOut: z.array(z.string()) })),
+      notSetUp: z.array(z.string()), unread: z.array(z.string()),
+    }),
+    tags: () => [trackersTag],
+  },
+  useSkillsInAll: { input: z.object({ project: projectId, digest: z.string() }).strict(), output: z.null() },
   setTracker: {
     input: z.object({ project: projectId, tracker: trackerConfig }).strict(),
     output: z.null(),

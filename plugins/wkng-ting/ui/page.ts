@@ -10,7 +10,7 @@ import type { Run } from "./run.ts";
 export type Spec = PluginRpcResult<typeof rpcContract.backlog>[number];
 export type Ticket = Spec["tickets"][number];
 type Pull = Spec["pullRequests"][number];
-export type Tone = "secondary" | "accent" | "success" | "warning" | "danger";
+export type Tone = "plain" | "secondary" | "accent" | "success" | "warning" | "danger";
 
 /** Something the user can do. `primary`: the one that moves the work on. */
 export type Action = { label: string; primary?: true } & (
@@ -272,7 +272,7 @@ export function ticked(items: string[], rounds: Run["rounds"]) {
   return items.map(text => confirmed.has(text));
 }
 
-export type Event = { at: string; text: string; tone?: Exclude<Tone, "secondary"> };
+export type Event = { at: string; text: string; tone?: Exclude<Tone, "plain" | "secondary"> };
 
 const clock = (at: string | null | undefined, now: Date) => {
   if (!at) return "";

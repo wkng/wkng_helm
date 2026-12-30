@@ -6,6 +6,7 @@ import { BoardLoading, ReadStatus } from "./Loading";
 import { useProject } from "./useProject";
 import { Overview } from "./Overview";
 import { SharedBoard } from "./SharedBoard";
+import { SkillsPage } from "./SkillsPage";
 import { sharedView, PANEL_PATH, routePath, type Route } from "./route";
 import { requestedChanges } from "../run-record";
 import { ago, changeNote, groupTickets, implementable, isQuiet, statusText, statusTone, type Group, type Status, type Ticket } from "./status";
@@ -89,7 +90,12 @@ function ProjectPage({ project, route }: { project: Project; route: Route & { pr
 
   // With no tracker yet there are no specs to go back to: settings is the page until one is saved.
   if (!project.tracker || route.settings) {
-    return <SettingsPage project={project} onDone={toSpecs} />;
+    const skills = !!project.tracker && !!route.skills;
+    return <>
+      {/* Stays behind the skills page, so what is not saved yet is still there on the way back. */}
+      <div className={skills ? "hidden" : "h-full"}><SettingsPage project={project} onDone={skills ? undefined : toSpecs} /></div>
+      {skills && <SkillsPage project={project} onBack={toSettings} />}
+    </>;
   }
   if (route.spec === null) {
     if (!list.data && list.error) return <Empty>{list.error.message}</Empty>;

@@ -13,11 +13,12 @@ test("parseRoute reads project, spec and ticket and rejects anything else", () =
   assert.deepEqual(parseRoute("proj_abc/../x"), { ...none, project: "proj_abc" });
   assert.deepEqual(parseRoute("14/28"), none);
   assert.deepEqual(parseRoute("proj_abc/~settings"), { ...none, project: "proj_abc", settings: true });
+  assert.deepEqual(parseRoute("proj_abc/~settings/skills"), { ...none, project: "proj_abc", settings: true, skills: true });
   assert.deepEqual(parseRoute("proj_abc/~settings/28"), { ...none, project: "proj_abc" });
 });
 
 test("routePath round-trips", () => {
-  for (const p of ["", "proj_abc", "proj_abc/14", "proj_abc/domain-agents/01", "proj_abc/~settings"]) assert.equal(routePath(parseRoute(p)), p);
+  for (const p of ["", "proj_abc", "proj_abc/14", "proj_abc/domain-agents/01", "proj_abc/~settings", "proj_abc/~settings/skills"]) assert.equal(routePath(parseRoute(p)), p);
 });
 
 test("the shared board replaces markdown for new work while existing links and GitHub boards stay reachable", () => {

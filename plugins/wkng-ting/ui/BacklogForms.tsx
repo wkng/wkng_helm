@@ -62,7 +62,8 @@ export function TicketForm({ spec, ticket, project, projects, onClose }: {
   const [specialists, setSpecialists] = useState<string[]>(ticket?.specialists ?? []);
   const [effort, setEffort] = useState<Effort | null>(ticket?.effort ?? null);
   const config = projects.find(p => p.id === target)?.tracker?.specialists ?? defaultSpecialists;
-  const approved = approvedSpecialists(config.skills);
+  const inStages = approvedSpecialists(config.skills);
+  const approved = [...new Set(inStages.map(s => s.name))].map(name => ({ name, stages: inStages.filter(s => s.name === name).map(s => s.stage === "implement" ? "Implement" : "Review").sort().join(", ") }));
   const namesCheck = specialists.includes(INTERFACE_SKILL);
   const checkOff = config.interfaceCheck === "off";
   const offersCheck = namesCheck || !checkOff;
@@ -95,7 +96,7 @@ export function TicketForm({ spec, ticket, project, projects, onClose }: {
               <input type="checkbox" checked={specialists.includes(s.name)}
                 onChange={e => setSpecialists(e.target.checked ? [...specialists, s.name] : specialists.filter(name => name !== s.name))} />
               <span className="min-w-0 flex-1 wrap-anywhere">{s.name}</span>
-              <span className="text-xs text-muted-foreground">{s.stage === "implement" ? "Implement" : "Review"}</span>
+              <span className="text-xs text-muted-foreground">{s.stages}</span>
             </label>)}
             {offersCheck && <label className="flex items-center gap-2 py-1">
               <input type="checkbox" checked={namesCheck}
