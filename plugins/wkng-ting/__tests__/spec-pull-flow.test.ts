@@ -28,10 +28,10 @@ function fakeGitHub(repository = "team/web", first = 100) {
   const refs = new Map([["main", commit()]]);
   const pulls: Pull[] = [];
   const reviews: { number: number; user: { id: number }; state: string; commit_id: string; submitted_at: string; author_association?: string }[] = [];
-  let failNext = "", down = false;
+  let failNext = "", before = async () => {};
   const view = (p: Pull) => ({ ...p, head: { ...p.head, sha: p.state === "open" ? refs.get(p.head.ref)! : p.head.sha } });
   async function fetch(url: string, init: RequestInit = {}) {
-    if (down) throw new TypeError("fetch failed");
+    await before();
     const method = init.method ?? "GET";
     const path = decodeURIComponent(url.split("/repos/" + repository)[1]!);
     const body = init.body ? JSON.parse(String(init.body)) : null;
@@ -60,7 +60,8 @@ function fakeGitHub(repository = "team/web", first = 100) {
     throw Error("Unexpected " + route);
   }
   return {
-    fetch, pulls, refs, commit, fail(route: string) { failNext = route; }, offline(is: boolean) { down = is; },
+    fetch, pulls, refs, commit, fail(route: string) { failNext = route; }, before(hook: typeof before) { before = hook; },
+    offline(is: boolean) { before = async () => { if (is) throw new TypeError("fetch failed"); }; },
     /** A person approves the PR's current commit. */
     approve(number: number, author_association = "MEMBER", id = 2) {
       const p = view(pulls.find(p => p.number === number)!);
@@ -775,6 +776,17 @@ test("a run waits for GitHub after a restart and then continues, but not forever
   let tries = 1;
   while (!await f.resume()) assert.ok(++tries < 20);
   assert.equal(tries, 10);
+});
+
+test("a ticket stopped while Ting is asking GitHub after a restart stays stopped", async t => {
+  const f = await planned(t);
+  await f.start();
+  await f.queued(1);
+  await f.restart({}, async () => f.hub.before(async () => {
+    f.hub.offline(false);
+    await f.handlers.stopTicket({ id: f.a });
+  }));
+  assert.equal((await f.queued(1)).length, 1);
 });
 
 test("a ticket that was still in line starts afresh after a restart, and one whose worker is unknown stays stopped", async t => {

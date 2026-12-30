@@ -429,6 +429,7 @@ export function backlogService(bb: BbPluginApi, ops: {
   async function carryOn(id: number, managed?: { allowed(): boolean; session: object }) {
     const t = store.ticket(id);
     const run = t.project ? await ops.readRecord(t.project, runId(t)) : null;
+    if (!store.launched.list().includes(id)) return; // stopped meanwhile
     // bb may have started a worker without Ting hearing its thread ID. Another one could do the work twice.
     if (run?.baseCommit && !run.implementer) return;
     await runTicket({ id, revision: t.revision, cutOff: { run } }, managed);
@@ -446,6 +447,14 @@ export function backlogService(bb: BbPluginApi, ops: {
       const runs = await Promise.all(plan.tickets.map(t => t.project && ops.readRecord(t.project, runId(t))));
       if (runs.some(Boolean)) store.approve(plan);
     }
+    const next = new Set([...store.launched.list(), ...[...store.savedRuns().values()].flatMap(run => run.paused ? [] : run.remaining)]);
+    const project = store.list().flatMap(s => s.tickets).find(t => next.has(t.id) && t.project)?.project;
+    const repository = project && await repositoryOf(project);
+    if (repository && unanswered < 10 && !await githubAnswers(repository)) {
+      unanswered++;
+      bb.log.warn("GitHub can't be reached. Work that the restart cut off waits for it.");
+      return false;
+    }
     const cut: number[] = [];
     for (const id of store.launched.list()) {
       const t = store.ticket(id);
@@ -453,14 +462,6 @@ export function backlogService(bb: BbPluginApi, ops: {
       const run = t.project ? await ops.readRecord(t.project, runId(t)) : null;
       if (t.status === "ready" && (!run?.outcome || run.outcome.kind === "stopped")) cut.push(id);
       else store.launched.remove(id);
-    }
-    const next = new Set([...cut, ...[...store.savedRuns().values()].flatMap(run => run.paused ? [] : run.remaining)]);
-    const project = store.list().flatMap(s => s.tickets).find(t => next.has(t.id) && t.project)?.project;
-    const repository = project && await repositoryOf(project);
-    if (repository && unanswered < 10 && !await githubAnswers(repository)) {
-      unanswered++;
-      bb.log.warn("GitHub can't be reached. Work that the restart cut off waits for it.");
-      return false;
     }
     for (const id of await manager.resume(cut)) {
       const { spec } = store.ticket(id);
