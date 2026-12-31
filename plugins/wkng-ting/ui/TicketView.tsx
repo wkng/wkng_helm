@@ -4,7 +4,7 @@ import { useRef, useState, type ReactNode } from "react";
 import { cn } from "@/lib/utils";
 import { ticketSections } from "../board";
 import { rpcContract } from "../rpc";
-import { canRequestChanges, standing, startable, type Column } from "../states";
+import { canRequestChanges, startable, type Column } from "../states";
 import { DeleteDialog, TicketForm, type Projects } from "./BacklogForms";
 import { RequestChanges } from "./ChangeRequests";
 import { TicketCode } from "./CodeChanges";
@@ -16,7 +16,7 @@ import { PANEL_PATH, type TicketView as View } from "./route";
 import { effortText } from "./run";
 import { ReviewTab, RunTab, useRun } from "./RunTabs";
 import { sharedPath, ticketView } from "./shared";
-import { useNow, useWork } from "./work";
+import { useNow, useRefusal, useWork } from "./work";
 
 type Props = { spec: Spec; project: string; projects: Projects; alert: ReactNode };
 /** Code changes and evidence have pages of their own, and `request` is the ticket's page. */
@@ -51,7 +51,7 @@ function TicketPage({ spec, project, projects, alert, t, requesting, toSpec, toV
   const work = useWork(spec);
   const [open, setOpen] = useState<"edit" | "delete" | null>(null);
   const [asking, setAsking] = useState(false);
-  const [refusal, setRefusal] = useState<{ reason: string; thread: string | null; seen: string } | null>(null);
+  const [refusal, setRefusal] = useRefusal(spec);
   const more = useRef<HTMLButtonElement>(null);
   const canRequest = canRequestChanges(spec, spec.pullRequests, t);
   useReturnFocus(open !== null, more);
@@ -66,7 +66,7 @@ function TicketPage({ spec, project, projects, alert, t, requesting, toSpec, toV
   function move(to: Column) {
     setRefusal(null);
     void work.move(t, to, moved => {
-      if (moved.kind === "refused") setRefusal(moved);
+      if (moved.kind === "refused") setRefusal({ ticket: t.id, ...moved });
       else if (moved.kind === "fewTokens") setAsking(true);
       else if (moved.kind === "requestChanges") toView("request");
     });
@@ -112,7 +112,7 @@ function TicketPage({ spec, project, projects, alert, t, requesting, toSpec, toV
     <PageFrame gap={requesting && canRequest ? "@min-[1000px]:gap-7" : "@min-[1000px]:gap-11"} title={t.title} heading={ticketHeading(spec, t, now)}
       back={<Back label={spec.title} onClick={toSpec} />}
       alert={<>{alert}{(work.error ?? runError?.message) && <p role="alert" className="text-[14px] leading-5 text-destructive">{work.error ?? runError?.message}</p>}
-        {refusal?.seen === standing(spec, t) && <div className="flex flex-wrap items-center gap-2.5">
+        {refusal && <div className="flex flex-wrap items-center gap-2.5">
           <p role="alert" className="text-[14px] leading-5 text-warning">{refusal.reason}.</p>
           {refusal.thread && <button type="button" onClick={() => navigate.toThread(refusal.thread!)} className={buttonLook()}>Open thread</button>}
         </div>}</>}

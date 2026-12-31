@@ -161,7 +161,7 @@ function setup(t: TestContext) {
   const logged: string[] = [];
   /** The tags of every read that Ting said is out of date. */
   const stale: string[] = [];
-  let worktree: string | null = null;
+  let worktree: string | null = null, planning = false;
   let migrated = 0;
   /** What bb says is left for the account that does the work. Null: unknown. */
   let tokens: { left: number; resetsAt: string | null } | null = null;
@@ -180,7 +180,7 @@ function setup(t: TestContext) {
       get: async (o: { threadId: string; signal?: AbortSignal }) => {
         const final = finals.find(x => x.id === o.threadId);
         const status = dead.has(o.threadId) ? "error" : !final ? "idle" : !o.signal ? "active" : await Promise.race([final.ended, new Promise<string>((_, no) => o.signal?.addEventListener("abort", () => no(o.signal!.reason)))]);
-        return { projectId: "proj_web", status, archivedAt: archived.has(o.threadId) ? 1 : null, environmentId: worktree && o.threadId === "thr_w" ? "env_w" : null };
+        return { projectId: "proj_web", status, archivedAt: archived.has(o.threadId) ? 1 : null, environmentId: worktree && o.threadId === "thr_w" || planning && o.threadId === "thr_spec" ? "env_w" : null };
       },
       spawn: async (o: { prompt: string; parentThreadId?: string; parentNotifications?: string }) => {
         let finish!: (status: string) => void;
@@ -333,6 +333,13 @@ function setup(t: TestContext) {
     /** No run holds a slot any more. */
     idle() { busy = null; },
     /** The ticket's worktree, checked out from the project's checkout. */
+    /** The planning thread works in a worktree of its own, whose branch has an open pull request. */
+    async planningPull() {
+      planning = true;
+      const send = (path: string, body: unknown) => hub.fetch(`https://api.github.com/repos/team/web${path}`, { method: "POST", body: JSON.stringify(body) });
+      await send("/git/refs", { ref: "refs/heads/bb/work", sha: "9".repeat(40) });
+      return ((await (await send("/pulls", { title: "Plan", body: "", head: "bb/work", base: "main", draft: false })).json()) as { number: number }).number;
+    },
     startedWorktree(from: string) {
       worktree = join(root, "running");
       execFileSync("git", ["-C", paths.proj_web, "worktree", "add", "-q", "-b", "bb/work", worktree, from]);
@@ -3970,6 +3977,20 @@ test("a refusal ends when what it is about ends, also when the ticket itself sta
   await f.approvePlan([f.b]);
   assert.equal((await f.ticket(f.b)).state.line, line);
   assert.equal(await stillHolds(f, unapproved, f.b), false);
+});
+
+test("a refusal to start without the planning pull request ends once it is linked and the spec approved again", async t => {
+  const f = await planned(t);
+  await f.approvePlan();
+  const number = await f.planningPull();
+  const refused = await move(f, f.a, "Running");
+  assert.match(refused.kind === "refused" ? refused.reason : "", /planning branch has PR/);
+  assert.equal(await stillHolds(f, refused, f.a), true);
+  const { id, revision } = await f.board();
+  await f.handlers.linkSpecPr({ id, revision, project: "proj_web", url: `https://github.com/team/web/pull/${number}` });
+  await f.approvePlan();
+  assert.equal(await stillHolds(f, refused, f.a), false);
+  assert.deepEqual(await move(f, f.a, "Running"), MOVED);
 });
 
 test("a refusal holds for the ticket as it is now, until the ticket moves on", async t => {

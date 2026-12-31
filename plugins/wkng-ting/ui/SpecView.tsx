@@ -5,7 +5,7 @@ import { cn } from "@/lib/utils";
 import { exportPlan } from "../backlog";
 import { rpcContract } from "../rpc";
 import { DEFAULT_GRILL } from "../skill-thread";
-import { named, standing, startable, type Column } from "../states";
+import { named, startable, type Column } from "../states";
 import { DeleteDialog, EditSpec, field, TicketForm, type Projects } from "./BacklogForms";
 import { GithubComments, useGithubComments } from "./ChangeRequests";
 import { focus, secondary } from "./Overview";
@@ -15,9 +15,9 @@ import { ApprovalPage, SpecChanges, TicketsLeft } from "./PlanPages";
 import { PANEL_PATH } from "./route";
 import { sharedPath, specView } from "./shared";
 import { SpecTab } from "./SpecDetails";
-import { Steps, type Refusal } from "./Steps";
+import { Steps } from "./Steps";
 import { Button, keepEscape } from "./ui";
-import { useNow, useWork } from "./work";
+import { useNow, useRefusal, useWork } from "./work";
 
 type Open = "edit" | "addTicket" | "text" | "changes" | null;
 type Start = "run" | "resume" | "retry";
@@ -32,7 +32,7 @@ export function SpecView({ spec, project, projects, alert }: { spec: Spec; proje
   const [open, setOpen] = useState<Open>(null);
   const [dialog, setDialog] = useState<Dialog>(null);
   const [asking, setAsking] = useState<Start | null>(null);
-  const [refusal, setRefusal] = useState<Refusal | null>(null);
+  const [refusal, setRefusal] = useRefusal(spec);
   /** The ticket the user moved to Running with few tokens left. */
   const [moving, setMoving] = useState<number | null>(null);
   const github = useGithubComments(spec);
@@ -130,8 +130,7 @@ export function SpecView({ spec, project, projects, alert }: { spec: Spec; proje
   // Gone once the tokens are back, or when the button it belongs to is.
   const question = asking && asking === starter ? lowQuestion(starting(asking), !!spec.thread, now) : null;
   const moved = spec.tickets.find(t => t.id === moving && startable(spec, t));
-  // Once the ticket moves on, its card says what it does now.
-  const refused = spec.tickets.find(t => t.id === refusal?.ticket && standing(spec, t) === refusal.seen);
+  const refused = spec.tickets.find(t => t.id === refusal?.ticket);
   const canWait = !!moved && ticketCanWait(spec, moved);
   const moveQuestion = moved && !question ? lowQuestion([moved], canWait, now) : null;
 
@@ -172,7 +171,7 @@ export function SpecView({ spec, project, projects, alert }: { spec: Spec; proje
       {github.pull && <GithubComments spec={spec} github={github} />}
       {requestedPull(spec) && spec.tickets.every(t => t.status === "done") ? null : spec.state.state === "Waiting for approval" ? <ApprovalPage spec={spec} openTicket={toTicket} openText={() => setOpen("text")} />
         : rewordedSpec(spec) && !over ? <TicketsLeft spec={spec} openTicket={toTicket} add={() => setOpen("addTicket")} />
-        : spec.tickets.length > 0 ? <Steps spec={spec} now={now} refusal={refused ? refusal : null} open={toTicket} pickUp={() => setRefusal(null)} move={move} /> : !over && (
+        : spec.tickets.length > 0 ? <Steps spec={spec} now={now} refusal={refusal} open={toTicket} pickUp={() => setRefusal(null)} move={move} /> : !over && (
         <div className="flex max-w-115 flex-col gap-2 pt-2">
           <h2 className="text-xl leading-7 font-semibold tracking-[-0.01em]">No tickets yet</h2>
           <p className={cn("text-[14px] leading-5.5", secondary)}>Plan it in chat. The agent asks what’s unclear, then the tickets show up here.</p>
