@@ -2469,6 +2469,68 @@ test("resuming a brought back spec without a planning thread ends its pause, so 
   }
 });
 
+test("running the final review of a brought back spec ends its pause, so what it finds is fixed", async t => {
+  for (const thread of [true, false]) for (const finds of ["problem", "conflict"] as const) {
+    const f = await finished(t);
+    await f.reviewers(1);
+    if (!thread) f.db.exec("UPDATE specs SET thread = NULL");
+    await f.handlers.dropBacklogSpec({ id: 1 });
+    await f.settle();
+    await f.handlers.bringBack({ id: 1 });
+    await f.approvePlan([]);
+    (await f.reviewers(2)).end(finds === "problem" ? problem(f.a) : PASS);
+    await f.settle();
+    if (finds === "conflict") {
+      f.hub.conflicts(100, true);
+      await f.reconcile();
+    }
+    assert.equal((await f.queued(3)).length, 3, `${finds}, planning thread: ${thread}`);
+    assert.equal((await f.board()).state.state, "Running");
+  }
+});
+
+test("accepting a brought back spec without changes ends its pause", async t => {
+  const f = await finished(t);
+  (await f.reviewers(1)).end(gap);
+  await f.settle();
+  const { id, tickets } = await f.board();
+  await f.handlers.deleteBacklogItem({ kind: "ticket", spec: id, id: tickets[2]!.id, revision: tickets[2]!.revision });
+  await f.handlers.dropBacklogSpec({ id });
+  await f.handlers.bringBack({ id });
+  assert.equal((await f.board()).reviewTurnedDown, true);
+  await f.approvePlan([]);
+  f.hub.conflicts(100, true);
+  await f.reconcile();
+  assert.equal((await f.queued(3)).length, 3);
+});
+
+test("re-reviewing the last open ticket of a brought back spec ends its pause", async t => {
+  const f = await planned(t);
+  await f.start();
+  await f.queued(1);
+  f.pass();
+  await f.reconcile();
+  await f.queued(2);
+  f.changesRequested();
+  await f.handlers.dropBacklogSpec({ id: 1 });
+  await f.handlers.bringBack({ id: 1 });
+  await f.reReview(f.b, 1);
+  assert.equal((await f.board()).state.state, "Running");
+  f.pass();
+  await f.reconcile();
+  (await f.reviewers(1)).end(problem(f.a));
+  assert.equal((await f.queued(4)).length, 4);
+});
+
+test("approving a ticket in a paused spec leaves it paused", async t => {
+  const f = await planned(t);
+  await f.start();
+  await f.queued(1);
+  await f.control("pause");
+  await f.approvePlan();
+  assert.equal((await f.board()).state.state, "Paused");
+});
+
 test("a kind of bug that reviews found more than once gives one suggestion after the merge", async t => {
   const f = await mergedWith(t, ["1. The list counts wrong when empty", "1. The label is missing"], ["1. The total counts wrong when empty"]);
   await f.reconcile();

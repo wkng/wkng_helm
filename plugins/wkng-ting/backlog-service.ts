@@ -822,7 +822,11 @@ export function backlogService(bb: BbPluginApi, ops: {
 
   /** The user goes on with a spec. Without a planning thread no run replaces its session, so a pause has to end here. */
   function startedByHand(spec: number) {
-    if (!store.spec(spec).thread && manager.state(spec)?.halted === "user") manager.forget(spec);
+    if (store.spec(spec).thread) manager.unblock(spec);
+    else endPause(spec);
+  }
+  function endPause(spec: number) {
+    if (manager.state(spec)?.halted === "user") manager.forget(spec);
     else manager.unblock(spec);
   }
 
@@ -1007,9 +1011,11 @@ export function backlogService(bb: BbPluginApi, ops: {
     } catch (error) {
       return Response.json({ error: error instanceof Error ? error.message : String(error) }, { status: 409 });
     }
-    finals.approved(id);
+    // With every ticket Done there is no Resume. The user goes on by running the final review or accepting the spec.
+    if (before?.tickets.length && before.tickets.every(t => t.status === "done")) endPause(id);
     // A run that stood still because of the old text no longer has to say so.
-    if (news) manager.unblock(id);
+    else if (news) manager.unblock(id);
+    finals.approved(id);
     // The page starts the work itself. A live run that did so too would start the same ticket twice.
     changed();
     const goOn = held.filter(w => isApproved(w.t));
@@ -1099,7 +1105,9 @@ export function backlogService(bb: BbPluginApi, ops: {
         ...id, kind: "ting", title: t.title, text: t.body, specText: plan.body,
       } },
       pullRequests: "spec", specPr, resolveTarget, trunk: base, notes: findingNotes(t), reviewOnly: previous });
-    startedByHand(t.spec);
+    // After the last open ticket the page has no Resume, so this is how the user goes on.
+    if (store.list().find(s => s.id === t.spec)!.tickets.every(other => other.id === t.id || other.status === "done")) endPause(t.spec);
+    else startedByHand(t.spec);
     changed();
     return null;
   }
