@@ -105,7 +105,7 @@ export const rpcContract = defineRpcContract({
       reviewTurnedDown: z.boolean(),
       /** The PRs that ship the spec. `pulls` holds only the ones linked to it. */
       pullRequests: z.array(z.object({ url: z.string(), repository: z.string(), number: z.number(), state: z.enum(["open", "merged", "closed"]), mergedAt: z.string().nullable(),
-        checks: z.enum(["passing", "failing", "pending", "unknown", "unreadable"]), failing: z.array(z.string()), total: z.number().nullable(), conflict: z.boolean().nullable(), fixTicket: z.number().nullable(), changesRequested: z.boolean(), /** Which comments the user has to decide about. Agents read this too, so what they say is not here. */ comments: z.array(z.string()) })),
+        checks: z.enum(["passing", "failing", "pending", "unknown", "unreadable"]), failing: z.array(z.string()), total: z.number().nullable(), conflict: z.boolean().nullable(), fixTicket: z.number().nullable(), changesRequested: z.boolean(), /** Which comments came with requested changes, also from people who can't hold up the spec. Agents read this too, so what they say is not here. */ comments: z.array(z.string()) })),
       /** The PR a person has to do something about, while the spec needs them for that. */
       pullForUser: z.string().nullable(),
       /** The ticket that the spec's line names, while the spec needs the user for it. */

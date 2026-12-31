@@ -507,3 +507,15 @@ test("upgrading keeps finished tickets, and what Ting measured goes away with it
   assert.deepEqual(store.escapedBugs(1), []);
   assert.equal(db.prepare("SELECT count(*) AS n FROM thread_usage").get()!.n, 0);
 });
+
+test("upgrading leaves the corrections of tickets that were finished before Ting counted them unknown", () => {
+  const db = new DatabaseSync(":memory:");
+  const old = migrations.slice(0, migrations.findIndex(sql => sql.includes("ADD COLUMN corrections")));
+  for (const sql of old) db.exec(sql);
+  db.exec("INSERT INTO specs(title,body) VALUES ('Checkout','')");
+  db.exec("INSERT INTO tickets(spec,title,body,status,oldRun) VALUES (1,'Done','','done',NULL), (1,'Sent back','','ready','run 1'), (1,'New','','ready',NULL)");
+  for (const sql of migrations.slice(old.length)) db.exec(sql);
+  const store = createBacklog(db);
+  const added = store.saveTicket({ spec: 1, title: "Later", body: "", project: null, status: "todo" });
+  assert.deepEqual([1, 2, 3, added.id].map(store.correctionsOf), [null, null, 0, 0]);
+});

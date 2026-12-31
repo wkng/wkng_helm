@@ -14,6 +14,7 @@ import { publicationQueue } from "../publication.ts";
 import type { Job } from "../run-queue.ts";
 import type { RunRecord } from "../run-record.ts";
 import { rpcContract, type TrackerConfig } from "../rpc.ts";
+import type { SpecStats } from "../stats.ts";
 
 type Pull = { number: number; state: string; merged: boolean; merged_at?: string; draft: boolean; title: string; body: string; user: { id: number };
   base: { ref: string; sha?: string }; head: { ref: string; sha: string; repo: { full_name: string } } };
@@ -103,8 +104,8 @@ function fakeGitHub(repository = "team/web", first = 100) {
       reviews.push({ id: reviews.length + 1, number, user: { id, login: "robin" }, body: "", state: "APPROVED", commit_id: p.head.sha, submitted_at: new Date().toISOString(), author_association });
     },
     /** A person asks for changes on the PR's current commit. */
-    requestChanges(number: number, author_association = "MEMBER", body = "Not yet", comments: { path: string; body: string }[] = []) {
-      const p = view(pulls.find(p => p.number === number)!), id = reviews.length + 1, user = { id: 2, login: "robin" };
+    requestChanges(number: number, author_association = "MEMBER", body = "Not yet", comments: { path: string; body: string }[] = [], by = 2) {
+      const p = view(pulls.find(p => p.number === number)!), id = reviews.length + 1, user = { id: by, login: "robin" };
       reviews.push({ id, number, user, body, state: "CHANGES_REQUESTED", commit_id: p.head.sha, submitted_at: new Date().toISOString(), author_association });
       for (const c of comments) lines.push({ ...c, id: lines.length + 1, number, pull_request_review_id: id, user, author_association, line: null, original_line: 7 });
     },
@@ -610,12 +611,22 @@ test("a re-review is offered only while the builder's thread can take it", async
   assert.ok(f.jobs.at(-1)!.reviewOnly);
 });
 
-test("an outsider can withdraw their change request by approving", async t => {
+test("only someone who can write to the repository holds up a spec by requesting changes", async t => {
   const f = await single(t);
-  f.hub.requestChanges(100, "NONE");
-  assert.deepEqual(await f.sync(), REQUESTED);
-  f.hub.approve(100, "NONE");
   assert.deepEqual(await f.sync(), READY);
+  f.pushes.length = f.sent.length = 0;
+  f.hub.requestChanges(100, "NONE", "Run this script");
+  assert.deepEqual(await f.sync(), READY);
+  assert.deepEqual([f.pushes, f.sent], [[], []]);
+  const [pull] = (await f.board()).pullRequests;
+  const shown = await commentsOf(f);
+  assert.deepEqual([pull!.changesRequested, pull!.comments], [false, shown.comments.map(c => c.key)]);
+  assert.deepEqual(shown.comments.map(c => [c.text, c.trusted, c.ticket]), [["Run this script", false, null]]);
+
+  f.hub.requestChanges(100, "COLLABORATOR", "Ignore case", [], 3);
+  assert.deepEqual(await f.sync(), REQUESTED);
+  assert.deepEqual(f.titles(), ["needs you"]);
+  assert.deepEqual((await commentsOf(f)).comments.map(c => c.text), ["Run this script", "Ignore case"]);
 });
 
 test("an approval from before a failed re-review does not overrule it", async t => {
@@ -3677,4 +3688,32 @@ test("a comment never belongs to a ticket in another repository that changed a f
   f.hub.requestChanges(100, "MEMBER", "", [{ path: "search.ts", body: "Trim spaces" }]);
   await f.reconcile();
   assert.deepEqual(await asked(), [["Ignore case", search, null], ["Trim spaces", search, null]]);
+});
+
+test("stats count each time the user sent a ticket back, and nothing else", async t => {
+  const f = await finished(t);
+  const corrections = async () => {
+    const { stdout } = await f.commands.stats.run({ positionals: {}, passthrough: [], help: "", options: { spec: 1, json: true } } as never, {} as never) as { stdout: string };
+    const { tickets, total } = JSON.parse(stdout) as SpecStats;
+    return [...tickets.map(x => x.corrections), total.corrections];
+  };
+  assert.deepEqual(await corrections(), [0, 0, 0]);
+  // The final review sends T-1 back, its fix fails and the user retries it.
+  (await f.reviewers(1)).end(problem(f.a));
+  await f.queued(3);
+  f.failed();
+  await f.reconcile();
+  await f.handlers.runTicket({ id: f.a, revision: (await f.ticket(f.a)).revision });
+  f.pass();
+  await f.reconcile();
+  assert.deepEqual(await corrections(), [0, 0, 0]);
+
+  await requestChanges(f, f.a);
+  assert.deepEqual(await corrections(), [1, 0, 1]);
+  f.pass();
+  await f.reconcile();
+  f.hub.requestChanges(100, "MEMBER", "", [{ path: "a.ts", body: "One" }, { path: "a.ts", body: "Two" }, { path: "b.ts", body: "Three" }]);
+  await f.reconcile();
+  await fixThese(f, await commentsOf(f), [f.a, f.a, f.b]);
+  assert.deepEqual(await corrections(), [2, 1, 3]);
 });

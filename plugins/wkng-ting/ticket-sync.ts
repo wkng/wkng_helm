@@ -11,13 +11,13 @@ type Pull = {
 
 type Vote = Pick<Review, "state" | "commit_id" | "author_association"> & { user: { id: number } | null };
 
-/** What each person last decided. Any approval withdraws their own request, but only one from someone who belongs to the repository counts. */
+/** What each person who can write to the repository last decided. Anyone can review a public repository, and that decides nothing. */
 function lastVotes<T extends Vote>(author: number, reviews: T[]) {
   const last = new Map<number, T>();
   for (const r of reviews) {
     if (!r.user || r.user.id === author) continue;
     if (r.state === "DISMISSED" || r.state === "APPROVED") last.delete(r.user.id);
-    if (r.state === "CHANGES_REQUESTED" || (r.state === "APPROVED" && isTrusted(r.author_association))) last.set(r.user.id, r);
+    if ((r.state === "CHANGES_REQUESTED" || r.state === "APPROVED") && isTrusted(r.author_association)) last.set(r.user.id, r);
   }
   return [...last.values()];
 }
@@ -105,7 +105,7 @@ export async function changeRequests(repository: string, token: string, { number
     if (!text) return [];
     return [{ key: createHash("sha1").update(JSON.stringify([id, text, path, line])).digest("hex"), author: by.user?.login ?? "ghost", text, path, line, trusted: isTrusted(by.author_association) }];
   }
-  return open.map(r => ({ review: r.id, comments: [
+  return open.map(r => ({ review: r.id, trusted: isTrusted(r.author_association), comments: [
     ...comment(`review ${r.id}`, r, r.body ?? "", null, null),
     ...lines.filter(c => c.pull_request_review_id === r.id).flatMap(c => comment(`line ${c.id}`, c, c.body, c.path, c.line ?? c.original_line ?? null)),
   ] }));

@@ -175,6 +175,9 @@ export const migrations = [
   "ALTER TABLE pull_states ADD COLUMN requests TEXT",
   // Every thread that did a final review.
   "CREATE TABLE final_review_threads (thread TEXT PRIMARY KEY, spec INTEGER NOT NULL REFERENCES specs(id) ON DELETE CASCADE)",
+  // How often a person sent the ticket back. NULL for one that was finished before Ting counted that.
+  "ALTER TABLE tickets ADD COLUMN corrections INTEGER DEFAULT 0",
+  "UPDATE tickets SET corrections=NULL WHERE status='done' OR oldRun IS NOT NULL",
 ];
 
 /** Holds only for this commit and base branch. */
@@ -203,7 +206,9 @@ export const githubComment = z.object({
 });
 export type GithubComment = z.infer<typeof githubComment>;
 /** A review on GitHub that requests changes. */
-const changeRequest = z.object({ review: z.number(), comments: z.array(githubComment) });
+const changeRequest = z.object({ review: z.number(),
+  /** Its author can write to the repository, so the spec waits for the user. One saved before Ting kept this counts until GitHub is asked again. */
+  trusted: z.boolean().default(true), comments: z.array(githubComment) });
 export type ChangeRequest = z.infer<typeof changeRequest>;
 /** Why a person sent a Done ticket back. */
 const ticketRequest = z.discriminatedUnion("from", [
@@ -909,6 +914,10 @@ export function createBacklog(db: Database, busy: (ticket: StoredTicket) => bool
     const row = db.prepare("SELECT request FROM ticket_requests WHERE ticket=?").get(id);
     return row == null ? null : ticketRequest.parse(JSON.parse(z.object({ request: z.string() }).parse(row).request));
   }
+  /** How often a person sent this ticket back. Null when Ting did not count from the start. */
+  function correctionsOf(id: number) {
+    return z.object({ corrections: z.number().nullable() }).parse(db.prepare("SELECT corrections FROM tickets WHERE id=?").get(id)).corrections;
+  }
   const forgetRequest = (id: number) => { db.prepare("DELETE FROM ticket_requests WHERE ticket=?").run(id); };
   /** A person sends Done tickets on one open PR back: all of them, or none. `reviews`: the reviews on GitHub this deals with. */
   function requestChanges(link: SpecPull, requests: Map<number, TicketRequest>, reviews: number[], oldRuns: Map<number, string>) {
@@ -922,6 +931,7 @@ export function createBacklog(db: Database, busy: (ticket: StoredTicket) => bool
         if (!t || t.status !== "done" || busy(t) || t.pr?.toLowerCase() !== url || !sendBack(plan, t, { ...link, project: t.project! }, t.finding ?? null, oldRuns))
           throw new Error(`T-${id} can't be sent back anymore. Reload to see why.`);
         db.prepare("INSERT INTO ticket_requests(ticket,request) VALUES(?,?)").run(id, JSON.stringify(request));
+        db.prepare("UPDATE tickets SET corrections=corrections+1 WHERE id=?").run(id); // NULL stays unknown
         launched.remove(id); // a restart must not take it for work that was cut off
       }
       // New code gets a new try at the checks. Until then this ticket does what the user asked for.
@@ -1070,7 +1080,7 @@ export function createBacklog(db: Database, busy: (ticket: StoredTicket) => bool
   function bringBack(id: number) {
     if (!db.prepare("UPDATE specs SET droppedAt=NULL WHERE id=? AND droppedAt IS NOT NULL RETURNING id").get(id)) throw new Error("This spec is not dropped.");
   }
-  return { suggestionOf, saveSuggestion, closeSuggestion, acceptSuggestion, drop, bringBack, requireNotDropped, saveEscapedBug, escapedBugs, closedFindings, acceptFindings, finalReviewOf, saveFinalReview, saveFinalReviewer, reviewedSpec, finishFinalReview, approve, approvedSpec, oldText, isApproved, requireApproved, saveRun, savedRuns, launched, pullsOf, unmerged, savePullState, savePullChecks, saveFollowUp, requestsOf, saveRequests, requestOf, requestChanges, startFix, endFix, fixNotes, needsSpecPull, recordSpecPull, syncLayer, sync, codePull, stackPlan, pending, remember, forget, linkPull, runBranch, remove, recordDocs, linkedPlan, list, spec, ticket, createPlan, saveSpec, saveTicket, prepareRun, prepareTarget, passed, commitsOf, saveCommits, attach, forThread };
+  return { suggestionOf, saveSuggestion, closeSuggestion, acceptSuggestion, drop, bringBack, requireNotDropped, saveEscapedBug, escapedBugs, closedFindings, acceptFindings, finalReviewOf, saveFinalReview, saveFinalReviewer, reviewedSpec, finishFinalReview, approve, approvedSpec, oldText, isApproved, requireApproved, saveRun, savedRuns, launched, pullsOf, unmerged, savePullState, savePullChecks, saveFollowUp, requestsOf, saveRequests, requestOf, correctionsOf, requestChanges, startFix, endFix, fixNotes, needsSpecPull, recordSpecPull, syncLayer, sync, codePull, stackPlan, pending, remember, forget, linkPull, runBranch, remove, recordDocs, linkedPlan, list, spec, ticket, createPlan, saveSpec, saveTicket, prepareRun, prepareTarget, passed, commitsOf, saveCommits, attach, forThread };
 }
 
 export function exportPlan(spec: StoredSpec & { tickets: StoredTicket[] }) {

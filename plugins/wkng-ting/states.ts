@@ -59,7 +59,7 @@ export type PullFact = {
   fixFailed: boolean;
   /** The ticket that had to fix it. */
   fixTicket: number | null;
-  /** Someone requested changes on GitHub, and nobody has answered that yet. */
+  /** Someone who can write to the repository requested changes on GitHub, and nobody has answered that yet. */
   changesRequested: boolean;
   /** Null for one that is not merged, and while Ting has not asked GitHub when it was. */
   mergedAt: string | null;

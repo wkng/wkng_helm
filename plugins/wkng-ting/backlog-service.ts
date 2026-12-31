@@ -333,7 +333,7 @@ export function backlogService(bb: BbPluginApi, ops: {
       return !!fix && (!t || t.status === "done" || (!t.running && (requestedChanges(t.run?.outcome ?? null) || t.run?.outcome?.kind === "fail")));
     }
     return {
-      pulls: store.pullsOf(s).map(({ url, repository, number, project, state, known, followUp, mergedAt, requests }): PullFact => ({ url, repository, number, project, state, mergedAt, changesRequested: requests.length > 0,
+      pulls: store.pullsOf(s).map(({ url, repository, number, project, state, known, followUp, mergedAt, requests }): PullFact => ({ url, repository, number, project, state, mergedAt, changesRequested: requests.some(r => r.trusted),
         checks: known?.checks ?? "unknown", failing: known?.failing ?? [], total: known?.total ?? null, conflict: known ? known.conflict : null, fixFailed: tried(followUp), fixTicket: followUp.fix?.ticket ?? null })),
       approved: store.isApproved.spec(s), reworded: !!store.oldText(s), droppedAt: s.droppedAt ?? null, session: manager.state(s.id), finalReview: finals.fact(s),
     };
@@ -527,10 +527,12 @@ export function backlogService(bb: BbPluginApi, ops: {
   }
   const canTakeChanges = (t: StoredTicket, url: string) => t.status === "done" && !!t.project && !busy(t) && t.pr?.toLowerCase() === url.toLowerCase();
 
-  /** The comments on GitHub that the user has to decide about, and the tickets that can take them, the last one first. */
+  /** The comments on GitHub that come with requested changes, and the tickets that can take them, the last one first. */
   async function githubComments(id: number): Promise<Comments | null> {
     const plan = store.list().find(s => s.id === id);
-    const pull = plan && !plan.droppedAt ? store.pullsOf(plan).find(p => p.requests.length) : undefined;
+    const pulls = plan && !plan.droppedAt ? store.pullsOf(plan).filter(p => p.requests.length) : [];
+    // The request that holds up the spec goes first.
+    const pull = pulls.find(p => p.requests.some(r => r.trusted)) ?? pulls[0];
     if (!plan || !pull) return null;
     const tickets = plan.tickets.filter(t => canTakeChanges(t, pull.url)).map(t => t.id).reverse();
     return { url: pull.url, tickets, comments: pull.requests.flatMap(r => r.comments).map(({ key, author, text, trusted, ticket }) => {
@@ -636,10 +638,10 @@ export function backlogService(bb: BbPluginApi, ops: {
       await report(id, [], `${line}.`).catch(error => bb.log.warn(`S-${id} report: ${error}`));
       await notify(id, [], "is ready to merge", line);
     } else if (state === "Needs you") {
-      const requested = open.find(p => p.url === s.pullForUser && p.requests.length);
+      const requested = open.find(p => p.url === s.pullForUser && p.requests.some(r => r.trusted));
       if (requested) {
         const { toldReviews } = requested.followUp;
-        const news = requested.requests.map(r => r.review).filter(r => !toldReviews.includes(r));
+        const news = requested.requests.filter(r => r.trusted).map(r => r.review).filter(r => !toldReviews.includes(r));
         if (!news.length) return;
         store.saveFollowUp(requested, { toldReviews: [...toldReviews, ...news] });
         manager.conclude(id, `${line}.`);

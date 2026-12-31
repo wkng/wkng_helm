@@ -28,6 +28,7 @@ export type TicketStats = {
   escapedBugs: Omit<EscapedBug, "ticket">[];
   /** `open`: findings that nobody has settled yet. Null when nobody kept count. */
   falseAlarms: { wrong: number; findings: number; open: number } | null;
+  /** How often the user sent it back. Null when it was finished before Ting counted that. */
   corrections: number | null;
 };
 export type SpecStats = {
@@ -35,7 +36,7 @@ export type SpecStats = {
   /** Each number leaves out the tickets listed with it, because theirs is unknown. */
   total: {
     tokens: Total | null; tokensLeaveOut: string[]; tokensPer100Lines: number | null; tokensPer100LinesLeaveOut: string[];
-    escapedBugs: number; falseAlarms: { wrong: number; findings: number; open: number } | null; falseAlarmsLeaveOut: string[]; corrections: number | null;
+    escapedBugs: number; falseAlarms: { wrong: number; findings: number; open: number } | null; falseAlarmsLeaveOut: string[]; corrections: number | null; correctionsLeaveOut: string[];
   };
   /** Bugs from the final review that name no ticket. */
   ticketUnknown: Omit<EscapedBug, "ticket">[];
@@ -275,7 +276,7 @@ export function createStats(bb: BbPluginApi, db: Database, store: ReturnType<typ
     const bugs = store.escapedBugs(id);
     const rows = plan.tickets.map(t => {
       const threads = threadsOf(t.id);
-      const started = threads.length > 0 || ops.busy(t) || !["todo", "ready"].includes(t.status);
+      const started = threads.length > 0 || ops.busy(t) || t.oldRun != null || !["todo", "ready"].includes(t.status);
       const tokensUnknown = started ? why(t, threads) : "not started";
       const parts = tokensUnknown ? [] : partsOf(t.id, threads);
       const usage = parts.reduce<Usage>(plus, none);
@@ -286,14 +287,13 @@ export function createStats(bb: BbPluginApi, db: Database, store: ReturnType<typ
         tokensPer100Lines: tokensUnknown || !changedLines ? null : per100(usage, changedLines),
         escapedBugs: bugs.filter(b => b.ticket === t.id).map(({ ticket: _, ...bug }) => bug),
         falseAlarms: falseAlarmsOf(threads),
-        // shortcut: unknown until Ting saves the user's change requests (T-104 adds Request changes), then count those here.
-        corrections: null,
+        corrections: store.correctionsOf(t.id),
       };
       return { row, started };
     });
     const work = rows.filter(r => r.started).map(r => r.row);
     const except = (kept: TicketStats[]) => work.filter(t => !kept.includes(t)).map(t => t.ticket);
-    const known = work.filter(t => t.tokens), sized = work.filter(t => t.tokensPer100Lines !== null), judged = work.filter(t => t.falseAlarms);
+    const known = work.filter(t => t.tokens), sized = work.filter(t => t.tokensPer100Lines !== null), judged = work.filter(t => t.falseAlarms), counted = work.filter(t => t.corrections !== null);
     const sum = (tickets: TicketStats[]) => tickets.reduce<Usage>((total, t) => plus(total, t.tokens!), none);
     return {
       spec: `S-${id}`, title: plan.title, tickets: rows.map(r => r.row),
@@ -302,7 +302,8 @@ export function createStats(bb: BbPluginApi, db: Database, store: ReturnType<typ
         tokensPer100Lines: sized.length ? per100(sum(sized), sized.reduce((lines, t) => lines + t.changedLines!, 0)) : null, tokensPer100LinesLeaveOut: except(sized),
         escapedBugs: bugs.length,
         falseAlarms: judged.length ? judged.map(t => t.falseAlarms!).reduce((a, b) => ({ wrong: a.wrong + b.wrong, findings: a.findings + b.findings, open: a.open + b.open })) : null,
-        falseAlarmsLeaveOut: except(judged), corrections: null,
+        falseAlarmsLeaveOut: except(judged),
+        corrections: counted.length ? counted.reduce((sum, t) => sum + t.corrections!, 0) : null, correctionsLeaveOut: except(counted),
       },
       ticketUnknown: bugs.filter(b => b.ticket === null).map(({ ticket: _, ...bug }) => bug),
     };
@@ -367,6 +368,6 @@ export function formatStats(s: SpecStats): string {
     `  Tokens per 100 changed lines: ${total.tokensPer100Lines === null ? "unknown" : number(total.tokensPer100Lines)}${leavesOut(total.tokensPer100LinesLeaveOut)}`,
     `  Escaped bugs: ${total.escapedBugs}`, ...(s.ticketUnknown.length ? ["  Ticket unknown:", ...s.ticketUnknown.map(bugLine)] : []),
     `  False alarms: ${alarms(total.falseAlarms)}${leavesOut(total.falseAlarmsLeaveOut)}`,
-    `  Corrections: ${total.corrections ?? "unknown"}`,
+    `  Corrections: ${total.corrections ?? "unknown"}${leavesOut(total.correctionsLeaveOut)}`,
   ].join("\n");
 }
