@@ -531,8 +531,8 @@ The Evidence page reads a local preview from the storage of the thread that made
 thread and its checkout until publication. An implementer's report covers its ticket's own commits;
 a separate capture compares the PR base and head, and the ticket title narrows what to demonstrate.
 Evidence stays valid when later tickets add commits to a shared PR. It is out of date when Ting passes a
-new commit for the same ticket, when its commit leaves the branch, or when an implementer's report is
-older than the review that its last code answers. Nothing can be published to a closed PR.
+new commit for the same ticket, when its commit leaves the branch, when a failed check was fixed on the PR
+without a passed review, or when an implementer's report is older than the review that its last code answers. Nothing can be published to a closed PR.
 
 **Look through and publish** on a spec that is ready to merge lists the evidence of all its tickets.
 What is ready is chosen, and what is out of date can't be. If one can't be published, the others still

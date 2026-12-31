@@ -383,8 +383,10 @@ export function publishedCommits(r: Pick<RunRecord, "baseCommit" | "rounds"> | n
 /** What a passed run put on its PR: the commit range, the thread that made it, and when work on its last commit began. */
 export const passedChangeShape = z.object({
   pr: z.number(), thread: z.string(), base: z.string(), head: z.string(), since: z.number(),
-  /** The first reviewed commit of each later fix that did not pass. One that is on the PR anyway changed the ticket's code. */
-  failed: z.array(z.string()),
+  /** Later commits without a passed review: the first reviewed one of each failed fix, and the user's own. One that is on the PR changed the ticket's code. */
+  later: z.array(z.string()),
+  /** The PR's head when the ticket was sent back. */
+  prHead: z.string().optional(),
 });
 export type PassedChange = z.infer<typeof passedChangeShape>;
 
@@ -394,5 +396,5 @@ export function passedChange(run: RunRecord | null): PassedChange | null {
   // The code of an earlier review was changed after it, so files from before that show something else.
   const earlier = run.rounds.filter(r => r.commit !== last.commit).at(-1);
   return { pr: run.outcome.pr, thread: run.implementer.threadId, base: run.baseCommit, head: last.commit,
-    since: earlier ? Date.parse(earlier.finishedAt ?? earlier.startedAt) : 0, failed: [] };
+    since: earlier ? Date.parse(earlier.finishedAt ?? earlier.startedAt) : 0, later: [] };
 }

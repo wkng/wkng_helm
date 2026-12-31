@@ -2933,6 +2933,46 @@ test("evidence is out of date when the pull request got the code of a fix that d
   assert.deepEqual(f.uploads, []);
 });
 
+test("evidence is out of date when the user fixed the check with their own commit", async t => {
+  const f = await withEvidence(t, 1);
+  const [a] = f.ids as [number];
+  const shown = await f.read();
+  f.hub.checks(100, FAILED);
+  await f.reconcileLater();
+  await f.queued(2);
+  f.failed();
+  await f.reconcileLater();
+  f.hub.land((await f.board()).branch, "My own fix");
+  f.hub.checks(100, { runs: [{}] });
+  await f.reconcileLater();
+  assert.deepEqual([(await f.ticket(a)).status, await f.states()], ["done", [[a, "stale"]]]);
+  assert.equal((await f.publish([a], shown)).failed.length, 1);
+  assert.deepEqual(f.uploads, []);
+});
+
+test("evidence of a ticket whose fix failed stays ready when only another ticket moved the pull request", async t => {
+  for (const own of [false, true]) {
+    const f = await withEvidence(t, 2);
+    const [a, b] = f.ids as [number, number];
+    f.hub.checks(100, FAILED);
+    await f.reconcileLater();
+    await f.queued(3);
+    f.failed();
+    const { branch, id: spec } = await f.board();
+    const c = await f.handlers.saveTicket({ spec, title: "Another", body: "", project: "proj_web", status: "ready" });
+    await f.approvePlan([c.id]);
+    await f.run(c.id);
+    if (own) f.hub.land(branch, "My own fix");
+    const base = f.hub.refs.get(branch)!;
+    f.pass({ base, tip: f.hub.commit(base) });
+    f.hub.checks(100, { runs: [{}] });
+    await f.reconcileLater();
+    assert.equal((await f.ticket(b)).status, "done");
+    // Ting put the last fix on the last ticket, so the first one is as it was.
+    assert.deepEqual(await f.states(), [[a, "ready"], [b, own ? "stale" : "ready"]]);
+  }
+});
+
 test("when one ticket's evidence can't be published the others are kept, and it can be tried again", async t => {
   const f = await withEvidence(t, 3);
   const [a, b, c] = f.ids as [number, number, number];

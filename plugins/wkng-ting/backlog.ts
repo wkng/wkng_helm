@@ -860,6 +860,8 @@ export function createBacklog(db: Database, busy: (ticket: StoredTicket) => bool
         // That run says nothing about the code on the PR.
         db.prepare("UPDATE tickets SET status='done', pr=?, syncNote=NULL, syncedHead=NULL, oldRun=?, revision=revision+1 WHERE id=?").run(url, ended, t.id);
         keepApproval(t);
+        const change = changeBefore(t.id), unknown = change?.prHead && pull.head ? unknownSince(plan, t.id, pull, change.prHead) : null;
+        if (unknown) db.prepare("UPDATE tickets SET passedChange=? WHERE id=?").run(JSON.stringify({ ...change, later: [...change!.later, unknown] }), t.id);
       }
       if (over) saveFollowUp(pull, { fix: null, told: null });
       db.exec("COMMIT");
@@ -867,6 +869,14 @@ export function createBacklog(db: Database, busy: (ticket: StoredTicket) => bool
       db.exec("ROLLBACK");
       throw error;
     }
+  }
+  /** The last commit on the PR since `from` that no other ticket put there. Null when there is none. */
+  function unknownSince(plan: ReturnType<typeof list>[number], id: number, pull: { repository: string; head: string | null }, from: string) {
+    const others = commitsOf(plan.tickets.map(t => t.id)).filter(c => c.ticket !== id && c.repository.toLowerCase() === pull.repository.toLowerCase());
+    let at = pull.head!;
+    // Each run starts from, or was reconciled with, the head that it then replaces.
+    for (let c; at !== from && (c = others.find(c => c.tip === at)); ) at = c.base;
+    return at === from ? null : at;
   }
   /** What the PR asked of this ticket, while it is the one that fixes it. */
   function fixNotes(t: StoredTicket) {
@@ -917,7 +927,7 @@ export function createBacklog(db: Database, busy: (ticket: StoredTicket) => bool
     }
     const old = oldRuns.get(t.id);
     db.prepare("UPDATE tickets SET status='ready', pr=NULL, syncNote=NULL, syncedHead=NULL, finding=?, oldRun=?, passedChange=?, revision=revision+1 WHERE id=?")
-      .run(finding, old?.queuedAt ?? "", old?.change ? JSON.stringify(old.change) : null, t.id);
+      .run(finding, old?.queuedAt ?? "", old?.change ? JSON.stringify({ ...old.change, prHead: pull?.anchor }) : null, t.id);
     keepApproval(t);
     return true;
   }

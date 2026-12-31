@@ -203,7 +203,7 @@ export function backlogService(bb: BbPluginApi, ops: {
     const passed = passedChange(run);
     if (passed || t.status !== "done" || t.oldRun !== run.queuedAt) return passed;
     const before = store.changeBefore(t.id), failed = run.rounds.find(r => r.commit)?.commit;
-    return before && { ...before, failed: [...before.failed, ...(failed ? [failed] : [])] };
+    return before && { ...before, later: [...before.later, ...(failed ? [failed] : [])] };
   }
   /** Tickets went back to Ready with something to fix. */
   async function startAgain(id: number, tickets: number[]) {

@@ -72,11 +72,11 @@ export function evidenceService(bb: BbPluginApi, ops: {
     return !!c.ticketHead || (c.head !== change.head && !await t.contains(change.head, c.head));
   }
 
-  /** Whether the PR still has the commit that the evidence shows, and no code of a later fix that did not pass. A rewritten branch does not have it. */
+  /** Whether the PR still has the commit that the evidence shows, and no later code that Ting did not pass. A rewritten branch does not have it. */
   async function holds(p: Pull, c: Capture, change: Change, t: Target) {
     if (p.head.sha === c.head) return true;
     if (!await t.contains(c.head, p.head.ref)) return false;
-    for (const commit of change?.failed ?? [])
+    for (const commit of change?.later ?? [])
       if (await t.contains(commit, p.head.ref) && !await t.contains(commit, c.head)) return false;
     return true;
   }
