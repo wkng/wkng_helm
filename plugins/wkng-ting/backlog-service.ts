@@ -490,11 +490,12 @@ export function backlogService(bb: BbPluginApi, ops: {
   async function belonging(plan: Plan, p: ReturnType<typeof store.pullsOf>[number], requests: Awaited<ReturnType<typeof changeRequests>>): Promise<ChangeRequest[]> {
     const seen = new Map(store.requestsOf(p.repository, p.number).flatMap(r => r.comments.map(c => [c.key, c.ticket] as const)));
     const news = requests.some(r => r.comments.some(c => c.path && !seen.has(c.key)));
-    const order = [...new Set(store.commitsOf(plan.tickets.map(t => t.id)).map(c => c.ticket).reverse())];
+    const order = [...new Set(publishedIn(plan, p.repository).commits.map(c => c.ticket).reverse())];
     const signal = AbortSignal.timeout(60_000);
     const files = !news ? [] : await Promise.all(order.map(async id => {
       try {
-        const changes = await changesOfTicket({ ticket: id, ignoreWhitespace: false }, signal);
+        // Its saved commits, also while it is being fixed in a worktree.
+        const changes = await savedChanges(plan, store.ticket(id), p.repository, null, false, signal);
         return { id, paths: changes.kind === "commits" ? changes.files.flatMap(f => [f.path, f.previousPath]) : [] };
       } catch (error) {
         bb.log.warn(`T-${id} files skipped: ${String(error).split("\n")[0]}`);
@@ -743,15 +744,20 @@ export function backlogService(bb: BbPluginApi, ops: {
       }) : worktree.base;
       return { kind: "worktree", environmentId: worktree.environmentId, base };
     }
-    const repository = own.at(-1)?.repository;
+    return savedChanges(plan, t, own.at(-1)?.repository, run, ignoreWhitespace, signal);
+  }
+
+  /** What a ticket's saved commits change in one repository. */
+  async function savedChanges(plan: Plan, t: StoredTicket, repository: string | undefined, run: RunRecord | null, ignoreWhitespace: boolean, signal: AbortSignal): Promise<ChangesOfTicket> {
+    const own = store.commitsOf([t.id]);
     const reason = "It was published before Ting kept each ticket’s commits.";
     if (!repository) return t.pr || t.oldRun != null ? { kind: "unsaved", reason } : { kind: "none" };
     if (own.some(c => c.earlierMissing)) return { kind: "unsaved", reason };
     const { commits, pulls, trunk } = publishedIn(plan, repository);
     const ranges = own.filter(c => c.repository.toLowerCase() === repository.toLowerCase());
-    const checkout = await checkoutOf(t.project, repository);
+    const checkout = await checkoutOf(t.project!, repository);
     const numbers = [...(inRepository(t.pr, repository) ? [Number(t.pr!.split("/").pop())] : []), ...pulls];
-    if (!await haveCommits(t.project, repository, checkout, ranges.flatMap(c => [c.base, c.tip]), numbers, signal))
+    if (!await haveCommits(t.project!, repository, checkout, ranges.flatMap(c => [c.base, c.tip]), numbers, signal))
       return { kind: "unsaved", reason: "Its commits are no longer in the pull request." };
     // Another ticket's commits only say whose merged work this is. One that is gone can't have been merged here.
     const gone = new Set(await missingCommits(checkout, commits.map(c => c.tip)));

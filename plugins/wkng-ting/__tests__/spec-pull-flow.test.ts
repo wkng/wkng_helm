@@ -3418,6 +3418,7 @@ test("a comment belongs to the ticket that last changed its file, and any other 
   // The next comment on a ticket's file comes while that ticket is still being fixed.
   await fixThese(f, { url: `https://github.com/team/web/pull/100`, tickets, comments }, [null, f.a, null, null]);
   await f.queued(3);
+  f.startedWorktree(second);
   f.hub.requestChanges(100, "MEMBER", "", [{ path: "search.ts", body: "Trim spaces" }]);
   await f.reconcile();
   const asked = async () => { const now = await commentsOf(f); return [now.tickets, now.comments.map(c => [c.text, c.ticket, c.waitsFor])]; };
@@ -3425,4 +3426,34 @@ test("a comment belongs to the ticket that last changed its file, and any other 
   f.pass({ base: second, tip: save("search.ts", "Third") });
   await f.reconcile();
   assert.deepEqual(await asked(), [[f.b, f.a], [["Trim spaces", f.a, null]]]);
+});
+
+test("a comment never belongs to a ticket in another repository that changed a file with the same path", async t => {
+  const f = setup(t);
+  const add = await f.shared();
+  const tickets = [await add("Search", "proj_web"), await add("List", "proj_web"), await add("API", "proj_api")] as const;
+  const files = ["search.ts", "list.ts", "search.ts"];
+  for (const [i, { id }] of tickets.entries()) {
+    const path = i === 2 ? f.paths.proj_api : f.paths.proj_web;
+    const git = (...args: string[]) => execFileSync("git", ["-C", path, "-c", "user.name=Test", "-c", "user.email=test@example.com", "-c", "commit.gpgsign=false", ...args], { encoding: "utf8" }).trim();
+    if (i !== 1) git("commit", "-q", "--allow-empty", "-m", "Start");
+    const base = git("rev-parse", "HEAD");
+    writeFileSync(join(path, files[i]!), "Text");
+    git("add", ".");
+    git("commit", "-q", "-m", "Work");
+    await f.run(id);
+    f.pass({ base, tip: git("rev-parse", "HEAD") });
+  }
+  const [search, , api] = tickets.map(x => x.id) as [number, number, number];
+  const asked = async () => (await f.post("/github-comments", { id: (await f.board()).id }) as Comments).comments.map(c => [c.text, c.ticket, c.waitsFor]);
+  f.hub.requestChanges(100, "MEMBER", "", [{ path: "search.ts", body: "Ignore case" }]);
+  await f.reconcile();
+  assert.deepEqual(await asked(), [["Ignore case", search, null]]);
+
+  await f.post("/request-changes", { id: api, revision: (await f.ticket(api)).revision, note: NOTE });
+  await f.settle();
+  assert.notEqual((await f.ticket(api)).status, "done");
+  f.hub.requestChanges(100, "MEMBER", "", [{ path: "search.ts", body: "Trim spaces" }]);
+  await f.reconcile();
+  assert.deepEqual(await asked(), [["Ignore case", search, null], ["Trim spaces", search, null]]);
 });
