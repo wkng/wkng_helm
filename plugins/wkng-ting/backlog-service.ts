@@ -28,6 +28,10 @@ import { ghToken } from "./trackers.ts";
 /** What the user decided about each comment they saw. `ticket` is null for one they left out. */
 const commentChoices = z.object({ id: z.number(), url: z.string(), choices: z.array(z.object({ key: z.string(), ticket: z.number().nullable() })) });
 export type CommentChoices = z.infer<typeof commentChoices>;
+const changesWanted = z.object({ id: z.number(), revision: z.number(), note: z.string().max(10_000) });
+export type ChangesWanted = z.infer<typeof changesWanted>;
+/** `tickets`: those that can take a comment. */
+export type Comments = { url: string; tickets: number[]; comments: { key: string; author: string; text: string; trusted: boolean; ticket: number | null }[] };
 
 /** A message the user wrote. A thread or plugin that sends one can also count as "user", so its sender has to be empty too. */
 const fromUser = z.object({ initiator: z.literal("user"), senderThreadId: z.null(), originPluginId: z.null() });
@@ -283,7 +287,8 @@ export function backlogService(bb: BbPluginApi, ops: {
       const unsolved = facts.finalReview === "turnedDown" || s.tickets.some(t => t.finding && t.status !== "done");
       const unpublished = state.state !== "Ready to merge" ? [] : await Promise.all(s.tickets.map(async t =>
         t.project && await ops.hasUnpublishedEvidence(t.project, runId(t)) ? [t.id] : []));
-      return { ...s, pullRequests: facts.pulls, pullForUser: pullForUser(facts), ticketForUser: ticketForUser(facts), unpublishedEvidence: unpublished.flat(),
+      const comments = new Map(store.pullsOf(s).map(p => [p.url, p.requests.flatMap(r => r.comments.map(c => c.key))]));
+      return { ...s, pullRequests: facts.pulls.map(p => ({ ...p, comments: comments.get(p.url)! })), pullForUser: pullForUser(facts), ticketForUser: ticketForUser(facts), unpublishedEvidence: unpublished.flat(),
         finalReview: review && { passed: facts.finalReview === "passed", startedAt: review.startedAt ?? null, report: unsolved ? review.reports.at(-1) ?? null : null }, mergeHeldBy: mergeHeldBy(facts), toFix: pullsToFix(facts).map(p => p.url), reviewTurnedDown: facts.finalReview === "turnedDown", state,
         tickets: s.tickets.map(t => ({ ...t, sentBackBy: store.requestOf(t.id)?.from ?? null, state: ticketState(s, t) })) };
     }));
@@ -491,7 +496,7 @@ export function backlogService(bb: BbPluginApi, ops: {
   const canTakeChanges = (t: StoredTicket, url: string) => t.status === "done" && !!t.project && !busy(t) && t.pr?.toLowerCase() === url.toLowerCase();
 
   /** The comments on GitHub that the user has to decide about, and the tickets that can take them, the last one first. */
-  async function githubComments({ id }: { id: number }) {
+  async function githubComments(id: number): Promise<Comments | null> {
     const plan = store.list().find(s => s.id === id);
     const pull = plan && !plan.droppedAt ? store.pullsOf(plan).find(p => p.requests.length) : undefined;
     if (!plan || !pull) return null;
@@ -522,7 +527,7 @@ export function backlogService(bb: BbPluginApi, ops: {
     if (!paused) await startSentBack(id, [...requests.keys()]);
   }
 
-  async function requestChanges({ id, revision, note }: { id: number; revision: number; note: string }) {
+  async function requestChanges({ id, revision, note }: ChangesWanted) {
     const text = note.trim();
     if (!text) throw Error("Say what should change.");
     const plan = (await backlog()).find(s => s.tickets.some(t => t.id === id));
@@ -530,7 +535,6 @@ export function backlogService(bb: BbPluginApi, ops: {
     if (!plan || !t || t.revision !== revision) throw Error("The ticket changed. Reload before requesting changes.");
     if (!canRequestChanges(plan, plan.pullRequests, t)) throw Error(`T-${id} can't be sent back. Only a Done ticket in an open pull request can.`);
     await sendBack(plan.id, t.pr!, new Map([[id, { from: "user", note: text }]]), []);
-    return null;
   }
 
   /** When the run that had to fix a PR was queued, once it has ended without a pass. */
@@ -1093,6 +1097,26 @@ export function backlogService(bb: BbPluginApi, ops: {
     return Response.json({});
   });
 
+  // An agent could pass its own words, or a comment, off as the user's note.
+  bb.http.route("POST", "/request-changes", async c => {
+    if (!c.req.header("origin")) return Response.json({ error: "Only the Ting page can request changes." }, { status: 403 });
+    const input = changesWanted.safeParse(await c.req.json().catch(() => null));
+    if (!input.success) return Response.json({ error: "Name the ticket and what should change." }, { status: 400 });
+    try {
+      await requestChanges(input.data);
+    } catch (error) {
+      return Response.json({ error: error instanceof Error ? error.message : String(error) }, { status: 409 });
+    }
+    return Response.json({});
+  });
+
+  // A POST although it only reads: a browser leaves Origin out of a GET to its own site.
+  bb.http.route("POST", "/github-comments", async c => {
+    if (!c.req.header("origin")) return Response.json({ error: "Only the Ting page can read these comments." }, { status: 403 });
+    const input = z.object({ id: z.number() }).safeParse(await c.req.json().catch(() => null));
+    return input.success ? Response.json(await githubComments(input.data.id)) : Response.json({ error: "Name the spec." }, { status: 400 });
+  });
+
   /** Where a ticket's reviewed work goes, from the backlog as it is now: dependencies may change while queued or under review. */
   function runTarget(id: number, repository: string, githubToken: string, base: string): SpecPr {
     const { title, project, ticket } = store.prepareTarget(id, repository);
@@ -1541,7 +1565,7 @@ ${spec.body}`,
     dispose() { finals.dispose(); manager.dispose(); },
     reconcile, manager, ended, answered, resume, stopRuns, stopRun, wakeForTokens: () => manager.wakeForTokens(),
     handlers: {
-      manageSpec, requestChanges, githubComments,
+      manageSpec,
       async bringBack({ id }: { id: number }) {
         store.bringBack(id);
         changed();

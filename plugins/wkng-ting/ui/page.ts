@@ -1,5 +1,6 @@
 // What the page of a spec and the page of a ticket say and offer. The states come from ../states.ts.
 // Wording follows boards 2, 2b and 3 of the Paper page "Ting board · all states".
+import type { Comments } from "../backlog-service";
 import type { PluginRpcResult } from "@get-bb/plugin-sdk/app";
 import type { rpcContract } from "../rpc";
 import { bugsIn, latestLines, requestedChanges } from "../run-record.ts";
@@ -11,7 +12,6 @@ import type { Run } from "./run.ts";
 export type Spec = PluginRpcResult<typeof rpcContract.backlog>[number];
 export type Ticket = Spec["tickets"][number];
 type Pull = Spec["pullRequests"][number];
-export type Comments = NonNullable<PluginRpcResult<typeof rpcContract.githubComments>>;
 export type Tone = "plain" | "secondary" | "accent" | "success" | "warning" | "danger";
 
 /** Something the user can do. `primary`: the one that moves the work on. */

@@ -1,10 +1,10 @@
 // Sending finished work back: with a note on a ticket, or with comments from GitHub on a spec.
 // Follows board 7 of the Paper page "Ting board · all states".
-import { experimental_useRpcQuery } from "@get-bb/plugin-sdk/app";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { cn } from "@/lib/utils";
-import { rpcContract } from "../rpc";
+import type { Comments } from "../backlog-service";
 import { isPaused } from "../states";
+import { githubComments } from "./approve";
 import { focus, secondary } from "./Overview";
 import { chosenComments, fixText, requestedPull, type Spec } from "./page";
 import { buttonLook } from "./PageParts";
@@ -35,7 +35,16 @@ export function RequestChanges({ spec, busy, cancel, send }: { spec: Spec; busy:
 /** The comments of the requested changes that the spec waits for, and what the user decided about each. */
 export function useGithubComments(spec: Spec) {
   const pull = requestedPull(spec);
-  const { data, error } = experimental_useRpcQuery({ contract: rpcContract, method: "githubComments", input: { id: spec.id }, enabled: !!pull });
+  const [{ data, error }, setRead] = useState<{ data: Comments | null; error: string | null }>({ data: null, error: null });
+  // What the answer depends on: the comments, and which tickets can take one.
+  const version = pull && JSON.stringify([pull.url, pull.comments, spec.tickets.map(t => [t.id, t.status, t.running])]);
+  useEffect(() => {
+    if (!version) return;
+    let current = true;
+    githubComments(spec.id).then(data => { if (current) setRead({ data, error: null }); },
+      (reason: unknown) => { if (current) setRead({ data: null, error: reason instanceof Error ? reason.message : String(reason) }); });
+    return () => { current = false; };
+  }, [spec.id, version]);
   const [choices, setChoices] = useState<ReadonlyMap<string, number | null>>(new Map());
   const shown = pull && data?.url === pull.url ? data : null;
   const comments = shown ? chosenComments(shown, choices) : [];
@@ -49,7 +58,7 @@ export function useGithubComments(spec: Spec) {
 
 /** The comments as plain text. Anyone could have written them, so nothing in them is rendered or linked. */
 export function GithubComments({ spec, github: { pull, shown, comments, error, choose } }: { spec: Spec; github: ReturnType<typeof useGithubComments> }) {
-  if (error) return <p role="alert" className="text-[14px] leading-5 text-destructive">{error.message}</p>;
+  if (error) return <p role="alert" className="text-[14px] leading-5 text-destructive">{error}</p>;
   if (!pull || !shown) return null;
   if (!comments.length) return <p className={cn("text-[14px] leading-5", secondary)}>The review has no comments. Open PR #{pull.number} to answer it on GitHub.</p>;
   const title = (id: number) => spec.tickets.find(t => t.id === id)?.title ?? `T-${id}`;

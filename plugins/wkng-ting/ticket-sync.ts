@@ -88,7 +88,7 @@ type LineComment = { id: number; pull_request_review_id: number | null; user: { 
 // shortcut: the end of a longer comment is left out, on the page too; link to GitHub there if that hides something.
 const MAX_COMMENT = 10_000;
 /** What the page shows is what an agent gets, so characters that no page shows are left out. */
-const visible = (text: string) => text.replace(/[\p{Cc}\p{Cf}]/gu, c => c === "\n" || c === "\t" ? c : "").trim();
+const visible = (text: string) => text.replace(/[\p{Cc}\p{Cf}\p{Default_Ignorable_Code_Point}\u2800]/gu, c => c === "\n" || c === "\t" ? c : "").trim();
 
 /** The open requests for changes on a PR, with what their authors wrote. Untrusted text. */
 export async function changeRequests(repository: string, token: string, { number, head, author }: { number: number; head: string; author: number }) {

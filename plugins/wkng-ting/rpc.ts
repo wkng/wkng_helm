@@ -100,7 +100,7 @@ export const rpcContract = defineRpcContract({
       reviewTurnedDown: z.boolean(),
       /** The PRs that ship the spec. `pulls` holds only the ones linked to it. */
       pullRequests: z.array(z.object({ url: z.string(), repository: z.string(), number: z.number(), state: z.enum(["open", "merged", "closed"]), mergedAt: z.string().nullable(),
-        checks: z.enum(["passing", "failing", "pending", "unknown", "unreadable"]), failing: z.array(z.string()), total: z.number().nullable(), conflict: z.boolean().nullable(), fixTicket: z.number().nullable(), changesRequested: z.boolean() })),
+        checks: z.enum(["passing", "failing", "pending", "unknown", "unreadable"]), failing: z.array(z.string()), total: z.number().nullable(), conflict: z.boolean().nullable(), fixTicket: z.number().nullable(), changesRequested: z.boolean(), /** Which comments the user has to decide about. Agents read this too, so what they say is not here. */ comments: z.array(z.string()) })),
       /** The PR a person has to do something about, while the spec needs them for that. */
       pullForUser: z.string().nullable(),
       /** The ticket that the spec's line names, while the spec needs the user for it. */
@@ -120,11 +120,6 @@ export const rpcContract = defineRpcContract({
     /** `continue`: go on although few tokens are left. */ action: z.enum(["next", "start", "continue", "pause", "stop"]), limit: z.number().int().min(1).max(MAX_PARALLEL),
     tickets: z.array(z.object({ id: z.number().int().positive(), revision: z.number().int().positive() })),
   }), output: z.null() },
-  /** Send a Done ticket back with a note. */
-  requestChanges: { input: z.object({ id: z.number().int().positive(), revision: z.number().int().positive(), note: z.string().max(10_000) }).strict(), output: z.null() },
-  /** What people wrote on GitHub when they requested changes, for the user to choose from. Untrusted text, so it is not in `backlog`, which agents read. `tickets`: those that can take a comment. */
-  githubComments: { input: z.object({ id: z.number().int().positive() }).strict(), tags: () => ["backlog"],
-    output: z.object({ url: z.string(), tickets: z.array(z.number()), comments: z.array(z.object({ key: z.string(), author: z.string(), text: z.string(), trusted: z.boolean(), ticket: z.number().nullable() })) }).nullable() },
   /** Go on with a spec that was dropped. */
   bringBack: { input: z.object({ id: z.number().int().positive() }).strict(), output: z.null() },
   linkSpecPr: { input: z.object({ id: z.number().int().positive(), revision: z.number().int().positive(),

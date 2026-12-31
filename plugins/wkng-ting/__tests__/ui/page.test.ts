@@ -26,7 +26,7 @@ const session = { paused: false, halted: null, haltedAt: null, remaining: 1, que
 
 function spec(over: Partial<SpecFacts> = {}, page: Partial<Spec> = {}): Spec {
   const facts: SpecFacts = { strategy: "single", tickets: [ticket(1), ticket(2)], pulls: [pull()], approved: true, reworded: false, droppedAt: null, session: null, finalReview: null, ...over };
-  return { id: 1, title: "Dashboard", thread: "thr_plan", manager: facts.session, state: specState(facts), pullForUser: pullForUser(facts), ticketForUser: ticketForUser(facts), pullRequests: facts.pulls, strategy: "single",
+  return { id: 1, title: "Dashboard", thread: "thr_plan", manager: facts.session, state: specState(facts), pullForUser: pullForUser(facts), ticketForUser: ticketForUser(facts), pullRequests: facts.pulls.map(p => ({ ...p, comments: [] })), strategy: "single",
     reviewTurnedDown: facts.finalReview === "turnedDown", finalReview: null, unpublishedEvidence: [],
     approved: facts.approved, oldText: facts.reworded ? { title: "Dashboard", body: "Old" } : null, tickets: facts.tickets.map(t => ({ ...t, state: ticketState(facts, t) })), ...page } as unknown as Spec;
 }

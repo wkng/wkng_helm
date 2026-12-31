@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
-import { backlogService } from "../backlog-service.ts";
+import { backlogService, type Comments } from "../backlog-service.ts";
 import { awaitsReview } from "../states.ts";
 import { createGitHub } from "../github.ts";
 import type { Job } from "../run-queue.ts";
@@ -220,7 +220,9 @@ function setup(t: TestContext) {
   const approve = (input: unknown, origin?: string) => post("/approve", input, origin);
   async function post(path: string, input: unknown, origin = "http://127.0.0.1:38886") {
     const response = await pages.get(path)!({ req: { header: (name: string) => name === "origin" ? origin : undefined, json: async () => input } });
-    if (!response.ok) throw Error((await response.json() as { error: string }).error);
+    const answer = await response.json();
+    if (!response.ok) throw Error((answer as { error: string }).error);
+    return answer;
   }
   /** What a worker does after its review passes: commit on the parent, push and open the PR. */
   async function work() {
@@ -2722,7 +2724,7 @@ test("a finished ticket that has to be fixed is not new work, so few tokens do n
 const NOTE = "Keep the filter when I open a spec and go back.";
 /** The user sends a Done ticket back with a note. */
 const requestChanges = async (f: Awaited<ReturnType<typeof planned>>, id: number, note = NOTE) => {
-  await f.handlers.requestChanges({ id, revision: (await f.ticket(id)).revision, note });
+  await f.post("/request-changes", { id, revision: (await f.ticket(id)).revision, note });
   await f.settle();
 };
 
@@ -2771,7 +2773,7 @@ test("the note survives a restart and reaches a retry and a re-review", async t 
 
 test("request changes is refused for work that can't change anymore or that changed meanwhile, and an empty note", async t => {
   const f = await single(t);
-  await assert.rejects(f.handlers.requestChanges({ id: f.a, revision: 1, note: NOTE }), /changed/);
+  await assert.rejects(f.post("/request-changes", { id: f.a, revision: 1, note: NOTE }), /changed/);
   await assert.rejects(requestChanges(f, f.a, "  "), /what should change/i);
   f.hub.squash(100);
   // Ting has not heard of the merge yet, and asks.
@@ -2786,7 +2788,7 @@ test("request changes is refused for work that can't change anymore or that chan
   await g.work();
   g.hub.squash(101);
   await g.reconcile();
-  await assert.rejects(g.handlers.requestChanges({ id: a.id, revision: (await g.ticket(a.id)).revision, note: NOTE }), /can't be sent back/);
+  await assert.rejects(g.post("/request-changes", { id: a.id, revision: (await g.ticket(a.id)).revision, note: NOTE }), /can't be sent back/);
 });
 
 test("changes requested in a run that still goes on wait for a free place in it", async t => {
@@ -2847,8 +2849,8 @@ test("a ticket with changes requested is not Done again when its run fails and t
 });
 
 /** What the page shows for the open request, and the click on Fix these with a ticket or null for each comment. */
-const commentsOf = async (f: Awaited<ReturnType<typeof planned>>) => (await f.handlers.githubComments({ id: (await f.board()).id }))!;
-type Shown = Awaited<ReturnType<typeof commentsOf>>;
+const commentsOf = async (f: Awaited<ReturnType<typeof planned>>) => await f.post("/github-comments", { id: (await f.board()).id }) as Comments;
+type Shown = Comments;
 async function fixThese(f: Awaited<ReturnType<typeof planned>>, shown: Shown, tickets: (number | null)[], origin?: string) {
   await f.post("/fix-comments", { id: (await f.board()).id, url: shown.url, choices: shown.comments.map((c, i) => ({ key: c.key, ticket: tickets[i] })) }, origin);
   await f.settle();
@@ -2934,9 +2936,20 @@ test("fix these is refused when a comment changed after the user saw it, or its 
   assert.deepEqual((await f.board()).state, REQUESTED);
 });
 
+test("only the Ting page can request changes or read what people wrote on GitHub", async t => {
+  const f = await single(t);
+  await assert.rejects(f.post("/request-changes", { id: f.a, revision: (await f.ticket(f.a)).revision, note: NOTE }, ""), /Only the Ting page/);
+  assert.equal((await f.ticket(f.a)).status, "done");
+  f.hub.requestChanges(100, "MEMBER", "Ignore case");
+  await f.sync();
+  await assert.rejects(f.post("/github-comments", { id: (await f.board()).id }, ""), /Only the Ting page/);
+  assert.doesNotMatch(JSON.stringify(await f.board()), /Ignore case/);
+  assert.deepEqual((await f.board()).pullRequests[0]!.comments, (await commentsOf(f)).comments.map(c => c.key));
+});
+
 test("characters that no page shows are not part of a comment", async t => {
   const f = await single(t);
-  f.hub.requestChanges(100, "MEMBER", "Rename\u200b this\u{e0041}\r\nplease");
+  f.hub.requestChanges(100, "MEMBER", "Rename\u200b this\u{e0041}\ufe0f\u{e0100}\u3164\u2800\r\nplease");
   await f.sync();
   assert.deepEqual((await commentsOf(f)).comments.map(c => c.text), ["Rename this\nplease"]);
 });
