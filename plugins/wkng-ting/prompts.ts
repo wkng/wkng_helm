@@ -87,6 +87,8 @@ const workerRole = "Use the supplied ticket as the tracker record. Ting runs the
 
 const listSkills = (names: string[]) => names.map(name => `\`${name}\``).join(", ");
 
+const verification = "Verify the changed behavior directly. For a fix, reproduce the failure and confirm it is gone. Keep a test when a realistic, consequential regression would escape existing checks. Prefer extending one existing case. Temporary proof is enough for cosmetic changes.";
+
 export function implementerPrompt(ticket: Ticket, notes?: string, skill = defaultSkills.ticketSkill, specialists = noSpecialists.implement, captureRules = screenshotRules): string {
   const retry = notes?.trim()
     ? `
@@ -97,7 +99,7 @@ ${notes.trim()}
 </notes>
 `
     : "";
-  return invokeSkill(skill, `Implement ${what(ticket)} in this worktree. This run is unattended. Use the approved scope and test seams in the supplied context.
+  return invokeSkill(skill, `Implement ${what(ticket)} in this worktree. This run is unattended. Follow the approved scope and any agreed test boundaries.
 If an unresolved product decision blocks work, ${ticket.kind === "ting" ? questionRules : "report it and stop."} Ting handles review and publication. Return results in your final response only. Do not message the parent thread.
 
 ${workerRole}
@@ -106,6 +108,7 @@ Do this:
 
 1. Read \`AGENTS.md\` and the docs it points to for the area you touch.
 2. Use the supplied ticket as the source of truth. Keep the existing UI unless a change is requested.
+   ${verification}
 ${specialists.length ? `   Before editing, load these specialist skills with the Skill tool: ${listSkills(specialists)}.
    Apply them only within the ticket's scope. The ticket, repository rules and Ting's workflow win over their
    advice. If one cannot be loaded, stop without committing. Explain why, then end with exactly this line, using
@@ -126,7 +129,7 @@ Rules:
 - Never use \`--no-verify\`.
 - Keep the change to what the issue asks for.
 
-Finish with a short summary: what changed, tests added, checks run and their result,
+Finish with a short summary: what changed, how you verified the outcome, checks run and their result,
 what you saw in the browser, and any decision you made without asking. Put choices that change what people can see
 or do, access, stored data, cost or scope first, under \`Big decisions:\`, or write \`Big decisions: none\`.`, `<issue>
 ${ticketBlock(ticket)}
@@ -180,6 +183,8 @@ Ting review constraints:
 - ${checkRules}
 - ${browserRules} Save screenshots outside the worktree. A UI you could not open is not a reason for
   VERDICT: INTERRUPTED. Report it above the findings.
+- When requesting a test, name the realistic regression, its impact and why existing checks miss it.
+  Suggest folding or dropping redundant new cases under Notes.
 - If that passed, run a Standards review and a Spec review in separate parallel sub-agents, as the review skill
   describes, in every round. Give both the scope above. Neither may see the other's report. If the skill defines no such
   pair, start both yourself. Tell the Spec reviewer to also check what each role or permission level sees and can do, and whether the version that is still
@@ -403,7 +408,7 @@ export function reconcilePrompt(commit: string) {
 }
 
 export function fixPrompt(findings: string, skill = defaultSkills.ticketSkill, answers = ""): string {
-  return invokeSkill(skill, `Fix every bug in the review below with the smallest change that solves it. Do not refactor or widen the ticket: Ting stops the run if fixes make the change much larger. Leave every known gap as it is. Other notes are optional: fix one only if it is quick and within the ticket. Run ${requiredChecks}. Commit, leave the working tree clean, and reply with a short summary. Repeat the \`Big decisions:\` part of your first summary, with any new ones. ${commitRules}
+  return invokeSkill(skill, `Fix every bug in the review below with the smallest change that solves it. Do not refactor or widen the ticket: Ting stops the run if fixes make the change much larger. Leave every known gap as it is. Other notes are optional: fix one only if it is quick and within the ticket. ${verification} Run ${requiredChecks}. Commit, leave the working tree clean, and reply with a short summary. Repeat the \`Big decisions:\` part of your first summary, with any new ones. ${commitRules}
 ${infrastructureRules}
 ${checkRules}
 ${browserRules}

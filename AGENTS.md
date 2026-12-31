@@ -30,6 +30,12 @@ Never search the whole disk (`find /`) for bb files. They are in:
 
 ## Checks
 
+Verify each change directly. For a fix, reproduce the failure and show it passes afterward.
+Keep a test only for a realistic regression that matters to users or protects data, permissions,
+or run safety and that existing checks miss. Extend one existing case where possible.
+For Ting actions, check the operation and its target. A screenshot can show a wording change.
+In review, name the risk and coverage gap before asking for a test. Flag redundant cases to fold or remove.
+
 Run these for every package you change. All must pass before you commit.
 
 In `plugins/combined-diff/`, `plugins/wkng-ting/`, `plugins/wkng-pulse/` and `plugins/wkng-thread-status/`:
