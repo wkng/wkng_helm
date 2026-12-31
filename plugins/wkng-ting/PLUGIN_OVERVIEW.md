@@ -221,7 +221,8 @@ its plan and tickets before uninstalling Ting, which removes plugin data.
 
 ### Parallel tickets
 
-Three slots are shared across projects. **Whole spec** runs up to three independent tickets at once. You can also choose **Run** on each. When all slots are in use, a ticket waits in line. Dependencies
+Three slots are shared across projects. **Whole spec** runs up to three independent tickets at once. You can also choose **Run** on each. When all slots are in use, or the spec has reached its own limit, a ticket
+waits in line and starts by itself. Pausing the spec or stopping the ticket takes it out of the line. Dependencies
 still gate admission: in a single-PR spec, a prerequisite in the same repository unblocks the next
 ticket as soon as it is Done. One in another repository must also be merged, and when nothing else can run
 the spec asks you to merge that PR. Implementation and review run in separate worktrees. Only one ticket at
@@ -236,10 +237,24 @@ If publishing is interrupted after a passing review, **Retry** finishes it: Ting
 reached GitHub and does only the rest, without implementing again. Editing the ticket's text or project,
 or marking it Done, drops the reviewed commit and Retry starts over. On a GitHub issue, Retry with notes also starts over.
 
+### Moving tickets
+
+On the spec's page, drag a ticket to another column, or use the button on the ticket's own page. The server decides both the same way.
+
+| Move | Button | What happens |
+| --- | --- | --- |
+| To do → Ready | **Mark ready** | It joins a running **Whole spec** if it is approved. Otherwise nothing starts |
+| Ready → Running | **Run** | It starts, or waits in line |
+| Running or Review → Ready | **Stop** | It stops and keeps its code |
+| Done → Running | **Request changes** | It asks what should change |
+
+Any other move goes back and says why. So does a ticket that waits for another one, or that changed while you moved it.
+
 ### Questions, pause and stop
 
 An agent that needs a decision ends its work with one question. The ticket then shows as Needs you, and only the tickets that depend on
 it wait. Choose **Answer** and reply in the builder’s thread. That ticket continues with your answer, without another click. If you changed the ticket or its spec meanwhile, choose **Approve changes** first.
+Until you answer, neither you nor an agent can move the ticket or change its status.
 
 **Pause** lets running tickets finish and starts no new ones. **Stop** ends running work at once and keeps its code. **Retry** goes on from
 there, in the same thread and worktree. When saved code only waits for a new review, **Re-review** is the main button on the ticket and its spec, as long as the builder’s thread isn’t archived. **Retry** is then under ⋯ on a ticket without a pull request.
@@ -302,7 +317,7 @@ ticket, which waits for your approval. **No thanks** ends it. A spec never gets 
   `bb wkng-ting escaped-bug --ticket N --source final-review|ci|user|spot-check|after-merge --severity serious|normal --proof "<text>"`.
   This does not change the ticket.
 - **False alarms:** findings that the implementer called wrong, with a reason, and the next review agreed about.
-- **Corrections:** unknown until Ting saves change requests from the user.
+- **Corrections:** how often you sent the ticket back with **Request changes** or **Fix these**. Unknown for tickets that were Done before Ting counted them.
 
 A number is unknown when any part of it is, for example when a log is gone or the thread ran on another machine than bb's server. Totals
 say which tickets they leave out. Within about five minutes of starting, Ting fills in older tickets whose logs still exist.
@@ -312,9 +327,9 @@ say which tickets they leave out. Within about five minutes of starting, Ting fi
 **Request changes** on a Done ticket sends it back with your note. It continues from the spec's latest code, is reviewed and becomes Done again,
 and then the final review and the checks run again. Tickets that depend on it stay Done. A merged spec doesn't offer it.
 
-When someone requests changes on the spec's PR and it has a ticket's work in it, the spec shows as Needs you with the comments. Leave out the ones you don't want,
+When someone who can write to the repository requests changes on the spec's PR and it has a ticket's work in it, the spec shows as Needs you with the comments. Leave out the ones you don't want,
 change which ticket each goes to, and choose **Fix these**. A comment on a ticket that is still being fixed waits until that one is Done, unless you choose another ticket or leave it out. No comment reaches an agent before that, and then it is marked as untrusted. Comments from people
-who can't write to the repository are shown but never sent. The request stays open until you choose **Fix these**, the same person approves or
+who can't write to the repository are shown but never sent, and their requests don't hold up the spec. The request stays open until you choose **Fix these**, the same person approves or
 dismisses it, or someone trusted approves a newer commit. In a spec with one PR per ticket, requested changes hold up the ticket instead.
 
 ### Checks and conflicts

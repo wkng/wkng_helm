@@ -6,7 +6,7 @@ import type { Comments } from "../backlog-service";
 import { isPaused } from "../states";
 import { githubComments } from "./approve";
 import { focus, secondary } from "./Overview";
-import { chosenComments, fixText, requestedPull, type Spec } from "./page";
+import { chosenComments, commentedPull, fixText, requestedPull, type Spec } from "./page";
 import { buttonLook } from "./PageParts";
 
 export function RequestChanges({ spec, busy, cancel, send }: { spec: Spec; busy: boolean; cancel(): void; send(note: string): void }) {
@@ -32,9 +32,9 @@ export function RequestChanges({ spec, busy, cancel, send }: { spec: Spec; busy:
   );
 }
 
-/** The comments of the requested changes that the spec waits for, and what the user decided about each. */
+/** The comments that came with requested changes, and what the user decided about each. */
 export function useGithubComments(spec: Spec) {
-  const pull = requestedPull(spec);
+  const pull = commentedPull(spec);
   const [{ data, error }, setRead] = useState<{ data: Comments | null; error: string | null }>({ data: null, error: null });
   // What the answer depends on: the comments, and which tickets can take one.
   const version = pull && JSON.stringify([pull.url, pull.comments, spec.tickets.map(t => [t.id, t.status, t.running])]);
@@ -90,7 +90,7 @@ export function GithubComments({ spec, github: { pull, shown, comments, error, c
         </ul>
       </section>
       <p role="status" className={cn("text-[14px] leading-5", secondary)}>
-        {shown.tickets.length ? fixText(spec, comments) : `Choose what to fix once a ticket in PR #${pull.number} is Done again.`}
+        {!requestedPull(spec) ? "This doesn’t hold up the spec." : shown.tickets.length ? fixText(spec, comments) : `Choose what to fix once a ticket in PR #${pull.number} is Done again.`}
       </p>
     </>
   );

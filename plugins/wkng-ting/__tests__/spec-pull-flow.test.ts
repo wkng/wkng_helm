@@ -3948,6 +3948,7 @@ test("a ticket that waits for an answer can't be moved, keeps its approval and g
   for (const status of ["todo", "review", "done"] as const)
     await assert.rejects(f.handlers.saveTicket({ ...ticket, status }), /waits for the user's answer/);
   for (const run of [
+    () => f.handlers.runTicketAnyway({ id: f.a, revision }),
     () => f.commands["triage-ticket"].run({ ...args, options: { ticket: f.a, revision, status: "todo" } } as never, ctx),
     () => f.commands["sync-ticket"].run({ ...args, options: { ticket: f.a } } as never, ctx),
     () => f.commands["review-ticket"].run({ ...args, options: { ticket: f.a, revision } } as never, ctx),

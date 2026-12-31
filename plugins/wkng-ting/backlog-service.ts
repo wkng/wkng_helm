@@ -876,6 +876,11 @@ export function backlogService(bb: BbPluginApi, ops: {
     }
     return runTicket(input);
   }
+  /** The user starts this ticket in Ting, however few tokens are left. */
+  async function runTicketAnyway({ id, revision }: { id: number; revision: number }) {
+    await requireAnswered(store.ticket(id));
+    return runTicket({ id, revision });
+  }
   /** What is left, when that is too little to start this ticket without asking. */
   async function fewTokens(t: StoredTicket) {
     // Finishing an interrupted publication takes no tokens, and a fix is not held back.
@@ -1754,7 +1759,7 @@ ${spec.body}`,
         return null;
       },
       syncTicket: (input: { id: number }) => syncTicket(input), backlog, runTicket: ({ id, revision }: { id: number; revision: number }) => runByHand({ id, revision }),
-      runTicketAnyway: ({ id, revision }: { id: number; revision: number }) => runTicket({ id, revision }), reReview, stopTicket, moveTicket, planSpec, planStep, linkSpecPr,
+      runTicketAnyway, reReview, stopTicket, moveTicket, planSpec, planStep, linkSpecPr,
       async deleteBacklogItem(target: Parameters<typeof store.remove>[0]) {
         const id = target.kind === "spec" ? target.id : target.spec;
         const thread = store.spec(id).thread;

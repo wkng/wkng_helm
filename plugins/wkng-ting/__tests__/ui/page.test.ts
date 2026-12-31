@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { pullForUser, specState, ticketForUser, ticketState, type PullFact, type SpecFacts, type TicketFacts } from "../../states.ts";
-import { cardLine, chosenComments, choosesAmount, chosenEvidence, clash, evidenceFooter, evidenceGoesTo, evidenceHeading, evidenceLabel, evidenceMissing, evidenceRows, fixText, goesOnWith, lowQuestion, selection, specActions, specBanner, specEvidenceHeading, specHeading, ticked, ticketActions, ticketEvents, ticketFiles, ticketHeading, ticketCanWait, ticketReason, tokensLeft, type Evidence, type Spec, type SpecEvidence, type Ticket } from "../../ui/page.ts";
+import { cardLine, commentedPull, dropOf, chosenComments, choosesAmount, chosenEvidence, clash, evidenceFooter, evidenceGoesTo, evidenceHeading, evidenceLabel, evidenceMissing, evidenceRows, fixText, goesOnWith, lowQuestion, selection, specActions, specBanner, specEvidenceHeading, specHeading, ticked, ticketActions, ticketEvents, ticketFiles, ticketHeading, ticketCanWait, ticketReason, tokensLeft, type Evidence, type Spec, type SpecEvidence, type Ticket } from "../../ui/page.ts";
 import type { Run } from "../../ui/run.ts";
 
 const now = new Date(2026, 11, 30, 18, 45);
@@ -183,7 +183,8 @@ test("a ticket's page says where it is and offers what can be done about it", ()
   const rows: [Part & { id: number }, string, string][] = [
     [ticket(2), "Ready · T-2 · next in line", "*Run"],
     [ticket(2, { after: 1 }), "Ready · T-2 · waits for T-1 “Ticket 1”", ""],
-    [ticket(2, { status: "todo" }), "To do · T-2", "Edit"],
+    [ticket(2, { status: "todo" }), "To do · T-2", "Edit, *Mark ready"],
+    [ticket(2, { status: "todo", project: null }), "To do · T-2", "Edit"],
     [asking(2), "Needs you · T-2 · in To do", "*Answer in chat"],
     [writing(2), "Writing code · 12 min · T-2", "Open thread, Stop"],
     [fixing, "Fixing 2 bugs · review 2 of 5 · T-2", "Open thread, Stop"],
@@ -424,4 +425,21 @@ test("publishing for a spec takes what is ready, and never what is out of date",
   assert.equal(heading(specEvidenceHeading(evidenceRows(s, data(entry(3, "stale")), none), 0)), "Nothing to publish · PR #55");
   assert.equal(evidenceFooter(4, 4), "4 other tickets have nothing to show. Anyone who can open the PR can see what you publish.");
   assert.equal(evidenceFooter(1, 0), "1 ticket has nothing to show.");
+});
+
+test("a card shows where it can be dropped, and none while it waits for an answer", () => {
+  const to = (t: TicketFacts, over: Partial<SpecFacts> = {}) => { const s = spec({ tickets: [t], ...over }); return dropOf(s, s.tickets[0]!)?.to ?? null; };
+  assert.deepEqual([ticket(1, { status: "todo" }), ticket(1), ended(1, { kind: "stopped" }), writing(1), writing(1, { run: run({ phase: "reviewing", rounds: 1 }) }), done(1)].map(t => to(t)),
+    ["Ready", "Running", "Running", "Ready", "Ready", "Running"]);
+  assert.deepEqual([to(asking(1)), to(buggy(1)), to(done(1), { pulls: [pull({ state: "merged" })] })], [null, null, null]);
+});
+
+test("comments from people who can't hold up a spec are shown without asking the user for anything", () => {
+  const facts = { tickets: finished, finalReview: "passed" as const };
+  const s = spec(facts), [p] = s.pullRequests;
+  assert.equal(commentedPull(s), undefined);
+  const commented = { ...s, pullRequests: [{ ...p!, comments: ["a"] }] };
+  assert.equal(commentedPull(commented)?.number, 55);
+  assert.equal(commentedPull({ ...commented, state: { state: "Dropped", line: "Dropped" } }), undefined);
+  assert.equal(buttons(specActions(commented)), buttons(specActions(s)));
 });

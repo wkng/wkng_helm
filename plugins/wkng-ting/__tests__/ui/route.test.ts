@@ -35,5 +35,6 @@ test("the code changes and the evidence of a spec and of a ticket have links of 
   assert.deepEqual(sharedRoute("proj_a/~backlog/2/T-4/evidence"), { spec: "2", ticket: "T-4", view: "evidence" });
   assert.deepEqual(sharedRoute("proj_a/~backlog/2/code"), { spec: "2", ticket: null, view: "code" });
   assert.deepEqual(sharedRoute("proj_a/~backlog/2/T-4/code"), { spec: "2", ticket: "T-4", view: "code" });
+  assert.deepEqual(sharedRoute("proj_a/~backlog/2/T-4/request"), { spec: "2", ticket: "T-4", view: "request" });
   assert.deepEqual(sharedRoute("proj_a/~backlog/2/T-4/other"), { spec: "2", ticket: "T-4", view: null });
 });

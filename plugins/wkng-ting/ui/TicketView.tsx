@@ -4,7 +4,7 @@ import { useRef, useState, type ReactNode } from "react";
 import { cn } from "@/lib/utils";
 import { ticketSections } from "../board";
 import { rpcContract } from "../rpc";
-import { canRequestChanges, startable } from "../states";
+import { canRequestChanges, startable, type Column } from "../states";
 import { DeleteDialog, TicketForm, type Projects } from "./BacklogForms";
 import { RequestChanges } from "./ChangeRequests";
 import { TicketCode } from "./CodeChanges";
@@ -19,8 +19,8 @@ import { sharedPath, ticketView } from "./shared";
 import { useNow, useWork } from "./work";
 
 type Props = { spec: Spec; project: string; projects: Projects; alert: ReactNode };
-/** Code changes and evidence have pages of their own. */
-type OtherView = Exclude<View, "code" | "evidence">;
+/** Code changes and evidence have pages of their own, and `request` is the ticket's page. */
+type OtherView = Exclude<View, "code" | "evidence" | "request">;
 type Key = { project: string; spec: string; ticket: string };
 const viewNames: Record<OtherView, string> = { review: "Review", run: "Run details" };
 const bodyText = "text-[var(--ting-text-body,var(--foreground))]";
@@ -40,17 +40,18 @@ export function TicketView({ id, view, ...page }: Props & { id: string; view: Vi
   );
   if (view === "code") return <TicketCode {...page} t={t} toTicket={() => toView(null)} toSpecCode={() => navigate.toPluginPanel(PANEL_PATH, { subPath: `${sharedPath(page.project, String(page.spec.id))}/code` })} />;
   if (view === "evidence" && t.project) return <TicketEvidence t={t} alert={page.alert} input={{ project: t.project, spec: `S-${page.spec.id}`, ticket: id }} toTicket={() => toView(null)} />;
-  return view && view !== "evidence" && t.project
+  return view && view !== "evidence" && view !== "request" && t.project
     ? <TodaysView {...page} t={t} input={{ project: t.project, spec: `S-${page.spec.id}`, ticket: id }} view={view} toTicket={() => toView(null)} />
-    : <TicketPage {...page} t={t} toSpec={toSpec} toView={toView} />;
+    : <TicketPage {...page} t={t} requesting={view === "request"} toSpec={toSpec} toView={toView} />;
 }
 
-function TicketPage({ spec, project, projects, alert, t, toSpec, toView }: Props & { t: Ticket; toSpec(): void; toView(view: View): void }) {
+function TicketPage({ spec, project, projects, alert, t, requesting, toSpec, toView }: Props & { t: Ticket; requesting: boolean; toSpec(): void; toView(view: View | null): void }) {
+  const navigate = useBbNavigate();
   const now = useNow();
   const work = useWork(spec);
   const [open, setOpen] = useState<"edit" | "delete" | null>(null);
   const [asking, setAsking] = useState(false);
-  const [requesting, setRequesting] = useState(false);
+  const [refusal, setRefusal] = useState<{ reason: string; thread: string | null } | null>(null);
   const more = useRef<HTMLButtonElement>(null);
   const canRequest = canRequestChanges(spec, spec.pullRequests, t);
   useReturnFocus(open !== null, more);
@@ -61,11 +62,22 @@ function TicketPage({ spec, project, projects, alert, t, toSpec, toView }: Props
 
   const canWait = ticketCanWait(spec, t);
   const low = startable(spec, t) ? lowQuestion([t], canWait, now) : null;
-  const start = () => low ? setAsking(true) : void work.startTicket(t);
+  /** The same moves as dragging the card on the spec's page. */
+  function move(to: Column) {
+    setRefusal(null);
+    void work.move(t, to, moved => {
+      if (moved.kind === "refused") setRefusal(moved);
+      else if (moved.kind === "fewTokens") setAsking(true);
+      else if (moved.kind === "requestChanges") toView("request");
+    });
+  }
+  // A failed ticket is in Running or Review already, so starting it again moves nothing.
+  const start = () => t.state.column === "Ready" ? move("Running") : low ? setAsking(true) : void work.startTicket(t);
   function act(action: Action) {
     switch (action.do) {
       case "run": case "retry": return start();
-      case "stop": return void work.stopTicket(t);
+      case "stop": return move("Ready");
+      case "markReady": return move("Ready");
       case "reReview": return void work.reviewTicket(t);
       case "approve": return void work.approve(action.tickets);
       case "edit": return setOpen("edit");
@@ -75,7 +87,7 @@ function TicketPage({ spec, project, projects, alert, t, toSpec, toView }: Props
   if (open === "edit") return <TicketForm spec={spec} ticket={t} projects={projects} onClose={() => setOpen(null)} />;
 
   const actions = ticketActions(spec, t);
-  const request = { label: "Request changes", text: "Sends it back with a note", choose: () => setRequesting(true) };
+  const request = { label: "Request changes", text: "Sends it back with a note", choose: () => move("Running") };
   const items: MenuItem[] = [
     ...(canRequest && !requesting ? [request] : []),
     ...(actions.some(a => a.do === "reReview") && startable(spec, t)
@@ -99,7 +111,11 @@ function TicketPage({ spec, project, projects, alert, t, toSpec, toView }: Props
   return (
     <PageFrame gap={requesting && canRequest ? "@min-[1000px]:gap-7" : "@min-[1000px]:gap-11"} title={t.title} heading={ticketHeading(spec, t, now)}
       back={<Back label={spec.title} onClick={toSpec} />}
-      alert={<>{alert}{(work.error ?? runError?.message) && <p role="alert" className="text-[14px] leading-5 text-destructive">{work.error ?? runError?.message}</p>}</>}
+      alert={<>{alert}{(work.error ?? runError?.message) && <p role="alert" className="text-[14px] leading-5 text-destructive">{work.error ?? runError?.message}</p>}
+        {refusal && <div className="flex flex-wrap items-center gap-2.5">
+          <p role="alert" className="text-[14px] leading-5 text-warning">{refusal.reason}.</p>
+          {refusal.thread && <button type="button" onClick={() => navigate.toThread(refusal.thread!)} className={buttonLook()}>Open thread</button>}
+        </div>}</>}
       actions={<>
         {actions.map(action => <ActionButton key={action.label} action={action} busy={work.busy} act={act} />)}
         {canRequest && !requesting && <button type="button" onClick={request.choose} className={cn(buttonLook(), "@min-[1000px]:hidden")}>{request.label}</button>}
@@ -109,7 +125,7 @@ function TicketPage({ spec, project, projects, alert, t, toSpec, toView }: Props
         wait={() => { setAsking(false); if (canWait) void work.runNext([t]); }} start={() => { setAsking(false); void work.startTicketAnyway(t); }} />}
       <div className="flex flex-col gap-10 @min-[1000px]:flex-row @min-[1000px]:items-start @min-[1000px]:gap-[clamp(40px,8.7cqw,120px)]">
         <div className="flex min-w-0 flex-col gap-7 @min-[1000px]:w-155 @min-[1000px]:shrink">
-          {requesting && canRequest && <RequestChanges spec={spec} busy={work.busy} cancel={() => setRequesting(false)} send={note => void work.requestChanges(t, note, () => setRequesting(false))} />}
+          {requesting && canRequest && <RequestChanges spec={spec} busy={work.busy} cancel={() => toView(null)} send={note => void work.requestChanges(t, note, () => toView(null))} />}
           {reason && (
             <section aria-label="Why it waits" className="flex flex-col gap-2 border-b border-border-hairline pb-7">
               <h2 className="text-xl leading-7 font-semibold tracking-[-0.01em] text-[var(--ting-text-strong,var(--foreground))] wrap-anywhere">{reason.title}</h2>

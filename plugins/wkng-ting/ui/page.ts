@@ -4,7 +4,7 @@ import type { Comments } from "../backlog-service";
 import type { PluginRpcResult } from "@get-bb/plugin-sdk/app";
 import type { rpcContract } from "../rpc";
 import { bugsIn, latestLines, requestedChanges } from "../run-record.ts";
-import { asks, awaitsReview, canBeNext, dayOf, durationOf, eligible, goesOn, isFix, isPaused, mergeBefore, named, problemIn, progressOf, resumable, startable, timedLine, toApprove, type SpecState } from "../states.ts";
+import { asks, awaitsReview, canBeNext, canRequestChanges, dayOf, durationOf, eligible, goesOn, isFix, isPaused, mergeBefore, named, problemIn, progressOf, resumable, startable, timedLine, toApprove, type Column, type SpecState } from "../states.ts";
 import { isLow, resetTime } from "../tokens.ts";
 import type { TicketView } from "./route.ts";
 import type { Run } from "./run.ts";
@@ -21,6 +21,7 @@ export type Action = { label: string; primary?: true } & (
   | { do: "plan" | "run" | "resume" | "retry" | "pause" | "stop" | "accept" | "finalReview" | "bringBack" | "acceptSuggestion" | "declineSuggestion" | "readReview" | "edit" | "continue" | "startAnyway" | "changes" | "fixComments" }
   | { do: "approve"; tickets: number[] }
   | { do: "reReview"; ticket: number }
+  | { do: "markReady" }
   | { do: "thread"; thread: string }
   | { do: "link"; url: string }
   | { do: "code" | "evidence" }
@@ -43,6 +44,9 @@ const solving = (spec: Spec) => spec.tickets.filter(t => t.running && t.finding)
 
 /** The pull request with requested changes, while the spec needs the user for them. */
 export const requestedPull = (spec: Spec) => openPulls(spec).find(p => p.changesRequested && p.url === spec.pullForUser);
+
+/** The pull request whose comments the page shows: the one the user has to answer, or else one that somebody who can't hold up the spec commented on. */
+export const commentedPull = (spec: Spec) => requestedPull(spec) ?? (spec.state.state === "Dropped" ? undefined : openPulls(spec).find(p => p.comments.length && !p.changesRequested));
 
 /** Where each comment goes, null for one that is left out or still `waitsFor` its own ticket. `choices`: what the user changed, by the key of the comment. */
 export const chosenComments = ({ comments, tickets }: Comments, choices: ReadonlyMap<string, number | null>) => comments.map(c => {
@@ -315,6 +319,17 @@ export function cardLine(spec: Spec, t: Ticket, now: Date): { text: string; tone
   return text ? { text, tone } : null;
 }
 
+/** Where a dragged ticket can go. `zone`: what the column offers. `release`: what the card says over it. */
+export type Drop = { to: Column; zone: string; release: string };
+/** The server decides about every move. This only says which one a card can offer. */
+export function dropOf(spec: Spec, t: Ticket): Drop | null {
+  if (asks(t)) return null;
+  if (t.running) return { to: "Ready", zone: "Stop this ticket", release: "Release to stop it" };
+  if (t.status === "todo") return { to: "Ready", zone: "Mark this ticket ready", release: "Release to mark it ready" };
+  if (t.state.column === "Ready") return { to: "Running", zone: "Start this ticket", release: "Release to start it" };
+  return canRequestChanges(spec, spec.pullRequests, t) ? { to: "Running", zone: "Request changes", release: "Release to request changes" } : null;
+}
+
 export function ticketHeading(spec: Spec, t: Ticket, now: Date): Heading {
   const id = `T-${t.id}`;
   const { column, mark, line } = t.state;
@@ -345,6 +360,7 @@ export function ticketActions(spec: Spec, t: Ticket): Action[] {
   if (startable(spec, t)) return [...thread, resumable(t) ? { do: "retry", label: "Retry", primary: true } : { do: "run", label: "Run", primary: true }];
   if (t.state.mark === "needs you" && t.pr) return [...thread, { ...openPull(t.pr), primary: true }];
   if (t.state.mark && t.run) return [...thread, { do: "view", label: "Open review", ticket: t.id, view: "review", primary: true }];
+  if (t.status === "todo" && t.project) return [{ do: "edit", label: "Edit" }, { do: "markReady", label: "Mark ready", primary: true }];
   return t.status === "todo" || !t.project ? [{ do: "edit", label: "Edit" }] : thread;
 }
 

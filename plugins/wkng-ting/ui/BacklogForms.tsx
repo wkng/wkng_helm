@@ -8,6 +8,7 @@ import { ticketFields, withTicketFields, type TicketFields } from "../board";
 import { efforts } from "../effort";
 import { approvedSpecialists, defaultSpecialists, INTERFACE_SKILL } from "../execution-skills";
 import { rpcContract } from "../rpc";
+import { asks } from "../states";
 import { textPatch } from "../text-patch";
 import { Glyph, secondary } from "./Overview";
 import { clash, specHeading, ticketHeading, type Spec, type Ticket } from "./page";
@@ -144,6 +145,7 @@ const statusNames: Record<Ticket["status"], string> = { todo: "To do", ready: "R
 
 /** Edits `ticket`, or adds one to the spec. */
 export function TicketForm({ spec, ticket, projects, onClose }: { spec: Spec; ticket?: Ticket; projects: Projects; onClose(): void }) {
+  const navigate = useBbNavigate();
   const form = useId();
   const save = experimental_useRpcMutation({ contract: rpcContract, method: "saveTicket" });
   const start = (): Pick<Ticket, "title" | "after" | "project" | "status" | "specialists" | "effort"> & TicketFields => ticket
@@ -162,7 +164,8 @@ export function TicketForm({ spec, ticket, projects, onClose }: { spec: Spec; ti
     <PageFrame gap="@min-[1000px]:gap-7" title={ticket ? "Edit ticket" : "Add a ticket"} heading={ticket ? ticketHeading(spec, ticket, new Date()) : specHeading(spec, new Date())}
       back={<Back label={spec.title} onClick={onClose} />}
       alert={clashes ? <Clash what="ticket" patch={textPatch(asText(opened), asText(ticket))} keep={() => setOpened(ticket)} take={() => { setOpened(ticket); setDraft(start()); }} />
-        : <Problem error={started ?? save.error} />}
+        : <><Problem error={started ?? save.error} />
+          {save.error && ticket && asks(ticket) && ticket.run?.thread && <button type="button" onClick={() => navigate.toThread(ticket.run!.thread!)} className={cn(buttonLook(), "self-start")}>Open thread</button>}</>}
       actions={<FormActions form={form} cancel={onClose} disabled={!draft.title.trim() || save.isPending || clashes || !!started} />}>
       <form id={form} className="flex max-w-215 flex-col gap-5" onSubmit={e => {
         e.preventDefault();

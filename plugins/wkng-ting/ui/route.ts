@@ -36,8 +36,8 @@ export function sharedView(path: string, kind?: "ting" | "github" | "local") {
   return kind !== "github";
 }
 
-/** The views of a ticket that open from its page. */
-export const ticketViews = ["code", "evidence", "review", "run"] as const;
+/** The views of a ticket that open from its page. `request`: that page, asking what should change. */
+export const ticketViews = ["code", "evidence", "review", "run", "request"] as const;
 export type TicketView = (typeof ticketViews)[number];
 
 /** "<project>/~backlog/<spec>[/code|/evidence]" or "<project>/~backlog/<spec>/T-<ticket>[/<view>]". An unknown view is the ticket's own page. */

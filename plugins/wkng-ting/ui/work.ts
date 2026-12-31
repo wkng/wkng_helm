@@ -1,7 +1,8 @@
 // Starting, pausing and stopping work from the page of a spec or a ticket.
 import { experimental_useRpcMutation } from "@get-bb/plugin-sdk/app";
 import { useEffect, useState } from "react";
-import { MAX_PARALLEL, rpcContract } from "../rpc";
+import { MAX_PARALLEL, rpcContract, type Moved } from "../rpc";
+import type { Column } from "../states";
 import type { CommentChoices } from "../backlog-service";
 import { approve, fixComments, requestChanges } from "./approve";
 import { goesOnWith, type Spec, type Ticket } from "./page";
@@ -13,7 +14,7 @@ export function useWork(spec: Spec) {
   const runAnyway = experimental_useRpcMutation({ contract: rpcContract, method: "runTicketAnyway" });
   const run = experimental_useRpcMutation({ contract: rpcContract, method: "runTicket" });
   const reReview = experimental_useRpcMutation({ contract: rpcContract, method: "reReview" });
-  const stop = experimental_useRpcMutation({ contract: rpcContract, method: "stopTicket" });
+  const move = experimental_useRpcMutation({ contract: rpcContract, method: "moveTicket" });
   const back = experimental_useRpcMutation({ contract: rpcContract, method: "bringBack" });
   const drop = experimental_useRpcMutation({ contract: rpcContract, method: "dropBacklogSpec" });
   const accept = experimental_useRpcMutation({ contract: rpcContract, method: "acceptSuggestion" });
@@ -86,7 +87,8 @@ export function useWork(spec: Spec) {
     startTicketAnyway: (t: Ticket) => attempt(() => startTicketAnyway(t)),
     /** Reviews the saved code again. */
     reviewTicket: (t: Ticket) => attempt(() => reReview.mutate({ project: t.project!, spec: `S-${spec.id}`, ticket: `T-${t.id}` })),
-    stopTicket: (t: Ticket) => attempt(() => stop.mutate({ id: t.id })),
+    /** Dragging a card and the buttons on a ticket's page both do this. `then` gets the server's answer. */
+    move: (t: Ticket, to: Column, then: (moved: Moved) => void) => attempt(async () => then(await move.mutate({ id: t.id, revision: t.revision, from: t.state.column, to }))),
   };
 }
 

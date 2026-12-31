@@ -5,16 +5,17 @@ import { cn } from "@/lib/utils";
 import { exportPlan } from "../backlog";
 import { rpcContract } from "../rpc";
 import { DEFAULT_GRILL } from "../skill-thread";
-import { columns, type Column } from "../states";
+import { named, startable, type Column } from "../states";
 import { DeleteDialog, EditSpec, field, TicketForm, type Projects } from "./BacklogForms";
 import { GithubComments, useGithubComments } from "./ChangeRequests";
-import { focus, secondary, StateIcon } from "./Overview";
-import { cardLine, choosesAmount, hasCode, lowQuestion, rewordedSpec, selection, specActions, specBanner, specHeading, tokensLeft, type Action, type Spec, type Ticket } from "./page";
+import { focus, secondary } from "./Overview";
+import { choosesAmount, hasCode, lowQuestion, requestedPull, rewordedSpec, selection, specActions, specBanner, specHeading, ticketCanWait, tokensLeft, type Action, type Spec, type Ticket } from "./page";
 import { ActionButton, AskLow, Back, MoreMenu, notice, PageFrame, Segmented, toneText, useReturnFocus, type MenuItem } from "./PageParts";
 import { ApprovalPage, SpecChanges, TicketsLeft } from "./PlanPages";
 import { PANEL_PATH } from "./route";
 import { sharedPath, specView } from "./shared";
 import { SpecTab } from "./SpecDetails";
+import { Steps, type Refusal } from "./Steps";
 import { Button, keepEscape } from "./ui";
 import { useNow, useWork } from "./work";
 
@@ -31,6 +32,9 @@ export function SpecView({ spec, project, projects, alert }: { spec: Spec; proje
   const [open, setOpen] = useState<Open>(null);
   const [dialog, setDialog] = useState<Dialog>(null);
   const [asking, setAsking] = useState<Start | null>(null);
+  const [refusal, setRefusal] = useState<Refusal | null>(null);
+  /** The ticket the user moved to Running with few tokens left. */
+  const [moving, setMoving] = useState<number | null>(null);
   const github = useGithubComments(spec);
   const more = useRef<HTMLButtonElement>(null);
   useReturnFocus(open !== null, more);
@@ -48,6 +52,11 @@ export function SpecView({ spec, project, projects, alert }: { spec: Spec; proje
   const starting = (action: Start) => selection(spec, action, all(action));
   const start = (action: Start) => void (all(action) ? work.runAll : work.runNext)(starting(action));
   const startAnyway = (action: Start) => void (all(action) ? work.runAllAnyway : work.runNextAnyway)(starting(action));
+  const move = (t: Ticket, to: Column) => void work.move(t, to, moved => {
+    if (moved.kind === "refused") setRefusal({ ticket: t.id, reason: moved.reason, thread: moved.thread });
+    else if (moved.kind === "fewTokens") setMoving(t.id);
+    else if (moved.kind === "requestChanges") navigate.toPluginPanel(PANEL_PATH, { subPath: `${sharedPath(project, String(spec.id), `T-${t.id}`)}/request` });
+  });
   const planWith = (skill: typeof DEFAULT_GRILL) => work.attempt(async () =>
     navigate.toThread(await plan.mutate({ id: spec.id, project: projects.find(p => p.id === spec.planningProject)?.id ?? project, skill })));
 
@@ -120,11 +129,15 @@ export function SpecView({ spec, project, projects, alert }: { spec: Spec; proje
   const left = starter && tokensLeft(starting(starter));
   // Gone once the tokens are back, or when the button it belongs to is.
   const question = asking && asking === starter ? lowQuestion(starting(asking), !!spec.thread, now) : null;
+  const moved = spec.tickets.find(t => t.id === moving && startable(spec, t));
+  const refused = spec.tickets.find(t => t.id === refusal?.ticket);
+  const canWait = !!moved && ticketCanWait(spec, moved);
+  const moveQuestion = moved && !question ? lowQuestion([moved], canWait, now) : null;
 
   return (
     <PageFrame
       back={<Back label="Specs" onClick={() => navigate.toPluginPanel(PANEL_PATH, { subPath: "" })} />}
-      title={spec.title} heading={heading} gap={banner || question || github.pull ? "@min-[1000px]:gap-7" : "@min-[1000px]:gap-8"}
+      title={spec.title} heading={heading} gap={banner || question || moveQuestion || github.pull ? "@min-[1000px]:gap-7" : "@min-[1000px]:gap-8"}
       alert={<>{alert}{work.error && <p role="alert" className="text-[14px] leading-5 text-destructive">{work.error}</p>}
         {!spec.docsPr && spec.docsCommit && <p className={cn("text-[13px] leading-4.5", secondary)}>Planning docs pending · retry publish-docs in the spec thread</p>}</>}
       actions={<>
@@ -139,7 +152,10 @@ export function SpecView({ spec, project, projects, alert }: { spec: Spec; proje
       </>}>
       {question && asking && <AskLow question={question} busy={work.busy}
         wait={() => { setAsking(null); if (spec.thread) start(asking); }} start={() => { setAsking(null); startAnyway(asking); }} />}
-      {banner && !question && (
+      {moveQuestion && moved && <AskLow question={moveQuestion} busy={work.busy}
+        wait={() => { setMoving(null); if (canWait) void work.runNext([moved]); }} start={() => { setMoving(null); void work.startTicketAnyway(moved); }} />}
+      <p role="status" className="sr-only">{refused && `${named(refused)} stays in ${refused.state.column}. ${refusal!.reason}`}</p>
+      {banner && !question && !moveQuestion && (
         <section aria-label="Status" className={notice}>
           <div className="flex min-w-0 flex-col gap-0.5 text-[14px] leading-5">
             <p className={cn("font-semibold wrap-anywhere", banner.tone && toneText[banner.tone])}>{banner.title}</p>
@@ -153,9 +169,9 @@ export function SpecView({ spec, project, projects, alert }: { spec: Spec; proje
         </section>
       )}
       {github.pull && <GithubComments spec={spec} github={github} />}
-      {github.pull && spec.tickets.every(t => t.status === "done") ? null : spec.state.state === "Waiting for approval" ? <ApprovalPage spec={spec} openTicket={toTicket} openText={() => setOpen("text")} />
+      {requestedPull(spec) && spec.tickets.every(t => t.status === "done") ? null : spec.state.state === "Waiting for approval" ? <ApprovalPage spec={spec} openTicket={toTicket} openText={() => setOpen("text")} />
         : rewordedSpec(spec) && !over ? <TicketsLeft spec={spec} openTicket={toTicket} add={() => setOpen("addTicket")} />
-        : spec.tickets.length > 0 ? <Steps spec={spec} now={now} open={toTicket} /> : !over && (
+        : spec.tickets.length > 0 ? <Steps spec={spec} now={now} refusal={refusal} open={toTicket} pickUp={() => setRefusal(null)} move={move} /> : !over && (
         <div className="flex max-w-115 flex-col gap-2 pt-2">
           <h2 className="text-xl leading-7 font-semibold tracking-[-0.01em]">No tickets yet</h2>
           <p className={cn("text-[14px] leading-5.5", secondary)}>Plan it in chat. The agent asks what’s unclear, then the tickets show up here.</p>
@@ -172,43 +188,6 @@ export function SpecView({ spec, project, projects, alert }: { spec: Spec; proje
         <LinkPull spec={spec} project={project} name={projects.find(p => p.id === project)?.name} onDone={() => setDialog(null)} />
       </Sheet>}
     </PageFrame>
-  );
-}
-
-function Steps({ spec, now, open }: { spec: Spec; now: Date; open(id: string): void }) {
-  return (
-    <div className="flex flex-col gap-7 @min-[760px]:flex-row @min-[760px]:items-start @min-[760px]:gap-4">
-      {columns.map(name => <Step key={name} name={name} spec={spec} now={now} tickets={spec.tickets.filter(t => t.state.column === name)} open={open} />)}
-    </div>
-  );
-}
-
-/** Steps without tickets are left out where the steps are below each other. */
-function Step({ name, spec, now, tickets, open }: { name: Column; spec: Spec; now: Date; tickets: Ticket[]; open(id: string): void }) {
-  return (
-    <section aria-label={name} className={cn("flex min-w-0 flex-col gap-2.5 @min-[760px]:flex-1", !tickets.length && "hidden @min-[760px]:flex")}>
-      <h2 className="flex items-center gap-2 pb-1.5 text-[14px] leading-5">
-        <StateIcon name={name} /><span className="font-semibold">{name}</span> <span className={secondary}>{tickets.length}</span>
-      </h2>
-      {tickets.length > 0 && <ul className="flex flex-col gap-2.5">
-        {tickets.map(t => {
-          const line = cardLine(spec, t, now);
-          return (
-            <li key={t.id}>
-              <button type="button" onClick={() => open(`T-${t.id}`)}
-                className={cn("flex w-full flex-col gap-1 rounded-lg border border-border bg-popover p-4 text-left hover:bg-accent", focus)}>
-                <span className="text-[14px] leading-5 font-medium wrap-anywhere">{t.title}</span>
-                <span className={cn("line-clamp-4 text-[13px] leading-4 wrap-anywhere", secondary)}>
-                  <span className="whitespace-nowrap">T-{t.id}</span>{line && <>
-                    {" · "}<span className={toneText[line.tone]}>{t.state.mark === "needs you" && <span className="sr-only">Needs you: </span>}{line.text}</span>
-                  </>}
-                </span>
-              </button>
-            </li>
-          );
-        })}
-      </ul>}
-    </section>
   );
 }
 
