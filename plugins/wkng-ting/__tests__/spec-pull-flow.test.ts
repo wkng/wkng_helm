@@ -312,7 +312,7 @@ function setup(t: TestContext) {
       busy = null;
     },
     /** A message in the builder's thread: from the user, unless `from` says otherwise. */
-    message(from: object = {}, at = Date.parse("2026-12-30T10:05:00Z")) { turns.push({ createdAt: at, data: { initiator: "user", senderThreadId: null, originPluginId: null, ...from } }); },
+    message(from: object = {}, at = Date.parse("2026-12-30T10:05:00Z")) { turns.push({ createdAt: at, data: { initiator: "user", senderThreadId: null, ...from } }); },
     /** The current run ends with findings and leaves its commits in the worktree. */
     changesRequested() {
       const job = jobs.at(-1)!;

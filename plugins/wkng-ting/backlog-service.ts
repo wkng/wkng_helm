@@ -34,8 +34,8 @@ export type ChangesWanted = z.infer<typeof changesWanted>;
 /** `tickets`: those that can take a comment. `waitsFor`: the ticket a comment belongs to, while that one is not Done. */
 export type Comments = { url: string; tickets: number[]; comments: { key: string; author: string; text: string; trusted: boolean; ticket: number | null; waitsFor: number | null }[] };
 
-/** A message the user wrote. A thread or plugin that sends one can also count as "user", so its sender has to be empty too. */
-const fromUser = z.object({ initiator: z.literal("user"), senderThreadId: z.null(), originPluginId: z.null() });
+/** A message the user wrote. A thread or plugin that sends one can also count as "user", so its sender has to be empty too. bb leaves out the plugin when there is none. */
+const fromUser = z.object({ initiator: z.literal("user"), senderThreadId: z.null(), originPluginId: z.undefined().optional() });
 
 /** Checks show up one by one after a push, so what passes sooner than this may not be all of them. */
 // shortcut: a check that first shows up later than this is missed until then; ask GitHub for the required checks if that happens.
