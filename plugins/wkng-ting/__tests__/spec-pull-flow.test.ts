@@ -2737,6 +2737,24 @@ test("published evidence is out of date once the ticket has newer code, even whe
   assert.match(row!.url!, /artifacts\/1$/);
 });
 
+test("published evidence stays published while its sent-back ticket is fixed, until the builder changes it", async t => {
+  const f = await withEvidence(t, 1);
+  const [a] = f.ids as [number];
+  await f.publish([a]);
+  const passed = f.records.get(`T-${a}`)!;
+  await f.post("/request-changes", { id: a, revision: (await f.ticket(a)).revision, note: "Keep the filter." });
+  await f.settle();
+  const row = async () => { const [x] = (await f.read()).tickets; return [x!.status, x!.url]; };
+  const url = "https://github.com/team/web/pull/100/artifacts/1";
+  // The queue saves a record without an outcome when the fix starts, and one that did not pass when it ends badly.
+  for (const outcome of [null, { kind: "changes", updated: true }, { kind: "fail", reason: "Stopped" }] as const) {
+    f.records.set(`T-${a}`, { ...passed, outcome });
+    assert.deepEqual(await row(), ["published", url]);
+  }
+  f.leavesEvidence(a, { summary: "Not reviewed yet" });
+  assert.deepEqual(await row(), ["stale", url]);
+});
+
 test("when one ticket's evidence can't be published the others are kept, and it can be tried again", async t => {
   const f = await withEvidence(t, 3);
   const [a, b, c] = f.ids as [number, number, number];

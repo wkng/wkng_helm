@@ -149,7 +149,8 @@ export function evidenceService(bb: BbPluginApi, ops: {
       const preview = "error" in files ? undefined : files.preview;
       if (await replaced(c, change, t)) return stale(c, preview);
       if ("error" in files) throw files.error;
-      if (c.source === "implementer" && files.madeAt < change!.since) return stale(c, preview);
+      // Without a passed run the ticket is being fixed, or its fix did not pass. What the builder saved since then shows code nobody reviewed.
+      if (c.source === "implementer" && (change ? files.madeAt < change.since : files.preview.digest !== c.published)) return stale(c, preview);
       const p = await t.get();
       const published = !!c.url && c.published === preview!.digest;
       const done = (): Evidence => ({ ...info, preview, status: "published", message: "Published", url: c.url, ...(c.demo && { demo: c.demo }) });
