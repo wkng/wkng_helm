@@ -16,6 +16,8 @@ type Session = {
   cut: number[];
   /** The user let it start work with few tokens left. */
   anyway: boolean;
+  /** Paused because the spec was brought back. It ends as soon as the user goes on with any part of the spec. */
+  broughtBack?: boolean;
 };
 
 const LOW_ON_TOKENS = "Waiting for tokens.";
@@ -49,7 +51,7 @@ export function specManager(ops: {
   const sessions = new Map<number, Session>([...ops.saved()].map(([id, run]) => [id, { ...run, remaining: new Set(run.remaining), started: new Set(run.started),
     followUp: false, draining: false, again: false, waking: !run.paused, cut: [] }]));
   function changed(id: number, s: Session) {
-    if (sessions.get(id) === s) ops.save(id, { limit: s.limit, ask: s.ask, paused: s.paused, halted: s.halted, haltedAt: s.haltedAt, message: s.message, anyway: s.anyway, remaining: [...s.remaining], started: [...s.started] });
+    if (sessions.get(id) === s) ops.save(id, { limit: s.limit, ask: s.ask, paused: s.paused, halted: s.halted, haltedAt: s.haltedAt, message: s.message, anyway: s.anyway, broughtBack: !!s.broughtBack, remaining: [...s.remaining], started: [...s.started] });
     ops.changed();
   }
   // Reserve the spec before the first asynchronous read so Stop can cancel startup.
@@ -230,6 +232,7 @@ export function specManager(ops: {
       current.paused = true;
       if (current.halted !== "user") current.haltedAt = new Date().toISOString();
       current.halted = "user";
+      current.broughtBack = false;
       current.message = "Paused. Active tickets can finish.";
       changed(id, current);
       if (action === "stop") forget(id);
@@ -289,6 +292,18 @@ export function specManager(ops: {
       message: "Paused. Active tickets can finish.", draining: false, again: false, waking: false, cut: [], anyway: false };
     sessions.set(id, s);
     changed(id, s);
+  }
+  /** The user brought the spec back, and has yet to choose what comes next. */
+  function pauseBroughtBack(id: number) {
+    pauseAll(id);
+    const s = sessions.get(id)!;
+    s.broughtBack = true;
+    changed(id, s);
+  }
+  /** The user goes on with a part of this spec. A pause they chose themselves stays until they resume. */
+  function goOn(id: number) {
+    if (sessions.get(id)?.broughtBack) forget(id);
+    else unblock(id);
   }
   /** Drop a run without stopping its workers. */
   function forget(id: number) {
@@ -366,7 +381,7 @@ export function specManager(ops: {
     s.message = message;
     changed(id, s);
   }
-  return { control, takeOn, pauseAll, state, checkSlot, forget, resume, hold, unblock, conclude,
+  return { control, takeOn, pauseAll, pauseBroughtBack, goOn, state, checkSlot, forget, resume, hold, unblock, conclude,
     forgetAll() { for (const id of [...sessions.keys(), ...starting.keys()]) forget(id); },
     refresh() { for (const [id, s] of sessions) if (!s.paused || s.followUp) void advance(id, s); },
     wakeForTokens,

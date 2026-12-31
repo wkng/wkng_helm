@@ -23,6 +23,7 @@ test("original spec and ticket views preserve cross-project links and readiness"
   assert.ok(isDone(summary({ ...plan, tickets: [done], state: merged }, projects)));
   assert.ok(!isDone(summary({ ...plan, tickets: [done] }, projects)), "a spec with an open pull request stays among the active ones");
   assert.ok(!isDone(summary({ ...plan, tickets: [] }, projects)));
+  assert.ok(isDone(summary({ ...plan, state: { state: "Dropped", line: "Dropped" } }, projects)), "a dropped spec leaves the active ones");
 });
 
 test("shared search opens tickets in the current board even for a different target", () => {

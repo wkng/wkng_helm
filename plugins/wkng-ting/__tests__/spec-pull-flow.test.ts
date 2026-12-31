@@ -342,6 +342,11 @@ function setup(t: TestContext) {
       await service.reconcile();
     },
     archived, dead,
+    /** What the reviews of a ticket found, saved as they finish. */
+    reviewsFound(id: number, ...reviews: string[]) {
+      service.stats.track(id, { implementer: { threadId: `thr_b${id}`, startedAt: "2026-12-01T00:00:00Z" }, rounds: reviews.map((text, i) => ({ round: i + 1, threadId: `thr_r${id}_${i}`,
+        startedAt: `2026-12-01T0${i + 1}:00:00Z`, finishedAt: "2026-12-01T09:00:00Z", pass: false, findings: `## Bugs\n${text}\n\n## Notes\nNone.\n`, bugs: 1 })) } as unknown as RunRecord);
+    },
     reReview(id: number, spec: number) { return service.handlers.reReview({ project: "proj_web", spec: `S-${spec}`, ticket: `T-${id}` }); },
     async plan() {
       const spec = await service.handlers.saveSpec({ title: "Checkout", body: "", strategy: "stacked" });
@@ -2036,11 +2041,11 @@ test("a paused spec remembers when it was paused after a restart", async t => {
 });
 
 test("a dropped spec stays on the board as Dropped, with the day it was dropped", async t => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.parse("2026-12-18T09:00:00Z") });
   const f = setup(t);
   await f.plan();
-  // Nothing in Ting drops a spec yet.
-  f.db.exec("UPDATE specs SET droppedAt='2026-12-18T09:00:00Z'");
-  assert.deepEqual((await f.board()).state, { state: "Dropped", line: "Dropped", at: "2026-12-18T09:00:00Z" });
+  await f.handlers.dropBacklogSpec({ id: 1 });
+  assert.deepEqual((await f.board()).state, { state: "Dropped", line: "Dropped", at: "2026-12-18T09:00:00.000Z" });
 });
 
 /** The effort a run's implementer gets, or null when it follows the setting. */
@@ -2243,14 +2248,382 @@ test("a paused spec can be resumed while a ticket is still finishing", async t =
   assert.deepEqual(await f.queued(2), ["T-1", "T-2"]);
 });
 
-test("a dropped spec can be brought back with its tickets and approval as they were", async t => {
+test("a dropped spec comes back with its tickets and approval as they were, and starts nothing by itself", async t => {
   const f = await planned(t);
   await f.approvePlan();
   await assert.rejects(f.handlers.bringBack({ id: 1 }), /not dropped/);
-  f.db.exec("UPDATE specs SET droppedAt='2026-12-18T09:00:00Z'");
+  await f.handlers.dropBacklogSpec({ id: 1 });
   await f.handlers.bringBack({ id: 1 });
   const { state, tickets, approved } = await f.board();
   assert.deepEqual([state.state, approved, tickets.map(x => x.state.column)], ["Ready to run", true, ["Ready", "Ready"]]);
+  await f.reconcile();
+  await f.restart();
+  assert.equal((await f.queued(0)).length, 0);
+  await f.handlers.runTicket({ id: f.a, revision: tickets[0]!.revision });
+  assert.deepEqual(await f.queued(1), ["T-1"]);
+});
+
+test("dropping a spec stops its running work and keeps its thread, code and pull request", async t => {
+  const f = await planned(t);
+  await f.start();
+  await f.queued(1);
+  const pr = f.pass();
+  await f.reconcile();
+  await f.queued(2);
+  await f.handlers.dropBacklogSpec({ id: 1 });
+  const { state, tickets, thread, manager, pullRequests } = await f.board();
+  assert.deepEqual([state.state, state.line], ["Dropped", `PR #${pr} is still open`]);
+  assert.ok(state.at);
+  assert.deepEqual(tickets.map(x => [x.state.column, x.running, x.state.line]), [["Done", false, null], ["Ready", false, "Stopped, code is saved"]]);
+  assert.deepEqual([thread, manager, pullRequests.map(p => p.state), f.hub.pulls[0]!.state], ["thr_spec", null, ["open"], "open"]);
+  await assert.rejects(f.handlers.dropBacklogSpec({ id: 1 }), /already dropped/);
+
+  const alone = await planned(t);
+  await alone.run(alone.a);
+  await alone.handlers.dropBacklogSpec({ id: 1 });
+  assert.equal((await alone.ticket(alone.a)).running, false);
+});
+
+test("a merged spec can't be dropped", async t => {
+  const f = setup(t);
+  const a = await (await f.shared())("First", "proj_web");
+  await f.run(a.id);
+  f.hub.squash(f.pass());
+  await f.reconcile();
+  await assert.rejects(f.handlers.dropBacklogSpec({ id: 1 }), /merged/);
+  assert.equal((await f.board()).state.state, "Merged");
+});
+
+test("nothing in a dropped spec starts, whoever asks, also after a restart or a token reset", async t => {
+  const f = await planned(t);
+  await f.start();
+  await f.queued(1);
+  await f.handlers.dropBacklogSpec({ id: 1 });
+  const told = [f.sent.length, f.pushes.length];
+  const nothing = async (what: string) => {
+    assert.deepEqual([(await f.queued(1)).length, (await f.board()).state.state, f.sent.length, f.pushes.length], [1, "Dropped", ...told], what);
+  };
+  const { revision } = await f.ticket(f.a);
+  await assert.rejects(f.handlers.runTicket({ id: f.a, revision }), /S-1 is dropped/);
+  await assert.rejects(f.handlers.runTicketAnyway({ id: f.a, revision }), /S-1 is dropped/);
+  await assert.rejects(f.reReview(f.a, 1), /S-1 is dropped/);
+  await assert.rejects(f.workflow(), /S-1 is dropped/);
+  await assert.rejects(f.start(), /S-1 is dropped/);
+  await nothing("asked for");
+  await f.restart();
+  await nothing("restart");
+  await f.reconcile();
+  await nothing("schedule");
+
+  const low = await planned(t);
+  low.tokens(10);
+  await low.start();
+  await low.settle();
+  assert.equal((await low.board()).state.state, "Waiting for tokens");
+  await low.handlers.dropBacklogSpec({ id: 1 });
+  low.tokens(100);
+  await low.wake();
+  assert.equal((await low.queued(0)).length, 0);
+  await low.restart();
+  await low.wake();
+  assert.equal((await low.queued(0)).length, 0);
+});
+
+test("a start that was under way when its spec was dropped does not go on", async t => {
+  const f = setup(t);
+  const [a] = await f.plan();
+  let dropped: Promise<unknown> | undefined;
+  // Ting opens the spec's PR before it queues the ticket.
+  f.hub.before(async () => { await (dropped ??= f.handlers.dropBacklogSpec({ id: a.spec })); });
+  await assert.rejects(f.run(a.id), /S-1 is dropped/);
+  assert.deepEqual([f.jobs.length, (await f.board()).state.state, (await f.board()).manager], [0, "Dropped", null]);
+});
+
+test("dropping a spec ends its final review, and bringing it back leaves the next one to the user", async t => {
+  const f = await finished(t);
+  await f.reviewers(1);
+  await f.handlers.dropBacklogSpec({ id: 1 });
+  await f.settle();
+  await f.reconcile();
+  await f.reviewers(1);
+  assert.ok(f.stopped.includes("thr_final1"));
+  assert.equal((await f.board()).state.state, "Dropped");
+  await f.handlers.bringBack({ id: 1 });
+  await f.reconcile();
+  await f.reviewers(1);
+  assert.deepEqual((await f.board()).state, { state: "Stopped", line: "The final review was stopped" });
+  await f.approvePlan([]);
+  await f.reviewers(2);
+});
+
+test("an answer given in a dropped spec starts nothing until the spec is brought back", async t => {
+  for (const restarts of [false, true]) {
+    const f = await planned(t);
+    await f.start();
+    await f.queued(1);
+    f.asks();
+    await f.handlers.dropBacklogSpec({ id: 1 });
+    f.message();
+    const told = [f.sent.length, f.pushes.length];
+    await f.answered("thr_T-1");
+    if (restarts) await f.restart();
+    assert.deepEqual([await f.queued(1), f.sent.length, f.pushes.length], [["T-1"], ...told]);
+    assert.deepEqual([(await f.board()).state.state, (await f.board()).manager], ["Dropped", null]);
+    await f.handlers.bringBack({ id: 1 });
+    assert.deepEqual(await f.queued(2), ["T-1", "T-1"]);
+    assert.deepEqual([f.jobs[1]!.carryOn?.after, f.jobs[1]!.carryOn?.implementer?.threadId], ["answer", "thr_T-1"]);
+  }
+});
+
+test("a pull request that breaks while its spec is dropped is fixed only once the user goes on", async t => {
+  const f = setup(t);
+  const a = await (await f.shared())("First", "proj_web");
+  await f.run(a.id);
+  const pr = f.pass();
+  await f.handlers.dropBacklogSpec({ id: 1 });
+  f.hub.conflicts(pr, true);
+  await f.reconcile();
+  await f.handlers.bringBack({ id: 1 });
+  await f.reconcile();
+  await f.settle();
+  assert.equal(f.jobs.length, 1);
+  assert.equal((await f.board()).state.state, "Paused");
+  await f.handlers.runTicket({ id: a.id, revision: (await f.ticket(a.id)).revision });
+  assert.equal(f.jobs.length, 2);
+});
+
+const EMPTY_LISTS = `SAME: B1, B3
+WHAT: Counts were wrong for empty lists. A test could catch it next time.
+TITLE: Test counts with empty lists
+TICKET:
+Add a test that counts an empty list.
+
+- [ ] It fails when the count is wrong`;
+
+/** A merged spec whose reviews found these bugs, one list per ticket. */
+async function mergedWith(t: TestContext, ...found: string[][]) {
+  const f = setup(t);
+  const add = await f.shared();
+  for (const [i, reviews] of found.entries()) {
+    const { id } = await add(`Ticket ${i + 1}`, "proj_web");
+    await f.run(id);
+    f.reviewsFound(id, ...reviews);
+    f.pass();
+  }
+  f.hub.squash(100);
+  return f;
+}
+
+test("resuming a brought back spec without a planning thread ends its pause, so its pull request is fixed again", async t => {
+  for (const how of ["run", "re-review"] as const) {
+    const f = setup(t);
+    const add = await f.shared();
+    const a = await add("First", "proj_web"), b = await add("Second", "proj_web");
+    await f.run(a.id);
+    const pr = f.pass();
+    if (how === "re-review") {
+      await f.run(b.id);
+      f.changesRequested();
+    }
+    await f.approvePlan();
+    await f.handlers.dropBacklogSpec({ id: 1 });
+    await f.handlers.bringBack({ id: 1 });
+    const before = f.jobs.length;
+    if (how === "run") await f.handlers.runTicket({ id: b.id, revision: (await f.ticket(b.id)).revision });
+    else await f.reReview(b.id, 1);
+    assert.deepEqual([f.jobs.length, (await f.board()).state.state], [before + 1, "Running"], how);
+    f.pass();
+    f.hub.conflicts(pr, true);
+    await f.reconcile();
+    await f.settle();
+    assert.deepEqual([f.jobs.length, (await f.board()).state.state], [before + 2, "Running"], how);
+  }
+});
+
+test("running the final review of a brought back spec ends its pause, so what it finds is fixed", async t => {
+  for (const thread of [true, false]) for (const finds of ["problem", "conflict"] as const) {
+    const f = await finished(t);
+    await f.reviewers(1);
+    if (!thread) f.db.exec("UPDATE specs SET thread = NULL");
+    await f.handlers.dropBacklogSpec({ id: 1 });
+    await f.settle();
+    await f.handlers.bringBack({ id: 1 });
+    await f.approvePlan([]);
+    (await f.reviewers(2)).end(finds === "problem" ? problem(f.a) : PASS);
+    await f.settle();
+    if (finds === "conflict") {
+      f.hub.conflicts(100, true);
+      await f.reconcile();
+    }
+    assert.equal((await f.queued(3)).length, 3, `${finds}, planning thread: ${thread}`);
+    assert.equal((await f.board()).state.state, "Running");
+  }
+});
+
+test("accepting a brought back spec without changes ends its pause", async t => {
+  const f = await finished(t);
+  (await f.reviewers(1)).end(gap);
+  await f.settle();
+  const { id, tickets } = await f.board();
+  await f.handlers.deleteBacklogItem({ kind: "ticket", spec: id, id: tickets[2]!.id, revision: tickets[2]!.revision });
+  await f.handlers.dropBacklogSpec({ id });
+  await f.handlers.bringBack({ id });
+  assert.equal((await f.board()).reviewTurnedDown, true);
+  await f.approvePlan([]);
+  f.hub.conflicts(100, true);
+  await f.reconcile();
+  assert.equal((await f.queued(3)).length, 3);
+});
+
+test("re-reviewing the last open ticket of a brought back spec ends its pause", async t => {
+  const f = await planned(t);
+  await f.start();
+  await f.queued(1);
+  f.pass();
+  await f.reconcile();
+  await f.queued(2);
+  f.changesRequested();
+  await f.handlers.dropBacklogSpec({ id: 1 });
+  await f.handlers.bringBack({ id: 1 });
+  await f.reReview(f.b, 1);
+  assert.equal((await f.board()).state.state, "Running");
+  f.pass();
+  await f.reconcile();
+  (await f.reviewers(1)).end(problem(f.a));
+  assert.equal((await f.queued(4)).length, 4);
+});
+
+test("a brought back spec whose last ticket goes on is no longer paused, so what comes up later is fixed", async t => {
+  for (const how of ["answer while dropped", "answer", "retry"] as const) for (const finds of ["problem", "conflict"] as const) {
+    const f = await planned(t);
+    await f.start();
+    await f.queued(1);
+    f.pass();
+    await f.reconcile();
+    await f.queued(2);
+    if (how !== "retry") f.asks();
+    await f.handlers.dropBacklogSpec({ id: 1 });
+    if (how === "answer while dropped") f.message();
+    await f.handlers.bringBack({ id: 1 });
+    if (how === "answer") {
+      await f.restart();
+      f.message();
+      await f.answered("thr_T-2");
+    }
+    if (how === "retry") await f.handlers.runTicket({ id: f.b, revision: (await f.ticket(f.b)).revision });
+    const what = `${how}, ${finds}`;
+    assert.equal((await f.queued(3)).length, 3, what);
+    assert.equal((await f.board()).state.state, "Running", what);
+    f.pass();
+    await f.reconcile();
+    (await f.reviewers(1)).end(finds === "problem" ? problem(f.a) : PASS);
+    await f.settle();
+    if (finds === "conflict") {
+      f.hub.conflicts(100, true);
+      await f.reconcile();
+    }
+    assert.equal((await f.queued(4)).length, 4, what);
+    assert.equal((await f.board()).state.state, "Running", what);
+  }
+});
+
+test("a pause the user chose stays when they start one ticket by hand", async t => {
+  const f = await planned(t);
+  await f.start();
+  await f.queued(1);
+  await f.control("pause");
+  f.pass();
+  await f.reconcile();
+  await f.handlers.runTicket({ id: f.b, revision: (await f.ticket(f.b)).revision });
+  assert.equal((await f.board()).state.state, "Paused");
+});
+
+test("approving a ticket in a paused spec leaves it paused", async t => {
+  const f = await planned(t);
+  await f.start();
+  await f.queued(1);
+  await f.control("pause");
+  await f.approvePlan();
+  assert.equal((await f.board()).state.state, "Paused");
+});
+
+test("a kind of bug that reviews found more than once gives one suggestion after the merge", async t => {
+  const f = await mergedWith(t, ["1. The list counts wrong when empty", "1. The label is missing"], ["1. The total counts wrong when empty"]);
+  await f.reconcile();
+  const comparing = await f.reviewers(1);
+  for (const bug of ["The list counts", "The label", "The total counts"]) assert.ok(comparing.prompt.includes(bug));
+  assert.equal((await f.board()).suggestion, null);
+  comparing.end(EMPTY_LISTS);
+  await f.settle();
+  const merged = await f.board();
+  assert.deepEqual([merged.state.state, merged.suggestion], ["Merged", { times: 2, what: "Counts were wrong for empty lists. A test could catch it next time." }]);
+  await f.restart();
+  await f.reconcile();
+  await f.reviewers(1);
+  assert.deepEqual([f.sent.length, f.pushes.length], [0, 0]);
+
+  const jobs = f.jobs.length;
+  const id = await f.handlers.acceptSuggestion({ id: merged.id });
+  await assert.rejects(f.handlers.acceptSuggestion({ id: merged.id }), /already answered/);
+  const all = await f.handlers.backlog();
+  assert.equal(all.length, 2);
+  const made = all.find(s => s.id === id)!;
+  assert.deepEqual([made.state.state, made.title, made.tickets.map(x => [x.title, x.project, x.approved])], ["Waiting for approval", "Test counts with empty lists", [["Test counts with empty lists", "proj_web", false]]]);
+  assert.match(made.tickets[0]!.body, /^Add a test that counts an empty list\.[^]*It fails/);
+  assert.equal(all.find(s => s.id === merged.id)!.suggestion, null);
+  await assert.rejects(f.handlers.runTicket({ id: made.tickets[0]!.id, revision: 1 }), /not approved/);
+  assert.equal(f.jobs.length, jobs);
+});
+
+test("a suggestion the user turned down does not come back", async t => {
+  const f = await mergedWith(t, ["1. Wrong when empty", "1. Other"], ["1. Also wrong when empty"]);
+  await f.reconcile();
+  (await f.reviewers(1)).end(EMPTY_LISTS);
+  await f.settle();
+  const { id } = await f.board();
+  await f.handlers.declineSuggestion({ id });
+  await assert.rejects(f.handlers.acceptSuggestion({ id }), /already answered/);
+  await f.restart();
+  await f.reconcile();
+  await f.reviewers(1);
+  assert.deepEqual([(await f.board()).suggestion, (await f.handlers.backlog()).length], [null, 1]);
+});
+
+test("without a repeated bug there is no suggestion", async t => {
+  const once = await mergedWith(t, ["1. The only bug", "None."], ["None."]);
+  await once.reconcile();
+  await once.reviewers(0);
+  assert.equal((await once.board()).suggestion, null);
+
+  // Different kinds, a kind that names only one bug or one nobody found, and a thread that died.
+  for (const answer of ["SAME: none", EMPTY_LISTS.replace("B1, B3", "B2"), EMPTY_LISTS.replace("B1, B3", "B1, B1"), EMPTY_LISTS.replace("B1, B3", "B1, B9"), "I could not tell.", null]) {
+    const f = await mergedWith(t, ["1. One bug", "1. Another"], ["1. A third"]);
+    await f.reconcile();
+    (await f.reviewers(1)).end(answer);
+    await f.settle();
+    await f.reconcile();
+    await f.reviewers(1);
+    assert.equal((await f.board()).suggestion, null, String(answer));
+  }
+});
+
+test("nothing is compared before the merge, and a restart during it starts no second thread", async t => {
+  const f = setup(t);
+  const { id } = await (await f.shared())("First", "proj_web");
+  await f.run(id);
+  f.reviewsFound(id, "1. Wrong when empty\n2. Also wrong when empty\n3. And here");
+  f.pass();
+  await f.reconcile();
+  await f.reviewers(0);
+  f.hub.squash(100);
+  await f.reconcile();
+  const comparing = await f.reviewers(1);
+  await f.restart();
+  await f.reconcile();
+  await f.reviewers(1);
+  comparing.end(EMPTY_LISTS);
+  await f.settle();
+  assert.equal((await f.board()).suggestion?.times, 2);
 });
 
 test("the board tells how many checks there are, and which tickets still have evidence to publish", async t => {
@@ -2828,6 +3201,24 @@ test("changes requested on a paused spec start when it is resumed, and on a fini
   await requestChanges(g, g.a);
   await g.queued(2);
   assert.equal((await g.board()).state.state, "Running");
+});
+
+test("a dropped spec takes no requested changes, and a finished one that was brought back starts them right away", async t => {
+  const f = await single(t);
+  f.hub.requestChanges(100, "MEMBER", "Ignore case");
+  await f.sync();
+  const shown = await commentsOf(f);
+  const { id } = await f.board();
+  await f.handlers.dropBacklogSpec({ id });
+  assert.equal((await f.board()).state.state, "Dropped");
+  await assert.rejects(requestChanges(f, f.a), /can't be sent back/);
+  await assert.rejects(fixThese(f, shown, [f.a]), /changed/);
+  assert.equal((await f.ticket(f.a)).status, "done");
+  await f.handlers.bringBack({ id });
+  assert.equal((await f.board()).state.line, "Changes requested on PR #100");
+  await fixThese(f, await commentsOf(f), [f.a]);
+  await f.queued(2);
+  assert.deepEqual([f.jobs.length, (await f.board()).state.state], [2, "Running"]);
 });
 
 test("a restart leaves changes requested on a paused spec waiting", async t => {

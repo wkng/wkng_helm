@@ -469,6 +469,23 @@ test("upgrading keeps published tickets, which have no commits of their own unti
   assert.deepEqual(store.commitsOf([4]), []);
 });
 
+test("upgrading leaves specs that had already merged without a suggestion, and the others open to one", () => {
+  const db = new DatabaseSync(":memory:");
+  const old = migrations.slice(0, migrations.findIndex(sql => sql.includes("CREATE TABLE spec_suggestions")));
+  for (const sql of old) db.exec(sql);
+  db.exec("INSERT INTO specs(id,title,body) VALUES (1,'Merged',''), (2,'Seen as merged',''), (3,'Open',''), (4,'Half',''), (5,'Empty',''), (6,'Stacked','')");
+  const pr = (n: number) => `'https://github.com/Team/web/pull/${n}'`;
+  db.exec(`INSERT INTO tickets(spec,title,body,status,pr,syncNote) VALUES (1,'a','','done',${pr(1)},'Merged'), (2,'a','','done',${pr(2)},NULL), (3,'a','','done',${pr(3)},'Approved'),
+    (4,'a','','done',${pr(4)},'Merged'), (4,'b','','ready',NULL,NULL), (6,'a','','done',${pr(7)},'Merged')`);
+  db.exec("INSERT INTO pull_states(repository,number,state) VALUES ('team/web',2,'merged'), ('team/web',3,'open'), ('team/web',6,'open')");
+  db.exec("INSERT INTO spec_pulls(spec,project,repository,number,branch,base,anchor) VALUES (6,'proj_web','team/web',6,'b','main','a')");
+  for (const sql of migrations.slice(old.length)) db.exec(sql);
+  const store = createBacklog(db);
+  assert.deepEqual([1, 2, 3, 4, 5, 6].map(id => store.suggestionOf(id)?.status ?? null), ["closed", "closed", null, null, null, null]);
+  store.remove({ kind: "spec", id: 1, revision: 1, tickets: [{ id: 1, revision: 1 }] });
+  assert.equal(store.suggestionOf(1), null);
+});
+
 test("upgrading keeps finished tickets, and what Ting measured goes away with its ticket or spec", () => {
   const db = new DatabaseSync(":memory:");
   const old = migrations.slice(0, migrations.findIndex(sql => sql.includes("CREATE TABLE ticket_threads")));

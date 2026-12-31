@@ -419,8 +419,9 @@ function DraftList({ drafts, error }: { drafts: DraftItem[] | undefined; error: 
 
 /** `number`: shown for Ting's own specs. */
 function SpecRow({ spec: s, number, doneWord, current, onOpen }: { spec: Spec; number: string | null; doneWord: string; current: boolean; onOpen: () => void }) {
-  const flag =
-    s.needsYou > 0
+  const flag = s.dropped
+    ? { text: "dropped", tone: "text-muted-foreground" }
+    : s.needsYou > 0
       ? { text: `${s.needsYou} ${s.needsYou === 1 ? "needs" : "need"} you`, tone: "text-warning" }
       : s.failed > 0
         ? { text: `${s.failed} failed`, tone: "text-destructive" }

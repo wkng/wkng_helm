@@ -74,11 +74,13 @@ export const specSummary = z.object({
   failed: z.number(),
   running: z.number(),
   ready: z.number(),
+  /** The user dropped it. Only Ting's own specs can be. */
+  dropped: z.boolean().optional(),
 });
 export type SpecSummary = z.infer<typeof specSummary>;
 
-/** The sidebar's Done tab: every ticket merged or closed, and at least one ticket. */
-export const isDone = (s: Pick<SpecSummary, "total" | "completed" | "unmerged">) => s.total > 0 && s.completed === s.total && !s.unmerged;
+/** The sidebar's Done tab: at least one ticket, and every ticket merged or closed or the spec dropped. */
+export const isDone = (s: Pick<SpecSummary, "total" | "completed" | "unmerged" | "dropped">) => s.total > 0 && (!!s.dropped || (s.completed === s.total && !s.unmerged));
 
 /** Sidebar search: the item's number ("20", "#20"; "2" finds local "02"), or every word of the query in its title. */
 export function matchesSearch(item: { id: string; title: string }, query: string): boolean {

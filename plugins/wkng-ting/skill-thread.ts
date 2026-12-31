@@ -1,4 +1,5 @@
 import { z } from "zod";
+import type { BbPluginApi } from "@get-bb/plugin-sdk";
 
 // Claude Code can expose unrelated commands under the same short name.
 export const skill = z.enum(["grill-me", "grill-with-docs", "to-tickets"]);
@@ -40,6 +41,11 @@ export function skillThread(p: { project: string; source: { hostId: string; path
     prompt: `${command(p.skill)} ${p.argument}\n\n${shellGuidance}`,
     environment: { type: "host" as const, hostId: p.source.hostId, workspace: { type: "unmanaged" as const, path: p.source.path } },
   };
+}
+
+/** The thread a worker goes under. An archived or deleted one takes none. */
+export async function liveParent(bb: BbPluginApi, thread: string | null) {
+  return thread && await bb.sdk.threads.get({ threadId: thread }).then(t => t.archivedAt == null, () => false) ? thread : undefined;
 }
 
 // Parentage groups workers in bb. Ting controls when findings go back to the implementer.

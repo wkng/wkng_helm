@@ -57,6 +57,8 @@ export function SpecView({ spec, project, projects, alert }: { spec: Spec; proje
       case "pause": return void work.pause();
       case "stop": return void work.stop();
       case "bringBack": return void work.bringBack();
+      case "acceptSuggestion": return void work.acceptSuggestion(id => navigate.toPluginPanel(PANEL_PATH, { subPath: sharedPath(project, String(id)) }));
+      case "declineSuggestion": return void work.declineSuggestion();
       case "approve": return void work.approve(action.tickets);
       case "continue": setOpen(null); return void work.approve([]);
       case "edit": return setOpen("edit");
@@ -105,6 +107,7 @@ export function SpecView({ spec, project, projects, alert }: { spec: Spec; proje
     ...pulls.filter(url => !linked.has(url)).map(url => ({ label: `Open PR #${url.split("/").pop()}`, text: url.split("/").slice(3, 5).join("/"), choose: () => navigate.openUrl(url) })),
     ...(spec.pulls.some(p => p.project === project) ? [] : [{ label: "Link a pull request", text: "Tickets are published to it", choose: () => setDialog("link") }]),
     { label: "Export Markdown", text: "The spec and its tickets as text", choose: () => setDialog("export") },
+    ...(over ? [] : [{ label: "Drop", text: "Not doing it. You can bring it back", choose: () => void work.drop() }]),
     { label: "Delete", danger: true, disabled: running && "Stop the running tickets first", choose: () => setDialog("delete"),
       text: spec.tickets.length ? `Removes the spec and its ${spec.tickets.length === 1 ? "ticket" : `${spec.tickets.length} tickets`} for good` : "Removes the spec for good" },
   ];
@@ -140,6 +143,9 @@ export function SpecView({ spec, project, projects, alert }: { spec: Spec; proje
             {banner.text && <p className={cn("wrap-anywhere", secondary)}>{banner.text}</p>}
           </div>
           {banner.aside && <p className="shrink-0 text-[13px] leading-4 font-medium">{banner.aside}</p>}
+          {banner.choices && <div className="flex flex-wrap gap-4">
+            {banner.choices.map(action => <ActionButton key={action.label} action={action} busy={work.busy} act={act} />)}
+          </div>}
           {banner.action && <ActionButton action={banner.action} busy={work.busy} act={act} className={cn("shrink-0 rounded-sm text-[13px] leading-4 font-medium hover:underline", focus)} />}
         </section>
       )}

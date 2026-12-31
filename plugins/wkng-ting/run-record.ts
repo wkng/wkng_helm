@@ -133,6 +133,14 @@ export function bugsIn(findings: string | null) {
   return bugSection(findings)?.match(/^\d+[.)][ \t]/gm)?.length ?? null;
 }
 
+/** The bugs a review lists, each with its number in that list. */
+export function bugList(section: string) {
+  return section.split(/^(?=\d+[.)][ \t])/m).flatMap(text => {
+    const number = /^(\d+)[.)]/.exec(text)?.[1];
+    return number ? [{ number: Number(number), text: text.trim() }] : [];
+  });
+}
+
 /** When what the run is doing now started, or when it ended. */
 export function phaseSince(r: RunRecord) {
   const round = r.rounds.at(-1);

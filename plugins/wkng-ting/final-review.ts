@@ -4,7 +4,7 @@ import { experimental_BbHttpError, type BbPluginApi } from "@get-bb/plugin-sdk";
 import type { createBacklog, FinalFindings, FinalReview, StoredTicket } from "./backlog.ts";
 import { finalReviewPrompt } from "./prompts.ts";
 import { MAX_REVIEW_ROUNDS } from "./run-record.ts";
-import { PROVIDER, workerParent } from "./skill-thread.ts";
+import { liveParent, PROVIDER, workerParent } from "./skill-thread.ts";
 import { pullState } from "./ticket-sync.ts";
 import { readWorker, waitIdle, WorkerEnded } from "./worker-status.ts";
 import { pullRef } from "./git.ts";
@@ -12,6 +12,7 @@ import { pullRef } from "./git.ts";
 const TIMEOUT_MS = 45 * 60_000;
 /** A check runs every five minutes, so this is most of an hour without GitHub. */
 const MAX_TRIES = 10;
+const STOPPED = "The final review was stopped";
 
 /** One of the spec's PRs. `tip`: its latest commit. `since`: the one the last final review covered. */
 export type Change = {
@@ -123,7 +124,7 @@ export function createFinalReviews(bb: BbPluginApi, store: ReturnType<typeof cre
   function due(s: Plan) {
     const r = store.finalReviewOf(s.id);
     const pulls = store.pullsOf(s);
-    return finished(s) && pulls.some(p => p.state === "open") && !pulls.some(p => p.state === "closed") && !settled(s, r) && !turnedDown(s, r);
+    return !s.droppedAt && finished(s) && pulls.some(p => p.state === "open") && !pulls.some(p => p.state === "closed") && !settled(s, r) && !turnedDown(s, r);
   }
 
   function fact(s: Plan): "running" | "passed" | "turnedDown" | "due" | { stopped: string } | null {
@@ -180,7 +181,7 @@ export function createFinalReviews(bb: BbPluginApi, store: ReturnType<typeof cre
         if (tries.get(id)! < MAX_TRIES) return;
       }
       tries.delete(id);
-      const text = signal.aborted ? "The final review was stopped" : `The final review could not finish: ${reason}`;
+      const text = signal.aborted ? STOPPED : `The final review could not finish: ${reason}`;
       store.saveFinalReview(id, { ...row, status: "stopped", started: started ? row.started : heads(s) ?? {}, thread: null, reason: text });
       ops.changed();
       if (!signal.aborted) await ops.needsUser(id, "The final review could not finish. Open the spec in Ting to see why.");
@@ -235,7 +236,7 @@ export function createFinalReviews(bb: BbPluginApi, store: ReturnType<typeof cre
     const { threads } = bb.sdk;
     const source = (await bb.sdk.projects.get({ projectId: at.project })).sources.find(x => x.isDefault);
     if (!source) throw new Error(`Project ${at.project} has no default source`);
-    const parent = s.thread && await threads.get({ threadId: s.thread }).then(t => t.archivedAt == null, () => false) ? s.thread : undefined;
+    const parent = await liveParent(bb, s.thread);
     const { model, reasoningLevel } = await ops.settings();
     signal.throwIfAborted();
     const thread = await threads.spawn({
@@ -287,6 +288,11 @@ export function createFinalReviews(bb: BbPluginApi, store: ReturnType<typeof cre
       if (finished(s) && settled(s, store.finalReviewOf(id))) await ops.passed(id);
       return;
     }
+    // Nothing in a dropped spec goes back to work.
+    if (s.droppedAt) {
+      store.saveFinalReview(id, { ...row, status: "stopped", thread: null, reason: STOPPED });
+      return ops.changed();
+    }
     // Work went on meanwhile, so these findings can be out of date. The review runs again when all tickets are Done.
     if (!finished(s) || found.problems.some(p => !s.tickets.some(t => t.id === p.ticket))) {
       store.saveFinalReview(id, { ...row, status: "stopped", started: {}, thread: null });
@@ -306,7 +312,7 @@ export function createFinalReviews(bb: BbPluginApi, store: ReturnType<typeof cre
     if (current?.spec === id) return current.controller.abort();
     const s = plan(id);
     if (!s || !due(s) || halted(s, store.finalReviewOf(id))) return;
-    store.saveFinalReview(id, { ...(store.finalReviewOf(id) ?? none), status: "stopped", started: heads(s) ?? {}, reason: "The final review was stopped" });
+    store.saveFinalReview(id, { ...(store.finalReviewOf(id) ?? none), status: "stopped", started: heads(s) ?? {}, reason: STOPPED });
     ops.changed();
   }
 
