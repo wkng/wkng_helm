@@ -1,19 +1,19 @@
-import { memo, useEffect, useState } from "react";
+import { memo } from "react";
 import type { ReactNode } from "react";
 import {
   experimental_Diff as Diff,
   experimental_copyToClipboard,
   experimental_useCanOpenFileExternally,
-  experimental_useRpcKeyedQuery,
   useBbNavigate,
   type DiffViewMode,
 } from "@get-bb/plugin-sdk/app";
 import { toast } from "sonner";
 import { Icon } from "@/components/ui/icon";
 import { cn } from "@/lib/utils";
-import { GIT_PLUGIN_ID, gitContract, type ChangedFile } from "./git-contract";
+import { gitContract, type ChangedFile } from "./git-contract";
 import { LineCounts } from "./FileTree";
-import { statusColor, statusLabel } from "./status";
+import { useGitPatch } from "../shared/diff/git-changes";
+import { statusColor, statusLabel } from "../shared/diff/status";
 
 const LINE_PX = 20;
 /** Rendered height of a section header, including its bottom border. */
@@ -141,58 +141,42 @@ function SectionBody({
   onSettled,
   view,
 }: Pick<Props, "file" | "patchKey" | "initialPatch" | "view"> & { onSettled: (path: string) => void }) {
-  const [loadRequested, setLoadRequested] = useState(false);
-  const wantsPatch =
-    !initialPatch && !file.binary && (file.loadMode === "auto" || loadRequested);
-  const { data, error, refetchKeys } = experimental_useRpcKeyedQuery({
-    pluginId: GIT_PLUGIN_ID,
-    contract: gitContract,
-    method: "patches",
-    keys: wantsPatch ? [patchKey] : [],
-    enabled: wantsPatch,
-  });
-  const settled = !wantsPatch || data?.[patchKey] !== undefined || error !== null;
-  useEffect(() => {
-    if (settled) onSettled(file.path);
-  }, [settled, onSettled, file.path]);
-
-  if (file.binary) return <Notice>Binary file not shown.</Notice>;
-  if (file.loadMode === "too_large") return <Notice>This diff is too large to show.</Notice>;
-  if (file.loadMode === "on_demand" && !initialPatch && !loadRequested) {
-    return (
-      <Notice>
-        Large diff.{" "}
-        <button type="button" className="underline underline-offset-2 hover:text-foreground" onClick={() => setLoadRequested(true)}>
-          Load diff
-        </button>
-      </Notice>
-    );
+  const read = useGitPatch(gitContract, file, patchKey, initialPatch, onSettled);
+  switch (read.state) {
+    case "binary":
+      return <Notice>Binary file not shown.</Notice>;
+    case "too_large":
+      return <Notice>This diff is too large to show.</Notice>;
+    case "on_demand":
+      return (
+        <Notice>
+          Large diff.{" "}
+          <button type="button" className="underline underline-offset-2 hover:text-foreground" onClick={read.load}>
+            Load diff
+          </button>
+        </Notice>
+      );
+    case "ready":
+      return (
+        <div data-rendered="" style={{ contentVisibility: "auto", containIntrinsicSize: `auto ${estimateHeight(file)}px` }}>
+          <Diff patch={read.patch.patch} path={file.path} view={view} />
+          {read.patch.truncated && <Notice>Patch truncated by bb's Git plugin.</Notice>}
+        </div>
+      );
+    case "unavailable":
+      return <Notice>{read.message}</Notice>;
+    case "failed":
+      return (
+        <Notice>
+          Couldn't load this diff ({read.code}).{" "}
+          <button type="button" className="underline underline-offset-2 hover:text-foreground" onClick={read.retry}>
+            Retry
+          </button>
+        </Notice>
+      );
+    case "loading":
+      return <div aria-busy="true" className="bg-muted/20" style={{ height: estimateHeight(file) }} />;
   }
-
-  const row = data?.[patchKey];
-  const patch = initialPatch ?? (row?.outcome === "available" ? row.patch : undefined);
-  if (patch) {
-    return (
-      <div data-rendered="" style={{ contentVisibility: "auto", containIntrinsicSize: `auto ${estimateHeight(file)}px` }}>
-        <Diff patch={patch.patch} path={file.path} view={view} />
-        {patch.truncated && <Notice>Patch truncated by bb's Git plugin.</Notice>}
-      </div>
-    );
-  }
-  if (row && row.outcome !== "available") {
-    return <Notice>{row.outcome === "unavailable" ? row.failure.message : row.message}</Notice>;
-  }
-  if (error) {
-    return (
-      <Notice>
-        Couldn't load this diff ({error.code}).{" "}
-        <button type="button" className="underline underline-offset-2 hover:text-foreground" onClick={() => void refetchKeys([patchKey])}>
-          Retry
-        </button>
-      </Notice>
-    );
-  }
-  return <div aria-busy="true" className="bg-muted/20" style={{ height: estimateHeight(file) }} />;
 }
 
 function Notice({ children }: { children: ReactNode }) {

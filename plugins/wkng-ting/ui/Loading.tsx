@@ -4,7 +4,7 @@ import { TingIcon } from "./TingIcon";
 import { accentText } from "./ui";
 
 // Delay only the placeholder. A fast read unmounts it before it ever paints.
-function Delayed({ children }: { children: ReactNode }) {
+export function Delayed({ children }: { children: ReactNode }) {
   const [visible, setVisible] = useState(false);
   useEffect(() => {
     const timer = setTimeout(() => setVisible(true), 200);

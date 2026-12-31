@@ -1,8 +1,9 @@
-import { experimental_useRpcMutation, experimental_useRpcQuery, type PluginRpcResult } from "@get-bb/plugin-sdk/app";
+import { experimental_useRpcMutation, experimental_useRpcQuery, useBbNavigate, type PluginRpcResult } from "@get-bb/plugin-sdk/app";
 import { useId, useState, type ReactNode } from "react";
 import { cn } from "@/lib/utils";
-import { trialPrompt, type ExecutionSkills, type Role, type SpecialistConfig } from "../execution-skills";
+import { defaultSpecialists, trialPrompt, type ExecutionSkills, type Role, type SpecialistConfig } from "../execution-skills";
 import { rpcContract } from "../rpc";
+import { PANEL_PATH, routePath } from "./route";
 import { Button, Card } from "./ui";
 
 type Project = PluginRpcResult<(typeof rpcContract)["projects"]>[number];
@@ -23,14 +24,14 @@ function TrackerFields({ project, onDone, suggested, accounts }: FormProps & {
   accounts: PluginRpcResult<(typeof rpcContract)["githubAccounts"]> | undefined;
 }) {
   const t = project.tracker;
-  const [skills, setSkills] = useState<Partial<ExecutionSkills>>(t?.skills ?? {});
-  const [specialists, setSpecialists] = useState<SpecialistConfig>(t?.specialists ?? { mode: "suggest", skills: [] });
+  const [skills, setSkills] = useState<Partial<ExecutionSkills> | null>(null);
+  const [mode, setMode] = useState<SpecialistConfig["mode"] | null>(null);
   const start = t?.kind === "github" ? t : t?.code ?? suggested;
   const [kind, setKind] = useState<"ting" | "github">(t?.kind === "github" ? "github" : "ting");
   const [repository, setRepository] = useState(start.repository);
   const [githubUser, setGithubUser] = useState(start.githubUser);
   const [baseBranch, setBaseBranch] = useState(t && t.kind !== "github" ? (t.code?.baseBranch ?? "") : "");
-  const [evidence, setEvidence] = useState(t?.evidence ?? "off");
+  const [evidence, setEvidence] = useState(t ? t.evidence ?? "off" : "automatic");
   const [nightly, setNightly] = useState(t?.kind === "github" && t.nightly);
   const [pullRequests, setPullRequests] = useState<"ticket" | "spec">(t?.pullRequests ?? "ticket");
   const save = experimental_useRpcMutation({ contract: rpcContract, method: "setTracker" });
@@ -44,7 +45,9 @@ function TrackerFields({ project, onDone, suggested, accounts }: FormProps & {
       kind === "github"
         ? { kind, ...gh, nightly, pullRequests }
         : { kind, code: gh.repository ? { ...gh, baseBranch: baseBranch.trim() || null } : null, pullRequests: "spec" as const };
-    await save.mutate({ project: project.id, tracker: { ...tracker, evidence, skills, specialists } });
+    // Skills and specialists are left out while unchanged here, so what was chosen on the skills page stays.
+    const specialists = mode && { ...(t?.specialists ?? defaultSpecialists), mode };
+    await save.mutate({ project: project.id, tracker: { ...tracker, evidence, ...(skills && { skills }), ...(specialists && { specialists }) } });
     onDone?.();
   }
 
@@ -183,7 +186,7 @@ function TrackerFields({ project, onDone, suggested, accounts }: FormProps & {
 
       <details className="text-xs">
         <summary className="cursor-pointer font-medium">Project skills</summary>
-        <ProjectSkills project={project.id} skills={skills} change={setSkills} specialists={specialists} changeSpecialists={setSpecialists} />
+        <ProjectSkills project={project.id} skills={skills ?? t?.skills ?? {}} change={setSkills} isSetUp={!!t} mode={mode ?? (t?.specialists ?? defaultSpecialists).mode} changeMode={setMode} />
       </details>
 
       {kind === "github" && (
@@ -261,11 +264,12 @@ const roles = [
   ["ticketSkill", "Implement and fix"], ["reviewSkill", "Review code"],
 ] as const;
 const control = "w-full min-w-0 rounded-md border border-border bg-popover px-2 py-1.5 text-foreground";
-function ProjectSkills({ project, skills, change, specialists, changeSpecialists }: {
+function ProjectSkills({ project, skills, change, isSetUp, mode, changeMode }: {
   project: string; skills: Partial<ExecutionSkills>; change: (next: Partial<ExecutionSkills>) => void;
-  specialists: SpecialistConfig; changeSpecialists: (next: SpecialistConfig) => void;
+  isSetUp: boolean; mode: SpecialistConfig["mode"]; changeMode: (next: SpecialistConfig["mode"]) => void;
 }) {
   const { data, error } = experimental_useRpcQuery({ contract: rpcContract, method: "skillCatalog", input: { project } });
+  const navigate = useBbNavigate();
   const [provider, setProvider] = useState<"claude-code" | "codex">("claude-code");
   const [trial, setTrial] = useState("");
   const [task, setTask] = useState("");
@@ -316,42 +320,17 @@ function ProjectSkills({ project, skills, change, specialists, changeSpecialists
         {missing && <span role="alert">Unavailable in this project. Runs using this skill will stop.</span>}
       </label>;
     })}
-    <Specialists config={specialists} change={changeSpecialists} installed={workers.map(s => s.name)} loadable={data.specialists} />
-  </div>;
-}
-
-function Specialists({ config, change, installed, loadable }: {
-  config: SpecialistConfig; change: (next: SpecialistConfig) => void; installed: string[]; loadable: string[];
-}) {
-  const { mode, skills } = config;
-  const setSkills = (next: SpecialistConfig["skills"]) => change({ mode, skills: next });
-  return <>
     <strong className="mt-1 border-t border-border pt-4">Specialists</strong>
     <p className="text-muted-foreground">Extra skills a Ting ticket can add to its implementer or reviewer. Each one uses more tokens.</p>
     <label className="flex flex-col gap-1">Who chooses
-      <select className={control} value={mode} onChange={e => change({ mode: e.target.value as SpecialistConfig["mode"], skills })}>
+      <select className={control} value={mode} onChange={e => changeMode(e.target.value as SpecialistConfig["mode"])}>
         <option value="manual">Manual · you choose per ticket</option>
         <option value="suggest">Suggest · the spec thread asks you</option>
         <option value="automatic">Automatic · the spec thread chooses</option>
       </select>
     </label>
-    {skills.map(s => <div key={s.name} className="flex flex-col gap-1">
-      <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-        <span className="min-w-0 flex-[1_0_14rem] wrap-anywhere">{s.name}</span>
-        <select aria-label={`Stage for ${s.name}`} className={control + " max-w-32"} value={s.stage}
-          onChange={e => setSkills(skills.map(other => other === s ? { ...s, stage: e.target.value === "review" ? "review" : "implement" } : other))}>
-          <option value="implement">Implement</option><option value="review">Review</option>
-        </select>
-        <Button size="sm" variant="ghost" aria-label={`Remove ${s.name}`} onClick={() => setSkills(skills.filter(other => other !== s))}>Remove</Button>
-      </div>
-      {!installed.includes(s.name) && <span role="alert">Unavailable in this project. Tickets using this skill will stop.</span>}
-    </div>)}
-    <div className="flex flex-wrap gap-2">
-      {([["implement", "Add to Implement"], ["review", "Add to Review"]] as const).map(([stage, label]) =>
-        <select key={stage} aria-label={label} className={control + " flex-[1_1_12rem]"} value="" onChange={e => setSkills([...skills, { name: e.target.value, stage }])}>
-          <option value="" disabled>{label}</option>
-          {loadable.filter(name => !skills.some(s => s.name === name)).map(name => <option key={name}>{name}</option>)}
-        </select>)}
-    </div>
-  </>;
+    {isSetUp ? <Button variant="secondary" className="self-start"
+      onClick={() => navigate.toPluginPanel(PANEL_PATH, { subPath: routePath({ project, spec: null, ticket: null, settings: true, skills: true }) })}>Choose skills</Button>
+      : <p className="text-muted-foreground">Save the settings first, then choose the skills here.</p>}
+  </div>;
 }

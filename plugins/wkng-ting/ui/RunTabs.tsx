@@ -3,8 +3,8 @@ import { useState, type ReactNode } from "react";
 import { cn } from "@/lib/utils";
 import type { PullRequest } from "../board";
 import { rpcContract } from "../rpc";
-import { latestLines } from "../run-record";
-import { elapsed, isActive, liveCommand, reviewSummary, runSteps, type Run, type StepState } from "./run";
+import { MAX_REVIEW_ROUNDS, latestLines } from "../run-record";
+import { elapsed, isActive, liveCommand, reviewSummary, runSteps, usedEffort, type Run, type StepState } from "./run";
 import { Button, Card, RegrillGlyph, RingGlyph, SectionLabel, accentText } from "./ui";
 
 // The ticket panel's Run and Review tabs, laid out as the Paper designs "B6 · Running
@@ -13,16 +13,13 @@ import { Button, Card, RegrillGlyph, RingGlyph, SectionLabel, accentText } from 
 type Key = { project: string; spec: string; ticket: string };
 type RunData = PluginRpcResult<(typeof rpcContract)["run"]>;
 
-// Mirrors ting.ts MAX_REVIEW_ROUNDS; the page shows it, the server enforces it.
-const MAX_ROUNDS = 5;
-
 
 export function useRun(input: Key) {
   return experimental_useRpcQuery({ contract: rpcContract, method: "run", input });
 }
 
-/** `tracker`: where the ticket lives, which decides what makes it ready. */
-export function RunTab({ input, canImplement, tracker }: { input: Key; canImplement: boolean; tracker: "github" | "local" | "ting" }) {
+/** `tracker`: where the ticket lives, which decides what makes it ready. `effort`: the ticket's own, if it has one. */
+export function RunTab({ input, canImplement, tracker, effort }: { input: Key; effort: string | null; canImplement: boolean; tracker: "github" | "local" | "ting" }) {
   const { data, error, isLoading } = useRun(input);
   const navigate = useBbNavigate();
   const stop = experimental_useRpcMutation({ contract: rpcContract, method: "stopRun" });
@@ -36,7 +33,7 @@ export function RunTab({ input, canImplement, tracker }: { input: Key; canImplem
       </Shell>
     );
   }
-  const steps = runSteps(r, { implementer: data.implementerReasoning, reviewer: data.reviewerReasoning }, MAX_ROUNDS);
+  const steps = runSteps(r, { implementer: usedEffort(r, effort, data.implementerReasoning), reviewer: data.reviewerReasoning }, MAX_REVIEW_ROUNDS);
   return (
     <Shell
       footer={
@@ -87,7 +84,7 @@ export function RunTab({ input, canImplement, tracker }: { input: Key; canImplem
         ))}
       </Card>
       {r.specialists.length > 0 && <p className="text-[13px] text-muted-foreground">Specialists requested: {r.specialists.join(", ")}</p>}
-      {r.interrupted && <p className="text-[13px] text-muted-foreground">{reviewSummary(r, MAX_ROUNDS, null)?.title}</p>}
+      {r.interrupted && <p className="text-[13px] text-muted-foreground">{reviewSummary(r, MAX_REVIEW_ROUNDS, null)?.title}</p>}
       {data.live && <Live run={r} live={data.live} />}
     </Shell>
   );
@@ -154,7 +151,7 @@ function StepMark({ line }: { line: string }) {
 }
 
 /** `canResolve`: a failed markdown ticket, whose work may have landed some other way. */
-export function ReviewTab({ input, synced, done, pr, canRetry, canResolve, onClose }: { input: Key; synced?: string | null; done: boolean; pr: PullRequest | null; canRetry: boolean; canResolve: boolean; onClose: () => void }) {
+export function ReviewTab({ input, reviewable, synced, done, pr, canRetry, canResolve, onClose }: { input: Key; /** The builder's thread can take a new review. */ reviewable?: boolean; synced?: string | null; done: boolean; pr: PullRequest | null; canRetry: boolean; canResolve: boolean; onClose: () => void }) {
   const { data, error, isLoading } = useRun(input);
   const navigate = useBbNavigate();
   const sync = experimental_useRpcMutation({ contract: rpcContract, method: "syncTicket" });
@@ -169,7 +166,7 @@ export function ReviewTab({ input, synced, done, pr, canRetry, canResolve, onClo
   const summary = synced && !isActive(r) ? {
     title: synced, tone: synced === "Approved" || synced === "Merged" ? "pass" : "quiet",
     detail: "Earlier review results are shown below.",
-  } : r ? reviewSummary(r, MAX_ROUNDS, pr, done) : null;
+  } : r ? reviewSummary(r, MAX_REVIEW_ROUNDS, pr, done) : null;
   const retryable = canRetry && !isActive(r);
   return (
     <Shell
@@ -177,7 +174,7 @@ export function ReviewTab({ input, synced, done, pr, canRetry, canResolve, onClo
       footerClassName="items-center py-4 pr-5 pl-7"
       footer={
         <>
-          {!done && r?.implementer && r.branch && r.baseCommit && r.rounds.length > 0 && !isActive(r) && r.outcome?.kind !== "pass" && /^S-\d+$/.test(input.spec) && (
+          {reviewable && !done && r?.implementer && r.branch && r.baseCommit && r.rounds.length > 0 && !isActive(r) && (r.outcome?.kind !== "pass" || synced === "Awaiting re-review") && /^S-\d+$/.test(input.spec) && (
             <Button variant="primary" title={pr ? "Review the committed changes in the existing worktree without pushing." : "Review the committed changes in the existing worktree. A pass publishes them."} disabled={reReview.isPending}
               onClick={() => reReview.mutate(input).catch(() => undefined)}>Re-review</Button>
           )}

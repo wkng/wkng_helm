@@ -2,7 +2,7 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import assert from "node:assert/strict";
 import test from "node:test";
-import { githubRepository, isAllowedConfigKey, originUrl } from "../git.ts";
+import { githubRepository, isAllowedConfigKey, originUrl, ownCommits } from "../git.ts";
 import { git, repo, sh } from "./git-repo.ts";
 
 test("config allowlist", () => {
@@ -55,6 +55,42 @@ test("changedLines counts edits, and leaves out lockfiles, binaries and the line
   sh(dir, "add", ".");
   sh(dir, "commit", "-q", "-m", "change");
   assert.equal(await git().changedLines(dir, base, sh(dir, "rev-parse", "HEAD")), 3);
+});
+
+test("ownCommits counts a ticket's own commits, without merged work, lockfiles and generated files", async () => {
+  const dir = repo();
+  const commit = (files: Record<string, string>, message: string) => {
+    for (const [name, text] of Object.entries(files)) {
+      mkdirSync(join(dir, name, ".."), { recursive: true });
+      writeFileSync(join(dir, name), text);
+    }
+    sh(dir, "add", ".");
+    sh(dir, "commit", "-q", "-m", message);
+    return sh(dir, "rev-parse", "HEAD");
+  };
+  const base = sh(dir, "rev-parse", "HEAD");
+  sh(dir, "switch", "-qc", "other");
+  commit({ "other.ts": "1\n2\n3\n4\n5\n" }, "another ticket");
+  sh(dir, "switch", "-qc", "ticket", base);
+  const first = commit({ "a.txt": "b\n", ".gitattributes": "api.ts linguist-generated\nweb.ts linguist-generated=true\n",
+    "api.ts": "1\n", "web.ts": "1\n", "package-lock.json": "1\n", "app/yarn.lock": "1\n", "app/dist/out.js": "1\n", "app/x.generated.ts": "1\n" }, "build");
+  sh(dir, "merge", "-q", "--no-edit", "other");
+  const fix = commit({ "a.txt": "b\nc\n" }, "fix");
+  assert.deepEqual(await ownCommits(dir, base, fix), [{ commit: fix, lines: 1 }, { commit: first, lines: 4 }]);
+  await assert.rejects(ownCommits(dir, base, "f".repeat(40)));
+});
+
+test("isAncestor tells a dropped commit from a kept one, and reports an unknown commit as an error", async () => {
+  const dir = repo();
+  const first = sh(dir, "rev-parse", "HEAD");
+  sh(dir, "commit", "-q", "--allow-empty", "-m", "reviewed");
+  const reviewed = sh(dir, "rev-parse", "HEAD");
+  sh(dir, "reset", "-q", "--hard", first);
+  sh(dir, "commit", "-q", "--allow-empty", "-m", "rewritten");
+  const tip = sh(dir, "rev-parse", "HEAD");
+  assert.equal(await git().isAncestor(dir, first, tip), true);
+  assert.equal(await git().isAncestor(dir, reviewed, tip), false);
+  await assert.rejects(git().isAncestor(dir, "f".repeat(40), tip), /merge-base/);
 });
 
 test("changedFiles lists odd names unquoted and both sides of a rename", async () => {

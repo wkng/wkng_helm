@@ -50,4 +50,5 @@ Run `bb theme reset` to return to the default palette.
 
 ## Development
 
-Each plugin directory is self-contained. Checks are listed in [AGENTS.md](AGENTS.md#checks).
+Each plugin directory builds on its own. Code that several plugins use is in `shared/`, which they reach
+through a `shared` link in their own directory. It is for app code only: bb refuses server code from outside the plugin. Checks are listed in [AGENTS.md](AGENTS.md#checks).

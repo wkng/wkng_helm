@@ -20,7 +20,7 @@ const prose =
 export function SpecTab({ spec, source, input, onOpenTicket }: { spec: SpecData; source: string | null; input: Key; onOpenTicket: (id: string) => void }) {
   const sections = specSections(spec.body);
   return (
-    <div className="flex gap-14 pt-2">
+    <div className="flex gap-14 pt-2 max-md:flex-col max-md:gap-8">
       <div className="flex max-w-165 min-w-0 flex-1 flex-col gap-8">
         {sections === null ? (
           spec.body.trim() ? (
@@ -100,7 +100,7 @@ function SideCard({ spec, source, input }: { spec: SpecData; source: string | nu
   const stale = staleTickets(spec.editedAt, spec.tickets);
   const where = spec.location.kind === "ting" ? "Ting · " + spec.label : spec.location.kind === "github" ? `${source ? `${source.split("/").pop()} ` : ""}${spec.label.replace(/^spec /, "")}` : spec.location.path;
   return (
-    <aside className="flex w-70 shrink-0 flex-col gap-3">
+    <aside className="flex w-70 shrink-0 flex-col gap-3 max-md:w-full">
       <Card label="About this spec">
         <SideRow label="Source">
           <span className="truncate font-mono text-[11.5px]" title={where}>

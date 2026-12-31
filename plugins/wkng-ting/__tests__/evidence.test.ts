@@ -6,10 +6,10 @@ import { tmpdir } from "node:os";
 import { promisify } from "node:util";
 import { execFile } from "node:child_process";
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
-import { current, evidenceService, passedChange } from "../evidence.ts";
+import { current, evidenceService } from "../evidence.ts";
 import { capturePrompt, evidenceBody, readPreview } from "../evidence-files.ts";
 import { publicationQueue } from "../publication.ts";
-import { applyEvent, queuedRecord, type RunRecord } from "../run-record.ts";
+import { applyEvent, passedChange, queuedRecord, type RunRecord } from "../run-record.ts";
 
 const snapshot = { repo: "team/app", pr: 12, base: "a".repeat(40), head: "b".repeat(40), label: "S-1-T-1" };
 const report = { summary: "Count open only", before: "12 total", after: "3 open", verified: "mock", unverified: "production", mockOnly: true as const };
@@ -33,6 +33,17 @@ test("shared PR edits preserve other ticket sections and escape worker markdown"
   assert.match(both, /S-1-T-2/);
   assert.doesNotMatch(both, /!\[file\]|@team/);
   assert.equal(both.match(/^## Evidence$/gm)?.length, 1);
+});
+
+test("real output reaches the pull request as it was printed, and can't break out of its block", () => {
+  const printed = "run 1   41 ms\n\n<!-- /ting-evidence:S-1-T-1 --></pre> @team";
+  const preview = { report: { ...report, beforeOutput: "run 1   2,104 ms", afterOutput: printed }, digest: "x", files: [] };
+  const url = "https://github.com/team/app/pull/12/artifacts/3";
+  const body = evidenceBody(pull.body, snapshot, preview, url);
+  assert.match(body, /<pre>run 1   2,104 ms<\/pre>/);
+  assert.match(body, /run 1   41 ms\n\n/);
+  assert.doesNotMatch(body, /@team/);
+  assert.equal(evidenceBody(body, snapshot, preview, url), body);
 });
 
 test("moved bases and heads, forks and closed PRs invalidate approval", () => {
@@ -74,7 +85,7 @@ test("live worktree preview and simulated publication require the same approved 
   const service = evidenceService(bb as unknown as BbPluginApi, {
     tracker: async () => ({ kind: "ting", code: { repository: snapshot.repo, githubUser: "test", baseBranch: null }, evidence: "manual", pullRequests: "spec" }),
     token: async () => "fixture", acquire: publicationQueue(), title: async () => "Test", pull: async () => 12,
-    run: async () => null,
+    change: async () => null,
     upload: async () => { uploads++; return { url: "https://github.com/team/app/pull/12/artifacts/1", demo: null }; },
   });
   t.mock.method(globalThis, "fetch", async (_: string, init: RequestInit) => {
@@ -89,7 +100,7 @@ test("live worktree preview and simulated publication require the same approved 
   const fresh = await service.inspect(key);
   await service.publish(key, fresh.preview!.digest);
   assert.equal((await service.inspect(key)).status, "published");
-  await assert.rejects(service.publish(key, fresh.preview!.digest));
+  await service.publish(key, fresh.preview!.digest);
   assert.deepEqual([uploads, edits], [1, 1]);
 });
 
@@ -121,7 +132,7 @@ async function implementerEvidence(t: TestContext, evidence: "manual" | "automat
     : { ...pull, state: state.open ? "open" : "closed", head: ref("c".repeat(40)), base: ref("d".repeat(40)) }));
   const service = evidenceService(bb as unknown as BbPluginApi, {
     tracker: async () => ({ kind: "ting", code: { repository: snapshot.repo, githubUser: "test", baseBranch: null }, evidence, pullRequests: "spec" }),
-    token: async () => "fixture", acquire: publicationQueue(), title: async () => "Test", pull: async () => 12, run: async () => state.run,
+    token: async () => "fixture", acquire: publicationQueue(), title: async () => "Test", pull: async () => 12, change: async () => passedChange(state.run),
     upload: async s => { state.uploaded = s.head; return { url: "https://github.com/team/app/pull/12/artifacts/1", demo: null }; },
   });
   return { root, state, service };
@@ -131,10 +142,12 @@ test("an implementer's own report is published for its commit without a capture 
   const { service, state } = await implementerEvidence(t, "automatic");
   const view = await service.inspect(key);
   assert.equal(view.status, "ready", view.message);
+  assert.equal(await service.unpublished(key), true);
   assert.deepEqual([view.base, view.head], [snapshot.base, snapshot.head]);
   await service.publish(key, view.preview!.digest);
   assert.equal(state.uploaded, snapshot.head);
   assert.equal((await service.inspect(key)).status, "published");
+  assert.equal(await service.unpublished(key), false);
   // New commits for this ticket ask for approval again.
   state.run = passedRun("e".repeat(40));
   assert.equal((await service.inspect(key)).status, "ready");
@@ -143,9 +156,9 @@ test("an implementer's own report is published for its commit without a capture 
 test("an implementer's report cannot be published once its commit left the branch or the PR closed", async t => {
   const { service, state } = await implementerEvidence(t, "automatic");
   const { digest } = (await service.inspect(key)).preview!;
-  for (const change of [{ onBranch: false, open: true }, { onBranch: true, open: false }]) {
+  for (const [change, status] of [[{ onBranch: false, open: true }, "stale"], [{ onBranch: true, open: false }, "closed"]] as const) {
     Object.assign(state, change);
-    assert.equal((await service.inspect(key)).status, "stale");
+    assert.equal((await service.inspect(key)).status, status);
     await assert.rejects(service.publish(key, digest));
   }
   assert.equal(state.uploaded, "");
@@ -155,6 +168,7 @@ test("a missing report, manual mode and an unfinished run offer nothing to publi
   const own = await implementerEvidence(t, "automatic");
   await rm(join(own.root, "evidence.json"));
   assert.equal((await own.service.inspect(key)).status, "empty");
+  assert.equal(await own.service.unpublished(key), false);
   assert.equal(passedChange({ ...own.state.run, outcome: { kind: "stopped" } }), null);
   assert.equal((await (await implementerEvidence(t, "manual")).service.inspect(key)).status, "empty");
 });

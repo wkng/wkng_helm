@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { createGitHubBoard, deriveStatus, isDone, matchesSearch, pullsByIssue, specSections, staleTickets, storiesOf, ticketHistory, ticketSections } from "../board.ts";
+import { createGitHubBoard, specBrief, ticketFields, withTicketFields, deriveStatus, isDone, matchesSearch, pullsByIssue, specSections, staleTickets, storiesOf, ticketHistory, ticketSections } from "../board.ts";
 
 const open = { state: "open" as const, labels: [] as string[], blockedBy: 0, pr: null };
 const pr = (state: "open" | "merged" | "closed") => ({ number: 9, state, url: "u" });
@@ -301,4 +301,47 @@ test("the sidebar starts sub-issues without waiting for the pull list", async (t
   });
   const board = createGitHubBoard("o/r", "token", AbortSignal.timeout(5000), "viewer");
   assert.equal((await board.listSpecs())[0]?.id, "7");
+});
+
+test("the approval page gets a spec in short: what it does, what was decided and what is left out", () => {
+  const body = ["## Problem Statement", "Slow.", "", "## Solution", "One view.", "", "## Implementation Decisions", "### Storage", "- Use zod", "  for input", "", "| a | b |", "| - | - |", "- No cache",
+    "", "## Out of Scope", "Merging.", "", "Deploying."].join("\n");
+  assert.deepEqual(specBrief(body), { lead: "One view.", decided: ["Use zod for input", "No cache"], notIncluded: ["Merging.", "Deploying."] });
+  assert.deepEqual(specBrief("Just an idea.\n\nMore."), { lead: "Just an idea.\n\nMore.", decided: [], notIncluded: [] });
+});
+
+test("a ticket's text is edited in two fields, and saving loses nothing", () => {
+  const body = "Role: ready-for-agent\n\n## What to build\n\nA thing.\n\n## Notes\n\nCareful.\n\n## Acceptance criteria\n\n- [x] Works\n- [ ] Tested\n  twice\n\n## Blocked by\n\nT-1";
+  const fields = ticketFields(body);
+  assert.equal(fields.doneWhen, "Works\nTested twice");
+  for (const kept of ["Role: ready-for-agent", "A thing.", "## Notes", "Careful.", "## Blocked by", "T-1"]) assert.ok(fields.build.includes(kept), kept);
+  assert.equal(withTicketFields(body, fields), body);
+  const saved = withTicketFields(body, { ...fields, doneWhen: "Works\n\nFast" });
+  assert.deepEqual(ticketSections(saved)?.criteria, [{ text: "Works", done: true }, { text: "Fast", done: false }]);
+  assert.equal(ticketFields(saved).build, fields.build);
+
+  assert.deepEqual(ticketFields("Just words."), { build: "Just words.", doneWhen: "" });
+  assert.equal(withTicketFields("", { build: "A thing.", doneWhen: "" }), "A thing.");
+  assert.equal(withTicketFields("", { build: "A thing.", doneWhen: "Works" }), "## What to build\n\nA thing.\n\n## Acceptance criteria\n\n- [ ] Works");
+  // Prose under that heading is not a list, so it stays where the user can see it as it was written.
+  assert.deepEqual(ticketFields("## What to build\nA thing.\n\n## Acceptance criteria\nIt works."), { build: "A thing.\n\n## Acceptance criteria\nIt works.", doneWhen: "" });
+});
+
+test("saving a ticket keeps a section above What to build where it was", () => {
+  for (const above of ["## Parent\n\nS-1 Checkout", "## Context\n\nWhy.", "Role: ready-for-agent"]) {
+    const body = `${above}\n\n## What to build\n\nThe thing.\n\n## Acceptance criteria\n\n- [ ] Works`;
+    const fields = ticketFields(body);
+    const saved = withTicketFields(body, { ...fields, build: fields.build.replace("The thing", "The better thing") });
+    assert.equal(saved, body.replace("The thing", "The better thing"));
+    assert.equal(ticketSections(saved)?.whatToBuild, "The better thing.");
+  }
+});
+
+test("an item added to criteria that are not a checklist joins their section", () => {
+  for (const [old, after] of [["- Works", ""], ["It works.", "\n\n## Notes\n\nCareful."], ["- [x] Fast\n\nIt works.", ""]]) {
+    const body = `## What to build\n\nA thing.\n\n## Acceptance criteria\n\n${old}${after}`;
+    const saved = withTicketFields(body, { ...ticketFields(body), doneWhen: "New item" });
+    assert.equal(saved, `## What to build\n\nA thing.\n\n## Acceptance criteria\n\n${old}\n- [ ] New item${after}`);
+    assert.deepEqual(ticketSections(saved)?.criteria.at(-1), { text: "New item", done: false });
+  }
 });

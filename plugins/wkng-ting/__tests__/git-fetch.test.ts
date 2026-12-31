@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import assert from "node:assert/strict";
 import test from "node:test";
-import { createGit, fetchBranch } from "../git.ts";
+import { createGit, fetchBranch, fetchPull, pullRef } from "../git.ts";
 import { repo, sh, cloneWithBranch } from "./git-repo.ts";
 
 test("fetchBranch moves origin/<branch> to the remote's tip and returns it", async () => {
@@ -16,6 +16,16 @@ test("fetchBranch moves origin/<branch> to the remote's tip and returns it", asy
   const tip = await fetchBranch(dir, remote, "unused", "main");
   assert.equal(sh(dir, "rev-parse", "refs/remotes/origin/main"), sh(remote, "rev-parse", "HEAD"));
   assert.equal(tip, sh(remote, "rev-parse", "HEAD"));
+});
+
+test("fetchPull reads a PR whose branch is gone, and leaves the checkout's branch and files alone", async () => {
+  const { remote, dir } = cloneWithBranch(1);
+  const before = [sh(dir, "rev-parse", "HEAD"), sh(dir, "status", "--porcelain", "--branch")];
+  const commit = sh(remote, "commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", "a PR");
+  sh(remote, "update-ref", "refs/pull/7/head", commit);
+  assert.equal(await fetchPull(dir, remote, "unused", 7), commit);
+  assert.equal(sh(dir, "rev-parse", pullRef(7)), commit);
+  assert.deepEqual([sh(dir, "rev-parse", "HEAD"), sh(dir, "status", "--porcelain", "--branch")], before);
 });
 
 test("stopped runs cannot start a fetch or push", async () => {

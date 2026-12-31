@@ -4,8 +4,11 @@ import { cn } from "@/lib/utils";
 import { rpcContract } from "../rpc";
 import { BoardLoading, ReadStatus } from "./Loading";
 import { useProject } from "./useProject";
-import { sharedPath } from "./shared";
-import { SharedBoard, type SharedProps } from "./SharedBoard";
+import { Overview } from "./Overview";
+import { Back, ForDesktop } from "./PageParts";
+import { usePhone } from "./phone";
+import { SharedBoard } from "./SharedBoard";
+import { SkillsPage } from "./SkillsPage";
 import { sharedView, PANEL_PATH, routePath, type Route } from "./route";
 import { requestedChanges } from "../run-record";
 import { ago, changeNote, groupTickets, implementable, isQuiet, statusText, statusTone, type Group, type Status, type Ticket } from "./status";
@@ -21,18 +24,18 @@ export function SpecPage({ subPath }: PluginNavPanelProps) {
   const { route, projects, project, error } = useProject(subPath);
   return (
     <TingRoot className="h-full bg-background text-foreground">
-      {project ? (
+      {!route.project ? (
+        <Overview />
+      ) : project ? (
         sharedView(subPath, project.tracker?.kind)
-          ? <SharedBoard key={subPath.split("/").slice(0, 3).join("/")} path={subPath} project={project.id} projects={projects ?? []}>
-              {shared => <Spec shared={shared} list={undefined} route={{ project: project.id, spec: shared.data.id, ticket: shared.panel?.detail.id ?? null }} />}
-            </SharedBoard>
+          ? <SharedBoard key={subPath.split("/").slice(0, 3).join("/")} path={subPath} project={project.id} projects={projects ?? []} />
           : <ProjectPage key={project.id} project={project} route={{ ...route, project: project.id }} />
       ) : error ? (
         <Empty>{error.message}</Empty>
       ) : !projects ? (
         <BoardLoading>Loading projects…</BoardLoading>
       ) : (
-        <Empty>{route.project ? "That project no longer exists." : "Pick a project on the left."}</Empty>
+        <Empty>That project no longer exists.</Empty>
       )}
     </TingRoot>
   );
@@ -77,6 +80,7 @@ function SettingsPage({ project, onDone }: { project: Project; onDone?: () => vo
 
 function ProjectPage({ project, route }: { project: Project; route: Route & { project: string } }) {
   const navigate = useBbNavigate();
+  const phone = usePhone();
   // Share the sidebar read across spec changes, including when the sidebar is collapsed.
   const list = experimental_useRpcQuery({
     contract: rpcContract,
@@ -89,7 +93,14 @@ function ProjectPage({ project, route }: { project: Project; route: Route & { pr
 
   // With no tracker yet there are no specs to go back to: settings is the page until one is saved.
   if (!project.tracker || route.settings) {
-    return <SettingsPage project={project} onDone={toSpecs} />;
+    const notice = phone && <ForDesktop title="Project settings" back={<Back label="Specs" onClick={() => navigate.toPluginPanel(PANEL_PATH, { subPath: "" })} />} />;
+    const skills = !!project.tracker && !!route.skills;
+    return <>
+      {notice}
+      {/* Stays behind the skills page and the notice on a phone, so what is not saved yet is still there on the way back. */}
+      <div className={skills || phone ? "hidden" : "h-full"}><SettingsPage project={project} onDone={skills || phone ? undefined : toSpecs} /></div>
+      {skills && !phone && <SkillsPage project={project} onBack={toSettings} />}
+    </>;
   }
   if (route.spec === null) {
     if (!list.data && list.error) return <Empty>{list.error.message}</Empty>;
@@ -113,8 +124,7 @@ function ProjectPage({ project, route }: { project: Project; route: Route & { pr
   return <Spec key={route.spec} list={list.data} route={{ ...route, spec: route.spec }} />;
 }
 
-function Spec({ route, list, shared }: {
-  shared?: SharedProps;
+function Spec({ route, list }: {
   route: Route & { project: string; spec: string };
   list: PluginRpcResult<(typeof rpcContract)["specs"]> | undefined;
 }) {
@@ -122,17 +132,15 @@ function Spec({ route, list, shared }: {
   const [tab, setTab] = useState<"tickets" | "spec" | "grilling">("tickets");
   // Kept here so moving between tickets stays on the same panel tab.
   const [panelTab, setPanelTab] = useState<PanelTab>("details");
-  const read = experimental_useRpcQuery({ contract: rpcContract, enabled: !shared, method: "spec", input: { project: route.project, spec: route.spec } });
-  const { error, isFetching } = read;
-  const data = shared?.data ?? read.data;
+  const { data, error, isFetching } = experimental_useRpcQuery({ contract: rpcContract, method: "spec", input: { project: route.project, spec: route.spec } });
   const heading = data ?? list?.specs.find((s) => s.id === route.spec);
-  const go = (r: Route) => navigate.toPluginPanel(PANEL_PATH, { subPath: shared ? sharedPath(route.project, r.spec, r.ticket) : routePath(r) });
+  const go = (r: Route) => navigate.toPluginPanel(PANEL_PATH, { subPath: routePath(r) });
   const open = (ticket: string, as: PanelTab) => {
     setPanelTab(as);
     go({ ...route, ticket });
   };
-  const doneWord = shared ? "done" : list?.kind === "local" ? "resolved" : "merged";
-  const { data: runList } = experimental_useRpcQuery({ contract: rpcContract, method: "runs", enabled: !shared, input: { project: route.project } });
+  const doneWord = list?.kind === "local" ? "resolved" : "merged";
+  const { data: runList } = experimental_useRpcQuery({ contract: rpcContract, method: "runs", input: { project: route.project } });
   // GitHub runs are keyed by issue number alone; a markdown ticket's `NN` only within its spec.
   const runs = list ? runsOnSpec(runList ?? [], list.kind === "github" ? null : route.spec) : new Map<string, Run>();
   const tickets = data?.tickets ?? [];
@@ -142,14 +150,13 @@ function Spec({ route, list, shared }: {
   // Slots are Ting's, shared by every project.
   const { data: slots } = experimental_useRpcQuery({ contract: rpcContract, method: "slots", input: null });
   const canImplement = data?.location.kind === "github" || (!!data?.specThreadId && ![...runs.values()].some(isActive));
-  const actions: RowActions = { runs, queue: !!slots && slots.used >= slots.max, onImplement: shared ? shared.implement : canImplement ? (id) => runIt([id]) : undefined };
+  const actions: RowActions = { runs, queue: !!slots && slots.used >= slots.max, onImplement: canImplement ? (id) => runIt([id]) : undefined };
 
   const panel =
     route.ticket === null ? null : (
       <TicketPanel
         key={route.ticket}
-        shared={shared?.panel}
-        input={{ project: shared?.panel?.project ?? route.project, spec: route.spec, ticket: route.ticket }}
+        input={{ project: route.project, spec: route.spec, ticket: route.ticket }}
         specLabel={data?.label ?? route.spec}
         canImplement={canImplement}
         tab={panelTab}
@@ -181,9 +188,7 @@ function Spec({ route, list, shared }: {
               </h1>
             </div>
             {data && (
-              <div className={shared ? "flex max-w-[55%] flex-wrap items-center justify-end gap-2" : "flex shrink-0 items-center gap-2"}>
-                {shared?.heading}
-                {shared && (tab === "spec" ? shared.specActions : shared.add)}
+              <div className="flex shrink-0 items-center gap-2">
                 {data.specThreadId && (
                   <Button variant="secondary" onClick={() => navigate.toThread(data.specThreadId!)}>
                     Open spec thread
@@ -227,7 +232,6 @@ function Spec({ route, list, shared }: {
               {isFetching && <ReadStatus>{data.location.kind === "github" ? "Refreshing from GitHub" : "Refreshing…"}</ReadStatus>}
             </div>
 
-            {shared?.extra}
             {tab === "tickets" && <Tickets tickets={tickets} doneWord={doneWord} selected={route.ticket} onOpen={open} actions={actions} slots={slots ?? null} />}
             {tab === "spec" && <SpecTab spec={data} source={list?.source ?? null} input={{ project: route.project, spec: route.spec }} onOpenTicket={(id) => open(id, "details")} />}
             {tab === "grilling" && <GrillingLogTab input={{ project: route.project, spec: route.spec }} />}

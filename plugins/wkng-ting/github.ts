@@ -20,6 +20,15 @@ type RawIssue = {
   sub_issues_summary?: { total?: number; completed?: number };
 };
 
+/** Whether GitHub can be reached. Any answer about the repository counts, also a refusal. */
+export async function githubAnswers(repository: string) {
+  try {
+    return (await fetch(`${API}/repos/${repository}/branches/main`, { signal: AbortSignal.timeout(10_000) })).status < 500;
+  } catch {
+    return false;
+  }
+}
+
 export function githubRest(token: string, signal: AbortSignal, prefix = "", version = "2022-11-28") {
   return async function call<T>(method: string, path: string, body?: unknown, requestSignal = signal): Promise<T> {
     const res = await fetch(`${API}${prefix}${path}`, {

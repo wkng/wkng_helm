@@ -56,6 +56,21 @@ test("ticket specialists split by stage and must be approved for the project", (
   assert.throws(() => resolveSpecialists(undefined, ["audit"]), /not an approved specialist/);
 });
 
+test("any ticket can name the interface check, and it never runs as an ordinary specialist", () => {
+  const name = "interfaces:better-interface";
+  assert.deepEqual(resolveSpecialists(undefined, [name]), { implement: [], review: [] });
+  for (const stage of ["implement", "review"] as const)
+    assert.deepEqual(resolveSpecialists({ mode: "suggest", skills: [{ name, stage }, { name: "audit", stage: "review" }] }, [name, "audit"]),
+      { implement: [], review: ["audit"] });
+});
+
+test("project settings saved with the first interface check setting still load", () => {
+  for (const interfaceCheck of ["automatic", "off"]) {
+    const specialists = { mode: "suggest", skills: [{ name: "interfaces:better-interface", stage: "review" }], interfaceCheck };
+    assert.deepEqual(trackerConfig.parse({ kind: "ting", code: null, pullRequests: "spec", specialists }).specialists, specialists);
+  }
+});
+
 test("skills reserved for a person cannot be specialists", () => {
   assert.equal(isLoadable("---\nname: audit\ndisable-model-invocation: true\n---\nBody"), false);
   assert.equal(isLoadable("---\nname: audit\n---\ndisable-model-invocation: true"), true);

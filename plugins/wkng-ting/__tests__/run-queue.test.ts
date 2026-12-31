@@ -235,7 +235,7 @@ test("shared tickets on the same PR start concurrently up to the global cap", as
   const specPr = { branch: "ting/spec-a", base: "main", title: "Test" };
   const shared = (id: number): Job => ({
     ...job("T-" + id), spec: "S-3", specPr, resolveTarget: () => specPr, pullRequests: "spec",
-    tracker: { kind: "ting", id, specThread: null, item: { kind: "ting", spec: "S-3", ticket: "T-" + id,
+    tracker: { kind: "ting", id, specThread: null, effort: null, item: { kind: "ting", spec: "S-3", ticket: "T-" + id,
       title: "Test", text: "", specText: "" } },
   });
   await Promise.all([6,7,8,9].map(n => queue.enqueue(shared(n))));
@@ -245,15 +245,50 @@ test("shared tickets on the same PR start concurrently up to the global cap", as
   await queue.dispose();
 });
 
-test("a run that finishes an earlier publication keeps its reviews and implementer", async () => {
+test("a run that finishes an earlier publication or continues after a restart keeps its reviews, implementer and base", async () => {
   const saved: RunRecord[] = [];
   const queue = createRunQueue({ async save(r) { saved.push(r); }, async execute() {}, slotsChanged() {}, onError: assert.fail });
   const now = "2026-12-22T00:00:00Z";
   let earlier = queuedRecord("proj_test", { ticket: "1", spec: null }, null, now);
-  for (const e of [{ type: "implementer", threadId: "impl" }, { type: "base", commit: "base" }, { type: "worktree", branch: "bb/x" },
+  for (const e of [{ type: "implementer", threadId: "impl" }, { type: "base", commit: "base" }, { type: "worktree", branch: "bb/x" }, { type: "effort", effort: "max" },
     { type: "review-started", round: 1, threadId: "rev", files: 2 }] as const) earlier = applyEvent(earlier, e, now);
   await queue.enqueue({ ...job("1"), resume: earlier });
-  const { implementer, baseCommit, branch, rounds, outcome } = saved[0]!;
-  assert.deepEqual({ implementer, baseCommit, branch, rounds, outcome },
-    { implementer: earlier.implementer, baseCommit: "base", branch: "bb/x", rounds: earlier.rounds, outcome: null });
+  await queue.enqueue({ ...job("2"), carryOn: { ...earlier, after: "restart" } });
+  assert.equal(saved.length, 2);
+  for (const { implementer, baseCommit, branch, rounds, effort, outcome } of saved)
+    assert.deepEqual({ implementer, baseCommit, branch, rounds, effort, outcome },
+      { implementer: earlier.implementer, effort: "max", baseCommit: "base", branch: "bb/x", rounds: earlier.rounds, outcome: null });
+});
+
+test("stopping an answered ticket that waits in line stops its builder before the run is saved as stopped", async () => {
+  const events: string[] = [];
+  let release!: () => void;
+  const working = new Promise<void>(resolve => { release = resolve; });
+  const queue = createRunQueue({
+    async save(r) { if (r.outcome) events.push(`${r.ticket} ${r.outcome.kind}`); },
+    async execute(job) { if (job.ticket === "4") assert.fail("unexpected start"); await working; },
+    async stopWorker(threadId) { events.push(`stop ${threadId}`); },
+    slotsChanged() {},
+    onError: assert.fail,
+  });
+  for (const id of ["1", "2", "3"]) await queue.enqueue(job(id));
+  const asked = { ...queuedRecord("proj_test", job("4"), null, "2026-12-30T10:00:00Z"), implementer: { threadId: "thr_4", startedAt: "2026-12-30T10:00:00Z" } } as RunRecord;
+  await queue.enqueue({ ...job("4"), carryOn: { ...asked, after: "answer" } });
+  await queue.stopJob("proj_test", job("4"));
+  assert.deepEqual(events, ["stop thr_4", "4 stopped"]);
+  release();
+});
+
+test("a job that waits for something of its own leaves its slot to the jobs behind it", async () => {
+  const started: string[] = [];
+  let full = true;
+  const queue = createRunQueue({ async save() {}, async execute(job) { started.push(job.ticket); await new Promise(() => {}); }, slotsChanged() {}, onError: assert.fail });
+  await queue.enqueue({ ...job("1"), waits: () => full });
+  assert.deepEqual([queue.hasRoom(), queue.inLine("proj_test", job("1"))], [true, true]);
+  await queue.enqueue(job("2"));
+  assert.deepEqual(started, ["2"]);
+  full = false;
+  assert.equal(queue.hasRoom(), false);
+  await queue.startWaiting();
+  assert.deepEqual(started, ["2", "1"]);
 });

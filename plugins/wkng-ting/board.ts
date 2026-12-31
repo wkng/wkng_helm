@@ -67,16 +67,20 @@ export const specSummary = z.object({
   state,
   total: z.number(),
   completed: z.number(),
+  /** Ting only: a pull request of this spec still has to merge, even when every ticket is completed. */
+  unmerged: z.boolean().optional(),
   /** Open tickets waiting on a human: a PR to review or triage. Only counted for open specs, as are the next three. */
   needsYou: z.number(),
   failed: z.number(),
   running: z.number(),
   ready: z.number(),
+  /** The user dropped it. Only Ting's own specs can be. */
+  dropped: z.boolean().optional(),
 });
 export type SpecSummary = z.infer<typeof specSummary>;
 
-/** The sidebar's Done tab: every ticket merged or closed, and at least one ticket. */
-export const isDone = (s: Pick<SpecSummary, "total" | "completed">) => s.total > 0 && s.completed === s.total;
+/** The sidebar's Done tab: at least one ticket, and every ticket merged or closed or the spec dropped. */
+export const isDone = (s: Pick<SpecSummary, "total" | "completed" | "unmerged" | "dropped">) => s.total > 0 && (!!s.dropped || (s.completed === s.total && !s.unmerged));
 
 /** Sidebar search: the item's number ("20", "#20"; "2" finds local "02"), or every word of the query in its title. */
 export function matchesSearch(item: { id: string; title: string }, query: string): boolean {
@@ -115,6 +119,17 @@ export function specSections(body: string): SpecSections | null {
     problem: found.problem?.text ?? null, solution: found.solution?.text ?? null, stories, outOfScope: found.outOfScope?.text ?? null,
     rest: joinSections(rest, found.stories && !stories.length ? found.stories.source : ""),
   };
+}
+
+/** A spec in short, for the page where the user approves it. The full text is one click away. */
+export function specBrief(body: string): { lead: string; decided: string[]; notIncluded: string[] } {
+  const { found } = splitSections(body, { problem: /^problem/, solution: /^solution/, decided: /^(implementation )?decisions|^what we decided/, outOfScope: /^out of scope|^not included/ });
+  const lines = (text = "") => {
+    const prose = text.split("\n").filter(line => !/^\s*(#{1,6}\s|\|)/.test(line)).join("\n");
+    const items = listItems(prose).map(item => item.text);
+    return items.length ? items : prose.split(/\n\s*\n/).map(part => part.trim()).filter(Boolean);
+  };
+  return { lead: found.solution?.text ?? found.problem?.text ?? (found.decided || found.outOfScope ? "" : body.trim()), decided: lines(found.decided?.text), notIncluded: lines(found.outOfScope?.text) };
 }
 
 const joinSections = (...parts: string[]) => parts.filter(Boolean).join("\n\n");
@@ -157,18 +172,52 @@ export function ticketSections(body: string): TicketSections | null {
   // The Links card shows the parent and the blockers.
   const { found, rest } = splitSections(body, { whatToBuild: /^what to build/, accept: /^acceptance criteria/, parent: /^parent/, blockedBy: /^blocked by/ });
   if (!found.whatToBuild && !found.accept) return null;
+  const { criteria, other } = checklist(found.accept?.text ?? "");
+  return {
+    whatToBuild: found.whatToBuild?.text ?? null, criteria,
+    rest: joinSections(other.length ? `## Acceptance notes\n${other.join("\n")}` : "", rest),
+  };
+}
+
+/** The checklist items in a section, and the lines that are something else. */
+function checklist(text: string) {
   const criteria: Criterion[] = [];
   const other: string[] = [];
-  for (const line of (found.accept?.text ?? "").split("\n")) {
+  for (const line of text.split("\n")) {
     const item = /^\s{0,3}[-*+]\s+\[([ xX])\]\s+(.*)$/.exec(line);
     if (item) criteria.push({ text: item[2].trim(), done: item[1] !== " " });
     else if (/^\s+\S/.test(line) && criteria.length) criteria[criteria.length - 1].text += ` ${line.trim()}`; // indented: continues the item
     else if (line.trim()) other.push(line);
   }
-  return {
-    whatToBuild: found.whatToBuild?.text ?? null, criteria,
-    rest: joinSections(other.length ? `## Acceptance notes\n${other.join("\n")}` : "", rest),
-  };
+  return { criteria, other };
+}
+
+/** The two fields a ticket is edited in. `doneWhen` has one item per line. */
+export type TicketFields = { build: string; doneWhen: string };
+const buildHeading = /^#{1,3}\s+what to build\s*#*\s*$/im;
+/** The field's own label says the same. Below other text the heading stays, so that both keep their place. */
+const firstHeading = /^\s*#{1,3}[ \t]+what to build[ \t]*#*[ \t]*(\r?\n|$)/i;
+
+/** Everything but the checklist is in `build`, so that nothing in the text stays out of sight. */
+export function ticketFields(body: string): TicketFields {
+  const { found, rest } = splitSections(body, { accept: /^acceptance criteria/ });
+  const { criteria, other } = checklist(found.accept?.text ?? "");
+  const only = criteria.length > 0 && !other.length;
+  return { build: (only ? rest : body).replace(firstHeading, "").trim(), doneWhen: only ? criteria.map(c => c.text).join("\n") : "" };
+}
+
+/** `body` with the user's edits to its fields. Items that were ticked and are still there stay ticked. */
+export function withTicketFields(body: string, { build, doneWhen }: TicketFields) {
+  const old = ticketFields(body);
+  if (build === old.build && doneWhen === old.doneWhen) return body;
+  const ticks = new Set(checklist(splitSections(body, { accept: /^acceptance criteria/ }).found.accept?.text ?? "").criteria.flatMap(c => c.done ? [c.text] : []));
+  const items = doneWhen.split("\n").map(line => line.trim()).filter(Boolean).map(text => `- [${ticks.has(text) ? "x" : " "}] ${text}`);
+  let text = build.replace(/\r\n/g, "\n").trim();
+  // Criteria that are not a checklist are part of `build`, and new items join them there.
+  const section = splitSections(text, { accept: /^acceptance criteria/ }).found.accept?.source;
+  if (section && items.length) text = text.replace(section, () => `${section}\n${items.splice(0).join("\n")}`);
+  const titled = firstHeading.test(body) || (items.length > 0 && !buildHeading.test(text) && !/^#{1,3}\s/.test(text));
+  return joinSections(titled ? `## What to build\n\n${text}` : text, items.length ? `## Acceptance criteria\n\n${items.join("\n")}` : "");
 }
 
 /** One line of a ticket's history (design B3). `detail` is the label, the spec ("#14") or the PR ("#23"); `by` is a login, "you", or null. */

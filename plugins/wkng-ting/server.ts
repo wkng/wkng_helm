@@ -8,29 +8,36 @@ import {
   experimental_PluginRpcRefusal,
   type BbPluginApi,
 } from "@get-bb/plugin-sdk";
+import { homedir } from "node:os";
+import { join } from "node:path";
 import { z } from "zod";
 import { MAX_ISSUES_CAP, formatResult, type PendingPublication, type PublicationStore, type SpecPr, githubTracker, boardTracker, runIssue, selectIssues, ticketRun, type TingDeps, type Tracker } from "./ting.ts";
 import { evidenceRules } from "./prompts.ts";
-import { createGit, fetchBranch, requirePlanningDocs } from "./git.ts";
+import { createGit, fetchBranch, fetchPull, requirePlanningDocs } from "./git.ts";
+import { FinalReviewRefused } from "./final-review.ts";
 import { createGitHub } from "./github.ts";
 import { afterDispatch, afterIdle, draft, draftForSpec, grillingLog, makeTickets, openDrafts, specLinks, startDraft, withPublishedSpec, withTickets, writeSpec, type Draft } from "./drafts.ts";
 import { boardTag, draftTag, draftsTag, ghAccountsTag, rpcContract, slotsTag, trackersTag, viewedTag } from "./rpc.ts";
-import { IMPLEMENTER_EVENT_TYPES, applyEvent, markResolved, queuedRecord, readImplementerEvents, runLabel, type RunRecord, type RunTicket } from "./run-record.ts";
+import { IMPLEMENTER_EVENT_TYPES, applyEvent, interfaceReview, markResolved, passedChange, publishedCommits, queuedRecord, readImplementerEvents, runLabel, type RunRecord, type RunTicket } from "./run-record.ts";
 import { readWorker, waitIdle } from "./worker-status.ts";
 import { evidenceService } from "./evidence.ts";
+import { sendable } from "./evidence-model.ts";
 import { publicationQueue } from "./publication.ts";
 import { createRunQueue, jobKey, type Job, type Target } from "./run-queue.ts";
 import { createRunStore } from "./run-store.ts";
 import { createTrackers, ghAccounts, ghToken, switchAccount, type GithubProject, type TicketKey } from "./trackers.ts";
 import { recoverRuns } from "./recover.ts";
 import { serial } from "./serial.ts";
+import { createTokenReader } from "./tokens.ts";
 import { backlogService } from "./backlog-service.ts";
 import { createSpecThreads } from "./spec-threads.ts";
 import { PROVIDER, workerParent, command, shellGuidance, DEFAULT_GRILL, skillThread, type GrillSkill, type Skill } from "./skill-thread.ts";
-import { catalog, providerCommands, executionSchema, resolveSkills, resolveSpecialists, isLoadable, noSpecialists, type Role, defaultSkills, skillName } from "./execution-skills.ts";
+import { executionSchema, resolveSkills, resolveSpecialists, defaultSpecialists, interfaceCheck, noSpecialists, type Role, defaultSkills, skillName } from "./execution-skills.ts";
+import { skillsService } from "./skills-service.ts";
+import { efforts } from "./effort.ts";
+import { PRINCIPLES_LABEL, principlesFile } from "./principles.ts";
 import { versionLine } from "./version.ts";
 
-const REASONING = ["low", "medium", "high", "xhigh", "max"];
 const LOG_LIMIT = 500;
 
 export default async function plugin(bb: BbPluginApi) {
@@ -43,18 +50,19 @@ export default async function plugin(bb: BbPluginApi) {
     },
     ticketSkill: { type: "string", label: "Ticket and fix skill", default: defaultSkills.ticketSkill, experimental_schema: skillName },
     reviewSkill: { type: "string", label: "Independent review skill", default: defaultSkills.reviewSkill, experimental_schema: skillName },
+    principlesFile: { type: "string", label: PRINCIPLES_LABEL, description: "Absolute path to the principles the Standards review also reads. Leave empty for none.", default: "" },
     implementerModel: { type: "string", label: "Implementer model", default: "claude-opus-5-5" },
     implementerReasoning: {
       type: "select",
       label: "Implementer reasoning",
-      options: REASONING,
+      options: [...efforts],
       default: "medium",
     },
     reviewerModel: { type: "string", label: "Reviewer model", default: "claude-opus-5-5" },
     reviewerReasoning: {
       type: "select",
       label: "Reviewer reasoning",
-      options: REASONING,
+      options: [...efforts],
       default: "high",
     },
   });
@@ -71,8 +79,7 @@ export default async function plugin(bb: BbPluginApi) {
     return boardTracker((t) => markdownTicket(target.project, target.repository, directory, baseBranch, t, signal));
   }
 
-  /** `started(from)`: the implementer starts from `origin/<from>`. */
-  function buildDeps(target: Job, signal: AbortSignal, record: TingDeps["record"], started: (from: string) => void): TingDeps {
+  function buildDeps(target: Job, signal: AbortSignal, record: TingDeps["record"]): TingDeps {
     const threads = bb.sdk.threads;
     const github = createGitHub(target.repository, target.githubToken, signal);
     const remoteUrl = `https://github.com/${target.repository}.git`;
@@ -119,6 +126,7 @@ export default async function plugin(bb: BbPluginApi) {
         : target.tracker.kind === "ting" ? target.specPr ? shared.publication(target.tracker.id, target.repository, target.specPr.branch) : undefined
         : target.tracker.kind === "github" ? issuePublication(target) : undefined,
       checkout: async () => (await defaultSource()).path,
+      principles: async () => principlesFile((await settings.get()).principlesFile),
       tracker: trackerFor(target, github, signal),
       landed: plans.landed,
       pulls: github,
@@ -126,7 +134,7 @@ export default async function plugin(bb: BbPluginApi) {
       log,
       record,
       agents: {
-        spawnImplementer: async (ticket, prompt, from, expectedTip, anchor) => {
+        spawnImplementer: async (ticket, prompt, effort, from, expectedTip, anchor) => {
           const s = await settings.get();
           // A default base is local main when it is ahead of origin, and a pass would push those commits.
           // The full ref skips bb's host fetch, which the host's git login may not be allowed to make,
@@ -138,11 +146,10 @@ export default async function plugin(bb: BbPluginApi) {
           const expected = target.specPr?.managed?.expected ?? expectedTip;
           if (expected && base !== expected) throw new Error(`Remote ${from} moved. Expected ${expected}, fetched ${base}.`);
           record(ticketRun(ticket), { type: "base", commit: base });
-          started(from);
           const specThread = target.tracker.kind === "ting" ? target.tracker.specThread : target.specPr?.managed?.threadId;
           const parent = await availableSpecThread(specThread);
           const threadId = await spawn(`Ting ${runLabel(ticketRun(ticket))}: ${ticket.title}`.slice(0, 80),
-            prompt, s.implementerModel, s.implementerReasoning, `refs/remotes/origin/${from}`, parent);
+            prompt, s.implementerModel, effort, `refs/remotes/origin/${from}`, parent);
           return { threadId, base };
         },
         spawnReviewer: async (ticket, implementerId, branch, round, prompt) => {
@@ -150,8 +157,8 @@ export default async function plugin(bb: BbPluginApi) {
           return spawn(`Ting ${runLabel(ticketRun(ticket))} review ${round}`.slice(0, 80), prompt, s.reviewerModel, s.reviewerReasoning, branch, implementerId);
         },
         waitIdle: (threadId, timeoutMs) => waitIdle(threads, threadId, timeoutMs, signal),
-        async send(threadId, text) {
-          await threads.send({ threadId, mode: "auto", input: [{ type: "text", text, mentions: [] }] });
+        async send(threadId, text, effort) {
+          await threads.send({ threadId, ...(effort && { reasoningLevel: effort }), mode: "auto", input: [{ type: "text", text, mentions: [] }] });
         },
         async output(threadId) {
           return (await readWorker(() => threads.output({ threadId, signal }), signal)).output ?? "";
@@ -199,17 +206,17 @@ export default async function plugin(bb: BbPluginApi) {
   ]);
 
   /**
-   * What a working implementer has changed since its starting branch, committed or not. Read through bb's
+   * What a working implementer has changed since the commit it started from, committed or not. Read through bb's
    * Git plugin, never by running git ourselves: the agent is still writing that worktree,
    * including its git config, so our own git there could be made to run its programs.
    */
-  async function touchedFiles(threadId: string, from: string, signal: AbortSignal) {
+  async function touchedFiles(threadId: string, baseCommit: string, signal: AbortSignal) {
     const thread = await bb.sdk.threads.get({ threadId, signal });
     if (!thread.environmentId) return []; // bb is still creating the worktree
     const res = await bb.sdk.plugins.callRpc({
       pluginId: "bb--git",
       method: "files",
-      input: { environmentId: thread.environmentId, target: { type: "all", mergeBaseBranch: `origin/${from}` }, ignoreWhitespace: false },
+      input: { environmentId: thread.environmentId, target: { type: "all", mergeBaseBranch: baseCommit }, ignoreWhitespace: false },
       outputSchema: gitFiles,
       signal,
     });
@@ -219,25 +226,37 @@ export default async function plugin(bb: BbPluginApi) {
 
   const BASE_BRANCH = "main";
   const { projectRuns, allRuns, readRecord, writeRecord, saveRecord, invalidateRunsSoon, implementer } = createRunStore(bb);
-  const { active, queued, enqueue, isBusy, specRun, stopSpec, stopJob, stopAll, dispose } = createRunQueue({
+  const { active, queued, hasRoom, inLine, startWaiting, enqueue, isBusy, specRun, stopSpec, stopJob, stopAll, dispose } = createRunQueue({
     async save(r) {
       await saveRecord(r);
       bb.rpc.experimental_invalidate(boardTag(r));
     },
     execute: executeJob,
+    stopWorker,
     completed(job) {
       if (job.tracker.kind === "ting") {
         const { id } = job.tracker;
-        void shared.reconcile(undefined, id).then(() => job.reviewOnly && shared.reviewed(id)).catch(e => log(String(e)));
+        shared.stats.finished(id);
+        void shared.reconcile(undefined, id).then(() => shared.ended(id, !!job.reviewOnly)).catch(e => log(String(e)));
       }
       else shared.manager.refresh();
     },
+    readTokens: projects => Promise.all(projects.map(tokens.read)),
     async notifyStopped(threadId, ticket) {
       await bb.sdk.threads.send({ threadId, mode: "auto", input: [{ type: "text", text: `${ticket} stopped`, mentions: [] }] });
     },
     slotsChanged: () => bb.rpc.experimental_invalidate([slotsTag, "backlog"]),
     onError: (error) => log(`Run failed: ${String(error)}`),
   });
+
+  async function stopWorker(threadId: string) {
+    try {
+      const { status } = await bb.sdk.threads.get({ threadId });
+      if (status !== "idle" && status !== "error") await bb.sdk.threads.stop({ threadId });
+    } catch (error) {
+      if (!(error instanceof experimental_BbHttpError && error.status === 404)) throw error;
+    }
+  }
 
   function specPrFor(target: Target, spec: { id: string; title: string } | null): SpecPr | null {
     if (target.pullRequests !== "spec" || spec === null) return null;
@@ -249,53 +268,84 @@ export default async function plugin(bb: BbPluginApi) {
     runContext, pageRun, ticketRunId, githubProjects, projectTarget,
   } = createTrackers(bb, projectRuns, isBusy, readDraft);
 
-  async function skillCatalog(project: string) {
-    const { skills } = await bb.sdk.skills.list({ projectId: project, environmentId: null });
-    return { defaults: executionSchema.parse(await settings.get()), skills: catalog(providerCommands(skills)) };
-  }
+  const { handlers: skillHandlers, skillCatalog, requireSpecialists } = skillsService(bb, {
+    defaults: async () => executionSchema.parse(await settings.get()), trackerKey, savedTracker, now: () => new Date(),
+  });
 
   async function skillsFor(project: string, roles: Role[]) {
-    const { defaults, skills } = await skillCatalog(project);
+    const { defaults, skills } = await skillCatalog({ project });
     return resolveSkills(defaults, (await savedTracker(project))?.skills, skills, roles, PROVIDER);
-  }
-
-  async function requireSpecialists(project: string, names: string[]) {
-    const workspace = { projectId: project, environmentId: null };
-    const { skills } = await bb.sdk.skills.list(workspace);
-    await Promise.all(names.map(async name => {
-      const skill = providerCommands(skills).find(s => s.name === name && s.providers.includes(PROVIDER));
-      if (!skill) throw Error(`/${name} is unavailable for ${PROVIDER} in this project. Check Ting project skills or enable the skill.`);
-      const { content } = await bb.sdk.skills.getContent({ ...workspace, skillId: skill.id, path: "SKILL.md" });
-      if (!isLoadable(content)) throw Error(`/${name} can only be started by a person, so Ting cannot use it as a specialist.`);
-    }));
-  }
-
-  /** Installed skills a worker may load itself, for the specialist picker. */
-  async function loadableSkills(project: string) {
-    const workspace = { projectId: project, environmentId: null };
-    const { skills } = await bb.sdk.skills.list(workspace);
-    const names = await Promise.all(providerCommands(skills).filter(s => s.providers.includes(PROVIDER)).map(async s => {
-      const { content } = await bb.sdk.skills.getContent({ ...workspace, skillId: s.id, path: "SKILL.md" });
-      return isLoadable(content) ? s.name : null;
-    }));
-    return catalog(names.flatMap(name => name ? [{ name, description: null, providers: [PROVIDER] }] : [])).map(s => s.name);
   }
 
   async function specialistsFor(project: string, names: string[]) {
     if (!names.length) return noSpecialists;
     const chosen = resolveSpecialists((await savedTracker(project))?.specialists, names);
-    await requireSpecialists(project, names);
+    await requireSpecialists(project, [...chosen.implement, ...chosen.review]);
     return chosen;
   }
 
-  const shared = backlogService(bb, { requireTracker, isBusy, readRecord, enqueue, stopJob,
-    async specialists(project) {
-      const config = (await savedTracker(project))?.specialists;
-      if (!config?.skills.length) return null;
-      const { skills } = await skillCatalog(project);
-      return { mode: config.mode, skills: config.skills.map(s => ({ ...s, description: skills.find(i => i.name === s.name)?.description ?? null })) };
+  const tokens = createTokenReader(bb, {
+    async host(project) {
+      const source = (await bb.sdk.projects.get({ projectId: project })).sources.find(src => src.isDefault);
+      if (!source) throw new Error(`Project ${project} has no default source`);
+      return source.hostId;
     },
-    capacity: () => active.size < MAX_ISSUES_CAP && queued().length === 0,
+    async models() {
+      const { implementerModel, reviewerModel } = await settings.get();
+      return [implementerModel, reviewerModel];
+    },
+    changed: () => bb.rpc.experimental_invalidate(["backlog"]),
+  });
+
+  const shared = backlogService(bb, { requireTracker, isBusy, inLine, startWaiting, readRecord, enqueue, stopJob,
+    async specialists(project) {
+      const config = (await savedTracker(project))?.specialists ?? defaultSpecialists;
+      if (!config.skills.length) return { ...config, skills: [] };
+      const { skills } = await skillCatalog({ project });
+      return { ...config, skills: config.skills.map(s => ({ ...s, description: skills.find(i => i.name === s.name)?.description ?? null })) };
+    },
+    implementerEffort: async () => (await settings.get()).implementerReasoning,
+    logs: join(process.env.CLAUDE_CONFIG_DIR ?? join(homedir(), ".claude"), "projects"),
+    evidence: {
+      unpublished: key => evidence.unpublished(key),
+      inspect: key => evidence.inspect(key),
+      // The pages of GitHub issues and markdown tickets publish here too, and name a ticket the way their board does.
+      publish: async ({ spec, ...key }, digest) => evidence.publish(await evidenceKey({ ...key, spec: spec! }), digest),
+    },
+    async fetchBase(project, repository, githubToken, base) {
+      const source = (await bb.sdk.projects.get({ projectId: project })).sources.find(src => src.isDefault);
+      if (!source) throw new Error(`Project ${project} has no default source`);
+      return fetchBranch(source.path, `https://github.com/${repository}.git`, githubToken, base);
+    },
+    finalReviewer: {
+      async settings() {
+        const { reviewerModel, reviewerReasoning } = await settings.get();
+        return { model: reviewerModel, reasoningLevel: reviewerReasoning };
+      },
+      async fetch(c, signal) {
+        const source = (await bb.sdk.projects.get({ projectId: c.project, signal })).sources.find(src => src.isDefault);
+        if (!source) throw new Error(`Project ${c.project} has no default source`);
+        const { path } = source;
+        const remoteUrl = `https://github.com/${c.repository}.git`;
+        const git = createGit(remoteUrl, async () => c.githubToken, signal);
+        const trunk = await fetchBranch(path, remoteUrl, c.githubToken, c.base, signal);
+        const tip = await fetchPull(path, remoteUrl, c.githubToken, c.number, signal);
+        if (tip !== c.tip) throw new Error(`PR #${c.number} moved. Expected ${c.tip}, fetched ${tip}.`);
+        // The reviewer starts in an open PR's branch and follows its settings, instructions and skills.
+        const edited = c.merged ? [] : await git.unmergedAgentConfig(path, c.base, tip);
+        if (edited.length)
+          throw new FinalReviewRefused(`PR #${c.number} has unmerged agent configuration (${edited.slice(0, 3).join(", ")}), so an automated review cannot be trusted. Review it by hand, or merge those files first.`);
+        // The base branch already has a merged PR's changes, so that one is compared with the base it merged into.
+        return { path, base: c.merged && c.baseCommit ? c.baseCommit : trunk, since: c.since && await git.isAncestor(path, c.since, tip) ? c.since : null };
+      },
+      async untouched(threadId, commit, signal) {
+        const git = createGit("", async () => "", signal);
+        const { path } = await readWorker(() => threadWorkspace(threadId, signal), signal);
+        return await git.isClean(path) && await git.head(path) === commit;
+      },
+    },
+    tokens,
+    capacity: hasRoom,
     async stopManaged(id, session) {
       const job = [...queued(), ...[...active.values()].map(a => a.job)].find(j =>
         j.manager === session && j.tracker.kind === "ting" && j.tracker.id === id);
@@ -310,7 +360,11 @@ export default async function plugin(bb: BbPluginApi) {
 
   const acquire = publicationQueue();
   const evidence = evidenceService(bb, {
-    tracker: requireTracker, acquire, run: key => readRecord(key.project, key),
+    tracker: requireTracker, acquire,
+    async change(key) {
+      if (key.spec && /^S-\d+$/.test(key.spec) && /^T-\d+$/.test(key.ticket)) return shared.passedChange(key);
+      return passedChange(await readRecord(key.project, key));
+    },
     async title(key) {
       if (key.spec && /^S-\d+$/.test(key.spec) && /^T-\d+$/.test(key.ticket))
         return shared.evidenceTitle(Number(key.ticket.slice(2)));
@@ -334,7 +388,9 @@ export default async function plugin(bb: BbPluginApi) {
     const record: TingDeps["record"] = (t, event) => {
       changes.run(async () => {
         const current = (await readRecord(job.project, t)) ?? queuedRecord(job.project, t, job.notes, new Date().toISOString());
-        await saveRecord(applyEvent(current, event, new Date().toISOString()));
+        const next = applyEvent(current, event, new Date().toISOString());
+        await saveRecord(next);
+        if (job.tracker.kind === "ting") shared.stats.track(job.tracker.id, next);
         if (job.tracker.kind === "ting" && ["started", "implementer", "review-started", "fixing", "publishing-wait", "reconciling", "pushing", "done"].includes(event.type)) {
           bb.rpc.experimental_invalidate(["backlog"]);
         }
@@ -345,27 +401,38 @@ export default async function plugin(bb: BbPluginApi) {
     try {
       const resolve = job.resolveTarget;
       if (resolve) job.specPr = resolve();
-      const deps = buildDeps(job, signal, record, (from) => { job.from = from; });
+      const deps = buildDeps(job, signal, record);
       if (resolve) deps.reservePublication = async () => {
         release ??= await acquire(job.repository, job.spec!, signal);
         return resolve();
       };
       const prior = job.reviewOnly;
+      const cutOff = job.carryOn;
+      if (cutOff) {
+        const owner = await bb.sdk.threads.get({ threadId: cutOff.implementer!.threadId, signal });
+        if (owner.projectId !== job.project || owner.archivedAt != null) throw new Error("The implementation thread is no longer available to continue.");
+      }
       if (prior) {
         const owner = await bb.sdk.threads.get({ threadId: prior.implementer!.threadId, signal });
         if (owner.status !== "idle" || owner.projectId !== job.project || owner.archivedAt != null)
           throw new Error("The implementation thread is no longer available for review.");
       }
+      const specialists = job.tracker.kind === "ting" ? shared.specialists(job.tracker.id) : null;
       const result = await runIssue(
         deps,
-        { skills: await skillsFor(job.project, prior && !job.specPr ? ["reviewSkill"] : ["ticketSkill", "reviewSkill"]), captureRules: (await requireTracker(job.project)).evidence === "automatic" ? evidenceRules : undefined, specialists: await specialistsFor(job.project, job.tracker.kind === "ting" ? shared.specialists(job.tracker.id) : []), maxIssues: MAX_ISSUES_CAP, baseBranch: job.trunk ?? (job.tracker.kind === "markdown" ? job.tracker.baseBranch : BASE_BRANCH), implementerTimeoutMs: 2 * 60 * 60_000, fixTimeoutMs: 60 * 60_000, reviewerTimeoutMs: 45 * 60_000 },
+        { effort: (job.tracker.kind === "ting" ? job.tracker.effort : null) ?? (await settings.get()).implementerReasoning, interfaceCheck: interfaceCheck((await savedTracker(job.project))?.specialists, specialists), skills: await skillsFor(job.project, prior && !job.specPr ? ["reviewSkill"] : ["ticketSkill", "reviewSkill"]), captureRules: (await requireTracker(job.project)).evidence === "automatic" ? evidenceRules : undefined, specialists: await specialistsFor(job.project, specialists ?? []), maxIssues: MAX_ISSUES_CAP, baseBranch: job.trunk ?? (job.tracker.kind === "markdown" ? job.tracker.baseBranch : BASE_BRANCH), implementerTimeoutMs: 2 * 60 * 60_000, fixTimeoutMs: 60 * 60_000, reviewerTimeoutMs: 45 * 60_000 },
         { ticket: job.ticket, spec: job.spec },
         signal,
-        { notes: job.notes ?? undefined, resume: !!job.resume, specPr: job.specPr, reviewOnly: prior && {
-          threadId: prior.implementer!.threadId, branch: prior.branch!, base: prior.baseCommit!, previousRounds: prior.rounds.length,
+        { notes: job.notes ?? undefined, resume: !!job.resume, specPr: job.specPr, carryOn: cutOff && {
+          threadId: cutOff.implementer!.threadId, base: cutOff.baseCommit!, rounds: cutOff.rounds, after: cutOff.after,
+        }, reviewOnly: prior && {
+          threadId: prior.implementer!.threadId, branch: prior.branch!, base: prior.baseCommit!, previousRounds: prior.rounds.length, rounds: prior.rounds, interfaceReview: interfaceReview(prior.rounds),
         } },
       );
-      if (job.tracker.kind === "ting" && result.outcome === "pass") shared.passed(job.tracker.id, job.repository, result.pr);
+      if (job.tracker.kind === "ting" && result.outcome === "pass") {
+        await changes.drained();
+        shared.passed(job.tracker.id, job.repository, result.pr, publishedCommits(await readRecord(job.project, job)));
+      }
       if (job.tracker.kind === "github" && result.outcome === "pass") await deps.publication!.discard();
       log(formatResult(result));
     } catch (error) {
@@ -481,14 +548,19 @@ export default async function plugin(bb: BbPluginApi) {
     return { action: "proceed" };
   });
 
+  bb.events.on("thread.idle", ({ thread }) => shared.stats.turnEnded(String(thread.id)));
+  bb.events.on("thread.failed", ({ thread }) => shared.stats.turnEnded(String(thread.id)));
   bb.events.on("thread.active", ({ thread }) => {
     const threadId = String(thread.id);
-    if (shared.linkedPlan(threadId)) bb.rpc.experimental_invalidate(draftTag({ threadId }));
+    if (shared.linkedPlan(threadId)) return bb.rpc.experimental_invalidate(draftTag({ threadId }));
+    void shared.answered(threadId).catch(e => bb.log.error(String(e)));
   });
   bb.events.on("thread.idle", async ({ thread, lastAssistantText }) => {
     const id = String(thread.id);
     if (shared.linkedPlan(id)) return bb.rpc.experimental_invalidate(draftTag({ threadId: id }));
     void shared.reconcile(id).catch(e => bb.log.error(String(e)));
+    // The user may have answered while another message kept the thread at work.
+    void shared.answered(id).catch(e => bb.log.error(String(e)));
     if (plans.isPending(id)) return plans.publish(id);
     const d = await readDraft(id);
     if (d?.markdown) return plans.publish(id);
@@ -570,9 +642,9 @@ export default async function plugin(bb: BbPluginApi) {
 
   bb.rpc.register(rpcContract, {
     ...shared.handlers,
-    async evidence(key) { return evidence.inspect(await evidenceKey(key)); },
+    ...skillHandlers,
+    async evidence(key) { return sendable(await evidence.inspect(await evidenceKey(key))); },
     async captureEvidence(key) { return evidence.capture(await evidenceKey(key)); },
-    async publishEvidence(key) { return evidence.publish(await evidenceKey(key), key.digest); },
     async stopSpec({ threadId }) {
       if (!(await readDraft(threadId))?.markdown) throw new Error("No markdown spec for this thread");
       await Promise.all([stopSpec(threadId), bb.sdk.threads.stop({ threadId })]);
@@ -596,7 +668,10 @@ export default async function plugin(bb: BbPluginApi) {
     },
     async draft({ threadId }) {
       const link = shared.linkedPlan(threadId);
-      if (!link) return readDraft(threadId);
+      if (!link) {
+        const worker = await shared.workerRow(threadId);
+        return worker ? { worker } : readDraft(threadId);
+      }
       const idle = !link.total && (await bb.sdk.threads.get({ threadId })).status === "idle";
       return { shared: { ...link, idle } };
     },
@@ -666,26 +741,6 @@ export default async function plugin(bb: BbPluginApi) {
       bb.rpc.experimental_invalidate([ghAccountsTag]);
       return null;
     },
-    async skillCatalog({ project }) { return { ...await skillCatalog(project), specialists: await loadableSkills(project) }; },
-    async setTracker({ project, tracker }) {
-      await bb.sdk.projects.get({ projectId: project }); // refuses an unknown project
-      const previous = await savedTracker(project);
-      tracker.skills ??= previous?.skills ?? {};
-      const changed = (Object.keys(tracker.skills ?? {}) as Role[]).filter(key => tracker.skills?.[key] !== previous?.skills?.[key]);
-      if (changed.length) {
-        const { defaults, skills } = await skillCatalog(project);
-        resolveSkills(defaults, tracker.skills, skills, changed, PROVIDER);
-      }
-      tracker.specialists ??= previous?.specialists;
-      const known = new Set(previous?.specialists?.skills.map(s => s.name));
-      await requireSpecialists(project, (tracker.specialists?.skills ?? []).map(s => s.name).filter(name => !known.has(name)));
-      // Keep old board links and cleanup available when editing a legacy project's code target.
-      const saved = previous?.kind === "local" && tracker.kind === "ting"
-        ? { ...previous, skills: tracker.skills, specialists: tracker.specialists, code: tracker.code, evidence: tracker.evidence ?? previous.evidence ?? "off" } : tracker;
-      await bb.storage.kv.set(trackerKey(project), saved);
-      bb.rpc.experimental_invalidate([trackersTag, ...boardTag({ project })]);
-      return null;
-    },
     async specs({ project }, ctx) {
       const { kind, source, read } = await boardFor(project, readSignal(ctx.experimental_signal));
       return { kind, source, specs: await read.listSpecs() };
@@ -700,8 +755,13 @@ export default async function plugin(bb: BbPluginApi) {
       return (await boardFor(project, readSignal(ctx.experimental_signal))).read.getTicket(spec, ticket);
     },
     async code(key, ctx) {
-      if (/^S-\d+$/.test(key.spec) && /^T-\d+$/.test(key.ticket)) return shared.code(key, readSignal(ctx.experimental_signal, 60_000));
       return ticketCodeFor(key, readSignal(ctx.experimental_signal, 60_000));
+    },
+    async ticketChanges(input, ctx) {
+      return shared.changesOfTicket(input, readSignal(ctx.experimental_signal, 60_000));
+    },
+    async specChanges(input, ctx) {
+      return shared.changesOfSpec(input, readSignal(ctx.experimental_signal, 60_000));
     },
     async viewed(key) {
       return readViewed(key);
@@ -730,8 +790,8 @@ export default async function plugin(bb: BbPluginApi) {
       const running = active.get(jobKey(project, r));
       const working = (r.phase === "implementing" || r.phase === "fixing") && r.implementer && running;
       const record = view(r);
-      if (!working || !r.implementer) return { ...base, record, live: null };
-      return { ...base, record, live: { files: await touchedFiles(r.implementer.threadId, running.job.from ?? BASE_BRANCH, AbortSignal.timeout(20_000)) } };
+      if (!working || !r.implementer || !r.baseCommit) return { ...base, record, live: null };
+      return { ...base, record, live: { files: await touchedFiles(r.implementer.threadId, r.baseCommit, AbortSignal.timeout(20_000)) } };
     },
     implement,
     async retry({ project, spec, ticket, notes }) {
@@ -760,6 +820,7 @@ export default async function plugin(bb: BbPluginApi) {
       return null;
     },
     async stopRun({ project, spec, ticket }) {
+      if (/^S-\d+$/.test(spec) && /^T-\d+$/.test(ticket)) return shared.stopRun({ project, spec, ticket });
       await stopJob(project, await pageRun(project, spec, ticket));
       return null;
     },
@@ -853,8 +914,7 @@ export default async function plugin(bb: BbPluginApi) {
         stop: cliCommand({
           summary: "Stop every run and clear the queue: stops their threads and removes GitHub issues' in-progress labels",
           async run() {
-            shared.manager.dispose();
-            bb.rpc.experimental_invalidate(["backlog"]);
+            shared.stopRuns();
             if (!active.size && !queued().length) return { exitCode: 0, stdout: "No run in progress." };
             await stopAll();
             return { exitCode: 0, stdout: "Stopping. Check with: bb wkng-ting status" };
@@ -871,23 +931,19 @@ export default async function plugin(bb: BbPluginApi) {
   );
 
   bb.background.schedule("ticket-sync", "*/5 * * * *", () => shared.reconcile());
+  bb.background.schedule("ticket-stats", "*/5 * * * *", () => shared.stats.sync());
+  // A run that waits for tokens goes on within a minute of the reset.
+  bb.background.schedule("tokens", "* * * * *", () => shared.wakeForTokens());
   bb.background.schedule("spec-cleanup", "*/5 * * * *", plans.reconcile);
 
   // bb runs a missed schedule within seconds of starting. Once everything is settled, this process leaves no interrupted runs.
-  let recovered = false;
+  let recovered = false, resumed = false;
   bb.background.schedule("recover-runs", "* * * * *", async () => {
-    if (recovered) return;
-    recovered = await recoverRuns({
+    if (resumed) return;
+    recovered ||= await recoverRuns({
       records: allRuns,
       isBusy: (r) => isBusy(r.project, r),
-      async stopWorker(threadId) {
-        try {
-          const { status } = await bb.sdk.threads.get({ threadId });
-          if (status !== "idle" && status !== "error") await bb.sdk.threads.stop({ threadId });
-        } catch (error) {
-          if (!(error instanceof experimental_BbHttpError && error.status === 404)) throw error;
-        }
-      },
+      stopWorker,
       async releaseIssue(r) {
         const tracker = await savedTracker(r.project);
         if (tracker?.kind !== "github") return;
@@ -899,6 +955,9 @@ export default async function plugin(bb: BbPluginApi) {
       },
       log,
     });
+    if (!recovered) return;
+    resumed = true; // a slow one must not overlap the next tick
+    resumed = await shared.resume();
   });
 
   bb.background.schedule("nightly", "0 2 * * *", async () => {
@@ -909,7 +968,7 @@ export default async function plugin(bb: BbPluginApi) {
   });
 
   bb.onDispose(() => {
-    shared.manager.dispose();
+    shared.dispose();
     clearInterval(refresh);
     return dispose();
   });

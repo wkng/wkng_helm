@@ -122,6 +122,12 @@ test("records saved before the summary existed still parse", () => {
   assert.deepEqual([r.latest, r.tests, r.baseCommit], [null, null, null]);
 });
 
+test("a review saved before summaries existed loads with its summary and checklist unknown", () => {
+  const round = { round: 1, threadId: "r1", startedAt: "a", files: 2, finishedAt: "b", pass: true, findings: "None.", look: [] };
+  const [loaded] = runRecord.parse({ ...implementing(), rounds: [round] }).rounds;
+  assert.deepEqual(loaded, { ...round, summary: null, confirmed: null });
+});
+
 // The Claude Code provider streams no command output: a command's output arrives once, on item/completed.
 const realTestRun: { seq: number; type: string; data: unknown }[] = JSON.parse(readFileSync(new URL("./fixtures/claude-code-test-command.json", import.meta.url), "utf8"));
 

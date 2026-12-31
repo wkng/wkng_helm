@@ -25,7 +25,6 @@ export type PanelTab = "details" | "code" | "review" | "evidence" | "run";
 type Key = { project: string; spec: string; ticket: string };
 
 export function TicketPanel({
-  shared,
   input,
   specLabel,
   canImplement,
@@ -36,7 +35,6 @@ export function TicketPanel({
   onClose,
 }: {
   input: Key;
-  shared?: { detail: Detail; specialists: string[]; actions: ReactNode; editor?: ReactNode; result: string | null };
   specLabel: string;
   canImplement: boolean;
   tab: PanelTab;
@@ -45,9 +43,7 @@ export function TicketPanel({
   onOpenSpec: (spec: string) => void;
   onClose: () => void;
 }) {
-  const read = experimental_useRpcQuery({ contract: rpcContract, method: "ticket", input, enabled: !shared });
-  const { error, isLoading } = read;
-  const data = shared?.detail ?? read.data;
+  const { data, error, isLoading } = experimental_useRpcQuery({ contract: rpcContract, method: "ticket", input });
   // Same input as the Run and Review tabs' read; a GitHub issue reads ready while its run is queued.
   const { data: runData } = useRun(input);
   const run = runData?.record ?? null;
@@ -78,7 +74,7 @@ export function TicketPanel({
                 </button>
               </>
             ) : (
-              data && ` · ${shared ? "Ting" : data.location.kind === "github" ? "issue on GitHub" : "markdown file"}`
+              data && ` · ${data.location.kind === "github" ? "issue on GitHub" : "markdown file"}`
             )}
           </span>
           <span className="flex-1" />
@@ -112,19 +108,19 @@ export function TicketPanel({
         />
       </div>
 
-      {!shared && isLoading && <p className="px-5 py-4 text-sm text-muted-foreground">Loading…</p>}
+      {isLoading && <p className="px-5 py-4 text-sm text-muted-foreground">Loading…</p>}
       {error && <p className="px-5 py-4 text-sm text-destructive">{error.message}</p>}
       {data &&
         (tab === "code" ? (
           <CodeView input={input} canSplit={canPlan(data)} />
         ) : tab === "review" ? (
-          <ReviewTab key={JSON.stringify(input)} synced={shared && (data.status === "review" || data.status === "done" || data.note === "Awaiting re-review") ? data.note : null} done={data.status === "done"} input={input} pr={shared ? null : data.pr} canRetry={!shared && data.status === "failed"} canResolve={data.status === "failed" && data.location.kind === "local"} onClose={onClose} />
+          <ReviewTab key={JSON.stringify(input)} done={data.status === "done" && data.pr?.state !== "open"} input={input} pr={data.pr} canRetry={data.status === "failed"} canResolve={data.status === "failed" && data.location.kind === "local"} onClose={onClose} />
         ) : tab === "evidence" ? (
           <EvidenceTab key={JSON.stringify(input)} input={input} />
         ) : tab === "run" ? (
-          <RunTab input={input} canImplement={canImplement && data.status === "ready"} tracker={data.location.kind} />
+          <RunTab input={input} canImplement={canImplement && data.status === "ready"} tracker={data.location.kind} effort={null} />
         ) : (
-          shared?.editor ?? <Details shared={shared} data={data} input={input} canImplement={canImplement && data.status === "ready" && !isActive(run)} onOpen={onOpen} onOpenSpec={onOpenSpec} />
+          <Details data={data} input={input} canImplement={canImplement && data.status === "ready" && !isActive(run)} onOpen={onOpen} onOpenSpec={onOpenSpec} />
         ))}
     </aside>
   );
@@ -134,14 +130,12 @@ const prose =
   "text-sm leading-5.75 text-foreground/75 [&_h1]:text-[11px] [&_h1]:font-semibold [&_h1]:tracking-[0.06em] [&_h1]:text-muted-foreground [&_h1]:uppercase [&_h2]:text-[11px] [&_h2]:font-semibold [&_h2]:tracking-[0.06em] [&_h2]:text-muted-foreground [&_h2]:uppercase [&_h3]:text-[11px] [&_h3]:font-semibold [&_h3]:tracking-[0.06em] [&_h3]:text-muted-foreground [&_h3]:uppercase";
 
 function Details({
-  shared,
   data,
   input,
   canImplement,
   onOpen,
   onOpenSpec,
 }: {
-  shared?: { specialists: string[]; actions: ReactNode; result: string | null };
   data: Detail;
   input: Key;
   canImplement: boolean;
@@ -153,7 +147,6 @@ function Details({
   return (
     <>
       <div className="flex min-h-0 flex-1 flex-col gap-7 overflow-y-auto px-5 py-5">
-        {shared?.result && <p className="text-sm break-words">{shared.result}</p>}
         {sections === null ? (
           data.body.trim() ? (
             <Markdown content={data.body} className={prose} />
@@ -193,19 +186,10 @@ function Details({
             <Link label="Waits on" divider>
               <Refs refs={data.blockedBy} onOpen={onOpen} />
             </Link>
-            {!!shared?.specialists.length && (
-              <Link label="Specialists" divider>
-                <span className="flex min-w-0 flex-wrap gap-2">
-                  {shared.specialists.map((name) => (
-                    <Chip key={name} className="font-mono text-[11px] font-normal">{name}</Chip>
-                  ))}
-                </span>
-              </Link>
-            )}
             {data.pr && (
               <Link label="PR" divider>
                 <UrlLink href={data.pr.url} className="text-[13px] text-foreground/85 hover:underline">
-                  #{data.pr.number}{!shared && " · " + data.pr.state}
+                  #{data.pr.number} · {data.pr.state}
                 </UrlLink>
               </Link>
             )}
@@ -214,7 +198,6 @@ function Details({
         {data.history.length > 0 && <History entries={data.history} />}
       </div>
       <div className="flex flex-wrap items-center gap-2 border-t border-border px-5 py-4">
-        {shared?.actions}
         {canImplement && <ImplementButton input={input} />}
         {data.canTriage && <TicketPlanningButton method="triageTicket" input={input} />}
         {canPlan(data) && <TicketPlanningButton method="grillTicket" input={input} />}

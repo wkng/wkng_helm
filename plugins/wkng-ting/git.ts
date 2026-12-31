@@ -20,7 +20,7 @@ import type { TingDeps } from "./ting.ts";
 
 const run = promisify(execFile);
 
-const FULL_HASH = /^[0-9a-f]{40}([0-9a-f]{24})?$/;
+export const FULL_HASH = /^[0-9a-f]{40}([0-9a-f]{24})?$/;
 const EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
 
 const PINNED = [
@@ -51,11 +51,14 @@ export function isAllowedConfigKey(key: string): boolean {
 class GitError extends Error {
   readonly code: number | string | undefined;
   readonly stderr: string;
-  constructor(subcommand: string, code: number | string | undefined, stderr: string) {
+  /** What git printed before it failed: `merge-tree` answers with exit code 1. */
+  readonly stdout: string;
+  constructor(subcommand: string, code: number | string | undefined, stderr: string, stdout: string) {
     const line = stderr.split("\n").find((l) => l.trim())?.trim().slice(0, 200);
     super(`git ${subcommand} failed${line ? `: ${line}` : ""}`);
     this.code = code;
     this.stderr = stderr;
+    this.stdout = stdout;
   }
 }
 
@@ -68,7 +71,12 @@ function subcommand(args: string[]): string {
   return "";
 }
 
-async function runGit(args: string[], extraEnv: Record<string, string> = {}, signal?: AbortSignal): Promise<string> {
+const LOCKFILES = ["package-lock.json", "pnpm-lock.yaml", "*.lock"];
+/** Files that tools write, by the names they usually have. A repository can mark others with `linguist-generated`. */
+const GENERATED = ["npm-shrinkwrap.json", "go.sum", "*.min.js", "*.min.css", "*.map", "*.snap", "*.generated.*", "*.gen.*", "__generated__/**", "generated/**", "dist/**"];
+const without = (names: string[]) => names.map(name => `:(top,exclude,glob)**/${name}`);
+
+export async function runGit(args: string[], extraEnv: Record<string, string> = {}, signal?: AbortSignal): Promise<string> {
   signal?.throwIfAborted();
   try {
     const { stdout } = await run("git", [...PINNED, ...args], {
@@ -89,10 +97,13 @@ async function runGit(args: string[], extraEnv: Record<string, string> = {}, sig
   } catch (error) {
     // execFile's message is the whole command line; callers and logs get git's own error instead.
     if ((error as Error).name === "AbortError") throw error;
-    const { code, stderr } = error as { code?: number | string; stderr?: string };
-    throw new GitError(subcommand(args), code, stderr ?? "");
+    const { code, stderr, stdout } = error as { code?: number | string; stderr?: string; stdout?: string };
+    throw new GitError(subcommand(args), code, stderr ?? "", stdout ?? "");
   }
 }
+
+/** git's exit code, for calls that answer with it. */
+export const exitCode = (error: unknown) => error instanceof GitError ? error.code : undefined;
 
 async function assertSafeConfig(path: string): Promise<void> {
   // Keys only: values can hold secrets and are never read.
@@ -156,22 +167,33 @@ function authEnv(token: string): Record<string, string> {
  */
 export async function fetchBranch(repoPath: string, remoteUrl: string, token: string, branch: string, signal?: AbortSignal): Promise<string> {
   if (!/^[\w][\w./-]*$/.test(branch) || branch.includes("..")) throw new Error("fetch: unexpected branch name");
+  return fetchRef(repoPath, remoteUrl, token, { from: `refs/heads/${branch}`, name: branch, to: `refs/remotes/origin/${branch}` }, signal);
+}
+
+/** Where `fetchPull` leaves a PR's latest commit in the checkout. */
+export const pullRef = (number: number) => `refs/remotes/origin/ting-pull/${number}`;
+
+/** Like `fetchBranch`, for the latest commit of a PR. GitHub keeps it after the PR's branch is deleted. */
+export function fetchPull(repoPath: string, remoteUrl: string, token: string, number: number, signal?: AbortSignal): Promise<string> {
+  return fetchRef(repoPath, remoteUrl, token, { from: `refs/pull/${number}/head`, name: `PR #${number}`, to: pullRef(number) }, signal);
+}
+
+async function fetchRef(repoPath: string, remoteUrl: string, token: string, { from, name, to: ref }: { from: string; name: string; to: string }, signal?: AbortSignal): Promise<string> {
   const objects = join((await git(repoPath, ["rev-parse", "--path-format=absolute", "--git-common-dir"])).trim(), "objects");
   const bare = await mkdtemp(join(tmpdir(), "ting-fetch-"));
   try {
     await runGit(["init", "--bare", "-q", bare]);
     await writeFile(join(bare, "objects", "info", "alternates"), `${objects}\n`);
     try {
-      await runGit(["--git-dir", bare, "fetch", "--quiet", "--no-tags", remoteUrl, `+refs/heads/${branch}:refs/heads/fetched`], authEnv(token), signal);
+      await runGit(["--git-dir", bare, "fetch", "--quiet", "--no-tags", remoteUrl, `+${from}:refs/heads/fetched`], authEnv(token), signal);
     } catch (error) {
       // Only git's own "no such ref" means the branch is missing; auth and network failures say what they are.
       if (error instanceof GitError && /couldn't find remote ref/i.test(error.stderr)) {
-        throw new Error(`${branch} is not on GitHub (${githubRepository(remoteUrl) ?? remoteUrl}). Push it, then retry.`);
+        throw new Error(`${name} is not on GitHub (${githubRepository(remoteUrl) ?? remoteUrl}). Push it, then retry.`);
       }
       throw error;
     }
     const tip = (await runGit(["--git-dir", bare, "rev-parse", "--verify", "refs/heads/fetched^{commit}"])).trim();
-    const ref = `refs/remotes/origin/${branch}`;
     await git(repoPath, ["fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "--no-recurse-submodules", bare, `+refs/heads/fetched:${ref}`]);
     const now = (await git(repoPath, ["rev-parse", "--verify", `${ref}^{commit}`])).trim();
     if (now !== tip) throw new Error(`fetch: ${ref} is ${now}, expected ${tip}`);
@@ -199,6 +221,7 @@ export function createGit(remoteUrl: string, token: () => Promise<string>, signa
       await requirePlanningDocs(path, base, tip);
     },
     requireAncestor: requirePlanningDocs,
+    isAncestor,
     async isClean(path) {
       return (await git(path, ["status", "--porcelain", "--ignore-submodules=all"])).trim() === "";
     },
@@ -219,7 +242,7 @@ export function createGit(remoteUrl: string, token: () => Promise<string>, signa
     async changedLines(path, base, tip) {
       const out = await git(path, [
         "diff", "--numstat", "--find-renames", "--no-ext-diff", "--no-textconv", "--no-relative", "--ignore-submodules=all", `${base}...${tip}`, "--",
-        ":(top)", ...["package-lock.json", "pnpm-lock.yaml", "*.lock"].map(name => `:(top,exclude,glob)**/${name}`),
+        ":(top)", ...without(LOCKFILES),
       ]);
       // Binary files report "-" and have no lines.
       return [...out.matchAll(/^(\d+)\t(\d+)\t/gm)].reduce((sum, m) => sum + Number(m[1]) + Number(m[2]), 0);
@@ -305,6 +328,25 @@ fi
   };
 }
 
+/**
+ * The lines added and removed by each commit made on this line of work after `base`. Merges are left out, and so is
+ * what they brought in from elsewhere. So are lockfiles and generated files.
+ */
+export async function ownCommits(path: string, base: string, tip: string): Promise<{ commit: string; lines: number }[]> {
+  if (!FULL_HASH.test(base) || !FULL_HASH.test(tip)) throw new Error("Expected two full commits.");
+  // Attributes come from the reviewed commit. They only pick files here: `git` refuses a config that names a program.
+  const out = await git(path, [
+    `--attr-source=${tip}`, "log", "--first-parent", "--no-merges", "--format=commit %H", "--numstat", "--find-renames", "--no-ext-diff", "--no-textconv",
+    "--no-relative", "--ignore-submodules=all", "--full-history", `${base}..${tip}`, "--",
+    ":(top)", ...without([...LOCKFILES, ...GENERATED]), ":(top,exclude,attr:linguist-generated)*", ":(top,exclude,attr:linguist-generated=true)*",
+  ]);
+  return out.split(/^commit /m).slice(1).map(part => ({
+    commit: part.slice(0, part.indexOf("\n")),
+    // Binary files report "-" and have no lines.
+    lines: [...part.matchAll(/^(\d+)\t(\d+)\t/gm)].reduce((sum, m) => sum + Number(m[1]) + Number(m[2]), 0),
+  }));
+}
+
 export async function requireSpecBranch(path: string, branch: string) {
   const ref = (await git(path, ["symbolic-ref", "HEAD"])).trim();
   if (ref !== `refs/heads/${branch}`) throw new Error(`Expected spec branch ${branch}, found ${ref}`);
@@ -335,14 +377,19 @@ export async function fastForwardSpec(path: string, branch: string, commit: stri
 export async function ensurePlanningTip(path: string, branch: string, expected?: string | null) {
   await requireSpecBranch(path, branch);
   if (!expected) return;
-  try {
-    await git(path, ["merge-base", "--is-ancestor", expected, "HEAD"]);
-    return;
-  } catch (error) {
-    if (!(error instanceof GitError && error.code === 1)) throw error;
-  }
+  if (await isAncestor(path, expected, "HEAD")) return;
   const notice = await fastForwardSpec(path, branch, expected);
   if (notice) throw new Error(`The spec worktree is behind. Save the uncommitted edits on ${branch} and sync it before retrying.`);
+}
+
+async function isAncestor(path: string, commit: string, tip: string): Promise<boolean> {
+  try {
+    await git(path, ["merge-base", "--is-ancestor", commit, tip]);
+    return true;
+  } catch (error) {
+    if (error instanceof GitError && error.code === 1) return false;
+    throw error;
+  }
 }
 
 export async function requirePlanningDocs(path: string, commit: string, tip: string) {

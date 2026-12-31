@@ -1,16 +1,22 @@
 import { canStartRun } from "./spec-rules.ts";
+import type { Effort } from "./effort.ts";
 import { applyEvent, queuedRecord, runKey, runLabel, type RunRecord, type RunTicket } from "./run-record.ts";
-import { MAX_ISSUES_CAP, SPEC_STOPPED, type SpecPr, type TingTicket } from "./ting.ts";
+import { MAX_ISSUES_CAP, SPEC_STOPPED, type CarryOn, type SpecPr, type TingTicket } from "./ting.ts";
 
-export type Target = { pullRequests: "spec" | "ticket"; project: string; repository: string; githubToken: string; tracker: { kind: "ting"; item: TingTicket; id: number; specThread: string | null } | { kind: "github" } | { kind: "markdown"; directory: string; baseBranch: string } };
-export type Job = Target & RunTicket & { manager?: object; notes: string | null; specPr: SpecPr | null; reviewOnly?: RunRecord; /** The run whose saved publication this one finishes. */ resume?: RunRecord; resolveTarget?: () => SpecPr; from?: string; /** The merged branch, for a re-review that has no spec PR target. */ trunk?: string };
+export type Target = { pullRequests: "spec" | "ticket"; project: string; repository: string; githubToken: string; tracker: { kind: "ting"; item: TingTicket; id: number; specThread: string | null; /** The ticket's own, or null to follow the setting. */ effort: Effort | null } | { kind: "github" } | { kind: "markdown"; directory: string; baseBranch: string } };
+export type Job = Target & RunTicket & { manager?: object; notes: string | null; specPr: SpecPr | null; reviewOnly?: RunRecord; /** The run whose saved publication this one finishes. */ resume?: RunRecord; /** The unfinished run to continue in its own thread and worktree. `after`: see `CarryOn`. */ carryOn?: RunRecord & Pick<CarryOn, "after">; resolveTarget?: () => SpecPr; /** The merged branch, for a re-review that has no spec PR target. */ trunk?: string; /** The user starts it however few tokens are left. */ anyway?: boolean;
+  /** Whether it has to stay in line although a slot is free, given what runs now. Only a job that starts new work has it, and pausing the spec takes that out of the line. */ waits?(running: Job[]): boolean };
 export const jobKey = (project: string, t: RunTicket) => `${project}:${runKey(t)}`;
 
 type Operations = {
   save(record: RunRecord): Promise<void>;
   execute(job: Job, signal: AbortSignal): Promise<void>;
+  /** Ends the work in a builder's thread, if there is any. */
+  stopWorker?(threadId: string): Promise<void>;
   notifyStopped?(threadId: string, ticket: string): Promise<void>;
   completed?(job: Job): void;
+  /** Ask again what is left for the accounts that build these projects. New work in line may have to wait for that. */
+  readTokens?(projects: string[]): Promise<unknown>;
   slotsChanged(): void;
   onError(error: unknown): void;
 };
@@ -42,10 +48,11 @@ export function createRunQueue(ops: Operations) {
     }
     const queuedAt = Date.now();
     const record = queuedRecord(job.project, job, job.notes, new Date(queuedAt).toISOString());
-    const previous = job.reviewOnly ?? job.resume;
+    if (job.anyway) record.anyway = true;
+    const previous = job.reviewOnly ?? job.resume ?? job.carryOn;
     if (previous) {
-      const { rounds, baseCommit, implementer, branch } = previous;
-      Object.assign(record, { rounds, baseCommit, implementer, branch });
+      const { rounds, baseCommit, implementer, branch, effort } = previous;
+      Object.assign(record, { rounds, baseCommit, implementer, branch, effort });
     }
     // A GitHub retry must keep needs-human until its notes have been saved.
     const saved = ops.save(record).then(async () => {
@@ -73,17 +80,36 @@ export function createRunQueue(ops: Operations) {
     }
   }
 
+  const running = () => [...active.values()].map(a => a.job);
+  /** A new job would start at once: a slot is free, and nobody in line can take it. */
+  const hasRoom = () => active.size < MAX_ISSUES_CAP && [...pending.values()].every(({ job }) => job.waits?.(running()));
+  /** Whether this ticket's new work has yet to get a slot. */
+  const inLine = (project: string, t: RunTicket) => !!pending.get(jobKey(project, t))?.job.waits;
+
+  async function readTokens() {
+    const projects = new Set([...pending.values()].flatMap(({ job }) => job.waits ? [job.project] : []));
+    if (projects.size) await ops.readTokens?.([...projects]);
+  }
+  /** Start what no longer has to wait. Call when something that `waits` looks at can have changed. */
+  async function startWaiting() {
+    await readTokens();
+    pump();
+  }
+
   function pump() {
     // Keep insertion order even if concurrent saves finish out of order.
     for (const [key, { job, queuedAt, ready, stopping }] of pending) {
       if (stopping) continue;
       if (!ready || active.size >= MAX_ISSUES_CAP) break;
+      if (job.waits?.(running())) continue;
       if (job.specPr && [...active.values()].some(({ job: other }) =>
         !(job.resolveTarget && other.resolveTarget && job.spec === other.spec) &&
         other.repository.toLowerCase() === job.repository.toLowerCase() && other.specPr?.branch === job.specPr?.branch)) continue;
       pending.delete(key);
       const controller = new AbortController();
-      const done = ops.execute(job, controller.signal).catch(ops.onError).finally(() => {
+      const done = ops.execute(job, controller.signal).catch(ops.onError).finally(async () => {
+        // The slot is free once it is known whether the ones in line may have it.
+        if (!disposed) await readTokens().catch(ops.onError);
         active.delete(key);
         if (!disposed) ops.completed?.(job);
         ops.slotsChanged();
@@ -109,6 +135,9 @@ export function createRunQueue(ops: Operations) {
     if (!entry) return active.get(key)?.controller.abort(reason);
     // Reserve the key until the stopped record is durable, including during an initial save.
     return entry.stopping ??= entry.saved.then(async (r) => {
+      // The user's answer already set this builder to work, before its run got a slot.
+      const builder = entry.job.carryOn?.implementer;
+      if (builder) await ops.stopWorker?.(builder.threadId);
       await ops.save(applyEvent(r, { type: "done", outcome: { kind: "stopped" } }, new Date().toISOString()));
       const managed = entry.job.specPr?.managed;
       if (managed && !reason) await ops.notifyStopped?.(managed.threadId, entry.job.ticket);
@@ -131,5 +160,5 @@ export function createRunQueue(ops: Operations) {
   }
 
   const queued = () => [...pending.values()].map((entry) => entry.job);
-  return { enqueue, isBusy, active, queued, specRun, stopSpec, stopJob, stopAll, dispose };
+  return { enqueue, startWaiting, hasRoom, inLine, isBusy, active, queued, specRun, stopSpec, stopJob, stopAll, dispose };
 }

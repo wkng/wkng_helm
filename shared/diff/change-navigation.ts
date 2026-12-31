@@ -3,8 +3,6 @@
 // (`context`, `change-addition`, `change-deletion`, …); a change starts where a
 // change line follows a non-change line.
 
-const STICKY_HEADER_PX = 34;
-
 function lineRoots(section: Element): ParentNode[] {
   const roots: ParentNode[] = [section];
   for (const el of section.querySelectorAll("*")) {
@@ -29,9 +27,10 @@ function changeStarts(section: Element): Element[] {
 /**
  * Scroll offset of the next (`direction` 1) or previous (-1) change, or null.
  * A section whose patch has not rendered yet counts as one change at its top,
- * so F7 walks into it and the lazy loader fills it in.
+ * so F7 walks into it and the lazy loader fills it in. `headerPx` is the height
+ * of the sticky file header the change must stay clear of.
  */
-export function nextChangeOffset(scroller: HTMLElement, direction: 1 | -1): number | null {
+export function nextChangeOffset(scroller: HTMLElement, direction: 1 | -1, headerPx: number): number | null {
   const scrollerTop = scroller.getBoundingClientRect().top;
   const offsets: number[] = [];
   for (const section of scroller.querySelectorAll<HTMLElement>("section[data-path]")) {
@@ -42,7 +41,7 @@ export function nextChangeOffset(scroller: HTMLElement, direction: 1 | -1): numb
       continue;
     }
     for (const start of starts) {
-      offsets.push(start.getBoundingClientRect().top - scrollerTop + scroller.scrollTop - STICKY_HEADER_PX);
+      offsets.push(start.getBoundingClientRect().top - scrollerTop + scroller.scrollTop - headerPx);
     }
   }
   const current = scroller.scrollTop;

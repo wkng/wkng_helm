@@ -1,14 +1,17 @@
-import { executionSchema, specialistConfig } from "./execution-skills.ts";
+import { tokens } from "./tokens.ts";
+import { executionSchema, skillName, specialistConfig } from "./execution-skills.ts";
 // RPC contract between the Ting page (app.tsx) and the server. The app imports only its type.
 import { defineRpcContract } from "@get-bb/plugin-sdk";
-import { specPull, deletion, linkedPlanShape, specInput, ticketInput as sharedTicketInput, storedSpec, storedTicket } from "./backlog.ts";
+import { approvedText, specPull, deletion, linkedPlanShape, specInput, ticketInput as sharedTicketInput, storedSpec, storedTicket } from "./backlog.ts";
 import { draft, grillSkill, grillingEntry } from "./drafts.ts";
 import { z } from "zod";
 import { searchHit, specDetail, specSummary, ticketDetail } from "./board.ts";
-import { evidenceMode, evidenceView } from "./evidence-model.ts";
+import { evidenceMode, evidenceView, specEvidence } from "./evidence-model.ts";
 import { ticketCode } from "./code.ts";
 import { ghAccount } from "./gh-accounts.ts";
-import { runRecordShape } from "./run-record.ts";
+import { lookLine, runRecordShape } from "./run-record.ts";
+import { fileChange } from "./file-change.ts";
+import { columns, marks, specStates } from "./states.ts";
 
 const relativeDir = z
   .string()
@@ -58,6 +61,7 @@ export const draftTag = (input: { threadId: string }) => [`draft:${input.threadI
 export const draftsTag = (input: { project: string }) => [`drafts:${input.project}`];
 export const runsTag = (input: { project: string }) => [`runs:${input.project}`];
 export const slotsTag = "slots";
+export const evidenceTag = "evidence";
 
 /**
  * A ticket's run; `interrupted` when it never finished because the plugin reloaded. A GitHub run has
@@ -66,18 +70,79 @@ export const slotsTag = "slots";
 export const runView = runRecordShape.extend({ interrupted: z.boolean() });
 const fileStat = z.object({ path: z.string(), additions: z.number(), deletions: z.number() });
 
+/** `locked`: why the switch cannot be changed now. */
+const skillSwitch = z.object({ on: z.boolean(), locked: z.string().nullable() });
+const skillRow = z.object({ name: z.string(), description: z.string().nullable(), missing: z.boolean(), note: z.string().nullable(), implement: skillSwitch, review: skillSwitch });
+export type SkillRow = z.infer<typeof skillRow>;
+
+/** How many tickets of a spec run at once at most. */
+export const MAX_PARALLEL = 3;
+
+const changesOfTicket = z.discriminatedUnion("kind", [
+  /** Being built: bb's Git plugin compares the worktree with `base`. */
+  z.object({ kind: z.literal("worktree"), environmentId: z.string(), base: z.string() }),
+  z.object({ kind: z.literal("commits"), files: z.array(fileChange), look: z.array(lookLine) }),
+  /** Published, but its own part can't be told from the rest of the pull request. */
+  z.object({ kind: z.literal("unsaved"), reason: z.string() }),
+  z.object({ kind: z.literal("none") }),
+]);
+export type ChangesOfTicket = z.infer<typeof changesOfTicket>;
+/** One group per ticket, in the order they were published. `ticket: null` holds what no ticket made. */
+const changesOfSpec = z.object({ groups: z.array(z.object({ ticket: z.number().nullable(), repository: z.string(), files: z.array(fileChange), look: z.array(lookLine) })) });
+export type ChangesOfSpec = z.infer<typeof changesOfSpec>;
+
+/** `ticket`: null for a final reviewer. `review`: this thread's review is on the ticket's review page. */
+const workerRow = z.object({ spec: z.number(), ticket: z.number().nullable(), line: z.string(), review: z.boolean() });
+export type WorkerRow = z.infer<typeof workerRow>;
+
+/** `refused`: the ticket stays where it is. `thread`: where the user answers what it waits for. `seen`: the `standing` that the reason is about. The other two are for the user to go on with. */
+const moved = z.discriminatedUnion("kind", [
+  z.object({ kind: z.literal("moved") }),
+  z.object({ kind: z.literal("refused"), reason: z.string(), thread: z.string().nullable(), seen: z.string() }),
+  z.object({ kind: z.literal("fewTokens") }),
+  z.object({ kind: z.literal("requestChanges") }),
+]);
+export type Moved = z.infer<typeof moved>;
+
 export const rpcContract = defineRpcContract({
   /** The gh accounts logged in on this Mac; the active one is what gh and git over HTTPS use. */
   backlog: {
     input: z.null(),
-    output: z.array(storedSpec.extend({ manager: z.object({ paused: z.boolean(), limit: z.number(), message: z.string(), remaining: z.number() }).nullable(), pulls: z.array(specPull), tickets: z.array(storedTicket.extend({ running: z.boolean(), result: z.string().nullable() })) })),
+    output: z.array(storedSpec.extend({ /** The user approved this exact text. */ approved: z.boolean(), /** The text the user approved, once the spec says something else. */ oldText: approvedText.nullable(), manager: z.object({ paused: z.boolean(), halted: z.enum(["user", "blocked"]).nullable(), haltedAt: z.string().nullable(), limit: z.number(), message: z.string(), anyway: z.boolean(), remaining: z.number(), /** The tickets it has yet to start. */ queue: z.array(z.number()) }).nullable(), pulls: z.array(specPull),
+      state: z.object({ state: z.enum(specStates), line: z.string(), at: z.string().optional() }),
+      /** What the final review asked for was closed without a fix, so the user has to accept that. */
+      reviewTurnedDown: z.boolean(),
+      /** The PRs that ship the spec. `pulls` holds only the ones linked to it. */
+      pullRequests: z.array(z.object({ url: z.string(), repository: z.string(), number: z.number(), state: z.enum(["open", "merged", "closed"]), mergedAt: z.string().nullable(),
+        checks: z.enum(["passing", "failing", "pending", "unknown", "unreadable"]), failing: z.array(z.string()), total: z.number().nullable(), conflict: z.boolean().nullable(), fixTicket: z.number().nullable(), changesRequested: z.boolean(), /** Which comments came with requested changes, also from people who can't hold up the spec. Agents read this too, so what they say is not here. */ comments: z.array(z.string()) })),
+      /** The PR a person has to do something about, while the spec needs them for that. */
+      pullForUser: z.string().nullable(),
+      /** The ticket that the spec's line names, while the spec needs the user for it. */
+      ticketForUser: z.number().nullable(),
+      /** `report`: the last one, while something it found is not solved. */
+      finalReview: z.object({ passed: z.boolean(), startedAt: z.string().nullable(), report: z.string().nullable() }).nullable(),
+      /** The tickets of a spec that is ready to merge whose evidence nobody has published. */
+      unpublishedEvidence: z.array(z.number()),
+      /** A check that would catch a kind of bug that reviews of this merged spec found more than once. Null once the user has answered. */
+      suggestion: z.object({ times: z.number(), what: z.string() }).nullable(),
+      tickets: z.array(storedTicket.extend({ approved: z.boolean(), running: z.boolean(), result: z.string().nullable(), repository: z.string().nullable(), unmerged: z.string().nullable(), /** What is left for the account that would build it. Null while Ting does not know. */ tokens: tokens.nullable(), /** It waits in line, and too few tokens are left to start it. */ heldByTokens: z.boolean(),
+        /** Who asked for changes in it after it was Done, until it passes again. */ sentBackBy: z.enum(["user", "github"]).nullable(),
+        run: runRecordShape.pick({ phase: true, outcome: true }).extend({ rounds: z.number(), since: z.string().nullable(), /** The builder. */ thread: z.string().nullable(), bugs: z.number().nullable(), /** The builder's thread can take a new review. */ reviewable: z.boolean() }).nullable(),
+        state: z.object({ column: z.enum(columns), line: z.string().nullable(), waitsFor: z.number().nullable(), mark: z.enum(marks).nullable(), since: z.string().optional() }) })) })),
     tags: () => ["backlog"],
   },
   manageSpec: { input: z.object({
     id: z.number().int().positive(), revision: z.number().int().positive(),
-    action: z.enum(["next", "start", "pause", "stop"]), limit: z.number().int().min(1).max(3),
+    /** `continue`: go on although few tokens are left. */ action: z.enum(["next", "start", "continue", "pause", "stop"]), limit: z.number().int().min(1).max(MAX_PARALLEL),
     tickets: z.array(z.object({ id: z.number().int().positive(), revision: z.number().int().positive() })),
   }), output: z.null() },
+  /** Stop a spec's work for good, or until it is brought back. `dropSpec` is for markdown specs. */
+  dropBacklogSpec: { input: z.object({ id: z.number().int().positive() }).strict(), output: z.null() },
+  /** Go on with a spec that was dropped. */
+  bringBack: { input: z.object({ id: z.number().int().positive() }).strict(), output: z.null() },
+  /** Make the suggested check a ticket in a new spec. Returns that spec. */
+  acceptSuggestion: { input: z.object({ id: z.number().int().positive() }).strict(), output: z.number() },
+  declineSuggestion: { input: z.object({ id: z.number().int().positive() }).strict(), output: z.null() },
   linkSpecPr: { input: z.object({ id: z.number().int().positive(), revision: z.number().int().positive(),
     project: projectId, url: z.string().max(512) }).strict(), output: specPull },
   deleteBacklogItem: { input: deletion, output: z.null() },
@@ -86,10 +151,15 @@ export const rpcContract = defineRpcContract({
   planSpec: { input: z.object({ id: z.number().int().positive(), project: projectId, skill: grillSkill.optional() }), output: z.string() },
   evidence: { input: ticketInput, output: evidenceView, tags: k => ["evidence:" + k.project, trackersTag, ...boardTag(k)] },
   captureEvidence: { input: ticketInput, output: z.null() },
-  publishEvidence: { input: ticketInput.extend({ digest: z.string().regex(/^[a-f0-9]{64}$/) }), output: z.null() },
+  /** Publishing is not here: only the user's click on the page may do that, see `publish-evidence` in backlog-service.ts. */
+  specEvidence: { input: z.object({ id: z.number().int().positive() }).strict(), output: specEvidence, tags: () => [evidenceTag, trackersTag, "backlog"] },
   syncTicket: { input: z.object({ id: z.number().int().positive() }), output: z.string() },
   runTicket: { input: z.object({ id: z.number().int().positive(), revision: z.number().int().positive() }), output: z.null() },
+  /** The same, once the user has said yes to starting it with few tokens left. */
+  runTicketAnyway: { input: z.object({ id: z.number().int().positive(), revision: z.number().int().positive() }), output: z.null() },
   reReview: { input: ticketInput, output: z.null() },
+  /** Move a ticket to another column. `from`: where the user saw it. Whether that is allowed is decided here, for dragging and for buttons. */
+  moveTicket: { input: z.object({ id: z.number().int().positive(), revision: z.number().int().positive(), from: z.enum(columns), to: z.enum(columns) }), output: moved },
   stopTicket: { input: z.object({ id: z.number().int().positive() }), output: z.null() },
   githubAccounts: {
     input: z.null(),
@@ -125,8 +195,30 @@ export const rpcContract = defineRpcContract({
     input: z.object({ project: projectId }).strict(),
     output: z.object({ defaults: executionSchema, skills: z.array(z.object({
       name: z.string(), description: z.string().nullable(), providers: z.array(z.string()),
-    })), specialists: z.array(z.string()) }),
+    })) }),
   },
+  /** The skills workers can use in a project, and the ones it chose, with what each is used for. */
+  skills: {
+    input: z.object({ project: projectId }).strict(),
+    output: z.object({ skills: z.array(skillRow), /** The skill that adds other skills is installed. */ canAdd: z.boolean() }),
+    tags: () => [trackersTag],
+  },
+  chooseSkill: {
+    input: z.object({ project: projectId, name: skillName, stage: z.enum(["implement", "review"]), on: z.boolean() }).strict(),
+    output: z.null(),
+  },
+  /** What using this project's skills in all projects would change. */
+  skillsForAll: {
+    input: z.object({ project: projectId }).strict(),
+    output: z.object({
+      digest: z.string(),
+      /** `own`: what the project chose itself. `leftOut`: what it cannot use. */
+      projects: z.array(z.object({ id: z.string(), name: z.string(), own: z.array(z.string()), leftOut: z.array(z.string()) })),
+      notSetUp: z.array(z.string()), unread: z.array(z.string()),
+    }),
+    tags: () => [trackersTag],
+  },
+  useSkillsInAll: { input: z.object({ project: projectId, digest: z.string() }).strict(), output: z.null() },
   setTracker: {
     input: z.object({ project: projectId, tracker: trackerConfig }).strict(),
     output: z.null(),
@@ -155,9 +247,24 @@ export const rpcContract = defineRpcContract({
   code: {
     input: ticketInput,
     output: ticketCode,
-    tags: input => /^T-\d+$/.test(input.ticket) ? ["backlog", ...boardTag(input)] : boardTag(input),
+    tags: boardTag,
   },
-  /** Path → the blob the user marked Viewed. Its own query, so a mark doesn't re-read the diff. */
+  /** What one of Ting's own tickets changed. */
+  ticketChanges: {
+    input: z.object({ ticket: z.number().int().positive(), ignoreWhitespace: z.boolean() }).strict(),
+    output: changesOfTicket,
+    tags: () => ["backlog"],
+  },
+  /** What all tickets of a spec changed together. */
+  specChanges: {
+    input: z.object({ spec: z.number().int().positive(), ignoreWhitespace: z.boolean() }).strict(),
+    output: changesOfSpec,
+    tags: () => ["backlog"],
+  },
+  /**
+   * Path → the blob the user marked Viewed. Its own query, so a mark doesn't re-read the diff.
+   * Ting's own specs keep one list per spec, under ticket "code" and with paths like `T-4/src/a.ts`.
+   */
   viewed: {
     input: ticketInput,
     output: z.record(z.string(), z.string()),
@@ -210,7 +317,7 @@ export const rpcContract = defineRpcContract({
   /** Mark files Viewed (or not) at the version the Code tab showed. */
   markViewed: {
     input: ticketInput.extend({
-      files: z.array(z.object({ path: z.string().min(1).max(1000), blob: z.string().regex(/^[0-9a-f]{40}$/) })).min(1).max(300),
+      files: z.array(z.object({ path: z.string().min(1).max(1100), blob: z.string().regex(/^[0-9a-f]{40}$/) })).min(1).max(300),
       viewed: z.boolean(),
     }),
     output: z.null(),
@@ -255,11 +362,12 @@ export const rpcContract = defineRpcContract({
     input: ticketInput,
     output: z.object({ threadId: z.string() }),
   },
-  /** The idea a thread is grilling, or null for any other thread. */
+  /** What the row at the top of a thread shows: the idea it is grilling, the spec it plans or what it built or reviewed. Null for any other thread. */
   draft: {
     input: z.object({ threadId: z.string().min(1).max(100) }).strict(),
-    output: z.union([draft, z.object({ shared: linkedPlanShape.extend({ idle: z.boolean() }) })]).nullable(),
-    tags: input => [...draftTag(input), "backlog"],
+    output: z.union([draft, z.object({ shared: linkedPlanShape.extend({ idle: z.boolean() }) }), z.object({ worker: workerRow })]).nullable(),
+    // Most threads have nothing to do with Ting, and they must not ask again each time a ticket changes.
+    tags: (input, row) => [...draftTag(input), ...(row && ("shared" in row || "worker" in row) ? ["backlog"] : [])],
   },
   /** Managed markdown specs and unfinished GitHub ideas, newest first. */
   drafts: {

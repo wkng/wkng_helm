@@ -2,7 +2,7 @@
 // Colours are bb's semantic variables, which TingRoot sets to the Paper tokens in dark mode.
 // The --ting-* variables exist only in dark mode; each use names its light-mode fallback.
 import { experimental_useCodeTheme } from "@get-bb/plugin-sdk/app";
-import type { ButtonHTMLAttributes, ReactNode } from "react";
+import type { ButtonHTMLAttributes, KeyboardEvent, ReactNode } from "react";
 import { cn } from "@/lib/utils";
 import type { Status } from "./status";
 import { tingThemeVars } from "./theme";
@@ -102,6 +102,11 @@ export function TingRoot({ className, children }: { className?: string; children
       {children}
     </div>
   );
+}
+
+/** For a dialog's `onKeyDown`: bb leaves the page on Escape, which should only close the dialog. */
+export function keepEscape(e: KeyboardEvent) {
+  if (e.key === "Escape") e.stopPropagation();
 }
 
 type ButtonLook = { variant: "primary" | "secondary" | "ghost"; size?: "md" | "sm" };

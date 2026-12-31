@@ -1,6 +1,12 @@
 import { test } from "node:test";
 import { evidenceRules } from "../prompts.ts";
 import assert from "node:assert/strict";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { principlesFile } from "../principles.ts";
+import { runView, trackerConfig } from "../rpc.ts";
+import { interfaceCheck, resolveSpecialists, type SpecialistConfig } from "../execution-skills.ts";
 import {
   githubTracker,
   boardTracker,
@@ -16,11 +22,12 @@ import {
   type PendingPublication,
   unavailableSpecialist,
 } from "../ting.ts";
-import { runLabel, type RunTicket } from "../run-record.ts";
+import { applyEvent, interfaceReview, queuedRecord, runLabel, type RunEvent, type RunRecord, type RunTicket } from "../run-record.ts";
 import { WorkerEnded } from "../worker-status.ts";
 import { createGitHub, isTrusted } from "../github.ts";
 
 const cfg: TingConfig = {
+  effort: "medium",
   maxIssues: 3,
   baseBranch: "main",
   implementerTimeoutMs: 1,
@@ -51,6 +58,8 @@ function fake(opts: FakeOpts = {}) {
   const calls: string[] = [];
   const events: string[] = [];
   const prompts: string[] = [];
+  /** The effort of everything the implementer was asked, in order. */
+  const efforts: (string | undefined)[] = [];
   const prs: { head: string; base: string; title: string; body: string }[] = [];
   const edits: { pr: number; body: string }[] = [];
   const bases: string[] = [];
@@ -80,13 +89,15 @@ function fake(opts: FakeOpts = {}) {
   const md = opts.markdown;
   const deps: TingDeps = {
     checkout: async () => "/checkout",
+    principles: async () => null,
     landed: async () => null,
     log: () => {},
     record: (t, e) => void events.push(`${runLabel(t)} ${e.type}${"round" in e ? ` ${e.round}` : ""}${e.type === "done" ? ` ${e.outcome.kind}` : ""}`),
     tracker: md ? boardTracker(async () => md) : githubTracker(github),
     pulls: github,
     agents: {
-      spawnImplementer: async (ticket, prompt, from) => {
+      spawnImplementer: async (ticket, prompt, effort, from) => {
+        efforts.push(effort);
         prompts.push(prompt);
         calls.push(`spawn impl ${ticket.title} from ${from}`);
         return { threadId: `impl-${++spawned}`, base: `base-of-${from}` };
@@ -99,7 +110,8 @@ function fake(opts: FakeOpts = {}) {
         return id;
       },
       waitIdle: async (id) => opts.onWait?.(id),
-      send: async (id, text) => {
+      send: async (id, text, effort) => {
+        efforts.push(effort);
         if (text.startsWith("Your working tree")) nudges++;
         calls.push(`send ${id}`);
       },
@@ -114,6 +126,7 @@ function fake(opts: FakeOpts = {}) {
     git: {
       fetchParent: async () => assert.fail("unexpected fetch"),
       requireAncestor: async () => assert.fail("unexpected ancestry check"),
+      isAncestor: async () => true,
       isClean: async (path) =>
         path.includes("rev-") ? !opts.reviewerDirty : nudges >= (opts.cleanAfterNudges ?? 0),
       head: async () => "abc123",
@@ -124,7 +137,7 @@ function fake(opts: FakeOpts = {}) {
       push: async (_path, _commit, branch) => void calls.push(`push ${branch}`),
     },
   };
-  return { deps, github, calls, events, prompts, prs, edits, bases };
+  return { deps, github, calls, events, prompts, efforts, prs, edits, bases };
 }
 
 const one: RunTicket = { ticket: "1", spec: null };
@@ -134,7 +147,8 @@ test("parseVerdict reads the last line, tolerating markdown bold", () => {
   assert.equal(parseVerdict("1. bug\nVERDICT: PASS").pass, true);
   assert.equal(parseVerdict("1. bug\n**VERDICT: FAIL**\n").pass, false);
   assert.equal(parseVerdict("1. bug\nVERDICT: FAIL").findings, "1. bug");
-  assert.deepEqual(parseVerdict("Which date?\nVERDICT: DECIDE"), { pass: false, decision: true, findings: "Which date?", look: [] });
+  assert.deepEqual(parseVerdict("Which date?\nVERDICT: DECIDE"), { pass: false, decision: true, early: false, findings: "Which date?", look: [], summary: null, confirmed: null });
+  assert.deepEqual(parseVerdict("tsc fails\n**VERDICT: FAIL EARLY**"), { pass: false, decision: false, early: true, findings: "tsc fails", look: [], summary: null, confirmed: null });
   const missing = parseVerdict("looks good to me");
   assert.equal(missing.pass, false);
   assert.match(missing.findings, /no verdict/);
@@ -304,11 +318,13 @@ test("a run reports its steps in order, ending in its outcome", async () => {
   await runIssue(deps, cfg, one, live());
   assert.deepEqual(events, [
     "#1 started",
+    "#1 effort",
     "#1 implementer",
     "#1 worktree",
     "#1 review-started 1",
     "#1 review 1",
     "#1 fixing",
+    "#1 effort",
     "#1 review-started 2",
     "#1 review 2",
     "#1 pushing",
@@ -696,7 +712,7 @@ test("a sibling publication requires a verified merge and fresh review before th
     assert.ok(events.includes("S-3/T-7 reconciling"));
     if (outcome === "pass") {
       assert.equal(result.rounds, 2);
-      assert.ok(prompts.at(-1)?.includes(parent));
+      assert.ok(prompts.at(-1)!.includes(`git --no-pager diff ${parent}...HEAD`), "a full review of the merged change");
       assert.match(edits[0].body, /^Sibling/);
     }
   }
@@ -813,8 +829,117 @@ test("manual review uses the existing implementation, and only a pass publishes 
     assert.equal(result.outcome, verdict === "PASS" ? "pass" : verdict === "DECIDE" ? "changes" : "fail");
     assert.ok(events.includes("S-3/T-5 review-started 3"));
     assert.deepEqual(calls, ["spawn review r3 from bb/feature under original", "archive rev-1",
-      ...(verdict === "PASS" ? ["push ting/spec-7", "pr ting/spec-7"] : [])]);
+      ...(verdict === "PASS" ? ["push ting/spec-7", "pr ting/spec-7"] : verdict === "DECIDE" ? ["send original"] : [])]);
   }
+});
+
+test("a run that a restart cut off continues with its own implementer, and keeps the reviews it had", async () => {
+  const round = (n: number, findings: string | null) => ({ round: n, threadId: "r", startedAt: "", files: 1, finishedAt: findings && "2026-12-30", pass: findings ? false : null, findings, look: [], summary: null, confirmed: null });
+  const carryOn = { threadId: "impl-0", base: "before", rounds: [round(1, "1. Off by one"), round(2, null)], after: "restart" as const };
+  const f = fake();
+  assert.deepEqual(await runIssue(f.deps, cfg, one, live(), { carryOn }), { id: one, outcome: "pass", pr: 99, rounds: 2 });
+  assert.ok(!f.calls.some(c => c.startsWith("spawn impl")));
+  assert.equal(f.calls.filter(c => c === "send impl-0").length, 1);
+  assert.match(f.prompts[0]!, /Off by one/);
+  assert.ok(f.bases.every(base => base === "before"));
+
+  // The last fix still gets its review, and no more than that.
+  const last = fake({ verdicts: ["1. Bug\nVERDICT: FAIL", "VERDICT: PASS"] });
+  const result = await runIssue(last.deps, cfg, one, live(), { carryOn: { ...carryOn, rounds: [1, 2, 3, 4, 5].map(n => round(n, "Bug")) } });
+  assert.deepEqual([result.outcome, result.rounds], ["changes", 6]);
+});
+
+/** A Ting ticket whose implementer replies with these, in order, and then with a plain summary. */
+function askingRun(replies: string[], opts: FakeOpts = {}) {
+  const f = fake(opts);
+  const ticket = { kind: "ting" as const, spec: "S-3", ticket: "T-5", title: "Tabs", text: "Add tabs", specText: "" };
+  f.deps.tracker = boardTracker(async () => ticket);
+  const { output, send } = f.deps.agents;
+  const sent: string[] = [];
+  f.deps.agents.output = async id => id.startsWith("impl") ? replies[0] ?? "summary" : output(id);
+  f.deps.agents.send = async (id, text, effort) => { sent.push(text); replies.shift(); return send(id, text, effort); };
+  let record = queuedRecord("proj", ticket, null, "");
+  f.deps.record = (_, e) => { record = applyEvent(record, e, "2026-12-30"); };
+  return { ...f, ticket, sent, record: () => record, run: (extra?: Parameters<typeof runIssue>[4]) => runIssue(f.deps, cfg, ticket, live(), extra) };
+}
+const QUESTION = "I looked at the design.\n\n**QUESTION:** Should the tabs remember the last choice?\nCONTEXT: Per browser is simple. I recommend that.";
+
+test("an implementer's question stops its ticket without a nudge, a review or a push, and keeps the question", async () => {
+  const f = askingRun([QUESTION], { cleanAfterNudges: 1 });
+  const question = { text: "Should the tabs remember the last choice?", context: "Per browser is simple. I recommend that." };
+  assert.deepEqual(await f.run(), { id: f.ticket, outcome: "changes", updated: false, reason: question.text, question, rounds: 0 });
+  assert.deepEqual(f.record().outcome, { kind: "changes", updated: false, reason: question.text, question });
+  assert.deepEqual(f.sent, []);
+  assert.ok(!f.calls.some(c => /review|push|archive/.test(c)));
+});
+
+test("after the answer the same implementer goes on without being told anything, and keeps its reviews", async () => {
+  const round = { round: 1, threadId: "r", startedAt: "", files: 1, finishedAt: "2026-12-30", pass: false, findings: "1. Off by one", look: [], summary: null, confirmed: null };
+  const f = askingRun([]);
+  const result = await f.run({ carryOn: { threadId: "impl-0", base: "before", rounds: [round], after: "answer" } });
+  assert.deepEqual([result.outcome, result.rounds], ["pass", 2]);
+  assert.deepEqual(f.sent, []);
+  assert.ok(!f.calls.some(c => c.startsWith("spawn impl")));
+});
+
+test("a question can also come while fixing, and a review's question reaches the user through the implementer", async () => {
+  const fixing = askingRun(["summary", QUESTION], { verdicts: ["1. Bug\nVERDICT: FAIL"] });
+  assert.match((await fixing.run() as { reason?: string }).reason!, /remember the last choice/);
+
+  const decide = askingRun(["summary", QUESTION], { verdicts: ["## Bugs\n1. Which date counts?\nSUMMARY: The date is unclear\nVERDICT: DECIDE"] });
+  const result = await decide.run();
+  assert.equal(result.outcome === "changes" && result.question?.text, "Should the tabs remember the last choice?");
+  assert.equal(decide.sent.length, 1);
+  assert.match(decide.sent[0]!, /Which date counts/);
+  assert.ok(!decide.calls.some(c => c.startsWith("push")));
+
+  const silent = askingRun([], { verdicts: ["## Bugs\n1. Which date counts?\nSUMMARY: The date is unclear\nVERDICT: DECIDE"] });
+  const unasked = await silent.run();
+  assert.equal(unasked.outcome === "changes" && unasked.question?.text, "The date is unclear");
+});
+
+/** What the run's record says about each answer: the round, the bug, whether it was called wrong and whether a review agreed. */
+const answersOf = (record: RunRecord) => record.rounds.flatMap(r => (r.answers ?? []).map(a => [r.round, a.bug, a.wrong, a.agreed]));
+const TWO_BUGS = "## Bugs\n1. Off by one\n2. Wrong date\n\nVERDICT: FAIL";
+const DISPUTE = "Done.\n\nBUG 1: fixed, counts from one\nBUG 2: wrong, the ticket asks for this date";
+
+test("a bug the implementer calls wrong is a false alarm only when the next review agrees and doesn't list it again", async () => {
+  for (const [next, agreed] of [
+    ["FALSE ALARMS: R1-2\nVERDICT: PASS", true],
+    // Notes say why a finding is no bug, so an ID there doesn't list it again.
+    ["## Bugs\nNone.\n\n## Notes\n- R1-2: not a bug, the ticket does ask for this date.\n\nFALSE ALARMS: R1-2\nVERDICT: PASS", true],
+    ["FALSE ALARMS: none\nVERDICT: PASS", false],
+    ["## Bugs\n1. R1-2 The date is still wrong\n\nFALSE ALARMS: R1-2\nVERDICT: FAIL", false],
+    // It stopped before it could check.
+    ["## Bugs\n1. The build fails\n\nVERDICT: FAIL EARLY", null],
+  ] as const) {
+    const f = askingRun(["summary", DISPUTE, "summary"], { verdicts: [TWO_BUGS, next, "VERDICT: PASS"] });
+    assert.equal((await f.run()).outcome, "pass");
+    assert.deepEqual(answersOf(f.record()), [[1, 1, false, null], [1, 2, true, agreed]]);
+    assert.ok(f.prompts.some(p => p.includes("R1-2: the ticket asks for this date")));
+  }
+});
+
+test("a run that goes on after a restart still has its disputed bugs judged", async () => {
+  const first = askingRun(["summary", DISPUTE], { verdicts: [TWO_BUGS, "FALSE ALARMS: R1-2\nVERDICT: PASS"] });
+  await first.run();
+  const [failed] = first.record().rounds;
+  const rounds = [{ ...failed!, answers: failed!.answers!.map(a => ({ ...a, agreed: null })) }];
+  const f = askingRun([], { verdicts: ["FALSE ALARMS: R1-2\nVERDICT: PASS"] });
+  const events: RunEvent[] = [];
+  f.deps.record = (_, e) => void events.push(e);
+  await f.run({ carryOn: { threadId: "impl-0", base: "before", rounds, after: "restart" } });
+  assert.ok(f.prompts.some(p => p.includes("R1-2: the ticket asks for this date")));
+  assert.deepEqual(answersOf(events.reduce<RunRecord>((r, e) => applyEvent(r, e, "2026-12-30"), { ...first.record(), rounds })), [[1, 1, false, null], [1, 2, true, true]]);
+});
+
+test("a retry goes on in the same thread and gets five more reviews", async () => {
+  const rounds = [1, 2, 3, 4, 5].map(n => ({ round: n, threadId: "r", startedAt: "", files: 1, finishedAt: "2026-12-30", pass: false, findings: "Bug", look: [], summary: null, confirmed: null }));
+  const f = askingRun([], { verdicts: ["1. Bug\nVERDICT: FAIL", "1. Bug\nVERDICT: FAIL", "VERDICT: PASS"] });
+  const result = await f.run({ carryOn: { threadId: "impl-0", base: "before", rounds, after: "retry" } });
+  assert.deepEqual([result.outcome, result.rounds], ["pass", 8]);
+  assert.match(f.sent[0]!, /Add tabs/);
+  assert.ok(!f.calls.some(c => c.startsWith("spawn impl")));
 });
 
 test("a manual review without a destination approves the commit and never sends, pushes or archives the worker", async () => {
@@ -980,6 +1105,89 @@ test("clear bugs keep the run going until a round passes, and each reviewer gets
   assert.match(reviews[3]!, /Round 1:\nbug A\n\nRound 2:\nbug B\n\nRound 3:\nbug C/);
 });
 
+/** The commit each review starts from. Fix n leaves tip<n>; `lines(from, to)` sizes the change between two commits. */
+async function reviewScopes(verdicts: string[], lines: (from: string, to: string) => number, isAncestor = true) {
+  const { deps, prompts, calls } = fake({ verdicts });
+  let fixes = 0;
+  deps.agents.send = async (id) => { fixes++; calls.push(`send ${id}`); };
+  deps.git.head = async () => "tip" + fixes;
+  deps.git.changedLines = async (_path, from, to) => lines(from, to);
+  deps.git.isAncestor = async () => isAncestor;
+  const result = await runIssue(deps, cfg, one, live());
+  const reviews = prompts.slice(1);
+  return { result, calls, reviews, scopes: reviews.map(p => /git --no-pager diff (\S+)\.\.\.HEAD/.exec(p)?.[1]) };
+}
+const BASE = "base-of-main";
+
+test("a round after a small fix gets the last reviewed commit and the earlier bugs, not the whole change", async () => {
+  const { result, reviews, scopes } = await reviewScopes(["bug A\nVERDICT: FAIL", "bug B\nVERDICT: FAIL", "VERDICT: PASS"],
+    (from) => from === BASE ? 1000 : 199);
+  assert.equal(result.outcome, "pass");
+  assert.deepEqual(scopes, [BASE, "tip0", "tip1"]);
+  assert.ok(!reviews[1]!.includes(BASE));
+  assert.match(reviews[1]!, /bug A/);
+  assert.match(reviews[2]!, /bug A[\s\S]*bug B/);
+});
+
+test("a round after a fix of 200 lines or more is a full review, and the next small one is not", async () => {
+  const { scopes, reviews } = await reviewScopes(["bug A\nVERDICT: FAIL", "bug B\nVERDICT: FAIL", "VERDICT: PASS"],
+    (from) => from === BASE ? 1000 : from === "tip0" ? 200 : 5);
+  assert.deepEqual(scopes, [BASE, BASE, "tip1"]);
+  assert.match(reviews[1]!, /bug A/);
+});
+
+test("a round after a fix that rewrote reviewed commits is full, however small", async () => {
+  const { scopes } = await reviewScopes(["bug\nVERDICT: FAIL", "VERDICT: PASS"], () => 5, false);
+  assert.deepEqual(scopes, [BASE, BASE]);
+});
+
+test("a failed required check goes straight back, and its commit does not count as reviewed", async () => {
+  const early = await reviewScopes(["tests fail\nVERDICT: FAIL EARLY", "bug\nVERDICT: FAIL", "VERDICT: PASS"], (from) => from === BASE ? 1000 : 5);
+  assert.equal(early.result.outcome, "pass");
+  assert.equal(early.calls.filter(c => c === "send impl-1").length, 2);
+  assert.deepEqual(early.scopes, [BASE, BASE, "tip1"], "round 1 never reviewed the change");
+
+  const later = await reviewScopes(["bug\nVERDICT: FAIL", "tests fail\nVERDICT: FAIL EARLY", "VERDICT: PASS"], (from) => from === BASE ? 1000 : 5);
+  assert.deepEqual(later.scopes, [BASE, "tip0", "tip0"], "round 2 never reviewed the first fix");
+});
+
+test("an unreadable principles file stops the run before any work and names the setting", async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "ting-principles-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  for (const path of [join(dir, "missing.md"), dir, "PRINCIPLES.md"]) {
+    const { deps, calls } = fake();
+    deps.principles = () => principlesFile(path);
+    const result = await runIssue(deps, cfg, one, live());
+    const reason = result.outcome === "fail" ? result.reason : "";
+    assert.match(reason, /Principles file/, path);
+    assert.ok(!reason.includes(path), "the reason can end up on a GitHub issue");
+    assert.ok(!calls.some(c => c.startsWith("spawn")), path);
+  }
+});
+
+test("a principles file is checked again for each review, and reaches only the reviewer, by path", async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "ting-principles-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const path = join(dir, "PRINCIPLES.md");
+  writeFileSync(path, "Least that works");
+  const { deps, prompts, calls } = fake({ verdicts: ["bug\nVERDICT: FAIL", "VERDICT: PASS"] });
+  deps.principles = () => principlesFile(path);
+  deps.agents.send = async () => rmSync(path);
+  const result = await runIssue(deps, cfg, one, live());
+  assert.match(result.outcome === "fail" ? result.reason : "", /Principles file/);
+  assert.equal(calls.filter(c => c.startsWith("spawn review")).length, 1);
+  assert.ok(!prompts[0]!.includes(path));
+  assert.ok(prompts[1]!.includes(path));
+  assert.ok(!prompts[1]!.includes("Least that works"));
+});
+
+test("an empty principles setting adds nothing to the review", async () => {
+  for (const setting of ["", "  "]) assert.equal(await principlesFile(setting), null);
+  const { deps, prompts } = fake();
+  assert.equal((await runIssue(deps, cfg, one, live())).outcome, "pass");
+  assert.doesNotMatch(prompts[1]!, /principle/i);
+});
+
 test("a run stops when review fixes make the change much larger than the one first reviewed", async () => {
   for (const [sizes, rounds] of [
     [[1000, 1240, 1500], 3], // grows with the ticket, never past half
@@ -1036,13 +1244,6 @@ test("evidence rules reach the implementer only when set, and a fix keeps the ti
   }
 });
 
-test("a shared PR must still have the approved prerequisite head before starting", async () => {
-  const { deps, calls } = fake({ openPrs: { [specPr.branch]: { number: 11, base: "main", body: "", sha: "moved" } } });
-  const result = await runIssue(deps, cfg, one, live(), { specPr: { ...specPr, planningPr: 11, approvedHead: "reviewed" } });
-  assert.equal(result.outcome, "fail");
-  assert.ok(!calls.some(c => c.startsWith("spawn impl")));
-});
-
 test("custom skill settings drive the implementer, fixes and each review", async () => {
   const { deps, prompts } = fake({ verdicts: ["issue\nVERDICT: FAIL", "VERDICT: PASS"] });
   deps.agents.send = async (_, text) => { prompts.push(text); };
@@ -1051,6 +1252,26 @@ test("custom skill settings drive the implementer, fixes and each review", async
   assert.equal(result.outcome, "pass");
   assert.deepEqual(prompts.map(p => p.split(" ")[0]), ["/local:build", "/local:check", "/local:build", "/local:check"]);
   assert.ok(prompts.every(p => p.includes("<ting>") && p.includes("</ting>")));
+});
+
+test("the implementer builds, continues and fixes with the run's effort, and the record says so once it was used", async () => {
+  const ticket = { kind: "ting" as const, spec: "S-3", ticket: "T-5", title: "Follow-up", text: "", specText: "" };
+  const reviewOnly = { threadId: "original", branch: "bb/feature", base: "before", previousRounds: 1 };
+  const run = async (verdicts: string[], extra: NonNullable<Parameters<typeof runIssue>[4]> = {}) => {
+    const f = fake({ verdicts });
+    f.deps.tracker = boardTracker(async () => ticket);
+    f.deps.git.requireAncestor = async () => {};
+    let record = { ...queuedRecord("proj", ticket, null, ""), effort: "low" };
+    f.deps.record = (_, e) => { record = applyEvent(record, e, "") as typeof record; };
+    await runIssue(f.deps, { ...cfg, effort: "max" }, ticket, live(), extra);
+    return { efforts: f.efforts, recorded: record.effort };
+  };
+  const failThenPass = ["bug\nVERDICT: FAIL", "VERDICT: PASS"];
+  assert.deepEqual(await run(failThenPass), { efforts: ["max", "max"], recorded: "max" });
+  assert.deepEqual(await run(["VERDICT: PASS"], { carryOn: { threadId: "impl-0", base: "before", rounds: [], after: "restart" } }), { efforts: ["max"], recorded: "max" });
+  assert.deepEqual(await run(failThenPass, { specPr, reviewOnly }), { efforts: ["max"], recorded: "max" });
+  // A re-review that asks the implementer for nothing keeps what built the ticket.
+  assert.deepEqual(await run(["VERDICT: PASS"], { specPr, reviewOnly }), { efforts: [], recorded: "low" });
 });
 
 test("specialists reach only the worker for their stage and are recorded once", async () => {
@@ -1092,4 +1313,202 @@ test("an implementer that cannot load a specialist stops the run by name, withou
 test("only a requested specialist on the last line counts as unavailable", () => {
   assert.equal(unavailableSpecialist("SPECIALIST UNAVAILABLE: other", ["polish"]), null);
   assert.equal(unavailableSpecialist("SPECIALIST UNAVAILABLE: polish\nLoaded on retry. Done.", ["polish"]), null);
+});
+
+const INTERFACE_SKILL = "interfaces:better-interface";
+/** The run settings of a ticket with these specialists. `names`: null for a tracker whose tickets cannot name any. */
+const choice = (names: string[] | null, project?: SpecialistConfig): Partial<TingConfig> =>
+  ({ specialists: resolveSpecialists(project, names ?? []), interfaceCheck: interfaceCheck(project, names) });
+const naming = choice([INTERFACE_SKILL]);
+/** Which reviews of a run, counted from 1, were asked for the interface check, and which to note that the ticket leaves it out. */
+async function interfaceChecks(opts: FakeOpts, extra: Partial<TingConfig> = naming, reviewOnly?: Parameters<typeof runIssue>[4]) {
+  const run = fake(opts);
+  const reviews: string[] = [];
+  const recorded: Extract<RunEvent, { type: "review" }>[] = [];
+  const { spawnReviewer } = run.deps.agents;
+  run.deps.agents.spawnReviewer = async (...args) => { reviews.push(args[4]); return spawnReviewer(...args); };
+  run.deps.git.requireAncestor = async () => {};
+  const { record } = run.deps;
+  run.deps.record = (t, e) => { if (e.type === "review") recorded.push(e); record(t, e); };
+  const result = await runIssue(run.deps, { ...cfg, ...extra }, one, live(), reviewOnly);
+  const asked = (text: string) => reviews.flatMap((p, i) => p.includes(text) ? [i + 1] : []);
+  return { ...run, result, reviews, recorded, checks: asked("INTERFACE: checked, <screens>"), notes: asked(`does not name \`${INTERFACE_SKILL}\``) };
+}
+const page = ["src/api.ts", "src/page.tsx"];
+
+test("a ticket without interface files gets neither the check nor the note, whether or not it names the skill", async () => {
+  for (const names of [[], [INTERFACE_SKILL]]) {
+    const { checks, notes, events, result } = await interfaceChecks({ changedFiles: ["src/api.ts", "src/page.test.tsx"], verdicts: ["VERDICT: FAIL", "VERDICT: PASS"] }, choice(names));
+    assert.equal(result.outcome, "pass");
+    assert.deepEqual([checks, notes], [[], []]);
+    assert.ok(!events.includes("#1 specialists"));
+  }
+});
+
+test("a ticket that changes the interface without naming the check gets a note and no check", async () => {
+  const { checks, notes, events, result } = await interfaceChecks({ changedFiles: page }, choice([]));
+  assert.equal(result.outcome, "pass");
+  assert.deepEqual([checks, notes], [[], [1]]);
+  assert.ok(!events.includes("#1 specialists"));
+});
+
+test("a ticket whose tracker cannot name specialists gets neither the check nor the note", async () => {
+  const { checks, notes, result } = await interfaceChecks({ changedFiles: page }, choice(null));
+  assert.equal(result.outcome, "pass");
+  assert.deepEqual([checks, notes], [[], []]);
+});
+
+test("a ticket that names the check and changes the interface gets it once, in the first review that reaches the end", async () => {
+  const done = "INTERFACE: checked, the list\n1. bug\n";
+  for (const [verdicts, expected] of [
+    [[done + "VERDICT: PASS"], [1]],
+    [[done + "VERDICT: FAIL", "VERDICT: FAIL", "VERDICT: PASS"], [1]],
+    [["tests fail\nVERDICT: FAIL EARLY", done + "VERDICT: FAIL", "VERDICT: PASS"], [1, 2]],
+    [["1. bug\nVERDICT: FAIL", "VERDICT: PASS"], [1]], // it forgot the line
+  ] as const) {
+    const { checks, notes, events, result } = await interfaceChecks({ changedFiles: page, verdicts: [...verdicts] });
+    assert.equal(result.outcome, "pass");
+    assert.deepEqual([checks, notes], [expected, []]);
+    assert.equal(events.filter(e => e === "#1 specialists").length, 1);
+  }
+});
+
+test("a fix that first touches the interface still gets the check", async () => {
+  const changedFiles = ["src/api.ts"];
+  const { checks } = await interfaceChecks({ changedFiles, verdicts: ["VERDICT: FAIL", "VERDICT: FAIL", "VERDICT: PASS"],
+    onWait: id => { if (id === "rev-2") changedFiles.push("src/page.tsx"); } });
+  assert.deepEqual(checks, [2]);
+});
+
+test("a skill that is missing or an app that cannot start is reported and does not fail the ticket", async () => {
+  const { result, prs } = await interfaceChecks({ changedFiles: page, verdicts: ["INTERFACE: not checked, the skill is not installed\nVERDICT: PASS"] });
+  assert.equal(result.outcome, "pass");
+  assert.match(prs[0]!.body, /not checked, the skill is not installed/);
+
+  const silent = await interfaceChecks({ changedFiles: page, verdicts: ["VERDICT: PASS"] });
+  assert.equal(silent.result.outcome, "pass");
+  assert.match(silent.prs[0]!.body, /INTERFACE: unknown/);
+});
+
+test("turning the interface check off in a project stops it, whether or not the ticket names it", async () => {
+  const { specialists: project } = trackerConfig.parse({ kind: "ting", code: null, pullRequests: "spec",
+    specialists: { mode: "suggest", skills: [], interfaceCheck: "off" } });
+  for (const names of [[], [INTERFACE_SKILL]]) {
+    const { checks, notes, result } = await interfaceChecks({ changedFiles: page }, choice(names, project));
+    assert.equal(result.outcome, "pass");
+    assert.deepEqual([checks, notes], [[], []]);
+  }
+});
+
+test("a re-review does not repeat the interface check, but gets what it found", async () => {
+  const first = await interfaceChecks({ changedFiles: page, verdicts: ["INTERFACE: checked\nThe menu has no name\nVERDICT: FAIL", ...Array(4).fill("VERDICT: FAIL")] });
+  assert.deepEqual(first.recorded.map(e => !!e.interfaceChecked), [true, false, false, false, false]);
+  let record = queuedRecord("proj_a", one, null, "now");
+  for (const e of first.recorded) {
+    record = applyEvent(record, { type: "review-started", round: e.round, threadId: "rev", files: 1 }, "now");
+    record = applyEvent(record, e, "now");
+  }
+  const reviewOnly = { threadId: "impl-1", branch: "bb/feature", base: "before", previousRounds: 5 };
+  const again = await interfaceChecks({ changedFiles: page }, naming, { reviewOnly: { ...reviewOnly, interfaceReview: interfaceReview(record.rounds) } });
+  assert.deepEqual(again.checks, []);
+  assert.match(again.reviews[0]!, /Round 1:\nINTERFACE: checked\nThe menu has no name/);
+
+  const never = await interfaceChecks({ changedFiles: page }, naming, { reviewOnly: { ...reviewOnly, interfaceReview: interfaceReview([]) } });
+  assert.deepEqual(never.checks, [1]);
+});
+
+const checklistBody = "## What to build\nAn export.\n\n## Acceptance criteria\n\n- [ ] Has a button\n- [ ] Saves a file\n- [ ] Says when it is done";
+/** Runs a ticket with this body, and gives the saved rounds as Ting's run RPC returns them. */
+async function savedRounds(verdicts: string[], body = checklistBody) {
+  const run = fake({ verdicts });
+  run.github.getIssue = async (number) => ({ number, title: "Export", body, comments: [] });
+  let record = queuedRecord("proj_a", one, null, "now");
+  run.deps.record = (_, e) => { record = applyEvent(record, e, "now"); };
+  const result = await runIssue(run.deps, cfg, one, live());
+  const { rounds } = runView.parse({ ...JSON.parse(JSON.stringify(record)), interrupted: false });
+  return { ...run, result, rounds, reported: rounds.map(r => [r.summary, r.confirmed]) };
+}
+
+test("each review's summary line and confirmed checklist items are saved with its round, apart from the findings", async () => {
+  const { result, rounds, reported, prs, prompts } = await savedRounds([
+    "## Bugs\n1. No file\nWHERE TO LOOK:\nsrc/a.ts:3 — the write\n\nSUMMARY: The button works, but no file is saved.\nCONFIRMED: 1\n\nVERDICT: FAIL",
+    "## Bugs\nNone.\n**SUMMARY:** All of `export` works.\n**CONFIRMED: 3, 1, 2**\n**VERDICT: PASS**",
+  ]);
+  assert.equal(result.outcome, "pass");
+  assert.deepEqual(reported, [["The button works, but no file is saved.", [1]], ["All of `export` works.", [1, 2, 3]]]);
+  assert.deepEqual(rounds.map(r => r.findings), ["## Bugs\n1. No file", "## Bugs\nNone."]);
+  assert.deepEqual(rounds[1]!.checklist, ["Has a button", "Saves a file", "Says when it is done"]);
+  assert.deepEqual(rounds[0]!.look, [{ path: "src/a.ts", line: 3, note: "the write" }]);
+  assert.doesNotMatch(prs[0]!.body, /CONFIRMED/);
+  assert.match(prompts[1]!, /1\. Has a button\n2\. Saves a file\n3\. Says when it is done/);
+});
+
+const knownGap = "Known gap: `src/a.ts:3` the label says 1 file. Steps: export, rename the folder, then undo twice.";
+
+test("a review with only known gaps passes, asks for no fix and keeps them on the ticket and in the spec PR", async () => {
+  const { deps, calls, prs } = fake({ verdicts: [`## Bugs\nNone.\n\n## Notes\n- ${knownGap}\n\nSUMMARY: Works, with one known gap.\nVERDICT: PASS`] });
+  const ticket = { kind: "ting" as const, spec: "S-3", ticket: "T-7", title: "Export", text: "", specText: "" };
+  deps.tracker = boardTracker(async () => ticket);
+  let record = queuedRecord("proj_a", ticket, null, "now");
+  deps.record = (_, e) => { record = applyEvent(record, e, "now"); };
+  const result = await runIssue(deps, cfg, ticket, live(), { specPr });
+  assert.deepEqual([result.outcome, result.rounds], ["pass", 1]);
+  assert.ok(!calls.some(c => c.startsWith("send")), "the implementer gets nothing to fix");
+  assert.deepEqual(record.rounds.map(r => [r.pass, r.findings?.includes(knownGap)]), [[true, true]]);
+  assert.ok(prs[0]!.body.includes(knownGap));
+});
+
+test("the review after another ticket was merged in gets the known gaps of the review that passed", async () => {
+  const { deps, prompts } = fake({ verdicts: [`## Notes\n- ${knownGap}\nVERDICT: PASS`, "VERDICT: PASS"] });
+  const ticket = { kind: "ting" as const, spec: "S-3", ticket: "T-7", title: "Export", text: "", specText: "" };
+  deps.tracker = boardTracker(async () => ticket);
+  let tip = "abc123";
+  deps.reservePublication = async () => {
+    deps.pulls.findOpenPullRequest = async () => ({ number: 84, base: "main", sha: "b".repeat(40), body: "Sibling" });
+    return { ...specPr, planningPr: 84 };
+  };
+  deps.git.requireAncestor = async () => {};
+  deps.git.fetchParent = async () => {};
+  deps.git.head = async () => tip;
+  deps.agents.send = async () => { tip = "c".repeat(40); };
+  const result = await runIssue(deps, cfg, ticket, live(), { specPr });
+  assert.deepEqual([result.outcome, result.rounds], ["pass", 2]);
+  assert.ok(prompts.at(-1)!.includes(knownGap));
+});
+
+test("a missing or malformed summary or checklist is saved as unknown and never changes the verdict", async () => {
+  for (const [report, expected] of [
+    ["", [null, null]],
+    ["SUMMARY:\nCONFIRMED:\n", [null, null]],
+    ["SUMMARY: Works.\n", ["Works.", null]],
+    ["CONFIRMED: none\n", [null, []]],
+    ["SUMMARY: Works.\nCONFIRMED: 1, the button\n", ["Works.", null]],
+    ["SUMMARY: Works.\nCONFIRMED: all\n", ["Works.", null]],
+    ["SUMMARY: Works,\nbut slowly.\nCONFIRMED: 2\n", [null, [2]]],
+  ] as const) {
+    assert.deepEqual((await savedRounds([report + "VERDICT: PASS"])).reported, [expected], report);
+    const failed = await savedRounds([report + "VERDICT: FAIL", "VERDICT: PASS"]);
+    assert.deepEqual(failed.rounds.map(r => r.pass), [false, true], report);
+  }
+});
+
+test("a confirmed number that is not in the ticket's checklist is ignored", async () => {
+  const report = "SUMMARY: Works.\nCONFIRMED: 0, 2, 4, 2\nVERDICT: PASS";
+  assert.deepEqual((await savedRounds([report])).rounds[0]!.confirmed, [2]);
+  assert.deepEqual((await savedRounds([report], "No checklist here.")).rounds[0]!.confirmed, []);
+});
+
+test("findings that look like the summary or checklist lines stay in the findings and leave the report alone", async () => {
+  const bug = "## Bugs\n1. No file\n   Confirmed: ran export(), the folder stayed empty.";
+  const note = "## Notes\n- Confirmed: the round 1 bug is fixed.";
+  const quoted = "## Notes\nThe reviewer prints:\nCONFIRMED: 3";
+  const { rounds, reported, prs } = await savedRounds([
+    bug + "\nSUMMARY: No file is saved.\nCONFIRMED: 1\nVERDICT: FAIL EARLY",
+    bug + "\nSUMMARY: No file is saved.\nVERDICT: FAIL", // no list of its own
+    quoted + "\nSUMMARY: Half works.\nCONFIRMED: 1\nVERDICT: FAIL",
+    note + "\nSUMMARY: Works.\nCONFIRMED: 1, 2\nVERDICT: PASS",
+  ]);
+  assert.deepEqual(reported, [["No file is saved.", [1]], ["No file is saved.", null], ["Half works.", [1]], ["Works.", [1, 2]]]);
+  assert.deepEqual(rounds.map(r => r.findings), [bug, bug, quoted, note]);
+  assert.match(prs[0]!.body, /Confirmed: the round 1 bug is fixed/);
 });

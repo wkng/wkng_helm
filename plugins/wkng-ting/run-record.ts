@@ -2,6 +2,9 @@
 // from the events ting.ts reports, saved per ticket so it outlives the run.
 import { z } from "zod";
 
+/** Ting stops a ticket that still has bugs after this many reviews. */
+export const MAX_REVIEW_ROUNDS = 5;
+
 /** A line the reviewer points a human at (design B4 "Where to look"), as `path:line — note`. */
 export const lookLine = z.object({ path: z.string(), line: z.number(), note: z.string() });
 export type LookLine = z.infer<typeof lookLine>;
@@ -18,12 +21,35 @@ export const runRound = z.object({
   findings: z.string().nullable(),
   /** Where to look, from the reviewer; empty when it named no lines. */
   look: z.array(lookLine).default([]),
+  /** What the review found, in one line; null when unknown. */
+  summary: z.string().nullable().default(null),
+  /** The ticket's checklist items this review confirmed, counted from 1; null when unknown. */
+  confirmed: z.array(z.number()).nullable().default(null),
+  /** The checklist as this review read it, for `confirmed`. The ticket can be edited later. */
+  checklist: z.array(z.string()).optional(),
+  /** This review had the ticket's one interface check. */
+  interfaceChecked: z.boolean().optional(),
+  /** How many bugs it lists. Null without a verdict or a list. Missing in a review from before Ting kept it. */
+  bugs: z.number().nullable().optional(),
+  /** What the implementer said about them. `agreed`: whether a later review found the bug wrong too, null until one says so. */
+  answers: z.array(z.object({ bug: z.number(), wrong: z.boolean(), reason: z.string(), agreed: z.boolean().nullable() })).optional(),
 });
+export type BugAnswer = { bug: number; wrong: boolean; reason: string };
+/** Whether a review agrees that a bug from an earlier round is wrong. */
+export type Judgement = { round: number; bug: number; agreed: boolean };
+
+/** The review that had the ticket's interface check, or undefined when none has yet. */
+export function interfaceReview(rounds: RunRecord["rounds"]) {
+  const found = rounds.find(r => r.interfaceChecked);
+  return found && { round: found.round, findings: found.findings ?? "" };
+}
 
 export const runOutcome = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("pass"), pr: z.number() }),
   z.object({ kind: z.literal("fail"), reason: z.string() }),
-  z.object({ kind: z.literal("changes"), updated: z.boolean(), /** Why Ting stopped before the last round. */ reason: z.string().optional() }),
+  z.object({ kind: z.literal("changes"), updated: z.boolean(), /** Why Ting stopped before the last round. */ reason: z.string().optional(),
+    /** The agent stopped to ask the user. The answer in its thread continues the ticket. `reason` has the question too, for versions that do not know this field. */
+    question: z.object({ text: z.string(), context: z.string() }).optional() }),
   z.object({ kind: z.literal("approved"), commit: z.string() }),
   z.object({ kind: z.literal("stopped") }),
 ]);
@@ -77,12 +103,57 @@ export const runRecordShape = z.object({
   resolvedAt: z.string().nullable().default(null),
   /** Specialist skills Ting asked this run's workers to load. */
   specialists: z.array(z.string()).default([]),
+  /** The effort the implementer last worked with. Null before its first work, and in records from before Ting kept it. */
+  effort: z.string().nullable().default(null),
+  /** The user started it however few tokens were left, which still holds when a restart finds it in line. */
+  anyway: z.boolean().optional(),
 });
 export type RunRecord = z.infer<typeof runRecordShape>;
 
 export function requestedChanges(outcome: RunRecord["outcome"]) {
   return outcome?.kind === "changes" ||
     (outcome?.kind === "fail" && /^review failed after [0-9]+ rounds$/i.test(outcome.reason));
+}
+
+/** What the agent asks the user, while its ticket waits for the answer. */
+export function questionOf(outcome: RunRecord["outcome"]) {
+  return outcome?.kind === "changes" ? outcome.question ?? null : null;
+}
+
+/** The run ended without a result, so its implementer can go on from where it was. A question waits for its answer instead. */
+export function canGoOn(outcome: RunRecord["outcome"]) {
+  return !outcome || outcome.kind === "stopped" || outcome.kind === "fail" || (outcome.kind === "changes" && !outcome.question);
+}
+
+/** What a review says under its Bugs heading. */
+export function bugSection(findings: string | null) {
+  return /^#+[ \t]*Bugs\b.*\n([\s\S]*?)(?=^#+[ \t]|$(?![\s\S]))/im.exec(findings ?? "")?.[1];
+}
+
+/** How many bugs a review lists under its Bugs heading; null when it has no such list. */
+export function bugsIn(findings: string | null) {
+  return bugSection(findings)?.match(/^\d+[.)][ \t]/gm)?.length ?? null;
+}
+
+/** The bugs a review lists, each with its number in that list. */
+export function bugList(section: string) {
+  return section.split(/^(?=\d+[.)][ \t])/m).flatMap(text => {
+    const number = /^(\d+)[.)]/.exec(text)?.[1];
+    return number ? [{ number: Number(number), text: text.trim() }] : [];
+  });
+}
+
+/** When what the run is doing now started, or when it ended. */
+export function phaseSince(r: RunRecord) {
+  const round = r.rounds.at(-1);
+  switch (r.phase) {
+    case "queued": return r.queuedAt;
+    case "implementing": return r.implementer?.startedAt ?? r.startedAt;
+    case "reviewing": return round?.startedAt ?? null;
+    case "fixing": return r.fixingSince;
+    case "publishing-wait": case "reconciling": case "pushing": return round?.finishedAt ?? null;
+    case "done": return r.finishedAt;
+  }
 }
 
 /** A saved run. Legacy GitHub records: `{issue: number}` in place of `ticket` and `spec`. */
@@ -95,11 +166,14 @@ export const runRecord = z.preprocess((raw) => {
 export type RunEvent =
   | { type: "started" }
   | { type: "specialists"; names: string[] }
+  | { type: "effort"; effort: string }
   | { type: "implementer"; threadId: string }
   | { type: "base"; commit: string }
   | { type: "worktree"; branch: string }
   | { type: "review-started"; round: number; threadId: string; files: number; commit?: string }
-  | { type: "review"; round: number; pass: boolean; findings: string; look: LookLine[] }
+  | { type: "review"; round: number; pass: boolean; findings: string; look: LookLine[]; summary?: string | null; confirmed?: number[] | null; checklist?: string[]; interfaceChecked?: boolean; bugs?: number | null }
+  | { type: "answers"; round: number; answers: BugAnswer[] }
+  | { type: "judged"; judgements: Judgement[] }
   | { type: "fixing" }
   | { type: "publishing-wait" | "reconciling" }
   | { type: "pushing" }
@@ -125,6 +199,7 @@ export function queuedRecord(project: string, t: RunTicket, notes: string | null
     tests: null,
     resolvedAt: null,
     specialists: [],
+    effort: null,
   };
 }
 
@@ -139,6 +214,8 @@ export function applyEvent(r: RunRecord, e: RunEvent, now: string): RunRecord {
       return { ...r, startedAt: now, phase: "implementing" };
     case "specialists":
       return { ...r, specialists: [...new Set([...r.specialists, ...e.names])] };
+    case "effort":
+      return { ...r, effort: e.effort };
     case "implementer":
       return { ...r, implementer: { threadId: e.threadId, startedAt: now } };
     case "base":
@@ -150,13 +227,18 @@ export function applyEvent(r: RunRecord, e: RunEvent, now: string): RunRecord {
         ...r,
         phase: "reviewing",
         fixingSince: null,
-        rounds: [...r.rounds.filter((x) => x.round !== e.round), { round: e.round, threadId: e.threadId, startedAt: now, files: e.files, ...(e.commit && { commit: e.commit }), finishedAt: null, pass: null, findings: null, look: [] }],
+        rounds: [...r.rounds.filter((x) => x.round !== e.round), { round: e.round, threadId: e.threadId, startedAt: now, files: e.files, ...(e.commit && { commit: e.commit }), finishedAt: null, pass: null, findings: null, look: [], summary: null, confirmed: null, bugs: null }],
       };
     case "review":
       return {
         ...r,
-        rounds: r.rounds.map((x) => (x.round === e.round ? { ...x, finishedAt: now, pass: e.pass, findings: e.findings, look: e.look } : x)),
+        rounds: r.rounds.map((x) => (x.round === e.round ? { ...x, finishedAt: now, pass: e.pass, findings: e.findings, look: e.look, summary: e.summary ?? null, confirmed: e.confirmed ?? null, ...(e.checklist && { checklist: e.checklist }), ...(e.interfaceChecked && { interfaceChecked: true }), bugs: e.bugs ?? null } : x)),
       };
+    case "answers":
+      return { ...r, rounds: r.rounds.map(x => x.round === e.round ? { ...x, answers: e.answers.map(a => ({ ...a, agreed: null })) } : x) };
+    case "judged":
+      return { ...r, rounds: r.rounds.map(x => x.answers ? { ...x, answers: x.answers.map(a =>
+        ({ ...a, agreed: e.judgements.find(j => j.round === x.round && j.bug === a.bug)?.agreed ?? a.agreed })) } : x) };
     case "fixing":
       return { ...r, phase: "fixing", fixingSince: now };
     case "publishing-wait":
@@ -292,4 +374,29 @@ export function applyImplementerEvents(r: RunRecord, events: ThreadEventLike[]):
     }
   }
   return { ...r, latest: l, tests };
+}
+
+/** What a run that passed has published. Null for a record from before Ting kept the commits. */
+export function publishedCommits(r: Pick<RunRecord, "baseCommit" | "rounds"> | null) {
+  const tip = r?.rounds.at(-1)?.commit;
+  return r?.baseCommit && tip ? { base: r.baseCommit, tip } : null;
+}
+
+/** What a passed run put on its PR: the commit range, the thread that made it, and when work on its last commit began. */
+export const passedChangeShape = z.object({
+  pr: z.number(), thread: z.string(), base: z.string(), head: z.string(), since: z.number(),
+  /** Later commits without a passed review: the first reviewed one of each failed fix, and the user's own. One that is on the PR changed the ticket's code. */
+  later: z.array(z.string()),
+  /** The PR's head when the ticket was sent back. */
+  prHead: z.string().optional(),
+});
+export type PassedChange = z.infer<typeof passedChangeShape>;
+
+export function passedChange(run: RunRecord | null): PassedChange | null {
+  const last = run?.rounds.at(-1);
+  if (run?.outcome?.kind !== "pass" || !run.implementer || !run.baseCommit || !last?.pass || !last.commit) return null;
+  // The code of an earlier review was changed after it, so files from before that show something else.
+  const earlier = run.rounds.filter(r => r.commit !== last.commit).at(-1);
+  return { pr: run.outcome.pr, thread: run.implementer.threadId, base: run.baseCommit, head: last.commit,
+    since: earlier ? Date.parse(earlier.finishedAt ?? earlier.startedAt) : 0, later: [] };
 }

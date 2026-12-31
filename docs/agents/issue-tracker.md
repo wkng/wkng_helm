@@ -38,11 +38,12 @@ Search the shared board by title or ID. Read the spec and ticket in Ting or use 
 its linked thread. Use Edit to assign a bb project to each ticket, record the role, update status
 and set a dependency. A spec can span repositories. Tickets default to the planning project when available. Change or clear the project in Ting.
 Follow `docs/agents/triage-labels.md` and preserve human approval gates.
-The skill selects `ready` for fully specified ready-for-agent tickets. A same-project prerequisite can release work on a verified approved PR head. Cross-project dependencies require Done.
+The skill selects `ready` for fully specified ready-for-agent tickets. A Done prerequisite releases work in the same repository. In another repository the spec PR must also be merged.
 Choose `todo` for missing inputs, unclear requirements, human work or untracked blockers. For existing tickets use
 `bb wkng-ting triage-ticket --ticket N --revision R --status ready|todo` with the ticket revision from `show-plan`.
 Include `--assign-default` to fill a missing assignment from the spec. This never starts work.
 If `show-plan` lists specialists, follow its guidance and pass `--specialists name,name` to `add-ticket` or `triage-ticket`.
+Follow its `effort` guidance the same way, and pass `--effort level` only for a choice the user approved.
 For `/triage`, record reasons and comments in the ticket body. Use the mapped status and dependencies.
 For `/implement`, check the parent spec, assignment and prerequisites. A Ting worker uses the supplied context.
 Ting handles review, publication and status updates for workers.
@@ -53,7 +54,7 @@ Leave unassigned or blocked tickets for a human. Keep PR approval and merge with
 
 Choose Implement for an explicitly requested Ready ticket with a target and no open prerequisite.
 Ting runs implementation and review in isolated worktrees. It groups code changes by spec and repository.
-Passing work moves to Review with a PR link. Ting syncs Done after merge. During manual implementation,
+Passing work is Done once its code is in the spec's PR, before the merge. With one PR per ticket it is Done after merging into the spec PR. During manual implementation,
 reference the Ting ticket ID in the commit and PR. Keep planning data in bb.
 
 ## Legacy data
