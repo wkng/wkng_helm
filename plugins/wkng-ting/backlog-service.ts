@@ -249,8 +249,7 @@ export function backlogService(bb: BbPluginApi, ops: {
   }
 
   async function notify(id: number, ids: number[], headline: Headline, reason: string) {
-    const spec = store.spec(id);
-    if (!spec.thread) return;
+    const { thread } = store.spec(id);
     try {
       const stuck = await Promise.all(ids.map(async n => {
         const t = store.ticket(n);
@@ -259,7 +258,7 @@ export function backlogService(bb: BbPluginApi, ops: {
       }));
       const { channels } = await bb.sdk.plugins.callRpc({
         pluginId: "push-notifications", method: "notifications.send",
-        input: { title: `Ting · S-${id} ${headline}`, body: stuck.flat().join(" ") || reason, threadId: spec.thread },
+        input: { title: `Ting · S-${id} ${headline}`, body: stuck.flat().join(" ") || reason, ...(thread && { threadId: thread }) },
         outputSchema: z.object({ ok: z.literal(true), channels: z.array(z.string()) }),
         signal: AbortSignal.timeout(10_000),
       });
@@ -269,11 +268,17 @@ export function backlogService(bb: BbPluginApi, ops: {
     }
   }
 
-  /** What the manager's queue does not announce: a question, which holds up only its own ticket, and the result of a re-review. */
+  /** What the manager's queue does not announce: a question, which holds up only its own ticket, the result of a re-review, and a ticket that got stuck in a spec without a planning thread, which has no queue. */
   async function ended(ticket: number, reviewOnly: boolean) {
     const t = store.ticket(ticket);
-    if (store.spec(t.spec).droppedAt) return;
-    if (!questionOf((await recordOf(t))?.outcome ?? null)) return reviewOnly ? reviewed(ticket) : undefined;
+    const { droppedAt, thread } = store.spec(t.spec);
+    if (droppedAt) return;
+    const outcome = (await recordOf(t))?.outcome ?? null;
+    if (!questionOf(outcome)) {
+      if (reviewOnly) return reviewed(ticket);
+      if (!thread && (outcome?.kind === "fail" || outcome?.kind === "changes")) await notify(t.spec, [t.id], "needs you", `T-${t.id} needs attention. Check the run and review.`);
+      return;
+    }
     const reason = `T-${t.id} has a question for the user. They answer it in the ticket's implementation thread, and the ticket then continues by itself. Never answer for them.`;
     await report(t.spec, [t.id], reason).catch(error => bb.log.warn(`S-${t.spec} report: ${error}`));
     await notify(t.spec, [t.id], "needs you", `T-${t.id} has a question.`);
