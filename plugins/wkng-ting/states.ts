@@ -148,6 +148,9 @@ export function waitingLine(plan: Tickets, t: TicketFacts) {
   return waits && (waits.pr ? `Waits for PR #${prNumber(waits.pr)} to merge` : `Waits for ${named(waits.ticket)}`);
 }
 
+/** Another value means that the ticket has moved on, so what Ting said about a move of it is out of date. */
+export const standing = (t: { revision: number; state: StateOfTicket }) => JSON.stringify([t.revision, t.state.column, t.state.line]);
+
 /** Why a ticket that isn't running does not go on: a person has to act, its run failed, or a person stopped it. */
 function problem(plan: Tickets, t: TicketFacts): { kind: "person" | "failed" | "stopped"; line: string } | null {
   if (t.running || t.status === "done" || awaitsMerge(plan, t)) return null;

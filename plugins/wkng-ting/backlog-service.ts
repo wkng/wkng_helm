@@ -6,7 +6,7 @@ import { changedSince, specManager, type Headline, type Plan as ManagedPlan } fr
 import { approval, bugSources, canSync, createBacklog, inRepository, isMerged, migrations, runId, severities, type ChangeRequest, type PullChecks, type StoredTicket, type TicketRequest } from "./backlog.ts";
 import { readChecks } from "./checks.ts";
 import { evidenceChoice, type Evidence, type EvidenceResult, type SpecEvidence } from "./evidence-model.ts";
-import { asks, canRequestChanges, isFix, isMergedSpec, isPaused, mergeHeldBy, pullForUser, pullNeedsUser, pullsToFix, specState, ticketForUser, ticketState, finalReviewerLine, waitingLine, workerLine, type Column, type PullFact, type SpecFacts } from "./states.ts";
+import { asks, canRequestChanges, isFix, isMergedSpec, isPaused, mergeHeldBy, pullForUser, pullNeedsUser, pullsToFix, specState, standing, ticketForUser, ticketState, finalReviewerLine, waitingLine, workerLine, type Column, type PullFact, type SpecFacts } from "./states.ts";
 import { createFinalReviews, type FinalReviewer } from "./final-review.ts";
 import { openSpecPull, readSpecPull, openPlanningDraft } from "./shared-pr.ts";
 import { ticketStack } from "./stack.ts";
@@ -1352,8 +1352,13 @@ export function backlogService(bb: BbPluginApi, ops: {
 
   /** The user moves a ticket to another column, by dragging or with a button. */
   async function moveTicket({ id, revision, from, to }: { id: number; revision: number; from: Column; to: Column }): Promise<Moved> {
-    const refuse = (reason: string, thread: string | null = null): Moved => ({ kind: "refused", reason, thread });
-    const plan = (await backlog()).find(s => s.tickets.some(t => t.id === id));
+    const read = async () => (await backlog()).find(s => s.tickets.some(t => t.id === id));
+    const refuse = async (reason: string, thread: string | null = null): Promise<Moved> => {
+      // Read again, because trying to start it can have changed it.
+      const now = (await read())?.tickets.find(t => t.id === id);
+      return { kind: "refused", reason, thread, seen: now ? standing(now) : "" };
+    };
+    const plan = await read();
     const t = plan?.tickets.find(t => t.id === id);
     // A running ticket goes from Running to Review and back by itself, and can be stopped in both.
     const stops = !!t?.running && to === "Ready" && (from === "Running" || from === "Review");

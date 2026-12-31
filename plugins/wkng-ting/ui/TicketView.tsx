@@ -4,7 +4,7 @@ import { useRef, useState, type ReactNode } from "react";
 import { cn } from "@/lib/utils";
 import { ticketSections } from "../board";
 import { rpcContract } from "../rpc";
-import { canRequestChanges, startable, type Column } from "../states";
+import { canRequestChanges, standing, startable, type Column } from "../states";
 import { DeleteDialog, TicketForm, type Projects } from "./BacklogForms";
 import { RequestChanges } from "./ChangeRequests";
 import { TicketCode } from "./CodeChanges";
@@ -51,7 +51,7 @@ function TicketPage({ spec, project, projects, alert, t, requesting, toSpec, toV
   const work = useWork(spec);
   const [open, setOpen] = useState<"edit" | "delete" | null>(null);
   const [asking, setAsking] = useState(false);
-  const [refusal, setRefusal] = useState<{ reason: string; thread: string | null } | null>(null);
+  const [refusal, setRefusal] = useState<{ reason: string; thread: string | null; seen: string } | null>(null);
   const more = useRef<HTMLButtonElement>(null);
   const canRequest = canRequestChanges(spec, spec.pullRequests, t);
   useReturnFocus(open !== null, more);
@@ -112,7 +112,7 @@ function TicketPage({ spec, project, projects, alert, t, requesting, toSpec, toV
     <PageFrame gap={requesting && canRequest ? "@min-[1000px]:gap-7" : "@min-[1000px]:gap-11"} title={t.title} heading={ticketHeading(spec, t, now)}
       back={<Back label={spec.title} onClick={toSpec} />}
       alert={<>{alert}{(work.error ?? runError?.message) && <p role="alert" className="text-[14px] leading-5 text-destructive">{work.error ?? runError?.message}</p>}
-        {refusal && <div className="flex flex-wrap items-center gap-2.5">
+        {refusal?.seen === standing(t) && <div className="flex flex-wrap items-center gap-2.5">
           <p role="alert" className="text-[14px] leading-5 text-warning">{refusal.reason}.</p>
           {refusal.thread && <button type="button" onClick={() => navigate.toThread(refusal.thread!)} className={buttonLook()}>Open thread</button>}
         </div>}</>}

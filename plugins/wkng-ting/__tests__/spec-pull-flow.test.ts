@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import { backlogService, type Comments } from "../backlog-service.ts";
-import { awaitsReview } from "../states.ts";
+import { awaitsReview, standing } from "../states.ts";
 import { evidenceService } from "../evidence.ts";
 import { createGitHub } from "../github.ts";
 import { publicationQueue } from "../publication.ts";
@@ -3933,6 +3933,25 @@ test("a ticket that changed while it was moved stays where it is, and the board 
   assert.equal((await f.handlers.moveTicket({ id: f.b, revision: (await f.ticket(f.b)).revision, from: "Ready", to: "Running" })).kind, "refused");
 });
 
+test("a refusal holds for the ticket as it is now, until the ticket moves on", async t => {
+  const f = await planned(t);
+  await f.approvePlan();
+  const holds = async (moved: Awaited<ReturnType<typeof move>>, id: number) => moved.kind === "refused" && moved.seen === standing(await f.ticket(id));
+  const waits = await move(f, f.b, "Running"), done = await move(f, f.a, "Done");
+  assert.deepEqual([await holds(waits, f.b), await holds(done, f.a)], [true, true]);
+  await f.start();
+  await f.queued(1);
+  assert.equal(await holds(done, f.a), false);
+  f.pass();
+  await f.ended(f.a);
+  await f.reconcile();
+  assert.equal(await holds(waits, f.b), false);
+  // The page had an older copy, and shows the reason once it has read the ticket again.
+  const { revision } = await f.ticket(f.b);
+  await f.editTicket(f.b, "New text");
+  assert.equal(await holds(await f.handlers.moveTicket({ id: f.b, revision, from: "Ready", to: "Running" }), f.b), true);
+});
+
 test("moving a ticket to Running with few tokens left asks first", async t => {
   const f = await crowded(t);
   f.tokens(14);
@@ -3960,7 +3979,7 @@ test("a ticket that waits for an answer can't be moved, keeps its approval and g
   const args = { positionals: {}, passthrough: [], help: "" }, ctx = { threadId: "thr_spec" } as never;
   const { revision } = before;
   for (const to of ["Ready", "Running", "Review", "Done"] as const)
-    assert.deepEqual(await move(f, f.a, to), { kind: "refused", reason: "Waits for your answer", thread: "thr_T-1" });
+    assert.deepEqual(await move(f, f.a, to), { kind: "refused", reason: "Waits for your answer", thread: "thr_T-1", seen: standing(before) });
   const { running: _, result: __, ...ticket } = before;
   for (const status of ["todo", "review", "done"] as const)
     await assert.rejects(f.handlers.saveTicket({ ...ticket, status }), /waits for the user's answer/);

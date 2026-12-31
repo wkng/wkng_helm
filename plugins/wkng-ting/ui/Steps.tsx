@@ -9,8 +9,8 @@ import { cardLine, dropOf, type Drop, type Spec, type Ticket } from "./page";
 import { toneText } from "./PageParts";
 import { accentText } from "./ui";
 
-/** Why a ticket went back to where it was. `thread`: where the user can do something about it. */
-export type Refusal = { ticket: number; reason: string; thread: string | null };
+/** Why a ticket went back to where it was. `thread`: where the user can do something about it. `seen`: the `standing` it is about. */
+export type Refusal = { ticket: number; reason: string; thread: string | null; seen: string };
 /** `ticket`: as it was when the user picked it up, so that the server can tell whether it changed since. */
 type Drag = { ticket: Ticket; drop: Drop | null; x: number; y: number; over: Column | null };
 /** Moving less than this is a click. */

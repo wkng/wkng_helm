@@ -95,10 +95,10 @@ export type ChangesOfSpec = z.infer<typeof changesOfSpec>;
 const workerRow = z.object({ spec: z.number(), ticket: z.number().nullable(), line: z.string(), review: z.boolean() });
 export type WorkerRow = z.infer<typeof workerRow>;
 
-/** `refused`: the ticket stays where it is. `thread`: where the user answers what it waits for. The other two are for the user to go on with. */
+/** `refused`: the ticket stays where it is. `thread`: where the user answers what it waits for. `seen`: the `standing` that the reason is about. The other two are for the user to go on with. */
 const moved = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("moved") }),
-  z.object({ kind: z.literal("refused"), reason: z.string(), thread: z.string().nullable() }),
+  z.object({ kind: z.literal("refused"), reason: z.string(), thread: z.string().nullable(), seen: z.string() }),
   z.object({ kind: z.literal("fewTokens") }),
   z.object({ kind: z.literal("requestChanges") }),
 ]);
