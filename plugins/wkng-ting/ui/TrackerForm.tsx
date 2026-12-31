@@ -31,7 +31,7 @@ function TrackerFields({ project, onDone, suggested, accounts }: FormProps & {
   const [repository, setRepository] = useState(start.repository);
   const [githubUser, setGithubUser] = useState(start.githubUser);
   const [baseBranch, setBaseBranch] = useState(t && t.kind !== "github" ? (t.code?.baseBranch ?? "") : "");
-  const [evidence, setEvidence] = useState(t?.evidence ?? "off");
+  const [evidence, setEvidence] = useState(t ? t.evidence ?? "off" : "automatic");
   const [nightly, setNightly] = useState(t?.kind === "github" && t.nightly);
   const [pullRequests, setPullRequests] = useState<"ticket" | "spec">(t?.pullRequests ?? "ticket");
   const save = experimental_useRpcMutation({ contract: rpcContract, method: "setTracker" });

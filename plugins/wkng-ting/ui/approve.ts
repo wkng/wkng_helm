@@ -1,6 +1,7 @@
 // What only the user's own click may do. The server takes these from this page, never as an RPC call.
 import type { Approval } from "../backlog";
 import type { ChangesWanted, CommentChoices, Comments } from "../backlog-service";
+import type { EvidenceChoice, EvidenceResult } from "../evidence-model";
 
 /** The user's click counts as approval of exactly these revisions. */
 export function approve(spec: { id: number; revision: number }, tickets: Approval["tickets"]) {
@@ -16,6 +17,9 @@ export const githubComments = (id: number): Promise<Comments | null> => post("gi
 
 /** Sends the comments the user kept to their tickets, and leaves the others out. */
 export const fixComments = (input: CommentChoices) => post("fix-comments", input, "Could not send the comments");
+
+/** Puts the evidence that the user looked at on its pull request. Returns what could not be published. */
+export const publishEvidence = (input: EvidenceChoice): Promise<EvidenceResult> => post("publish-evidence", input, "Could not publish the evidence");
 
 async function post(path: string, input: unknown, failed: string) {
   const response = await fetch(`/api/v1/plugins/wkng-ting/http/${path}`, {

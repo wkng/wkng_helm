@@ -224,11 +224,13 @@ export function skillsService(bb: BbPluginApi, ops: {
         resolveSkills(defaults, tracker.skills, skills, changed, PROVIDER);
       }
       tracker.specialists ??= previous?.specialists;
+      // A project saved before this setting existed collects nothing, and stays that way.
+      tracker.evidence ??= previous ? previous.evidence ?? "off" : "automatic";
       const known = new Set(previous?.specialists?.skills.map(s => s.name));
       await requireSpecialists(project, (tracker.specialists?.skills ?? []).map(s => s.name).filter(name => !known.has(name)));
       // Keep old board links and cleanup available when editing a legacy project's code target.
       await save(project, previous?.kind === "local" && tracker.kind === "ting"
-        ? { ...previous, skills: tracker.skills, specialists: tracker.specialists, code: tracker.code, evidence: tracker.evidence ?? previous.evidence ?? "off" } : tracker);
+        ? { ...previous, skills: tracker.skills, specialists: tracker.specialists, code: tracker.code, evidence: tracker.evidence } : tracker);
       return null;
     }),
   };

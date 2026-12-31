@@ -8,9 +8,9 @@ import { canRequestChanges, startable } from "../states";
 import { DeleteDialog, TicketForm, type Projects } from "./BacklogForms";
 import { RequestChanges } from "./ChangeRequests";
 import { TicketCode } from "./CodeChanges";
-import { EvidenceTab } from "./EvidenceTab";
+import { TicketEvidence } from "./EvidencePages";
 import { focus, focusInside, Glyph, secondary } from "./Overview";
-import { lowQuestion, ticketCanWait, ticked, ticketActions, ticketEvents, ticketFiles, ticketHeading, ticketReason, type Action, type Spec, type Ticket } from "./page";
+import { evidenceLabel, lowQuestion, ticketCanWait, ticked, ticketActions, ticketEvents, ticketFiles, ticketHeading, ticketReason, type Action, type Spec, type Ticket } from "./page";
 import { ActionButton, AskLow, Back, buttonLook, chevronRight, MoreMenu, PageFrame, toneText, useReturnFocus, type MenuItem } from "./PageParts";
 import { PANEL_PATH, type TicketView as View } from "./route";
 import { effortText } from "./run";
@@ -19,10 +19,10 @@ import { sharedPath, ticketView } from "./shared";
 import { useNow, useWork } from "./work";
 
 type Props = { spec: Spec; project: string; projects: Projects; alert: ReactNode };
-/** Code changes have a page of their own. */
-type OtherView = Exclude<View, "code">;
+/** Code changes and evidence have pages of their own. */
+type OtherView = Exclude<View, "code" | "evidence">;
 type Key = { project: string; spec: string; ticket: string };
-const viewNames: Record<OtherView, string> = { evidence: "Evidence", review: "Review", run: "Run details" };
+const viewNames: Record<OtherView, string> = { review: "Review", run: "Run details" };
 const bodyText = "text-[var(--ting-text-body,var(--foreground))]";
 const prose = cn("text-[16px] leading-6.5 [&_h1]:text-[14px] [&_h2]:text-[14px] [&_h3]:text-[14px] [&_h1]:font-semibold [&_h2]:font-semibold [&_h3]:font-semibold", bodyText);
 
@@ -39,7 +39,8 @@ export function TicketView({ id, view, ...page }: Props & { id: string; view: Vi
     </div>
   );
   if (view === "code") return <TicketCode {...page} t={t} toTicket={() => toView(null)} toSpecCode={() => navigate.toPluginPanel(PANEL_PATH, { subPath: `${sharedPath(page.project, String(page.spec.id))}/code` })} />;
-  return view && t.project
+  if (view === "evidence" && t.project) return <TicketEvidence t={t} alert={page.alert} input={{ project: t.project, spec: `S-${page.spec.id}`, ticket: id }} toTicket={() => toView(null)} />;
+  return view && view !== "evidence" && t.project
     ? <TodaysView {...page} t={t} input={{ project: t.project, spec: `S-${page.spec.id}`, ticket: id }} view={view} toTicket={() => toView(null)} />
     : <TicketPage {...page} t={t} toSpec={toSpec} toView={toView} />;
 }
@@ -167,8 +168,8 @@ function CheckMark({ confirmed }: { confirmed: boolean }) {
 
 function Evidence({ input, open }: { input: Key; open(): void }) {
   const { data } = experimental_useRpcQuery({ contract: rpcContract, method: "evidence", input });
-  if (!data || data.status === "off" || data.status === "empty") return null;
-  const label = { capturing: "Being collected", ready: "Ready to publish", stale: "Out of date", published: "Published", error: "Couldn’t be collected" }[data.status];
+  if (!data || data.status === "off") return null;
+  const { label, tone } = evidenceLabel(data);
   const images = (["before", "after"] as const).flatMap(side => {
     const file = data.preview?.files.find(f => f.name === `${side}.png`);
     return file ? [{ side, src: `data:image/png;base64,${file.content}` }] : [];
@@ -178,7 +179,7 @@ function Evidence({ input, open }: { input: Key; open(): void }) {
       <h2>
         <button type="button" onClick={open} className={cn("flex w-full items-center gap-2.5 rounded-sm text-left hover:underline", focus)}>
           <span className="flex-1 text-[14px] leading-5 font-semibold">Evidence</span>
-          <span className={cn("text-[13px] leading-4", data.status === "published" || data.status === "capturing" ? secondary : "text-warning")}>{label}</span>
+          <span className={cn("text-[13px] leading-4", tone === "warning" ? toneText.warning : secondary)}>{label}</span>
           <Glyph d={chevronRight} />
         </button>
       </h2>
@@ -210,8 +211,7 @@ function TodaysView({ spec, projects, alert, t, input, view, toTicket }: Props &
           Effort: {effortText(t.effort, data.implementerReasoning, data.record)}{t.specialists.length > 0 && ` · Specialists: ${t.specialists.join(", ")}`}
         </p>}
       </header>
-      {view === "evidence" ? <EvidenceTab input={input} />
-        : view === "run" ? <RunTab input={input} canImplement={false} tracker="ting" effort={t.effort} />
+      {view === "run" ? <RunTab input={input} canImplement={false} tracker="ting" effort={t.effort} />
         : <ReviewTab input={input} reviewable={t.run?.reviewable} synced={status === "review" || status === "done" || note === "Awaiting re-review" ? note : null}
             done={status === "done" && !t.unmerged} pr={null} canRetry={false} canResolve={false} onClose={toTicket} />}
     </div>

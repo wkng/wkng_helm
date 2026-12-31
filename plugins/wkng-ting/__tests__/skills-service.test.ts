@@ -40,7 +40,8 @@ function fixture(installed: Record<string, string[]>, trackers: Record<string, P
   const row = async (project: string, name: string) => (await handlers.skills({ project })).skills.find(s => s.name === name);
   const used = async (project: string) => (await handlers.skills({ project })).skills
     .flatMap(s => [s.implement.on && `build ${s.name}`, s.review.on && `review ${s.name}`]).filter(Boolean).sort();
-  return { handlers, row, used, offline, later: (days: number) => { now = new Date(now.getTime() + days * 86_400_000); } };
+  const saved = (project: string) => kv.get(`tracker:${project}`) as TrackerConfig | undefined;
+  return { handlers, row, used, saved, offline, later: (days: number) => { now = new Date(now.getTime() + days * 86_400_000); } };
 }
 
 const chosen = { skills: { reviewSkill: "audit" }, specialists: { mode: "manual" as const, interfaceCheck: "off" as const,
@@ -71,6 +72,15 @@ test("saving the settings form without skills keeps the choices from the list", 
   const before = await used("proj_a");
   await handlers.setTracker({ project: "proj_a", tracker: trackerConfig.parse({ kind: "github", repository: "example/repo", githubUser: "someone" }) });
   assert.deepEqual(await used("proj_a"), before);
+});
+
+test("a new project collects evidence with every ticket, and an existing one keeps its setting", async () => {
+  const github = () => trackerConfig.parse({ kind: "github", repository: "example/repo", githubUser: "someone" });
+  const { handlers, saved } = fixture({ proj_new: standard, proj_old: standard, proj_manual: standard, proj_off: standard },
+    { proj_new: null, proj_off: null, proj_old: {}, proj_manual: { evidence: "manual" } });
+  for (const project of ["proj_new", "proj_old", "proj_manual"]) await handlers.setTracker({ project, tracker: github() });
+  await handlers.setTracker({ project: "proj_off", tracker: { ...github(), evidence: "off" } });
+  assert.deepEqual(["proj_new", "proj_old", "proj_manual", "proj_off"].map(p => saved(p)?.evidence), ["automatic", "off", "manual", "off"]);
 });
 
 test("the skill that leads a stage cannot be switched off from the list", async () => {

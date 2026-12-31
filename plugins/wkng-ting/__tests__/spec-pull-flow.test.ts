@@ -1,14 +1,16 @@
 import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import { backlogService, type Comments } from "../backlog-service.ts";
 import { awaitsReview } from "../states.ts";
+import { evidenceService } from "../evidence.ts";
 import { createGitHub } from "../github.ts";
+import { publicationQueue } from "../publication.ts";
 import type { Job } from "../run-queue.ts";
 import type { RunRecord } from "../run-record.ts";
 import type { TrackerConfig } from "../rpc.ts";
@@ -39,7 +41,7 @@ function fakeGitHub(repository = "team/web", first = 100) {
   const checks = new Map<string, { suites?: Check[]; runs?: Check[]; statuses?: { context: string; state: string }[] }>();
   const conflicts = new Map<number, boolean | null>();
   let refusal: Response | null = null, noReviews = false;
-  const view = (p: Pull) => ({ ...p, mergeable: conflicts.has(p.number) ? conflicts.get(p.number) === null ? null : !conflicts.get(p.number) : true, base: { ...p.base, sha: p.merged ? p.base.sha : refs.get(p.base.ref) }, head: { ...p.head, sha: p.state === "open" ? refs.get(p.head.ref)! : p.head.sha } });
+  const view = (p: Pull) => ({ ...p, mergeable: conflicts.has(p.number) ? conflicts.get(p.number) === null ? null : !conflicts.get(p.number) : true, base: { ...p.base, repo: { full_name: repository }, sha: p.merged ? p.base.sha : refs.get(p.base.ref) }, head: { ...p.head, sha: p.state === "open" ? refs.get(p.head.ref)! : p.head.sha } });
   async function fetch(url: string, init: RequestInit = {}) {
     await before();
     const method = init.method ?? "GET";
@@ -65,6 +67,7 @@ function fakeGitHub(repository = "team/web", first = 100) {
       pulls.push(pull);
       return Response.json(pull);
     }
+    if ((m = /^PATCH \/pulls\/(\d+)$/.exec(route))) return Response.json(Object.assign(pulls.find(p => p.number === Number(m![1]))!, body));
     if ((m = /^GET \/pulls\/(\d+)$/.exec(route))) return Response.json(view(pulls.find(p => p.number === Number(m![1]))!));
     if (noReviews && route.includes("/reviews")) return new Response("busy", { status: 502 });
     if ((m = /^GET \/pulls\/(\d+)\/reviews/.exec(route))) return Response.json(reviews.filter(r => r.number === Number(m![1])));
@@ -159,15 +162,16 @@ function setup(t: TestContext) {
   let migrated = 0;
   /** What bb says is left for the account that does the work. Null: unknown. */
   let tokens: { left: number; resetsAt: string | null } | null = null;
-  /** The tickets with evidence that nobody has published. */
-  const evidence = new Set<string>();
+  /** Evidence that Ting put on GitHub, as "<ticket> on #<PR>". Uploads for a ticket in `refused` fail. */
+  const uploads: string[] = [], refused = new Set<string>();
   /** Turns asked for in the builder's thread, as bb records them. */
   const turns: { createdAt: number; data: object }[] = [];
+  const kv = new Map<string, unknown>();
   const pages = new Map<string, (c: unknown) => Promise<Response>>();
   const bb = {
     log: { warn(line: string) { logged.push(line); } },
     http: { route(method: string, path: string, handler: (c: unknown) => Promise<Response>) { assert.equal(method, "POST"); pages.set(path, handler); } },
-    storage: { database: () => db, migrate(_: unknown, sql: string[]) { sql.slice(migrated).forEach(s => db.exec(s)); migrated = sql.length; } },
+    storage: { kv: { get: async (k: string) => kv.get(k), set: async (k: string, v: unknown) => void kv.set(k, structuredClone(v)) }, database: () => db, migrate(_: unknown, sql: string[]) { sql.slice(migrated).forEach(s => db.exec(s)); migrated = sql.length; } },
     rpc: { experimental_invalidate() {} },
     sdk: { plugins: { callRpc: async (o: { input: typeof pushes[number] }) => { pushes.push(o.input); throw Error("offline"); } }, threads: { send: async (o: { input: { text: string }[] }) => void sent.push(o.input[0]!.text), 
       get: async (o: { threadId: string; signal?: AbortSignal }) => {
@@ -182,13 +186,26 @@ function setup(t: TestContext) {
         finals.push(final);
         return { id: final.id };
       },
+      storageLocation: async (o: { threadId: string }) => ({ storageRootPath: join(root, o.threadId) }),
       output: async (o: { threadId: string }) => ({ output: finals.find(x => x.id === o.threadId)!.output }),
       stop: async (o: { threadId: string }) => void stopped.push(o.threadId), archive: async () => {},
       events: { list: async (o: { types: string[] }) => o.types.includes("client/turn/requested") ? [...turns].reverse() : [] },
       queuedMessages: { list: async () => [] } }, environments: { get: async () => ({ path: worktree, status: "ready", isGitRepo: true, isWorktree: true, branchName: "bb/work" }) }, projects: { get: async (o: { projectId: keyof typeof paths }) => ({ sources: [{ isDefault: true, hostId: "host", path: paths[o.projectId] }] }) } },
   };
+  const evidence = evidenceService(bb as unknown as BbPluginApi, {
+    tracker: async project => ({ kind: "ting", evidence: "automatic", pullRequests: "spec", code: { repository: project === "proj_api" ? "team/api" : "team/web", githubUser: "me", baseBranch: "main" } }),
+    pull: async (k, repo) => service.codePull(k.spec!, k.ticket, k.project, repo), title: async () => "Title", run: async k => records.get(k.ticket) ?? null,
+    token: async () => "token", acquire: publicationQueue(),
+    upload: async s => {
+      const ticket = s.label.replace(/^S-\d+-/, "");
+      if (refused.has(ticket)) throw Error("GitHub artifact upload failed.");
+      uploads.push(`${ticket} on #${s.pr}`);
+      return { url: `https://github.com/${s.repo}/pull/${s.pr}/artifacts/${uploads.length}`, demo: null };
+    },
+  });
   const start = () => backlogService(bb as unknown as BbPluginApi, {
-    specialists: async () => ({ mode: "suggest", skills: [] }), implementerEffort: async () => "medium", hasUnpublishedEvidence: async (_, t) => evidence.has(t.ticket), capacity: () => true, stopManaged: async () => stopWorker(), stopJob: async () => stopWorker(),
+    evidence,
+    specialists: async () => ({ mode: "suggest", skills: [] }), implementerEffort: async () => "medium", capacity: () => true, stopManaged: async () => stopWorker(), stopJob: async () => stopWorker(),
     isBusy: (_, t) => t.ticket === busy,
     token: async () => "token", logs: join(root, "logs"),
     tokens: { known: () => tokens, read: async () => tokens },
@@ -269,8 +286,8 @@ function setup(t: TestContext) {
     assert.equal(finals.length, count);
     return finals.at(-1)!;
   }
-  return { tokens(left: number | null, resetsAt: string | null = null) { tokens = left === null ? null : { left, resetsAt }; }, wake: () => service.wakeForTokens(),
-    paths, evidence, reviewers, finals, settle, logged, stopped, fetched, reviewerEdits() { edits = true; }, hub, api, db, records, pass, sent, pushes, jobs, work, board, ticket, approve, approvePlan, post,
+  return { root, uploads, refused, tokens(left: number | null, resetsAt: string | null = null) { tokens = left === null ? null : { left, resetsAt }; }, wake: () => service.wakeForTokens(),
+    paths, reviewers, finals, settle, logged, stopped, fetched, reviewerEdits() { edits = true; }, hub, api, db, records, pass, sent, pushes, jobs, work, board, ticket, approve, approvePlan, post,
     get handlers() { return service.handlers; }, get commands() { return service.commands; },
     changes: async (ticket: number) => {
       const changes = await service.changesOfTicket({ ticket, ignoreWhitespace: false }, AbortSignal.timeout(20_000));
@@ -342,6 +359,16 @@ function setup(t: TestContext) {
       await service.reconcile();
     },
     archived, dead,
+    /** The builder of a ticket that passed left this report. `reviews`: when each review of its code ended, the last one passing. */
+    leavesEvidence(id: number, { summary = `What T-${id} did`, madeAt = "2026-12-01T00:00:00Z", reviews = [] as string[] } = {}) {
+      const run = records.get(`T-${id}`)!, last = run.rounds.at(-1)!;
+      const threadId = `thr_e${id}`, folder = join(root, threadId), path = join(folder, "evidence.json");
+      records.set(`T-${id}`, { ...run, implementer: { threadId, startedAt: "2026-12-01T00:00:00Z" },
+        rounds: reviews.length ? reviews.map((finishedAt, i) => i === reviews.length - 1 ? { ...last, finishedAt } : { ...last, pass: false, commit: `earlier${i}`, finishedAt }) : [last] });
+      mkdirSync(folder, { recursive: true });
+      writeFileSync(path, JSON.stringify({ summary, before: "Old", after: "New", verified: "Tests", unverified: "Phone", mockOnly: true }));
+      utimesSync(path, new Date(madeAt), new Date(madeAt));
+    },
     /** What the reviews of a ticket found, saved as they finish. */
     reviewsFound(id: number, ...reviews: string[]) {
       service.stats.track(id, { implementer: { threadId: `thr_b${id}`, startedAt: "2026-12-01T00:00:00Z" }, rounds: reviews.map((text, i) => ({ round: i + 1, threadId: `thr_r${id}_${i}`,
@@ -2631,7 +2658,7 @@ test("the board tells how many checks there are, and which tickets still have ev
   const a = await (await f.shared())("First", "proj_web");
   await f.run(a.id);
   const pr = f.pass();
-  f.evidence.add("T-1");
+  f.leavesEvidence(a.id);
   f.hub.checks(pr, { runs: [{ name: "lint" }, { name: "typecheck", conclusion: "failure" }], statuses: [{ context: "preview", state: "success" }] });
   await f.reconcile();
   const failing = await f.board();
@@ -2640,10 +2667,111 @@ test("the board tells how many checks there are, and which tickets still have ev
   assert.equal(failing.pullRequests[0]!.fixTicket, 1);
   assert.equal(failing.pullForUser, null);
   f.pass();
+  f.leavesEvidence(a.id);
   f.hub.checks(pr, { runs: [{ name: "lint" }, { name: "typecheck" }] });
   await f.reconcileLater();
   const ready = await f.board();
   assert.deepEqual([ready.state.state, ready.pullRequests[0]!.total, ready.unpublishedEvidence], ["Ready to merge", 2, [1]]);
+});
+
+/** Tickets of one spec, all Done in PR #100, whose builders left evidence. */
+async function withEvidence(t: TestContext, count: number) {
+  const f = setup(t);
+  const add = await f.shared();
+  const ids: number[] = [];
+  for (let i = 0; i < count; i++) {
+    const { id } = await add(`Ticket ${i + 1}`, "proj_web");
+    await f.run(id);
+    f.pass();
+    f.leavesEvidence(id);
+    ids.push(id);
+  }
+  const { id: spec } = await f.board();
+  const read = () => f.handlers.specEvidence({ id: spec });
+  return { ...f, ids, read,
+    states: async () => (await read()).tickets.map(x => [x.ticket, x.status]),
+    body: () => f.hub.pulls[0]!.body,
+    /** The user clicks Publish with these tickets chosen. */
+    publish: async (chosen: number[], shown?: Awaited<ReturnType<typeof read>>, origin?: string) => {
+      const { tickets } = shown ?? await read();
+      return f.post("/publish-evidence", tickets.filter(x => chosen.includes(x.ticket)).map(x => ({ project: x.project, spec: `S-${spec}`, ticket: `T-${x.ticket}`, digest: x.digest })), origin) as Promise<{ failed: { ticket: string; reason: string }[] }>;
+    } };
+}
+
+test("a spec lists the evidence of its tickets, and only a click on the page publishes the chosen ones", async t => {
+  const f = await withEvidence(t, 3);
+  const [a, b, c] = f.ids as [number, number, number];
+  rmSync(join(f.root, `thr_e${c}`), { recursive: true });
+  assert.deepEqual(await f.states(), [[a, "ready"], [b, "ready"]]);
+  assert.equal((await f.read()).nothing, 1);
+  assert.deepEqual([f.uploads, f.body()], [[], ""]);
+  await assert.rejects(f.publish([a], undefined, ""), /Only the Ting page/);
+  assert.deepEqual(f.uploads, []);
+
+  assert.deepEqual(await f.publish([b]), { failed: [] });
+  assert.deepEqual(await f.states(), [[a, "ready"], [b, "published"]]);
+  assert.match(f.body(), /What T-2 did/);
+  assert.doesNotMatch(f.body(), /What T-1 did/);
+});
+
+test("evidence from before the ticket's latest code is out of date and can't be published", async t => {
+  const f = await withEvidence(t, 2);
+  const [a, b] = f.ids as [number, number];
+  const reviews = ["2026-12-01T10:00:00Z", "2026-12-01T12:00:00Z"];
+  f.leavesEvidence(a, { madeAt: "2026-12-01T09:00:00Z", reviews });
+  f.leavesEvidence(b, { madeAt: "2026-12-01T11:00:00Z", reviews });
+  assert.deepEqual(await f.states(), [[a, "stale"], [b, "ready"]]);
+  const { failed } = await f.publish([a, b]);
+  assert.deepEqual(failed.map(x => x.ticket), [`T-${a}`]);
+  assert.deepEqual(f.uploads, [`T-${b} on #100`]);
+});
+
+test("published evidence is out of date once the ticket has newer code, even when its builder left nothing new", async t => {
+  const f = await withEvidence(t, 1);
+  const [a] = f.ids as [number];
+  await f.publish([a]);
+  f.records.get(`T-${a}`)!.rounds[0]!.commit = f.hub.commit(f.hub.refs.get("main")!);
+  rmSync(join(f.root, `thr_e${a}`), { recursive: true });
+  const [row] = (await f.read()).tickets;
+  assert.equal(row!.status, "stale");
+  assert.match(row!.url!, /artifacts\/1$/);
+});
+
+test("when one ticket's evidence can't be published the others are kept, and it can be tried again", async t => {
+  const f = await withEvidence(t, 3);
+  const [a, b, c] = f.ids as [number, number, number];
+  f.refused.add(`T-${b}`);
+  const { failed } = await f.publish(f.ids);
+  assert.deepEqual(failed, [{ ticket: `T-${b}`, reason: "GitHub artifact upload failed." }]);
+  assert.deepEqual(await f.states(), [[a, "published"], [b, "ready"], [c, "published"]]);
+  f.refused.clear();
+  assert.deepEqual(await f.publish([b]), { failed: [] });
+  assert.deepEqual((await f.states()).map(x => x[1]), ["published", "published", "published"]);
+  for (const id of f.ids) assert.equal(f.body().split(`What T-${id} did`).length, 2);
+});
+
+test("publishing twice adds nothing to the pull request, also when the first answer from GitHub was lost", async t => {
+  const f = await withEvidence(t, 2);
+  const shown = await f.read();
+  f.hub.fail("PATCH /pulls/100");
+  assert.equal((await f.publish(f.ids, shown)).failed.length, 1);
+  await f.publish(f.ids, shown);
+  const body = f.body(), uploads = f.uploads.length;
+  assert.deepEqual(await f.publish(f.ids, shown), { failed: [] });
+  assert.deepEqual([f.body(), f.uploads.length], [body, uploads]);
+  for (const id of f.ids) assert.equal(body.split(`What T-${id} did`).length, 2);
+  assert.equal(body.match(/^## Evidence$/gm)?.length, 1);
+});
+
+test("after the merge published evidence stays published, and the rest can no longer be", async t => {
+  const f = await withEvidence(t, 2);
+  const [a, b] = f.ids as [number, number];
+  await f.publish([a]);
+  f.hub.squash(100);
+  await f.reconcile();
+  assert.deepEqual(await f.states(), [[a, "published"], [b, "closed"]]);
+  assert.equal((await f.publish([b])).failed.length, 1);
+  assert.equal(f.uploads.length, 1);
 });
 
 const pinned = (tickets: { id: number; revision: number }[]) => tickets.map(({ id, revision }) => ({ id, revision }));

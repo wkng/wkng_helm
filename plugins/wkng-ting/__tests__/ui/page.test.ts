@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { pullForUser, specState, ticketForUser, ticketState, type PullFact, type SpecFacts, type TicketFacts } from "../../states.ts";
-import { cardLine, chosenComments, choosesAmount, clash, fixText, goesOnWith, lowQuestion, selection, specActions, specBanner, specHeading, ticked, ticketActions, ticketEvents, ticketFiles, ticketHeading, ticketCanWait, ticketReason, tokensLeft, type Spec, type Ticket } from "../../ui/page.ts";
+import { cardLine, chosenComments, choosesAmount, chosenEvidence, clash, evidenceFooter, evidenceGoesTo, evidenceHeading, evidenceLabel, evidenceMissing, evidenceRows, fixText, goesOnWith, lowQuestion, selection, specActions, specBanner, specEvidenceHeading, specHeading, ticked, ticketActions, ticketEvents, ticketFiles, ticketHeading, ticketCanWait, ticketReason, tokensLeft, type Evidence, type Spec, type SpecEvidence, type Ticket } from "../../ui/page.ts";
 import type { Run } from "../../ui/run.ts";
 
 const now = new Date(2026, 11, 30, 18, 45);
@@ -370,4 +370,58 @@ test("a ticket that was sent back says by whom until it starts again", () => {
   const back = (sentBackBy: "user" | "github") => ({ ...spec({ tickets: [ticket(1, { oldRun: "run 1" })] }).tickets[0]!, sentBackBy });
   assert.match(first(back("user")), /^You /);
   assert.match(first(back("github")), /GitHub/);
+});
+
+test("the notice that evidence is unpublished opens the list of the whole spec", () => {
+  const s = spec({ tickets: finished, finalReview: "passed" }, { unpublishedEvidence: [2] });
+  assert.deepEqual(specBanner(s, now)?.action, { do: "evidence", label: "Look through and publish" });
+});
+
+const evidence = (status: Evidence["status"], over: Partial<Evidence> = {}): Evidence => ({ mode: "automatic", status, message: "", pr: 55, repo: "team/web", ...over });
+const preview = (...names: NonNullable<Evidence["preview"]>["files"][number]["name"][]) => ({ digest: "d", files: names.map(name => ({ name, content: "" })), report: {} }) as unknown as NonNullable<Evidence["preview"]>;
+
+test("a ticket's evidence says its state and why there is nothing to look at", () => {
+  const t = spec().tickets[0]!;
+  const says = (e: Evidence) => [heading(evidenceHeading(t, e)), evidenceLabel(e).label, evidenceMissing(e)?.title ?? null];
+  assert.deepEqual(says(evidence("ready")), ["Ready to publish · T-1 · only this ticket", "Ready to publish", null]);
+  assert.deepEqual(says(evidence("published")), ["Published · in PR #55 · T-1", "Published", null]);
+  assert.deepEqual(says(evidence("stale")), ["Out of date · T-1", "Out of date", "The code changed since this was captured"]);
+  assert.deepEqual(says(evidence("empty")), ["No evidence yet · T-1", "Nothing to show", "The agent didn’t leave any"]);
+  assert.equal(evidenceMissing(evidence("empty", { pr: undefined }))?.title, "No pull request yet");
+  assert.equal(evidenceMissing(evidence("error", { message: "Invalid evidence.json." }))?.text, "Invalid evidence.json.");
+  assert.equal(evidenceMissing(evidence("closed", { preview: preview() })), null);
+  // Only evidence that is on the PR can stay there.
+  assert.doesNotMatch(evidenceMissing(evidence("stale"))!.text, /stays on the PR/);
+  assert.match(evidenceMissing(evidence("stale", { url: PR }))!.text, /stays on the PR/);
+});
+
+test("before publishing, the page names everything that goes to the PR", () => {
+  const goes = (...names: Parameters<typeof preview>) => evidenceGoesTo({ ...evidence("ready"), preview: preview(...names) }).split(".")[0];
+  assert.equal(goes("before.png", "after.png"), "2 screenshots and this text go to PR #55 in team/web");
+  assert.equal(goes("after.png", "after.mp4", "demo.html"), "1 screenshot, 1 video, the demo and this text go to PR #55 in team/web");
+  assert.equal(goes(), "This text goes to PR #55 in team/web");
+});
+
+test("publishing for a spec takes what is ready, and never what is out of date", () => {
+  const s = spec({ tickets: [done(1), done(2), done(3), done(4)] });
+  const entry = (ticket: number, status: Evidence["status"]) => ({ ticket, project: "proj_web", status, message: "", pr: 55, repo: "team/web", digest: status === "error" ? null : `d${ticket}` });
+  const data = (...tickets: SpecEvidence["tickets"]): SpecEvidence => ({ nothing: 1, tickets });
+  const none = new Map<number, string>();
+  const ids = (rows: { ticket: number }[]) => rows.map(r => r.ticket);
+
+  const rows = evidenceRows(s, data(entry(1, "ready"), entry(2, "ready"), entry(3, "stale"), entry(4, "published")), none);
+  assert.deepEqual(rows.map(r => [r.title, r.note]), [["Ticket 1", "Before and after"], ["Ticket 2", "Before and after"], ["Ticket 3", "Out of date, code changed after"], ["Ticket 4", "Published"]]);
+  assert.deepEqual(ids(chosenEvidence(rows, new Set())), [1, 2]);
+  assert.deepEqual(ids(chosenEvidence(rows, new Set([1]))), [2]);
+  assert.equal(heading(specEvidenceHeading(rows, 2)), "Ready to publish · 2 of 4 · PR #55");
+
+  // One that failed stays chosen, so Publish tries it again.
+  const after = evidenceRows(s, data(entry(1, "published"), entry(2, "ready")), new Map([[2, "GitHub is down"]]));
+  assert.deepEqual(after.map(r => r.note), ["Published", "Couldn’t publish: GitHub is down"]);
+  assert.deepEqual(ids(chosenEvidence(after, new Set())), [2]);
+
+  assert.equal(heading(specEvidenceHeading(evidenceRows(s, data(entry(1, "published")), none), 0)), "Published · 1 ticket · PR #55");
+  assert.equal(heading(specEvidenceHeading(evidenceRows(s, data(entry(3, "stale")), none), 0)), "Nothing to publish · PR #55");
+  assert.equal(evidenceFooter(4, 4), "4 other tickets have nothing to show. Anyone who can open the PR can see what you publish.");
+  assert.equal(evidenceFooter(1, 0), "1 ticket has nothing to show.");
 });

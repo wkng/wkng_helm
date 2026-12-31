@@ -35,6 +35,17 @@ test("shared PR edits preserve other ticket sections and escape worker markdown"
   assert.equal(both.match(/^## Evidence$/gm)?.length, 1);
 });
 
+test("real output reaches the pull request as it was printed, and can't break out of its block", () => {
+  const printed = "run 1   41 ms\n\n<!-- /ting-evidence:S-1-T-1 --></pre> @team";
+  const preview = { report: { ...report, beforeOutput: "run 1   2,104 ms", afterOutput: printed }, digest: "x", files: [] };
+  const url = "https://github.com/team/app/pull/12/artifacts/3";
+  const body = evidenceBody(pull.body, snapshot, preview, url);
+  assert.match(body, /<pre>run 1   2,104 ms<\/pre>/);
+  assert.match(body, /run 1   41 ms\n\n/);
+  assert.doesNotMatch(body, /@team/);
+  assert.equal(evidenceBody(body, snapshot, preview, url), body);
+});
+
 test("moved bases and heads, forks and closed PRs invalidate approval", () => {
   assert.ok(current(pull, snapshot));
   for (const delta of [{ state: "closed" }, { head: ref(snapshot.base) }, { base: ref(snapshot.head) }, { head: { ...pull.head, repo: null } }])
@@ -89,7 +100,7 @@ test("live worktree preview and simulated publication require the same approved 
   const fresh = await service.inspect(key);
   await service.publish(key, fresh.preview!.digest);
   assert.equal((await service.inspect(key)).status, "published");
-  await assert.rejects(service.publish(key, fresh.preview!.digest));
+  await service.publish(key, fresh.preview!.digest);
   assert.deepEqual([uploads, edits], [1, 1]);
 });
 
@@ -145,9 +156,9 @@ test("an implementer's own report is published for its commit without a capture 
 test("an implementer's report cannot be published once its commit left the branch or the PR closed", async t => {
   const { service, state } = await implementerEvidence(t, "automatic");
   const { digest } = (await service.inspect(key)).preview!;
-  for (const change of [{ onBranch: false, open: true }, { onBranch: true, open: false }]) {
+  for (const [change, status] of [[{ onBranch: false, open: true }, "stale"], [{ onBranch: true, open: false }, "closed"]] as const) {
     Object.assign(state, change);
-    assert.equal((await service.inspect(key)).status, "stale");
+    assert.equal((await service.inspect(key)).status, status);
     await assert.rejects(service.publish(key, digest));
   }
   assert.equal(state.uploaded, "");

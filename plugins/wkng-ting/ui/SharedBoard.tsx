@@ -3,6 +3,7 @@ import { rpcContract } from "../rpc";
 import { field, NewSpec, type Projects } from "./BacklogForms";
 import { BoardLoading } from "./Loading";
 import { SpecCode } from "./CodeChanges";
+import { SpecEvidence } from "./EvidencePages";
 import { sharedRoute } from "./route";
 import { setupPrompt } from "./setup-prompt";
 import { SpecView } from "./SpecView";
@@ -34,5 +35,6 @@ export function SharedBoard({ project, projects, path }: { project: string; proj
   );
   const page = { spec, project, projects, alert };
   if (!route.ticket && route.view === "code") return <SpecCode {...page} />;
+  if (!route.ticket && route.view === "evidence") return <SpecEvidence {...page} />;
   return route.ticket ? <TicketView key={route.ticket} {...page} id={route.ticket} view={route.view} /> : <SpecView {...page} />;
 }

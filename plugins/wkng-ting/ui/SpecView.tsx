@@ -38,6 +38,7 @@ export function SpecView({ spec, project, projects, alert }: { spec: Spec; proje
 
   const toSpec = () => setOpen(null);
   const toCode = () => navigate.toPluginPanel(PANEL_PATH, { subPath: `${sharedPath(project, String(spec.id))}/code` });
+  const toEvidence = () => navigate.toPluginPanel(PANEL_PATH, { subPath: `${sharedPath(project, String(spec.id))}/evidence` });
   const toTicket = (id: string) => navigate.toPluginPanel(PANEL_PATH, { subPath: sharedPath(project, String(spec.id), id) });
   const chooses = choosesAmount(spec);
   const whole = chooses && amount === "whole";
@@ -69,6 +70,7 @@ export function SpecView({ spec, project, projects, alert }: { spec: Spec; proje
       case "plan": return void planWith(DEFAULT_GRILL);
       case "readReview": return setDialog("review");
       case "code": return toCode();
+      case "evidence": return toEvidence();
       case "view": return navigate.toPluginPanel(PANEL_PATH, { subPath: [sharedPath(project, String(spec.id), `T-${action.ticket}`), action.view].filter(Boolean).join("/") });
     }
   }
@@ -97,6 +99,7 @@ export function SpecView({ spec, project, projects, alert }: { spec: Spec; proje
     ...(actions.some(a => a.do === "edit") ? [] : [{ label: "Edit spec", text: "Name and text", choose: () => setOpen("edit") }]),
     ...(over ? [] : [{ label: "Add a ticket", text: spec.pullRequests.some(p => p.state === "open") ? "Joins this pull request" : "Becomes part of this spec", choose: () => setOpen("addTicket") }]),
     ...(hasCode(spec) && !actions.some(a => a.do === "code") ? [{ label: "Code changes", text: "What all tickets changed together", choose: toCode }] : []),
+    ...(hasCode(spec) ? [{ label: "Evidence", text: "Look through and publish", choose: toEvidence }] : []),
     { label: "Read spec", text: "The whole text, with its stories", choose: () => setOpen("text") },
     ...((running || (spec.manager && !spec.manager.paused)) && !actions.some(a => a.do === "stop")
       ? [{ label: "Stop now", text: "Ends running work, keeps the code", choose: () => void work.stop() }] : []),

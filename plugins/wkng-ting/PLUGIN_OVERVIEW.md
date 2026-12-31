@@ -498,17 +498,24 @@ Ting never deletes source files. Other checkout branches and notes outside this 
 
 ## PR evidence
 
-Project settings → PR evidence starts **Off**. **Manual** enables capture on an open ticket PR.
+Project settings → PR evidence starts on **Automatic** for a new project. A project set up before keeps
+its setting, and one without a setting stays **Off**. **Manual** enables capture on an open ticket PR.
 **Automatic** has each implementer save its screenshots and evidence report while it works, so no
-extra thread runs. Capturing from the Evidence tab, in either mode, starts a separate Claude Code
+extra thread runs. Capturing from a ticket's Evidence page, in either mode, starts a separate Claude Code
 thread in a managed worktree. Use it for video, a demo, or when the implementer left no report.
 Use the target project's setup prompt to document its mock commands and supported states.
 
-The Evidence tab reads a local preview from the storage of the thread that made it. Keep a capture
+The Evidence page reads a local preview from the storage of the thread that made it. Keep a capture
 thread and its checkout until publication. An implementer's report covers its ticket's own commits;
 a separate capture compares the PR base and head, and the ticket title narrows what to demonstrate.
-Evidence stays valid when later tickets add commits to a shared PR. It goes stale when Ting passes a
-new commit for the same ticket, its commit leaves the branch, or the PR closes.
+Evidence stays valid when later tickets add commits to a shared PR. It is out of date when Ting passes a
+new commit for the same ticket, when its commit leaves the branch, or when an implementer's report is
+older than the review that its last code answers. Nothing can be published to a closed PR.
+
+**Look through and publish** on a spec that is ready to merge lists the evidence of all its tickets.
+What is ready is chosen, and what is out of date can't be. If one can't be published, the others still
+are, and Publish tries it again. Publishing the same evidence twice changes nothing on the PR.
+Only the user's click on the page publishes: there is no RPC method or command for it.
 
 Review the text, media and any HTML source for private data. The worker's mock-data declaration
 is not a privacy scan. Only confirm publication after checking the preview. Ting checks the
@@ -518,7 +525,8 @@ GitHub account and updates its own block in the PR body. The GitHub CLI extensio
 after any upload error. Uploads and body edits are separate GitHub operations.
 
 The capture contract is a UTF-8 evidence.json at the root of BB_THREAD_STORAGE with plain text
-summary, before, after, verified and unverified, plus mockOnly set to true. Optional files
+summary, before, after, verified and unverified, plus mockOnly set to true. A change without anything
+to see can add beforeOutput and afterOutput: what the program really printed. Optional files
 are before.png, after.png, before.mp4, after.mp4 and demo.html. Total limit is 6 MiB,
 including up to 512,000 bytes for the standalone HTML demo. Ting displays HTML as source
 until published and links the interactive GitHub artifact afterward.

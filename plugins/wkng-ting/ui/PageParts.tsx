@@ -66,7 +66,7 @@ export const buttonLook = (primary?: true) => primary
 export function ActionButton({ action, busy, act, className }: { action: Action; busy: boolean; act(action: Action): void; className?: string }) {
   const navigate = useBbNavigate();
   if (action.do === "link") return <UrlLink href={action.url} className={className ?? buttonLook(action.primary)}>{action.label}</UrlLink>;
-  const opens = action.do === "thread" || action.do === "view" || action.do === "code" || action.do === "readReview" || action.do === "edit" || action.do === "changes";
+  const opens = action.do === "thread" || action.do === "view" || action.do === "code" || action.do === "evidence" || action.do === "readReview" || action.do === "edit" || action.do === "changes";
   return (
     <button type="button" disabled={busy && !opens} className={className ?? buttonLook(action.primary)}
       onClick={() => action.do === "thread" ? navigate.toThread(action.thread) : act(action)}>

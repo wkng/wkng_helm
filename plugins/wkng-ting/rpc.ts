@@ -6,7 +6,7 @@ import { approvedText, specPull, deletion, linkedPlanShape, specInput, ticketInp
 import { draft, grillSkill, grillingEntry } from "./drafts.ts";
 import { z } from "zod";
 import { searchHit, specDetail, specSummary, ticketDetail } from "./board.ts";
-import { evidenceMode, evidenceView } from "./evidence-model.ts";
+import { evidenceMode, evidenceView, specEvidence } from "./evidence-model.ts";
 import { ticketCode } from "./code.ts";
 import { ghAccount } from "./gh-accounts.ts";
 import { lookLine, runRecordShape } from "./run-record.ts";
@@ -61,6 +61,7 @@ export const draftTag = (input: { threadId: string }) => [`draft:${input.threadI
 export const draftsTag = (input: { project: string }) => [`drafts:${input.project}`];
 export const runsTag = (input: { project: string }) => [`runs:${input.project}`];
 export const slotsTag = "slots";
+export const evidenceTag = "evidence";
 
 /**
  * A ticket's run; `interrupted` when it never finished because the plugin reloaded. A GitHub run has
@@ -137,7 +138,8 @@ export const rpcContract = defineRpcContract({
   planSpec: { input: z.object({ id: z.number().int().positive(), project: projectId, skill: grillSkill.optional() }), output: z.string() },
   evidence: { input: ticketInput, output: evidenceView, tags: k => ["evidence:" + k.project, trackersTag, ...boardTag(k)] },
   captureEvidence: { input: ticketInput, output: z.null() },
-  publishEvidence: { input: ticketInput.extend({ digest: z.string().regex(/^[a-f0-9]{64}$/) }), output: z.null() },
+  /** Publishing is not here: only the user's click on the page may do that, see `publish-evidence` in backlog-service.ts. */
+  specEvidence: { input: z.object({ id: z.number().int().positive() }).strict(), output: specEvidence, tags: () => [evidenceTag, trackersTag, "backlog"] },
   syncTicket: { input: z.object({ id: z.number().int().positive() }), output: z.string() },
   runTicket: { input: z.object({ id: z.number().int().positive(), revision: z.number().int().positive() }), output: z.null() },
   /** The same, once the user has said yes to starting it with few tokens left. */

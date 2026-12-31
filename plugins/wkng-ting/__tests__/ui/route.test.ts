@@ -30,7 +30,9 @@ test("the shared board replaces markdown for new work while existing links and G
   assert.equal(sharedView("proj_a/~settings", "ting"), false);
 });
 
-test("the code changes of a spec and of a ticket have links of their own", () => {
+test("the code changes and the evidence of a spec and of a ticket have links of their own", () => {
+  assert.deepEqual(sharedRoute("proj_a/~backlog/2/evidence"), { spec: "2", ticket: null, view: "evidence" });
+  assert.deepEqual(sharedRoute("proj_a/~backlog/2/T-4/evidence"), { spec: "2", ticket: "T-4", view: "evidence" });
   assert.deepEqual(sharedRoute("proj_a/~backlog/2/code"), { spec: "2", ticket: null, view: "code" });
   assert.deepEqual(sharedRoute("proj_a/~backlog/2/T-4/code"), { spec: "2", ticket: "T-4", view: "code" });
   assert.deepEqual(sharedRoute("proj_a/~backlog/2/T-4/other"), { spec: "2", ticket: "T-4", view: null });

@@ -291,7 +291,12 @@ export default async function plugin(bb: BbPluginApi) {
     },
     implementerEffort: async () => (await settings.get()).implementerReasoning,
     logs: join(process.env.CLAUDE_CONFIG_DIR ?? join(homedir(), ".claude"), "projects"),
-    hasUnpublishedEvidence: (project, ticket) => evidence.unpublished({ project, ...ticket }),
+    evidence: {
+      unpublished: key => evidence.unpublished(key),
+      inspect: key => evidence.inspect(key),
+      // The pages of GitHub issues and markdown tickets publish here too, and name a ticket the way their board does.
+      publish: async ({ spec, ...key }, digest) => evidence.publish(await evidenceKey({ ...key, spec: spec! }), digest),
+    },
     async fetchBase(project, repository, githubToken, base) {
       const source = (await bb.sdk.projects.get({ projectId: project })).sources.find(src => src.isDefault);
       if (!source) throw new Error(`Project ${project} has no default source`);
@@ -632,7 +637,6 @@ export default async function plugin(bb: BbPluginApi) {
     ...skillHandlers,
     async evidence(key) { return evidence.inspect(await evidenceKey(key)); },
     async captureEvidence(key) { return evidence.capture(await evidenceKey(key)); },
-    async publishEvidence(key) { return evidence.publish(await evidenceKey(key), key.digest); },
     async stopSpec({ threadId }) {
       if (!(await readDraft(threadId))?.markdown) throw new Error("No markdown spec for this thread");
       await Promise.all([stopSpec(threadId), bb.sdk.threads.stop({ threadId })]);

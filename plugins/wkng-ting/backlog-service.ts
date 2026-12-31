@@ -5,6 +5,7 @@ import { approvedSpecialists, resolveSpecialists, selectionGuidance, specialistN
 import { changedSince, specManager, type Headline, type Plan as ManagedPlan } from "./spec-manager.ts";
 import { approval, bugSources, canSync, createBacklog, inRepository, isMerged, migrations, runId, severities, type ChangeRequest, type PullChecks, type StoredTicket, type TicketRequest } from "./backlog.ts";
 import { readChecks } from "./checks.ts";
+import { evidenceChoice, type Evidence, type EvidenceResult, type SpecEvidence } from "./evidence-model.ts";
 import { canRequestChanges, isFix, isMergedSpec, isPaused, mergeHeldBy, pullForUser, pullNeedsUser, pullsToFix, specState, ticketForUser, ticketState, type PullFact, type SpecFacts } from "./states.ts";
 import { createFinalReviews, type FinalReviewer } from "./final-review.ts";
 import { openSpecPull, readSpecPull, openPlanningDraft } from "./shared-pr.ts";
@@ -69,8 +70,12 @@ export function backlogService(bb: BbPluginApi, ops: {
   stopJob(project: string, ticket: RunTicket): Promise<void>;
   token?: typeof ghToken;
   finalReviewer: FinalReviewer;
-  /** Whether this ticket has evidence that can be published. Reads only what is on this machine. */
-  hasUnpublishedEvidence(project: string, ticket: RunTicket): Promise<boolean>;
+  evidence: {
+    /** Whether this ticket has evidence that nobody published. Reads only what is on this machine. */
+    unpublished(ticket: RunTicket & { project: string }): Promise<boolean>;
+    inspect(ticket: RunTicket & { project: string }): Promise<Evidence>;
+    publish(ticket: RunTicket & { project: string }, digest: string): Promise<unknown>;
+  };
   /** Bring the latest commit of a base branch into the project's checkout, where every worktree can use it. */
   fetchBase(project: string, repository: string, githubToken: string, base: string): Promise<string>;
   /** Claude's `projects` folder, with its session logs. */
@@ -295,7 +300,7 @@ export function backlogService(bb: BbPluginApi, ops: {
       const suggestion = store.suggestionOf(s.id);
       const unsolved = facts.finalReview === "turnedDown" || s.tickets.some(t => t.finding && t.status !== "done");
       const unpublished = state.state !== "Ready to merge" ? [] : await Promise.all(s.tickets.map(async t =>
-        t.project && await ops.hasUnpublishedEvidence(t.project, runId(t)) ? [t.id] : []));
+        t.project && !isMerged(t) && await ops.evidence.unpublished({ project: t.project, ...runId(t) }) ? [t.id] : []));
       const comments = new Map(store.pullsOf(s).map(p => [p.url, p.requests.flatMap(r => r.comments.map(c => c.key))]));
       return { ...s, pullRequests: facts.pulls.map(p => ({ ...p, comments: comments.get(p.url)! })), pullForUser: pullForUser(facts), ticketForUser: ticketForUser(facts), unpublishedEvidence: unpublished.flat(),
         suggestion: state.state === "Merged" && suggestion?.status === "open" ? { times: suggestion.times, what: suggestion.what } : null,
@@ -1160,6 +1165,35 @@ export function backlogService(bb: BbPluginApi, ops: {
     return Response.json({});
   });
 
+  /** Publishes what the user chose, one ticket at a time. What fails is left as it was, so it can be tried again. */
+  bb.http.route("POST", "/publish-evidence", async c => {
+    if (!c.req.header("origin")) return Response.json({ error: "Only the Ting page can publish evidence." }, { status: 403 });
+    const input = evidenceChoice.safeParse(await c.req.json().catch(() => null));
+    if (!input.success) return Response.json({ error: "Name the evidence to publish." }, { status: 400 });
+    const result: EvidenceResult = { failed: [] };
+    for (const { digest, ...ticket } of input.data) {
+      try {
+        await ops.evidence.publish(ticket, digest);
+      } catch (error) {
+        result.failed.push({ ticket: ticket.ticket, reason: error instanceof Error ? error.message : String(error) });
+      }
+    }
+    changed();
+    return Response.json(result);
+  });
+
+  async function specEvidence({ id }: { id: number }): Promise<SpecEvidence> {
+    const plan = store.list().find(s => s.id === id);
+    if (!plan) throw Error("This spec no longer exists.");
+    const tickets = await Promise.all(plan.tickets.map(async ({ project, ...t }) => {
+      if (!project) return [];
+      const { status, message, preview, pr, repo, url } = await ops.evidence.inspect({ project, ...runId(t) })
+        .catch((error: unknown): Evidence => ({ mode: "automatic", status: "error", message: error instanceof Error ? error.message : String(error) }));
+      return status === "off" || status === "empty" ? [] : [{ ticket: t.id, project, status, message, pr, repo, url, digest: preview?.digest ?? null }];
+    }));
+    return { tickets: tickets.flat(), nothing: tickets.filter(t => !t.length).length };
+  }
+
   // A POST although it only reads: a browser leaves Origin out of a GET to its own site.
   bb.http.route("POST", "/github-comments", async c => {
     if (!c.req.header("origin")) return Response.json({ error: "Only the Ting page can read these comments." }, { status: 403 });
@@ -1615,7 +1649,7 @@ ${spec.body}`,
     dispose() { finals.dispose(); suggestions.dispose(); manager.dispose(); },
     reconcile, manager, ended, answered, resume, stopRuns, stopRun, wakeForTokens: () => manager.wakeForTokens(),
     handlers: {
-      manageSpec, dropBacklogSpec, bringBack,
+      manageSpec, dropBacklogSpec, bringBack, specEvidence,
       /** Returns the new spec, which waits for the user's approval. */
       async acceptSuggestion({ id }: { id: number }) {
         const made = store.acceptSuggestion(id);

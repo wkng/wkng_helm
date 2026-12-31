@@ -67,9 +67,9 @@ const requiredChecks = "the checks the repository documents in `AGENTS.md` or `C
 export const screenshotRules = "If the change affects what a user sees, save `before.png` (the commit you started from) and `after.png` directly under `$BB_THREAD_STORAGE`, with the same screen, data and viewport. Use invented test data only, and never commit them. End your summary with `SCREENSHOTS: saved`, or `SCREENSHOTS: none, <reason>` when nothing visible changed, there was no earlier version or the app could not run.";
 
 /** Replaces `screenshotRules` in projects where every ticket brings its own PR evidence. */
-export const evidenceRules = screenshotRules + " Also leave a short evidence report for the pull request, for every change, visible or not. Write it from the checks you ran anyway: do not start servers or repeat checks only for the report. " + reportRules;
+export const evidenceRules = screenshotRules + " Also leave a short evidence report for the pull request, for every change, visible or not. Write it from the checks you ran anyway: do not start servers or repeat checks only for the report. Whenever you change the code later, look at the report again, correct it where needed and save evidence.json once more, even when it still holds: Ting treats a report from before the last change as out of date. " + reportRules;
 
-const fixCaptureRules = "The files you saved under `$BB_THREAD_STORAGE` must still show the whole ticket, not only this fix. Keep `before.png`. Retake `after.png` and correct evidence.json, if there is one, only where the fix changes what they show or say. Repeat the `SCREENSHOTS:` line in your summary.";
+const fixCaptureRules = "The files you saved under `$BB_THREAD_STORAGE` must still show the whole ticket, not only this fix. Keep `before.png`. Retake `after.png` and correct evidence.json, if there is one, where the fix changes what they show or say. Then save evidence.json again in any case, because Ting treats a report from before the last change as out of date. Repeat the `SCREENSHOTS:` line in your summary.";
 
 /** `parseQuestion` in ting.ts reads these two lines. */
 const questionRules = `stop and ask the user. Do not ask about what the ticket, spec or repository settles. End your reply with exactly these two lines, in plain language and without secrets or customer data:
@@ -399,7 +399,7 @@ ${findings}
 }
 
 export function reconcilePrompt(commit: string) {
-  return `The spec advanced while you worked. Merge commit ${commit} into your current ticket branch with git merge --no-edit ${commit}. Preserve both tickets. Resolve conflicts only within the approved scope. If blocked, leave the worktree intact and report why. Run the required checks again and leave clean commits. No push, reset, rebase or gh. Ting reviews the combined result. ${checkRules} ${infrastructureRules} ${commitRules}`;
+  return `The spec advanced while you worked. Merge commit ${commit} into your current ticket branch with git merge --no-edit ${commit}. Preserve both tickets. Resolve conflicts only within the approved scope. If blocked, leave the worktree intact and report why. Run the required checks again and leave clean commits. If you left an evidence.json under \`$BB_THREAD_STORAGE\`, check that it still holds and save it again. No push, reset, rebase or gh. Ting reviews the combined result. ${checkRules} ${infrastructureRules} ${commitRules}`;
 }
 
 export function fixPrompt(findings: string, skill = defaultSkills.ticketSkill, answers = ""): string {

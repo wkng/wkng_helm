@@ -12,6 +12,8 @@ import type { Run } from "./run.ts";
 export type Spec = PluginRpcResult<typeof rpcContract.backlog>[number];
 export type Ticket = Spec["tickets"][number];
 type Pull = Spec["pullRequests"][number];
+export type Evidence = PluginRpcResult<typeof rpcContract.evidence>;
+export type SpecEvidence = PluginRpcResult<typeof rpcContract.specEvidence>;
 export type Tone = "plain" | "secondary" | "accent" | "success" | "warning" | "danger";
 
 /** Something the user can do. `primary`: the one that moves the work on. */
@@ -21,7 +23,7 @@ export type Action = { label: string; primary?: true } & (
   | { do: "reReview"; ticket: number }
   | { do: "thread"; thread: string }
   | { do: "link"; url: string }
-  | { do: "code" }
+  | { do: "code" | "evidence" }
   | { do: "view"; ticket: number; view: TicketView | null }
 );
 export type Heading = { label: string; tone: Tone; details: string[] };
@@ -269,10 +271,9 @@ export function specBanner(spec: Spec, now: Date): Banner | null {
     }
     case "Waiting for tokens": return { title: line, text: "Running tickets finish. No new ones start until your limit resets." };
     case "Ready to merge": {
-      const [first] = spec.unpublishedEvidence;
       const n = spec.unpublishedEvidence.length;
       return { title: verified(spec, openPulls(spec)), tone: "success",
-        ...(first && { text: `Evidence for ${count(n, "ticket")} isn’t published yet.`, action: { do: "view", label: "Look through and publish", ticket: first, view: "evidence" } }) };
+        ...(n > 0 && { text: `Evidence for ${count(n, "ticket")} isn’t published yet.`, action: { do: "evidence", label: "Look through and publish" } }) };
     }
     case "Merged": return spec.suggestion && { title: `Reviews found the same bug ${spec.suggestion.times} times`, text: spec.suggestion.what,
       choices: [{ do: "declineSuggestion", label: "No thanks" }, { do: "acceptSuggestion", label: "Make it a ticket", primary: true }] };
@@ -430,3 +431,74 @@ export function ticketFiles(t: Ticket, run: Run | null, live: number | null): { 
   return t.running && live ? { label: "Code so far", files: live } : null;
 }
 
+
+const evidenceState: Record<Evidence["status"], { label: string; tone: Tone }> = {
+  ready: { label: "Ready to publish", tone: "warning" }, published: { label: "Published", tone: "success" },
+  stale: { label: "Out of date", tone: "warning" }, capturing: { label: "Being collected", tone: "accent" },
+  empty: { label: "No evidence yet", tone: "secondary" }, closed: { label: "Not published", tone: "secondary" },
+  off: { label: "Evidence is off", tone: "secondary" }, error: { label: "Couldn’t be collected", tone: "warning" },
+};
+
+export function evidenceHeading(t: Ticket, e: Evidence): Heading {
+  const id = `T-${t.id}`;
+  return { ...evidenceState[e.status], details: e.status === "ready" ? [id, "only this ticket"] : e.status === "published" ? [`in PR #${e.pr}`, id] : [id] };
+}
+
+/** What the page says when there is no report to look at. Null when there is one that is up to date. */
+export function evidenceMissing(e: Evidence): { title: string; text: string } | null {
+  switch (e.status) {
+    case "stale": return { title: "The code changed since this was captured",
+      text: `Capture again so it shows the code you’re about to merge.${e.url ? " What you already published stays on the PR until then." : ""}` };
+    case "capturing": return { title: "Capturing now", text: "The result shows up here. This page updates by itself." };
+    case "empty": return e.pr ? { title: "The agent didn’t leave any", text: "Capture runs the app before and after the change in its own thread, and shows the result here." }
+      : { title: "No pull request yet", text: "Evidence goes on the ticket’s pull request, so it can be captured once there is one." };
+    case "error": return { title: "The capture didn’t work", text: e.message };
+    case "closed": return e.preview ? null : { title: `PR #${e.pr} is closed`, text: "Nothing can be published to it." };
+    case "off": return { title: "Evidence is off for this project", text: "Turn it on in the project’s settings." };
+    default: return null;
+  }
+}
+
+/** What leaves this machine when the user publishes. */
+export function evidenceGoesTo(e: Evidence & { preview: NonNullable<Evidence["preview"]> }) {
+  const having = (end: string) => e.preview.files.filter(f => f.name.endsWith(end)).length;
+  const images = having(".png"), videos = having(".mp4");
+  const parts = [images && count(images, "screenshot"), videos && count(videos, "video"), having(".html") && "the demo", "this text"].filter((p): p is string => !!p);
+  const what = inWords(parts);
+  return `${what[0]!.toUpperCase()}${what.slice(1)} ${parts.length > 1 ? "go" : "goes"} to PR #${e.pr} in ${e.repo}. Ting can’t spot private data for you.`;
+}
+
+export type EvidenceRow = { ticket: number; title: string; note: string; tone: Tone; project: string; pr?: number; repo?: string; digest: string | null; /** Whether it can be published now. */ ready: boolean };
+
+/** The spec's tickets that have evidence. `failed`: why one could not be published, by ticket. */
+export function evidenceRows(spec: Spec, { tickets }: SpecEvidence, failed: ReadonlyMap<number, string>): EvidenceRow[] {
+  return tickets.map(({ ticket, project, status, pr, repo, digest }) => {
+    const ready = status === "ready" && !!digest;
+    const reason = ready ? failed.get(ticket) : undefined;
+    const [note, tone]: [string, Tone] = reason ? [`Couldn’t publish: ${reason}`, "danger"]
+      : ready ? ["Before and after", "secondary"]
+      : status === "stale" ? ["Out of date, code changed after", "warning"]
+      : [evidenceState[status].label, evidenceState[status].tone];
+    return { ticket, title: spec.tickets.find(t => t.id === ticket)?.title ?? `T-${ticket}`, note, tone, project, pr, repo, digest, ready };
+  });
+}
+
+/** The rows that Publish takes: all that can be published, except those the user left out. */
+export const chosenEvidence = (rows: EvidenceRow[], leftOut: ReadonlySet<number>) => rows.filter(r => r.ready && !leftOut.has(r.ticket));
+
+export function specEvidenceHeading(rows: EvidenceRow[], chosen: number): Heading {
+  const pulls = [...new Set(rows.flatMap(r => r.pr ? [`#${r.pr}`] : []))];
+  const pull = pulls.length ? [`${pulls.length > 1 ? "PRs" : "PR"} ${inWords(pulls)}`] : [];
+  if (rows.some(r => r.ready)) return { ...evidenceState.ready, details: [`${chosen} of ${rows.length}`, ...pull] };
+  if (rows.length && rows.every(r => r.tone === "success")) return { ...evidenceState.published, details: [count(rows.length, "ticket"), ...pull] };
+  return { label: "Nothing to publish", tone: "secondary", details: pull };
+}
+
+/** The line under the list. */
+export function evidenceFooter(nothing: number, listed: number) {
+  const others = nothing > 0 && `${nothing} ${listed ? "other " : ""}${nothing === 1 ? "ticket has" : "tickets have"} nothing to show.`;
+  return [others, listed > 0 && "Anyone who can open the PR can see what you publish."].filter(Boolean).join(" ");
+}
+
+/** The state of a ticket's evidence on the ticket's own page. */
+export const evidenceLabel = (e: Evidence) => e.status === "empty" ? { label: "Nothing to show", tone: "secondary" as const } : evidenceState[e.status];
