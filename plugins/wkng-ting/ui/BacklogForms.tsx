@@ -97,11 +97,12 @@ export function PlanSpec({ spec, project, skill, onClose }: { spec: Spec; projec
   const [before] = useState(models);
   const settings = experimental_useRpcQuery({ contract: rpcContract, method: "modelSettings", input: { project } });
   const plan = experimental_useRpcMutation({ contract: rpcContract, method: "planSpec" });
-  const { busy, error, attempt } = useAttempt();
+  const { busy, error, attempt, shown } = useAttempt();
   const submit = () => void attempt(async () => {
     const changed = changedModels(before, models);
     if (changed) await chooseModels({ id: spec.id, ...changed });
-    navigate.toThread(await plan.mutate({ id: spec.id, project, skill: withDocs ? "grill-with-docs" : "grill-me" }));
+    const thread = await plan.mutate({ id: spec.id, project, skill: withDocs ? "grill-with-docs" : "grill-me" });
+    if (shown.current) navigate.toThread(thread);
   });
   return (
     <PageFrame gap="@min-[1000px]:gap-7" title="Plan in chat" heading={specHeading(spec, new Date())} back={<Back label={spec.title} onClick={onClose} />} alert={<Problem error={error ?? settings.error ?? null} />}>
@@ -118,6 +119,12 @@ export function PlanSpec({ spec, project, skill, onClose }: { spec: Spec; projec
 function useAttempt() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<Error | null>(null);
+  /** Whether the form is still there. What it asked for goes on after the user leaves it, but must not close or replace what they opened since. */
+  const shown = useRef(false);
+  useEffect(() => {
+    shown.current = true;
+    return () => { shown.current = false; };
+  }, []);
   async function attempt(task: () => Promise<void>) {
     setBusy(true);
     setError(null);
@@ -129,7 +136,7 @@ function useAttempt() {
       setBusy(false);
     }
   }
-  return { busy, error, attempt };
+  return { busy, error, attempt, shown };
 }
 
 /** Cancel and Save, in the header of the page whose form is `form`. */
@@ -258,7 +265,7 @@ export function EditSpec({ spec, projects, onClose }: { spec: Spec; projects: Pr
   // Tickets are built on the machine of their own project.
   const settings = experimental_useRpcQuery({ contract: rpcContract, method: "modelSettings", input: { project: spec.tickets.find(t => t.project)?.project ?? spec.planningProject } });
   const saveText = experimental_useRpcMutation({ contract: rpcContract, method: "saveSpec" });
-  const { busy: saving, error, attempt } = useAttempt();
+  const { busy: saving, error, attempt, shown } = useAttempt();
   const clashes = !saving && clash(opened, spec);
   const open = !allConfirmed({ ...models, boss: spec.thread ? moves ? leader : null : models.boss }, settings.data) || (moves && !agreed);
   const save = () => attempt(async () => {
@@ -269,7 +276,7 @@ export function EditSpec({ spec, projects, onClose }: { spec: Spec; projects: Pr
     }
     const changed = { ...changedModels(before, models), ...(leader && now && differs(now, leader) && { boss: leader, ...(moves && { newThread: true as const }) }) };
     if (Object.keys(changed).length) await chooseModels({ id: spec.id, ...changed });
-    onClose();
+    if (shown.current) onClose();
   });
   function take() {
     setOpened(spec);
@@ -292,6 +299,7 @@ export function EditSpec({ spec, projects, onClose }: { spec: Spec; projects: Pr
           {!spec.thread ? <RoleFields value={models} places={settings.data} onChange={setModels} /> : <>
             {now && <LeaderField now={now} value={leader ?? now} places={settings.data} agreed={agreed} onAgree={setAgreed}
               onChange={next => { if (next.providerId !== (leader ?? now).providerId) setAgreed(false); setLeader(next); }} />}
+            {saving && moves && <p role="status" className="text-[14px] leading-5">Starting the new Boss. Setting up its worktree can take minutes. This goes on if you close the form, and the spec page then shows who leads.</p>}
             <WorkerFields value={models} places={settings.data} onChange={setModels} />
           </>}
           <p className={cn("text-[14px] leading-5", secondary)}>Another model for the Boss counts from its next turn. The others count from the next builder or reviewer that starts. A ticket that already has a builder keeps its model, also for fixes and Retry.</p>
