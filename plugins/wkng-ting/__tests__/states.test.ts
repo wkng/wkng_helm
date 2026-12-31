@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { SPEC_PR_OPEN } from "../backlog.ts";
-import { datedLine, timedLine, groupSpecs, progressOf, specState, ticketState, type PullFact, type SpecFacts, type SpecState, type TicketFacts } from "../states.ts";
+import { canRequestChanges, datedLine, timedLine, groupSpecs, progressOf, specState, ticketState, type PullFact, type SpecFacts, type SpecState, type TicketFacts } from "../states.ts";
 
 const ticket = (id: number, over: Partial<TicketFacts> = {}): TicketFacts => ({
   id, spec: 7, revision: 1, title: `Ticket ${id}`, body: "", status: "ready", project: "proj_web", after: null,
@@ -17,7 +17,7 @@ const stuck = (id: number) => ended(id, { kind: "changes", updated: true }, 5);
 const asking = (id: number) => ended(id, { kind: "changes", updated: false, reason: "A bug needs your decision." });
 const question = (id: number) => ended(id, { kind: "changes", updated: false, reason: "Which date counts?", question: { text: "Which date counts?", context: "" } }, 2);
 const pull = (over: Partial<PullFact> = {}): PullFact => ({
-  url: PR, repository: "team/web", number: 55, project: "proj_web", state: "open", checks: "passing", failing: [], total: null, conflict: false, fixFailed: false, fixTicket: null, mergedAt: null, ...over,
+  url: PR, repository: "team/web", number: 55, project: "proj_web", state: "open", checks: "passing", failing: [], total: null, conflict: false, fixFailed: false, fixTicket: null, changesRequested: false, mergedAt: null, ...over,
 });
 const facts = (over: Partial<SpecFacts> = {}): SpecFacts => ({
   strategy: "single", tickets: [ticket(1), ticket(2)], pulls: [], approved: true, reworded: false, droppedAt: null,
@@ -72,6 +72,10 @@ const table: [name: string, facts: Partial<SpecFacts>, state: string, line: stri
   ["a run that Ting could not continue while a ticket finishes", { tickets: [writing(1), ticket(2)], session: { ...live, paused: true, halted: "blocked", message: "Spec changed." } }, "Needs you", "Spec changed."],
   ["a run that Ting could not continue", { session: { ...live, paused: true, halted: "blocked", message: "Spec changed." } }, "Needs you", "Spec changed."],
   ["a pull request closed without a merge", { tickets: allDone, pulls: [pull({ state: "closed" })] }, "Needs you", "PR #55 was closed without a merge"],
+  ["changes requested on GitHub, with everything else in order", { tickets: allDone, pulls: [pull({ changesRequested: true })], finalReview: "passed" }, "Needs you", "Changes requested on PR #55"],
+  ["changes requested before a failed check is fixed", { tickets: allDone, pulls: [pull({ changesRequested: true, checks: "failing" })], finalReview: "passed" }, "Needs you", "Changes requested on PR #55"],
+  ["changes requested while the rest continues", { tickets: [done(1), writing(2)], pulls: [pull({ changesRequested: true })] }, "Needs you", "Changes requested on PR #55"],
+  ["a merged pull request with requested changes left", { tickets: allDone, pulls: [pull({ state: "merged", changesRequested: true })] }, "Merged", "Merged"],
   ["all Done, before the final review", { tickets: allDone, pulls: [pull()] }, "Final review", /2 tickets/],
   ["the final review runs", { tickets: allDone, pulls: [pull({ checks: "pending" })], finalReview: "running" }, "Final review", "Checking that the 2 tickets work together"],
   ["a final review that stopped", { tickets: allDone, pulls: [pull()], finalReview: { stopped: "The final review was stopped" } }, "Stopped", "The final review was stopped"],
@@ -264,4 +268,15 @@ test("a ticket says how long it has been at it, and a Done one the day it was fi
   assert.equal(line(doneSince(at(26, 9, 0))), "26 Dec");
   assert.equal(line(done(1)), null);
   assert.equal(line(question(1)), "Which date counts?");
+});
+
+test("only a Done ticket in an open pull request can be sent back with a note", () => {
+  const can = (over: Partial<SpecFacts>, t = done(1)) => { const f = facts({ tickets: [t], pulls: [pull()], ...over }); return canRequestChanges(f, f.pulls, t); };
+  assert.equal(can({}), true);
+  assert.equal(can({ pulls: [pull({ state: "merged" })] }), false);
+  assert.equal(can({ pulls: [pull({ state: "closed" })] }), false);
+  assert.equal(can({ droppedAt: "2026-12-18T09:00:00Z" }), false);
+  assert.equal(can({ strategy: "stacked" }), false);
+  assert.equal(can({}, writing(1)), false);
+  assert.equal(can({}, done(1, { pr: null, unmerged: null })), false);
 });

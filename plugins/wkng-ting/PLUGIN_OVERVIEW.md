@@ -213,7 +213,7 @@ its plan and tickets before uninstalling Ting, which removes plugin data.
 - bb groups new implementation threads under the linked spec thread, with each review under its
   implementer. If the spec thread is missing or archived, the implementation starts at the top level.
   Worker results stay in Ting without waking the planning agent. Each worker uses a separate worktree.
-  Uncommitted files in the planning worktree are never inherited. Passing work publishes to GitHub using the strategy selected at spec creation. Ting records the link. In a single-PR spec the ticket is then Done, before the merge. Changes requested on GitHub or a closed PR take it back to Review until the same person approves, someone trusted approves a newer commit, or a re-review passes a newer commit. The spec stays under Active until all its PRs are merged.
+  Uncommitted files in the planning worktree are never inherited. Passing work publishes to GitHub using the strategy selected at spec creation. Ting records the link. In a single-PR spec the ticket is then Done, before the merge. A closed PR takes it back to Review. Changes requested on GitHub leave it Done, and the spec waits for you (see [Changes to finished work](#changes-to-finished-work)). The spec stays under Active until all its PRs are merged.
 - Projects previously using markdown open the shared backlog by default. **Legacy markdown board**
   still reads existing files. Existing plans are not imported, deleted or modified by this change.
 
@@ -286,6 +286,16 @@ Pausing a spec lets a final review finish but starts no fixes.
 
 A number is unknown when any part of it is, for example when a log is gone or the thread ran on another machine than bb's server. Totals
 say which tickets they leave out. Within about five minutes of starting, Ting fills in older tickets whose logs still exist.
+
+### Changes to finished work
+
+**Request changes** on a Done ticket sends it back with your note. It continues from the spec's latest code, is reviewed and becomes Done again,
+and then the final review and the checks run again. Tickets that depend on it stay Done. A merged spec doesn't offer it.
+
+When someone requests changes on the spec's PR, the spec shows as Needs you with the comments. Leave out the ones you don't want,
+change which ticket each goes to, and choose **Fix these**. No comment reaches an agent before that, and then it is marked as untrusted. Comments from people
+who can't write to the repository are shown but never sent. The request stays open until you choose **Fix these**, the same person approves or
+dismisses it, or someone trusted approves a newer commit. In a spec with one PR per ticket, requested changes hold up the ticket instead.
 
 ### Checks and conflicts
 

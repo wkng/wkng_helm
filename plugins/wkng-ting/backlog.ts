@@ -158,6 +158,10 @@ export const migrations = [
   )`,
   // What each run of a ticket published: the commit it started from and its last one. None for a ticket published before Ting kept them.
   "CREATE TABLE ticket_ranges (id INTEGER PRIMARY KEY, ticket INTEGER NOT NULL REFERENCES tickets(id) ON DELETE CASCADE, repository TEXT NOT NULL, base TEXT NOT NULL, tip TEXT NOT NULL, earlierMissing INTEGER NOT NULL DEFAULT 0)",
+  // Why a person sent a Done ticket back, as JSON, until it passes again. Apart from the ticket, because agents can read that.
+  "CREATE TABLE ticket_requests (ticket INTEGER PRIMARY KEY REFERENCES tickets(id) ON DELETE CASCADE, request TEXT NOT NULL)",
+  // The open reviews on GitHub that request changes, as JSON.
+  "ALTER TABLE pull_states ADD COLUMN requests TEXT",
 ];
 
 /** Holds only for this commit and base branch. */
@@ -174,6 +178,26 @@ export const pullChecks = z.object({
   since: z.number(),
 });
 export type PullChecks = z.infer<typeof pullChecks>;
+/** What someone wrote on GitHub. It is untrusted, so it only reaches an agent once the user has chosen it. */
+export const githubComment = z.object({
+  /** Changes with the text, so that the user never chooses a text they have not seen. */
+  key: z.string(),
+  author: z.string(), text: z.string(), path: z.string().nullable(), line: z.number().nullable(),
+  /** The author can write to the repository. */
+  trusted: z.boolean(),
+  /** The ticket that last changed the file. Null when that is unclear. */
+  ticket: id.nullable(),
+});
+export type GithubComment = z.infer<typeof githubComment>;
+/** A review on GitHub that requests changes. */
+const changeRequest = z.object({ review: z.number(), comments: z.array(githubComment) });
+export type ChangeRequest = z.infer<typeof changeRequest>;
+/** Why a person sent a Done ticket back. */
+const ticketRequest = z.discriminatedUnion("from", [
+  z.object({ from: z.literal("user"), note: z.string() }),
+  z.object({ from: z.literal("github"), pull: z.number(), comments: z.array(githubComment.pick({ author: true, text: true, path: true, line: true })) }),
+]);
+export type TicketRequest = z.infer<typeof ticketRequest>;
 const followUp = z.object({
   /** The one try to fix the PR since it was last good. `ticket` is null when no ticket could take it. `asked`: what that ticket said then. */
   fix: z.object({ ticket: id.nullable(), notes: z.string(), asked: z.string().nullable() }).nullable(),
@@ -181,9 +205,12 @@ const followUp = z.object({
   told: z.string().nullable(),
   /** The last commit the user was told is ready to merge. */
   announced: z.string().nullable(),
+  /** The reviews with requested changes that the user was told about, and those they have dealt with. */
+  toldReviews: z.array(z.number()).default([]),
+  handledReviews: z.array(z.number()).default([]),
 });
 type FollowUp = z.infer<typeof followUp>;
-const noFollowUp: FollowUp = { fix: null, told: null, announced: null };
+const noFollowUp: FollowUp = { fix: null, told: null, announced: null, toldReviews: [], handledReviews: [] };
 
 /** A spec's run as it is stored. `ask`: the user chose one ticket. `remaining`: tickets it has yet to start. */
 export const savedRun = z.object({
@@ -230,7 +257,7 @@ export type FinalFindings = { problems: { ticket: number; text: string }[]; miss
 export const approval = z.object({ ...saved, tickets: z.array(z.object(saved)) });
 export type Approval = z.infer<typeof approval>;
 
-const pullRow = z.object({ state: z.enum(["open", "merged", "closed"]), head: z.string().nullable(), target: z.string().nullable(), checks: z.string().nullable(), followUp: z.string().nullable(), mergedAt: z.string().nullable() });
+const pullRow = z.object({ state: z.enum(["open", "merged", "closed"]), head: z.string().nullable(), target: z.string().nullable(), checks: z.string().nullable(), followUp: z.string().nullable(), mergedAt: z.string().nullable(), requests: z.string().nullable() });
 
 // SQLite holds the list as JSON text.
 const storedRow = z.object({ specialists: z.string() }).loose()
@@ -384,6 +411,7 @@ export function createBacklog(db: Database, busy: (ticket: StoredTicket) => bool
             .get(title, body, project, status, after, parent, extra, level, new Date().toISOString());
       if (!row) throw new Error("Ticket changed. Reload before editing.");
       if (outdated) forget(id!);
+      if (id && status === "done") forgetRequest(id);
       const saved = storedRow.parse(row);
       db.exec("RELEASE saveTicket");
       return saved;
@@ -397,7 +425,7 @@ export function createBacklog(db: Database, busy: (ticket: StoredTicket) => bool
   function forgetWork(tickets: string, id: number) {
     for (const table of ["thread_usage", "review_answers"])
       db.prepare(`DELETE FROM ${table} WHERE thread IN (SELECT thread FROM ticket_threads WHERE ticket IN (${tickets}))`).run(id);
-    for (const table of ["stack_pending", "ticket_approvals", "launched_tickets", "ticket_threads", "ticket_work", "ticket_commits", "ticket_ranges", "escaped_bugs"])
+    for (const table of ["stack_pending", "ticket_approvals", "launched_tickets", "ticket_threads", "ticket_work", "ticket_commits", "ticket_ranges", "ticket_requests", "escaped_bugs"])
       db.prepare(`DELETE FROM ${table} WHERE ticket IN (${tickets})`).run(id);
   }
   function remove(target: z.infer<typeof deletion>) {
@@ -520,14 +548,25 @@ export function createBacklog(db: Database, busy: (ticket: StoredTicket) => bool
     return storedSpec.parse(row);
   }
   function prepareRun(id: number, repository: string | null = null) {
+    const run = runInput(id);
     const t = ticket(id);
-    if (t.status !== "ready") throw new Error("Mark this ticket ready before running it.");
-    if (!t.project) throw new Error("Choose a project to implement this ticket.");
     const parent = spec(t.spec);
     const after = t.after ? ticket(t.after) : null;
     const prior = after && { ...after, unmerged: unmerged(list().find(s => s.id === t.spec)!, after) };
     if (prior && !dependencyReady({ ...t, repository }, prior)) throw new Error(prior.unmerged ? `Waiting for T-${prior.id}. Merge PR #${prior.unmerged.split("/").pop()} to continue.`
       : `Waiting for T-${prior.id} to finish${parent.strategy === "stacked" ? " and merge" : ""}.`);
+    return run;
+  }
+  /** The same for a run that has started. A ticket it builds on can be sent back meanwhile, which leaves that one's code where it was. */
+  function prepareTarget(id: number, repository: string) {
+    const { after } = ticket(id);
+    return after && requestOf(after) ? runInput(id) : prepareRun(id, repository);
+  }
+  function runInput(id: number) {
+    const t = ticket(id);
+    if (t.status !== "ready") throw new Error("Mark this ticket ready before running it.");
+    if (!t.project) throw new Error("Choose a project to implement this ticket.");
+    const parent = spec(t.spec);
     if (parent.docsCommit && !parent.docsPr) throw new Error("Finish publishing the planning docs before starting tickets.");
     return {
       docsPr: parent.docsPr, docsCommit: parent.docsCommit,
@@ -637,6 +676,7 @@ export function createBacklog(db: Database, busy: (ticket: StoredTicket) => bool
     if (link) saveCommits(t.id, link.repository, { base: link.from, tip: link.anchor });
     db.prepare("UPDATE tickets SET status=?, pr=?, syncNote=?, syncedHead=?, finding=CASE WHEN ?='done' THEN NULL ELSE finding END, revision=revision+1 WHERE id=? AND revision=?")
       .run(status, pr, note, head, status, t.id, t.revision);
+    if (status === "done") forgetRequest(t.id);
     if (status === "done" && t.status !== "done") forgetHeads(t.spec);
     keepApproval(t);
     return true;
@@ -676,6 +716,7 @@ export function createBacklog(db: Database, busy: (ticket: StoredTicket) => bool
           .run(parent.id, repo, result.project, pr, `${parent.branch}-t${id}`);
       }
       forget(id);
+      forgetRequest(id);
       forgetHeads(before.spec);
       keepApproval(before);
       db.exec("COMMIT");
@@ -704,12 +745,15 @@ export function createBacklog(db: Database, busy: (ticket: StoredTicket) => bool
   /** The PRs that ship a spec, with what GitHub last said about them. */
   function pullsOf(plan: ReturnType<typeof list>[number]) {
     return specPulls(plan).map(p => {
-      const row = db.prepare("SELECT state, head, target, checks, followUp, mergedAt FROM pull_states WHERE repository=? AND number=?").get(p.repository, p.number);
-      const saved = row == null ? { state: p.state, head: null, target: null, checks: null, followUp: null, mergedAt: null } : pullRow.parse(row);
+      const row = db.prepare("SELECT state, head, target, checks, followUp, mergedAt, requests FROM pull_states WHERE repository=? AND number=?").get(p.repository, p.number);
+      const saved = row == null ? { state: p.state, head: null, target: null, checks: null, followUp: null, mergedAt: null, requests: null } : pullRow.parse(row);
       const known = saved.checks && pullChecks.parse(JSON.parse(saved.checks));
-      return { ...p, state: p.state === "merged" ? p.state : saved.state, head: saved.head, target: saved.target, mergedAt: saved.mergedAt,
+      const did = saved.followUp ? followUp.parse(JSON.parse(saved.followUp)) : noFollowUp;
+      const state = p.state === "merged" ? p.state : saved.state;
+      const requests = state === "open" && saved.requests ? z.array(changeRequest).parse(JSON.parse(saved.requests)) : [];
+      return { ...p, state, head: saved.head, target: saved.target, mergedAt: saved.mergedAt,
         known: known && known.head === saved.head && known.target === saved.target ? known : null,
-        followUp: saved.followUp ? followUp.parse(JSON.parse(saved.followUp)) : noFollowUp };
+        followUp: did, requests: requests.filter(r => !did.handledReviews.includes(r.review)) };
     });
   }
   /** The PR that ships a Done ticket's work, while it is not merged. A ticket's own PR may only lead into the spec PR. */
@@ -724,6 +768,14 @@ export function createBacklog(db: Database, busy: (ticket: StoredTicket) => bool
   }
   function savePullChecks(repository: string, number: number, checks: PullChecks) {
     db.prepare("UPDATE pull_states SET checks=? WHERE repository=? AND number=?").run(JSON.stringify(checks), repository, number);
+  }
+  /** Every open request, also one the user has dealt with. */
+  function requestsOf(repository: string, number: number) {
+    const row = z.object({ requests: z.string().nullable() }).nullish().parse(db.prepare("SELECT requests FROM pull_states WHERE repository=? AND number=?").get(repository, number));
+    return row?.requests ? z.array(changeRequest).parse(JSON.parse(row.requests)) : [];
+  }
+  function saveRequests(repository: string, number: number, requests: ChangeRequest[]) {
+    db.prepare("UPDATE pull_states SET requests=? WHERE repository=? AND number=?").run(JSON.stringify(requests), repository, number);
   }
   function saveFollowUp({ repository, number }: { repository: string; number: number }, change: Partial<FollowUp>) {
     const { followUp: saved } = z.object({ followUp: z.string().nullable() }).parse(db.prepare("SELECT followUp FROM pull_states WHERE repository=? AND number=?").get(repository, number));
@@ -762,7 +814,7 @@ export function createBacklog(db: Database, busy: (ticket: StoredTicket) => bool
       const plan = list().find(s => s.id === id)!;
       const pull = pullsOf(plan).find(p => p.url === url)!;
       const { fix } = pull.followUp;
-      const t = plan.tickets.find(t => t.id === fix?.ticket && t.status !== "done");
+      const t = plan.tickets.find(t => t.id === fix?.ticket && t.status !== "done" && !requestOf(t.id));
       const over = !t || (!!ended && t.status === "ready" && !busy(t) && askOf(t) === fix!.asked);
       if (t && over) {
         // That run says nothing about the code on the PR.
@@ -820,6 +872,33 @@ export function createBacklog(db: Database, busy: (ticket: StoredTicket) => bool
       .run(finding, oldRuns.get(t.id) ?? "", t.id);
     keepApproval(t);
     return true;
+  }
+  /** Why a person sent this ticket back, until it passes again. */
+  function requestOf(id: number): TicketRequest | null {
+    const row = db.prepare("SELECT request FROM ticket_requests WHERE ticket=?").get(id);
+    return row == null ? null : ticketRequest.parse(JSON.parse(z.object({ request: z.string() }).parse(row).request));
+  }
+  const forgetRequest = (id: number) => { db.prepare("DELETE FROM ticket_requests WHERE ticket=?").run(id); };
+  /** A person sends Done tickets on one open PR back: all of them, or none. `reviews`: the reviews on GitHub this deals with. */
+  function requestChanges(link: SpecPull, requests: Map<number, TicketRequest>, reviews: number[], oldRuns: Map<number, string>) {
+    db.exec("BEGIN IMMEDIATE");
+    try {
+      const plan = list().find(s => s.id === link.spec)!;
+      const url = `https://github.com/${link.repository}/pull/${link.number}`.toLowerCase();
+      const pull = pullsOf(plan).find(p => p.url.toLowerCase() === url)!;
+      for (const [id, request] of requests) {
+        const t = plan.tickets.find(t => t.id === id);
+        if (!t || t.status !== "done" || busy(t) || t.pr?.toLowerCase() !== url || !sendBack(plan, t, { ...link, project: t.project! }, t.finding ?? null, oldRuns))
+          throw new Error(`T-${id} can't be sent back anymore. Reload to see why.`);
+        db.prepare("INSERT INTO ticket_requests(ticket,request) VALUES(?,?)").run(id, JSON.stringify(request));
+      }
+      // New code gets a new try at the checks. Until then this ticket does what the user asked for.
+      saveFollowUp(pull, { handledReviews: [...pull.followUp.handledReviews, ...reviews], ...(requests.has(pull.followUp.fix?.ticket ?? 0) && { fix: null, told: null }) });
+      db.exec("COMMIT");
+    } catch (error) {
+      db.exec("ROLLBACK");
+      throw error;
+    }
   }
   /**
    * Save a completed final review together with what follows from it. A ticket whose work can still change goes back
@@ -923,7 +1002,7 @@ export function createBacklog(db: Database, busy: (ticket: StoredTicket) => bool
   function bringBack(id: number) {
     if (!db.prepare("UPDATE specs SET droppedAt=NULL WHERE id=? AND droppedAt IS NOT NULL RETURNING id").get(id)) throw new Error("This spec is not dropped.");
   }
-  return { bringBack, saveEscapedBug, escapedBugs, closedFindings, acceptFindings, finalReviewOf, saveFinalReview, finishFinalReview, approve, approvedSpec, oldText, isApproved, requireApproved, saveRun, savedRuns, launched, pullsOf, unmerged, savePullState, savePullChecks, saveFollowUp, startFix, endFix, fixNotes, needsSpecPull, recordSpecPull, syncLayer, sync, codePull, stackPlan, pending, remember, forget, linkPull, runBranch, remove, recordDocs, linkedPlan, list, spec, ticket, createPlan, saveSpec, saveTicket, prepareRun, passed, commitsOf, saveCommits, attach, forThread };
+  return { bringBack, saveEscapedBug, escapedBugs, closedFindings, acceptFindings, finalReviewOf, saveFinalReview, finishFinalReview, approve, approvedSpec, oldText, isApproved, requireApproved, saveRun, savedRuns, launched, pullsOf, unmerged, savePullState, savePullChecks, saveFollowUp, requestsOf, saveRequests, requestOf, requestChanges, startFix, endFix, fixNotes, needsSpecPull, recordSpecPull, syncLayer, sync, codePull, stackPlan, pending, remember, forget, linkPull, runBranch, remove, recordDocs, linkedPlan, list, spec, ticket, createPlan, saveSpec, saveTicket, prepareRun, prepareTarget, passed, commitsOf, saveCommits, attach, forThread };
 }
 
 export function exportPlan(spec: StoredSpec & { tickets: StoredTicket[] }) {

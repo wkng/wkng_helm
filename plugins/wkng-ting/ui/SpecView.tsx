@@ -7,6 +7,7 @@ import { rpcContract } from "../rpc";
 import { DEFAULT_GRILL } from "../skill-thread";
 import { columns, type Column } from "../states";
 import { DeleteDialog, EditSpec, field, TicketForm, type Projects } from "./BacklogForms";
+import { GithubComments, useGithubComments } from "./ChangeRequests";
 import { focus, secondary, StateIcon } from "./Overview";
 import { cardLine, choosesAmount, hasCode, lowQuestion, rewordedSpec, selection, specActions, specBanner, specHeading, tokensLeft, type Action, type Spec, type Ticket } from "./page";
 import { ActionButton, AskLow, Back, MoreMenu, notice, PageFrame, Segmented, toneText, useReturnFocus, type MenuItem } from "./PageParts";
@@ -30,6 +31,7 @@ export function SpecView({ spec, project, projects, alert }: { spec: Spec; proje
   const [open, setOpen] = useState<Open>(null);
   const [dialog, setDialog] = useState<Dialog>(null);
   const [asking, setAsking] = useState<Start | null>(null);
+  const github = useGithubComments(spec);
   const more = useRef<HTMLButtonElement>(null);
   useReturnFocus(open !== null, more);
   useReturnFocus(dialog !== null && dialog !== "review", more);
@@ -61,6 +63,7 @@ export function SpecView({ spec, project, projects, alert }: { spec: Spec; proje
       case "changes": return setOpen("changes");
       case "reReview": return void work.reviewTicket(spec.tickets.find(t => t.id === action.ticket)!);
       case "accept": case "finalReview": return void work.approveReview();
+      case "fixComments": return github.fix ? void work.fixComments(github.fix) : undefined;
       case "plan": return void planWith(DEFAULT_GRILL);
       case "readReview": return setDialog("review");
       case "code": return toCode();
@@ -115,7 +118,7 @@ export function SpecView({ spec, project, projects, alert }: { spec: Spec; proje
   return (
     <PageFrame
       back={<Back label="Specs" onClick={() => navigate.toPluginPanel(PANEL_PATH, { subPath: "" })} />}
-      title={spec.title} heading={heading} gap={banner || question ? "@min-[1000px]:gap-7" : "@min-[1000px]:gap-8"}
+      title={spec.title} heading={heading} gap={banner || question || github.pull ? "@min-[1000px]:gap-7" : "@min-[1000px]:gap-8"}
       alert={<>{alert}{work.error && <p role="alert" className="text-[14px] leading-5 text-destructive">{work.error}</p>}
         {!spec.docsPr && spec.docsCommit && <p className={cn("text-[13px] leading-4.5", secondary)}>Planning docs pending · retry publish-docs in the spec thread</p>}</>}
       actions={<>
@@ -123,7 +126,7 @@ export function SpecView({ spec, project, projects, alert }: { spec: Spec; proje
         {actions.map((action, i) => (
           <div key={action.label} className="contents">
             {i === starts && chooses && !question && <Segmented<"one" | "whole"> label="How much to run" value={amount} onChange={setAmount} options={[["one", "One ticket"], ["whole", "Whole spec"]]} />}
-            <ActionButton action={action} busy={work.busy} act={act} />
+            <ActionButton action={action} busy={work.busy || (action.do === "fixComments" && !github.fix)} act={act} />
           </div>
         ))}
         <MoreMenu items={items} trigger={more} />
@@ -140,7 +143,8 @@ export function SpecView({ spec, project, projects, alert }: { spec: Spec; proje
           {banner.action && <ActionButton action={banner.action} busy={work.busy} act={act} className={cn("shrink-0 rounded-sm text-[13px] leading-4 font-medium hover:underline", focus)} />}
         </section>
       )}
-      {spec.state.state === "Waiting for approval" ? <ApprovalPage spec={spec} openTicket={toTicket} openText={() => setOpen("text")} />
+      {github.pull && <GithubComments spec={spec} github={github} />}
+      {github.pull && spec.tickets.every(t => t.status === "done") ? null : spec.state.state === "Waiting for approval" ? <ApprovalPage spec={spec} openTicket={toTicket} openText={() => setOpen("text")} />
         : rewordedSpec(spec) && !over ? <TicketsLeft spec={spec} openTicket={toTicket} add={() => setOpen("addTicket")} />
         : spec.tickets.length > 0 ? <Steps spec={spec} now={now} open={toTicket} /> : !over && (
         <div className="flex max-w-115 flex-col gap-2 pt-2">

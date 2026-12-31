@@ -1,0 +1,98 @@
+// Sending finished work back: with a note on a ticket, or with comments from GitHub on a spec.
+// Follows board 7 of the Paper page "Ting board · all states".
+import { experimental_useRpcQuery } from "@get-bb/plugin-sdk/app";
+import { useState } from "react";
+import { cn } from "@/lib/utils";
+import { rpcContract } from "../rpc";
+import { isPaused } from "../states";
+import { focus, secondary } from "./Overview";
+import { chosenComments, fixText, requestedPull, type Spec } from "./page";
+import { buttonLook } from "./PageParts";
+
+export function RequestChanges({ spec, busy, cancel, send }: { spec: Spec; busy: boolean; cancel(): void; send(note: string): void }) {
+  const [note, setNote] = useState("");
+  return (
+    <form onSubmit={e => { e.preventDefault(); send(note); }}
+      className="flex flex-col gap-4 rounded-[14px] border border-input bg-popover p-4.5 has-[textarea:focus-visible]:border-ring">
+      <label className="flex flex-col gap-4 text-[14px] leading-5 font-semibold">
+        What should change?
+        <textarea autoFocus required maxLength={10_000} value={note} onChange={e => setNote(e.target.value)}
+          className="min-h-16.5 w-full resize-none bg-transparent text-[14px] leading-5.5 font-normal outline-none [field-sizing:content]" />
+      </label>
+      <div className="flex flex-wrap items-center justify-between gap-2.5">
+        <p className={cn("text-[13px] leading-4.5", secondary)}>
+          {isPaused({ tickets: spec.tickets, session: spec.manager }) ? "Goes back to Ready. It starts when you resume the spec." : "Goes back to Running, then gets reviewed again."}
+        </p>
+        <div className="flex items-center gap-2.5">
+          <button type="button" onClick={cancel} className={buttonLook()}>Cancel</button>
+          <button type="submit" disabled={busy || !note.trim()} className={buttonLook(true)}>Request changes</button>
+        </div>
+      </div>
+    </form>
+  );
+}
+
+/** The comments of the requested changes that the spec waits for, and what the user decided about each. */
+export function useGithubComments(spec: Spec) {
+  const pull = requestedPull(spec);
+  const { data, error } = experimental_useRpcQuery({ contract: rpcContract, method: "githubComments", input: { id: spec.id }, enabled: !!pull });
+  const [choices, setChoices] = useState<ReadonlyMap<string, number | null>>(new Map());
+  const shown = pull && data?.url === pull.url ? data : null;
+  const comments = shown ? chosenComments(shown, choices) : [];
+  return {
+    pull, shown, comments, error,
+    choose: (key: string, ticket: number | null) => setChoices(new Map(choices).set(key, ticket)),
+    /** What Fix these sends. Null while there is nothing to fix. */
+    fix: shown && comments.some(c => c.ticket !== null) ? { id: spec.id, url: shown.url, choices: comments.map(({ key, ticket }) => ({ key, ticket })) } : null,
+  };
+}
+
+/** The comments as plain text. Anyone could have written them, so nothing in them is rendered or linked. */
+export function GithubComments({ spec, github: { pull, shown, comments, error, choose } }: { spec: Spec; github: ReturnType<typeof useGithubComments> }) {
+  if (error) return <p role="alert" className="text-[14px] leading-5 text-destructive">{error.message}</p>;
+  if (!pull || !shown) return null;
+  if (!comments.length) return <p className={cn("text-[14px] leading-5", secondary)}>The review has no comments. Open PR #{pull.number} to answer it on GitHub.</p>;
+  const title = (id: number) => spec.tickets.find(t => t.id === id)?.title ?? `T-${id}`;
+  return (
+    <>
+      <section aria-labelledby="github-comments" className="flex w-full max-w-245 flex-col">
+        <h2 id="github-comments" className="pb-3.5 text-[14px] leading-5 font-semibold">{comments.length} {comments.length === 1 ? "comment" : "comments"} from GitHub</h2>
+        <ul className="flex flex-col">
+          {comments.map(c => (
+            <li key={c.key} className="flex items-center gap-4 border-t border-border-hairline py-4">
+              <div className="flex min-w-0 flex-1 flex-col gap-1">
+                <p className={cn("text-[14px] leading-5 font-medium wrap-anywhere whitespace-pre-wrap", c.ticket === null && secondary)}>{c.text}</p>
+                <p className={cn("flex min-w-0 flex-wrap text-[13px] leading-4.5", secondary)}>
+                  <span className="whitespace-pre">{c.author} · </span>
+                  {!c.trusted ? <span>not sent, because they can’t write to this repository</span>
+                    : c.ticket !== null ? <><span className="whitespace-pre">goes to </span><Goes to={c.ticket} tickets={shown.tickets} title={title} choose={ticket => choose(c.key, ticket)} /></>
+                    : <span>{shown.tickets.length ? "left out" : "no ticket can take it now"}</span>}
+                </p>
+              </div>
+              {c.trusted && shown.tickets.length > 0 && (
+                <button type="button" onClick={() => choose(c.key, c.ticket === null ? shown.comments.find(o => o.key === c.key)!.ticket : null)}
+                  className={cn("shrink-0 rounded-sm text-[13px] leading-4.5 font-medium hover:underline", focus)}>
+                  {c.ticket === null ? "Include" : "Leave out"}<span className="sr-only"> “{c.text.slice(0, 60)}”</span>
+                </button>
+              )}
+            </li>
+          ))}
+        </ul>
+      </section>
+      <p role="status" className={cn("text-[14px] leading-5", secondary)}>
+        {shown.tickets.length ? fixText(spec, comments) : `Choose what to fix once a ticket in PR #${pull.number} is Done again.`}
+      </p>
+    </>
+  );
+}
+
+/** The ticket a comment goes to. It reads as text, and the user can choose another one. */
+function Goes({ to, tickets, title, choose }: { to: number; tickets: number[]; title(id: number): string; choose(ticket: number): void }) {
+  if (tickets.length === 1) return <span className="min-w-0 wrap-anywhere">“{title(to)}”</span>;
+  return (
+    <select aria-label="Ticket that fixes this comment" value={to} onChange={e => choose(Number(e.target.value))}
+      className={cn("max-w-full min-w-0 cursor-pointer appearance-none truncate rounded-sm bg-transparent [field-sizing:content] hover:text-foreground hover:underline", focus)}>
+      {[...tickets].sort((a, b) => a - b).map(id => <option key={id} value={id}>“{title(id)}”</option>)}
+    </select>
+  );
+}

@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { pullForUser, specState, ticketForUser, ticketState, type PullFact, type SpecFacts, type TicketFacts } from "../../states.ts";
-import { cardLine, choosesAmount, clash, goesOnWith, lowQuestion, selection, specActions, specBanner, specHeading, ticked, ticketActions, ticketEvents, ticketFiles, ticketHeading, ticketCanWait, ticketReason, tokensLeft, type Spec } from "../../ui/page.ts";
+import { cardLine, chosenComments, choosesAmount, clash, fixText, goesOnWith, lowQuestion, selection, specActions, specBanner, specHeading, ticked, ticketActions, ticketEvents, ticketFiles, ticketHeading, ticketCanWait, ticketReason, tokensLeft, type Spec, type Ticket } from "../../ui/page.ts";
 import type { Run } from "../../ui/run.ts";
 
 const now = new Date(2026, 11, 30, 18, 45);
@@ -21,7 +21,7 @@ const ended = (id: number, outcome: RunPart["outcome"], rounds = 0) => ticket(id
 const asking = (id: number) => ended(id, { kind: "changes", updated: false, reason: "Which date?", question: { text: "Which date?", context: "The spec names two." } });
 const buggy = (id: number) => ended(id, { kind: "changes", updated: true }, 5);
 const pull = (over: Partial<PullFact> = {}): PullFact => ({ url: PR, repository: "team/web", number: 55, project: "proj_web", state: "open",
-  checks: "passing", failing: [], total: 4, conflict: false, fixFailed: false, fixTicket: null, mergedAt: null, ...over });
+  checks: "passing", failing: [], total: 4, conflict: false, fixFailed: false, fixTicket: null, changesRequested: false, mergedAt: null, ...over });
 const session = { paused: false, halted: null, haltedAt: null, remaining: 1, queue: [2], message: "", anyway: false };
 
 function spec(over: Partial<SpecFacts> = {}, page: Partial<Spec> = {}): Spec {
@@ -58,6 +58,8 @@ test("a spec's page says where it is and offers what can be done about it", () =
     [spec({ tickets: finished, finalReview: "passed" }), "Ready to merge · S-1 · 2 of 2 done · PR #55", "Open thread, Code changes, *Open PR #55"],
     [spec({ tickets: [done(1), ticket(2)], droppedAt: at(9, 0) }), "Dropped · S-1 · today · 1 of 2 done", "Open thread, Bring back"],
     [spec({ tickets: finished, pulls: [pull({ state: "closed" })] }), "Needs you · S-1 · 2 of 2 done", "Open thread, *Open PR #55"],
+    [spec({ tickets: finished, finalReview: "passed", pulls: [pull({ changesRequested: true })] }), "Needs you · S-1 · changes requested on PR #55 · 2 of 2 done", "Open thread, Open PR #55, *Fix these"],
+    [spec({ tickets: [done(1), writing(2)], pulls: [pull({ changesRequested: true })] }), "Needs you · S-1 · changes requested on PR #55 · 1 of 2 done", "Open thread, Pause, Open PR #55, *Fix these"],
     [spec({ tickets: finished, finalReview: "turnedDown" }), "Needs you · S-1 · 2 of 2 done · PR #55", "Open thread, *Accept without changes"],
     [spec({ tickets: finished, finalReview: { stopped: "Still had problems" } }), "Stopped · S-1 · 2 of 2 done · PR #55", "Open thread, *Run final review"],
   ];
@@ -324,4 +326,29 @@ test("a ticket's page offers to wait only when that starts a run and replaces no
   assert.equal(ticketCanWait({ ...free, thread: null }, free.tickets[0]!), false);
   const live = spec({ session });
   assert.equal(ticketCanWait(live, live.tickets[0]!), false);
+});
+
+test("the user chooses which comments to fix and where, and reads what that does", () => {
+  const comment = (key: string, ticket: number | null, trusted = true) => ({ key, author: "robin", text: "Wrong count", trusted, ticket });
+  const shown = { url: PR, tickets: [2, 1], comments: [comment("a", 1), comment("b", 2), comment("c", null, false)] };
+  const to = (choices: [string, number | null][]) => chosenComments(shown, new Map(choices)).map(c => c.ticket);
+  assert.deepEqual(to([]), [1, 2, null]);
+  assert.deepEqual(to([["a", 2], ["b", null]]), [2, null, null]);
+  // Someone without write access, and a ticket that can't take it anymore.
+  assert.deepEqual(to([["c", 1], ["a", 9]]), [1, 2, null]);
+
+  const s = spec({ tickets: finished, pulls: [pull({ changesRequested: true })] });
+  const text = (choices: [string, number | null][], of = s) => fixText(of, chosenComments(shown, new Map(choices)));
+  assert.match(text([]), /2 tickets back to Running.*then the whole spec does/);
+  assert.match(text([["a", 2]]), /1 ticket back to Running/);
+  assert.doesNotMatch(text([["b", null]], spec({ tickets: [done(1)] })), /whole spec/);
+  assert.match(text([], spec({ tickets: [...finished, ticket(3)], session: { ...session, paused: true, halted: "user" } })), /back to Ready.*resume/);
+  assert.doesNotMatch(text([["a", null], ["b", null]]), /back to/);
+});
+
+test("a ticket that was sent back says by whom until it starts again", () => {
+  const first = (t: Ticket) => ticketEvents(t, null, now)[0]!.text;
+  const back = (sentBackBy: "user" | "github") => ({ ...spec({ tickets: [ticket(1, { oldRun: "run 1" })] }).tickets[0]!, sentBackBy });
+  assert.match(first(back("user")), /^You /);
+  assert.match(first(back("github")), /GitHub/);
 });

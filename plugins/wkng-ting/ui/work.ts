@@ -2,7 +2,8 @@
 import { experimental_useRpcMutation } from "@get-bb/plugin-sdk/app";
 import { useEffect, useState } from "react";
 import { MAX_PARALLEL, rpcContract } from "../rpc";
-import { approve } from "./approve";
+import type { CommentChoices } from "../backlog-service";
+import { approve, fixComments } from "./approve";
 import { goesOnWith, type Spec, type Ticket } from "./page";
 
 const pins = (tickets: Ticket[]) => tickets.map(({ id, revision }) => ({ id, revision }));
@@ -14,6 +15,7 @@ export function useWork(spec: Spec) {
   const reReview = experimental_useRpcMutation({ contract: rpcContract, method: "reReview" });
   const stop = experimental_useRpcMutation({ contract: rpcContract, method: "stopTicket" });
   const back = experimental_useRpcMutation({ contract: rpcContract, method: "bringBack" });
+  const request = experimental_useRpcMutation({ contract: rpcContract, method: "requestChanges" });
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
@@ -69,6 +71,11 @@ export function useWork(spec: Spec) {
     /** Lets a stopped final review go on, or accepts findings that were closed without a fix. */
     approveReview: () => attempt(() => approve(spec, [])),
     approve: (ids: number[]) => attempt(() => approveTickets(ids)),
+    requestChanges: (t: Ticket, note: string, sent: () => void) => attempt(async () => {
+      await request.mutate({ id: t.id, revision: t.revision, note });
+      sent();
+    }),
+    fixComments: (input: CommentChoices) => attempt(() => fixComments(input)),
     startTicket: (t: Ticket) => attempt(() => startTicket(t)),
     startTicketAnyway: (t: Ticket) => attempt(() => startTicketAnyway(t)),
     /** Reviews the saved code again. */

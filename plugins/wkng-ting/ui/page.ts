@@ -3,7 +3,7 @@
 import type { PluginRpcResult } from "@get-bb/plugin-sdk/app";
 import type { rpcContract } from "../rpc";
 import { bugsIn, latestLines, requestedChanges } from "../run-record.ts";
-import { asks, awaitsReview, canBeNext, dayOf, durationOf, eligible, goesOn, isFix, mergeBefore, named, problemIn, progressOf, resumable, startable, timedLine, toApprove, type SpecState } from "../states.ts";
+import { asks, awaitsReview, canBeNext, dayOf, durationOf, eligible, goesOn, isFix, isPaused, mergeBefore, named, problemIn, progressOf, resumable, startable, timedLine, toApprove, type SpecState } from "../states.ts";
 import { isLow, resetTime } from "../tokens.ts";
 import type { TicketView } from "./route.ts";
 import type { Run } from "./run.ts";
@@ -11,11 +11,12 @@ import type { Run } from "./run.ts";
 export type Spec = PluginRpcResult<typeof rpcContract.backlog>[number];
 export type Ticket = Spec["tickets"][number];
 type Pull = Spec["pullRequests"][number];
+export type Comments = NonNullable<PluginRpcResult<typeof rpcContract.githubComments>>;
 export type Tone = "plain" | "secondary" | "accent" | "success" | "warning" | "danger";
 
 /** Something the user can do. `primary`: the one that moves the work on. */
 export type Action = { label: string; primary?: true } & (
-  | { do: "plan" | "run" | "resume" | "retry" | "pause" | "stop" | "accept" | "finalReview" | "bringBack" | "readReview" | "edit" | "continue" | "startAnyway" | "changes" }
+  | { do: "plan" | "run" | "resume" | "retry" | "pause" | "stop" | "accept" | "finalReview" | "bringBack" | "readReview" | "edit" | "continue" | "startAnyway" | "changes" | "fixComments" }
   | { do: "approve"; tickets: number[] }
   | { do: "reReview"; ticket: number }
   | { do: "thread"; thread: string }
@@ -38,6 +39,24 @@ const beingFixed = (spec: Spec) => openPulls(spec).find(p => spec.tickets.some(t
 /** The tickets that solve what the final review found. */
 const solving = (spec: Spec) => spec.tickets.filter(t => t.running && t.finding);
 
+/** The pull request with requested changes, while the spec needs the user for them. */
+export const requestedPull = (spec: Spec) => openPulls(spec).find(p => p.changesRequested && p.url === spec.pullForUser);
+
+/** Where each comment goes, null for one that is left out. `choices`: what the user changed, by the key of the comment. */
+export const chosenComments = ({ comments, tickets }: Comments, choices: ReadonlyMap<string, number | null>) => comments.map(c => {
+  const choice = choices.get(c.key);
+  return { ...c, ticket: !c.trusted || choice === undefined || (choice !== null && !tickets.includes(choice)) ? c.ticket : choice };
+});
+
+/** What Fix these does with the comments that are not left out. */
+export function fixText(spec: Spec, comments: Comments["comments"]) {
+  const n = new Set(comments.flatMap(c => c.ticket ?? [])).size;
+  if (!n) return "Nothing to fix. To go on without changes, dismiss the review on GitHub.";
+  const [they, start, get] = n === 1 ? ["It", "starts", "gets"] : ["They", "start", "get"];
+  if (isPaused({ tickets: spec.tickets, session: spec.manager })) return `Fix these sends ${count(n, "ticket")} back to Ready. ${they} ${start} when you resume the spec.`;
+  return `Fix these sends ${count(n, "ticket")} back to Running. ${they} ${get} reviewed again${spec.tickets.length > 1 ? ", then the whole spec does" : ""}.`;
+}
+
 const specTone: Record<SpecState, Tone> = {
   "Needs you": "warning", "Waiting for approval": "warning", "Ready to merge": "warning",
   Running: "accent", "Fixing checks": "accent", "Final review": "accent",
@@ -58,6 +77,7 @@ export function specHeading(spec: Spec, now: Date): Heading {
     : state === "Merged" ? [day, count(total, "ticket"), pull]
     : state === "Waiting for approval" ? ["read and approve", count(total, "ticket")]
     : state === "Dropped" ? [day, `${done} of ${total} done`]
+    : requestedPull(spec) ? [goesOn(line), `${done} of ${total} done`]
     : [state === "Needs you" && questions ? count(questions, "question")
       : state === "Paused" ? at ? day : line : "", `${done} of ${total} done`, pull];
   return { label, tone: specTone[state], details: [`S-${spec.id}`, ...parts.filter((p): p is string => !!p)] };
@@ -180,6 +200,8 @@ export function specActions(spec: Spec): Action[] {
       if (changed) return [...pause, ...openThread(changed.run?.thread).map(a => ({ ...a, label: "Answer" })), approveChanges(changed)];
       const asking = spec.tickets.find(t => asks(t) && t.run?.thread);
       if (asking) return [...pause, { do: "thread", label: "Answer", thread: asking.run!.thread!, primary: true }];
+      const requested = requestedPull(spec);
+      if (requested) return [...thread, ...pause, openPull(requested.url), { do: "fixComments", label: "Fix these", primary: true }];
       if (spec.reviewTurnedDown) return [...thread, { do: "accept", label: "Accept without changes", primary: true }];
       if (spec.pullForUser) return [...thread, ...pause, { ...openPull(spec.pullForUser), primary: true }];
       const waits = spec.tickets.find(t => t.id === spec.ticketForUser) ?? spec.tickets.find(t => t.state.mark === "needs you");
@@ -263,6 +285,7 @@ export function specBanner(spec: Spec, now: Date): Banner | null {
     }
     // The card of a ticket that asks something shows its question.
     case "Needs you": {
+      if (requestedPull(spec)) return null; // the comments say it
       if (rewordedSpec(spec)) {
         const running = spec.tickets.filter(t => t.running).length;
         return { title: "The spec changed", text: `No new tickets start until you continue.${running ? ` ${count(running, "running ticket")} ${running === 1 ? "finishes" : "finish"} with the old text.` : ""}`, action: { do: "changes", label: "See what changed" } };
@@ -377,6 +400,7 @@ export function ticketEvents(t: Ticket, run: Run | null, now: Date): Event[] {
   // Until it starts again, the record is about the work from before the final review.
   const before = !!run && run.queuedAt === t.oldRun;
   if (t.finding && t.status !== "done" && (before || !run)) add(null, "The final review sent it back", "warning");
+  if (t.sentBackBy && (before || !run)) add(null, t.sentBackBy === "user" ? "You requested changes" : "You sent it back with comments from GitHub", "warning");
   if (t.running && run) events.push({ at: "Now", text: doing(run, t.state.line ?? "Working"), tone: "accent" });
   else if (run && !before) {
     if (asks(t)) add(run.finishedAt, "The agent stopped to ask you", "warning");

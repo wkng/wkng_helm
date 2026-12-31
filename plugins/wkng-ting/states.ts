@@ -59,6 +59,8 @@ export type PullFact = {
   fixFailed: boolean;
   /** The ticket that had to fix it. */
   fixTicket: number | null;
+  /** Someone requested changes on GitHub, and nobody has answered that yet. */
+  changesRequested: boolean;
   /** Null for one that is not merged, and while Ting has not asked GitHub when it was. */
   mergedAt: string | null;
 };
@@ -164,6 +166,11 @@ function problem(plan: Tickets, t: TicketFacts): { kind: "person" | "failed" | "
   return t.run && !outcome ? { kind: "failed", line: "Interrupted" } : null;
 }
 
+/** Finished work that a person can send back with a note. A ticket with a pull request of its own is never reopened, and nothing can be added to a merged one. */
+export const canRequestChanges = (plan: Tickets & { droppedAt?: string | null }, pulls: Pick<PullFact, "url" | "state">[], t: TicketFacts) =>
+  plan.strategy === "single" && !plan.droppedAt && t.status === "done" && !!t.project && !t.running && !!t.pr
+  && pulls.some(p => p.state === "open" && p.url.toLowerCase() === t.pr!.toLowerCase());
+
 /** Saved code that only waits for a new review, which can start now. Without a pull request a pass also publishes it, and that has to wait for the tickets before it. */
 export function awaitsReview(plan: Tickets, t: TicketFacts) {
   return !!t.project && !!t.run?.rounds && !!t.run.reviewable && problem(plan, t)?.line === "Awaiting re-review" && (!!t.pr || (t.status === "ready" && !waitsFor(plan, t)));
@@ -234,6 +241,7 @@ const isUnreadable = (p: PullFact) => p.checks === "unreadable" && !p.conflict;
 
 /** What only the user can solve about a pull request. */
 export function pullNeedsUser(p: PullFact) {
+  if (p.changesRequested) return `Changes requested on PR #${p.number}`;
   if (p.fixFailed && pullProblem(p)) return p.conflict ? `PR #${p.number} still has conflicts` : `Checks still fail on PR #${p.number}${failedNames(p)}`;
   return isUnreadable(p) ? `Ting can't read the checks on PR #${p.number}. Give its GitHub account access to checks and commit statuses in ${p.repository}` : null;
 }
@@ -241,6 +249,8 @@ export function pullNeedsUser(p: PullFact) {
 const isFinished = (facts: { tickets: StoredTicket[] }) => facts.tickets.length > 0 && facts.tickets.every(t => t.status === "done");
 /** Everything is built and merged, so nothing can be added anymore. Tickets finished by hand can leave a spec without any pull request, and then nothing is left to merge. */
 export const isMergedSpec = (facts: { tickets: StoredTicket[]; pulls: Pick<PullFact, "state">[] }) => isFinished(facts) && facts.pulls.every(p => p.state === "merged");
+/** The user paused it before everything was built, so nothing new starts until they resume it. */
+export const isPaused = (facts: { tickets: StoredTicket[]; session: Pick<NonNullable<SpecFacts["session"]>, "halted"> | null }) => facts.session?.halted === "user" && !isFinished(facts);
 const isLive = ({ session }: Pick<SpecFacts, "session">) => !!session && !session.paused && session.remaining > 0;
 
 /** The pull request that holds up everything that is left, once nothing else can run. A live run starts only its own tickets. */
@@ -306,6 +316,8 @@ function decide(facts: SpecFacts): StateOfSpec & { pull?: string; ticket?: numbe
   if (facts.reworded && !finished) return { state: "Needs you", line: "The spec changed after you approved it" };
   const closed = open.find(p => p.state === "closed");
   if (closed) return { state: "Needs you", line: `PR #${closed.number} was closed without a merge`, pull: closed.url };
+  const requested = open.find(p => p.changesRequested);
+  if (requested) return { state: "Needs you", line: pullNeedsUser(requested)!, pull: requested.url };
   if (facts.finalReview === "turnedDown") return { state: "Needs you", line: "What the final review asked for was closed without a fix" };
   if (unfixed[0]) return { state: "Needs you", line: pullNeedsUser(unfixed[0])!, pull: unfixed[0].url };
   const merge = mergeToContinue(facts, live);
@@ -325,9 +337,9 @@ function decide(facts: SpecFacts): StateOfSpec & { pull?: string; ticket?: numbe
   }
   if (facts.finalReview && typeof facts.finalReview === "object" && !running.length)
     return { state: "Stopped", line: facts.finalReview.stopped };
-  if (session?.halted === "user" && !finished)
+  if (isPaused(facts))
     return running.length ? { state: "Paused", line: `${running.length} ${running.length === 1 ? "ticket" : "tickets"} still finishing` }
-      : { state: "Paused", line: "You paused it", ...(session.haltedAt && { at: session.haltedAt }) };
+      : { state: "Paused", line: "You paused it", ...(session!.haltedAt && { at: session!.haltedAt }) };
   const low = live && lowTokens(facts);
   if (low) {
     const reset = low.resetsAt && resetTime(low.resetsAt, new Date());

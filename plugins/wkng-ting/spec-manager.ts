@@ -271,6 +271,13 @@ export function specManager(ops: {
     void advance(id, s);
     return null;
   }
+  /** A run that is going takes these on. They are finished work that was sent back, so what it knew about them is out of date. */
+  function takeOn(id: number, tickets: number[]) {
+    const s = sessions.get(id)!;
+    for (const t of tickets) { s.started.delete(t); s.remaining.add(t); }
+    changed(id, s);
+    void advance(id, s);
+  }
   function checkSlot(id: number, active: number[]) {
     const s = sessions.get(id);
     if (starting.has(id) || (s && active.length >= s.limit && (!s.paused || active.some(n => s.started.has(n)))))
@@ -359,7 +366,7 @@ export function specManager(ops: {
     s.message = message;
     changed(id, s);
   }
-  return { control, pauseAll, state, checkSlot, forget, resume, hold, unblock, conclude,
+  return { control, takeOn, pauseAll, state, checkSlot, forget, resume, hold, unblock, conclude,
     forgetAll() { for (const id of [...sessions.keys(), ...starting.keys()]) forget(id); },
     refresh() { for (const [id, s] of sessions) if (!s.paused || s.followUp) void advance(id, s); },
     wakeForTokens,

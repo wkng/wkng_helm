@@ -4,13 +4,14 @@ import { useRef, useState, type ReactNode } from "react";
 import { cn } from "@/lib/utils";
 import { ticketSections } from "../board";
 import { rpcContract } from "../rpc";
-import { startable } from "../states";
+import { canRequestChanges, startable } from "../states";
 import { DeleteDialog, TicketForm, type Projects } from "./BacklogForms";
+import { RequestChanges } from "./ChangeRequests";
 import { TicketCode } from "./CodeChanges";
 import { EvidenceTab } from "./EvidenceTab";
 import { focus, focusInside, Glyph, secondary } from "./Overview";
 import { lowQuestion, ticketCanWait, ticked, ticketActions, ticketEvents, ticketFiles, ticketHeading, ticketReason, type Action, type Spec, type Ticket } from "./page";
-import { ActionButton, AskLow, Back, chevronRight, MoreMenu, PageFrame, toneText, useReturnFocus, type MenuItem } from "./PageParts";
+import { ActionButton, AskLow, Back, buttonLook, chevronRight, MoreMenu, PageFrame, toneText, useReturnFocus, type MenuItem } from "./PageParts";
 import { PANEL_PATH, type TicketView as View } from "./route";
 import { effortText } from "./run";
 import { ReviewTab, RunTab, useRun } from "./RunTabs";
@@ -48,8 +49,11 @@ function TicketPage({ spec, project, projects, alert, t, toSpec, toView }: Props
   const work = useWork(spec);
   const [open, setOpen] = useState<"edit" | "delete" | null>(null);
   const [asking, setAsking] = useState(false);
+  const [requesting, setRequesting] = useState(false);
   const more = useRef<HTMLButtonElement>(null);
+  const canRequest = canRequestChanges(spec, spec.pullRequests, t);
   useReturnFocus(open !== null, more);
+  useReturnFocus(requesting && canRequest, more);
   const input = { project: t.project ?? project, spec: `S-${spec.id}`, ticket: `T-${t.id}` };
   const { data: runData, error: runError } = experimental_useRpcQuery({ contract: rpcContract, method: "run", input, enabled: !!t.project });
   const run = runData?.record ?? null;
@@ -70,7 +74,9 @@ function TicketPage({ spec, project, projects, alert, t, toSpec, toView }: Props
   if (open === "edit") return <TicketForm spec={spec} ticket={t} projects={projects} onClose={() => setOpen(null)} />;
 
   const actions = ticketActions(spec, t);
+  const request = { label: "Request changes", text: "Sends it back with a note", choose: () => setRequesting(true) };
   const items: MenuItem[] = [
+    ...(canRequest && !requesting ? [request] : []),
     ...(actions.some(a => a.do === "reReview") && startable(spec, t)
       ? [{ label: "Retry", text: "Sends the ticket back to its implementer first", choose: start }] : []),
     { label: "Edit ticket", text: "Text, project, order and effort", disabled: t.running && "Stop the ticket first", choose: () => setOpen("edit") },
@@ -90,17 +96,19 @@ function TicketPage({ spec, project, projects, alert, t, toSpec, toView }: Props
   const files = ticketFiles(t, run, runData?.live?.files.length ?? null);
 
   return (
-    <PageFrame gap="@min-[1000px]:gap-11" title={t.title} heading={ticketHeading(spec, t, now)}
+    <PageFrame gap={requesting && canRequest ? "@min-[1000px]:gap-7" : "@min-[1000px]:gap-11"} title={t.title} heading={ticketHeading(spec, t, now)}
       back={<Back label={spec.title} onClick={toSpec} />}
       alert={<>{alert}{(work.error ?? runError?.message) && <p role="alert" className="text-[14px] leading-5 text-destructive">{work.error ?? runError?.message}</p>}</>}
       actions={<>
         {actions.map(action => <ActionButton key={action.label} action={action} busy={work.busy} act={act} />)}
+        {canRequest && !requesting && <button type="button" onClick={request.choose} className={cn(buttonLook(), "@min-[1000px]:hidden")}>{request.label}</button>}
         <MoreMenu items={items} trigger={more} />
       </>}>
       {asking && low && <AskLow question={low} busy={work.busy}
         wait={() => { setAsking(false); if (canWait) void work.runNext([t]); }} start={() => { setAsking(false); void work.startTicketAnyway(t); }} />}
       <div className="flex flex-col gap-10 @min-[1000px]:flex-row @min-[1000px]:items-start @min-[1000px]:gap-[clamp(40px,8.7cqw,120px)]">
         <div className="flex min-w-0 flex-col gap-7 @min-[1000px]:w-155 @min-[1000px]:shrink">
+          {requesting && canRequest && <RequestChanges spec={spec} busy={work.busy} cancel={() => setRequesting(false)} send={note => void work.requestChanges(t, note, () => setRequesting(false))} />}
           {reason && (
             <section aria-label="Why it waits" className="flex flex-col gap-2 border-b border-border-hairline pb-7">
               <h2 className="text-xl leading-7 font-semibold tracking-[-0.01em] text-[var(--ting-text-strong,var(--foreground))] wrap-anywhere">{reason.title}</h2>
