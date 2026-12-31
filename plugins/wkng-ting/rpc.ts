@@ -95,6 +95,15 @@ export type ChangesOfSpec = z.infer<typeof changesOfSpec>;
 const workerRow = z.object({ spec: z.number(), ticket: z.number().nullable(), line: z.string(), review: z.boolean() });
 export type WorkerRow = z.infer<typeof workerRow>;
 
+/** `refused`: the ticket stays where it is. `thread`: where the user answers what it waits for. The other two are for the user to go on with. */
+const moved = z.discriminatedUnion("kind", [
+  z.object({ kind: z.literal("moved") }),
+  z.object({ kind: z.literal("refused"), reason: z.string(), thread: z.string().nullable() }),
+  z.object({ kind: z.literal("fewTokens") }),
+  z.object({ kind: z.literal("requestChanges") }),
+]);
+export type Moved = z.infer<typeof moved>;
+
 export const rpcContract = defineRpcContract({
   /** The gh accounts logged in on this Mac; the active one is what gh and git over HTTPS use. */
   backlog: {
@@ -149,6 +158,8 @@ export const rpcContract = defineRpcContract({
   /** The same, once the user has said yes to starting it with few tokens left. */
   runTicketAnyway: { input: z.object({ id: z.number().int().positive(), revision: z.number().int().positive() }), output: z.null() },
   reReview: { input: ticketInput, output: z.null() },
+  /** Move a ticket to another column. `from`: where the user saw it. Whether that is allowed is decided here, for dragging and for buttons. */
+  moveTicket: { input: z.object({ id: z.number().int().positive(), revision: z.number().int().positive(), from: z.enum(columns), to: z.enum(columns) }), output: moved },
   stopTicket: { input: z.object({ id: z.number().int().positive() }), output: z.null() },
   githubAccounts: {
     input: z.null(),

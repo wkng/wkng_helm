@@ -61,7 +61,7 @@ function setup(t: TestContext) {
     specialists: async () => ({ mode: "suggest", skills: [] }), implementerEffort: async () => "medium", evidence: { unpublished: async () => false, inspect: async () => { throw Error("unused"); }, publish: async () => {} }, capacity: () => true,
     stopManaged: unexpected, stopJob: unexpected, enqueue: unexpected, requireTracker: unexpected, fetchBase: unexpected, logs, tokens: { known: () => null, read: async () => null },
     finalReviewer: { settings: unexpected, fetch: unexpected, untouched: unexpected },
-    isBusy: (_, x) => x.ticket === busy, readRecord: async (_, x) => records.get(x.ticket) ?? null,
+    isBusy: (_, x) => x.ticket === busy, inLine: () => false, startWaiting() {}, readRecord: async (_, x) => records.get(x.ticket) ?? null,
   });
   let service = start();
   const context = { signal: AbortSignal.timeout(60_000) } as never;

@@ -278,3 +278,17 @@ test("stopping an answered ticket that waits in line stops its builder before th
   assert.deepEqual(events, ["stop thr_4", "4 stopped"]);
   release();
 });
+
+test("a job that waits for something of its own leaves its slot to the jobs behind it", async () => {
+  const started: string[] = [];
+  let full = true;
+  const queue = createRunQueue({ async save() {}, async execute(job) { started.push(job.ticket); await new Promise(() => {}); }, slotsChanged() {}, onError: assert.fail });
+  await queue.enqueue({ ...job("1"), waits: () => full });
+  assert.deepEqual([queue.hasRoom(), queue.inLine("proj_test", job("1"))], [true, true]);
+  await queue.enqueue(job("2"));
+  assert.deepEqual(started, ["2"]);
+  full = false;
+  assert.equal(queue.hasRoom(), false);
+  queue.pump();
+  assert.deepEqual(started, ["2", "1"]);
+});

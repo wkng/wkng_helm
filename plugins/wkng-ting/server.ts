@@ -225,7 +225,7 @@ export default async function plugin(bb: BbPluginApi) {
 
   const BASE_BRANCH = "main";
   const { projectRuns, allRuns, readRecord, writeRecord, saveRecord, invalidateRunsSoon, implementer } = createRunStore(bb);
-  const { active, queued, enqueue, isBusy, specRun, stopSpec, stopJob, stopAll, dispose } = createRunQueue({
+  const { active, queued, hasRoom, inLine, pump, enqueue, isBusy, specRun, stopSpec, stopJob, stopAll, dispose } = createRunQueue({
     async save(r) {
       await saveRecord(r);
       bb.rpc.experimental_invalidate(boardTag(r));
@@ -282,7 +282,7 @@ export default async function plugin(bb: BbPluginApi) {
     return chosen;
   }
 
-  const shared = backlogService(bb, { requireTracker, isBusy, readRecord, enqueue, stopJob,
+  const shared = backlogService(bb, { requireTracker, isBusy, inLine, startWaiting: pump, readRecord, enqueue, stopJob,
     async specialists(project) {
       const config = (await savedTracker(project))?.specialists ?? defaultSpecialists;
       if (!config.skills.length) return { ...config, skills: [] };
@@ -341,7 +341,7 @@ export default async function plugin(bb: BbPluginApi) {
       },
       changed: () => bb.rpc.experimental_invalidate(["backlog"]),
     }),
-    capacity: () => active.size < MAX_ISSUES_CAP && queued().length === 0,
+    capacity: hasRoom,
     async stopManaged(id, session) {
       const job = [...queued(), ...[...active.values()].map(a => a.job)].find(j =>
         j.manager === session && j.tracker.kind === "ting" && j.tracker.id === id);

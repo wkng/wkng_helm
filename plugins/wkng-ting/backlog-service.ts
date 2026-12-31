@@ -6,7 +6,7 @@ import { changedSince, specManager, type Headline, type Plan as ManagedPlan } fr
 import { approval, bugSources, canSync, createBacklog, inRepository, isMerged, migrations, runId, severities, type ChangeRequest, type PullChecks, type StoredTicket, type TicketRequest } from "./backlog.ts";
 import { readChecks } from "./checks.ts";
 import { evidenceChoice, type Evidence, type EvidenceResult, type SpecEvidence } from "./evidence-model.ts";
-import { canRequestChanges, isFix, isMergedSpec, isPaused, mergeHeldBy, pullForUser, pullNeedsUser, pullsToFix, specState, ticketForUser, ticketState, finalReviewerLine, workerLine, type PullFact, type SpecFacts } from "./states.ts";
+import { asks, canRequestChanges, isFix, isMergedSpec, isPaused, mergeHeldBy, pullForUser, pullNeedsUser, pullsToFix, specState, ticketForUser, ticketState, finalReviewerLine, waitingLine, workerLine, type Column, type PullFact, type SpecFacts } from "./states.ts";
 import { createFinalReviews, type FinalReviewer } from "./final-review.ts";
 import { openSpecPull, readSpecPull, openPlanningDraft } from "./shared-pr.ts";
 import { ticketStack } from "./stack.ts";
@@ -16,7 +16,7 @@ import { createGitHub, githubAnswers } from "./github.ts";
 import { createGit, requireSpecBranch, fetchBranch, fetchPull, githubRepository, originUrl } from "./git.ts";
 import { combine, heldBy, isInAny, missingCommits, pullChanges, ticketChanges, trunkHolds, worktreeBase } from "./ticket-changes.ts";
 import { defaultBranch } from "./remote-files.ts";
-import { draftTag, type ChangesOfSpec, type ChangesOfTicket, type TrackerConfig, type WorkerRow } from "./rpc.ts";
+import { draftTag, type ChangesOfSpec, type ChangesOfTicket, type Moved, type TrackerConfig, type WorkerRow } from "./rpc.ts";
 import type { Job } from "./run-queue.ts";
 import type { CarryOn, PublicationStore, SpecPr } from "./ting.ts";
 import { bugsIn, canGoOn, phaseSince, questionOf, requestedChanges, type RunRecord, type RunTicket } from "./run-record.ts";
@@ -65,6 +65,10 @@ export function backlogService(bb: BbPluginApi, ops: {
   stopManaged(id: number, session: object): Promise<void>;
   requireTracker(project: string): Promise<TrackerConfig>;
   isBusy(project: string, ticket: RunTicket): boolean;
+  /** Whether this ticket's new work has yet to get a slot. */
+  inLine(project: string, ticket: RunTicket): boolean;
+  /** Start what waits in line and no longer has to. */
+  startWaiting(): void;
   readRecord(project: string, ticket: RunTicket): Promise<RunRecord | null>;
   enqueue(job: Job): Promise<void>;
   stopJob(project: string, ticket: RunTicket): Promise<void>;
@@ -95,6 +99,8 @@ export function backlogService(bb: BbPluginApi, ops: {
   const changed = () => bb.rpc.experimental_invalidate(["backlog"]);
   function saveSpec(input: Parameters<typeof store.saveSpec>[0], mode?: Parameters<typeof store.saveSpec>[1]) {
     const saved = store.saveSpec(input, mode);
+    // What starts from here on has to be the text that the user approved.
+    if (!store.isApproved.spec(saved)) void leaveLine(saved.id).catch(error => bb.log.error(`S-${saved.id} line: ${error}`));
     manager.refresh();
     changed();
     return saved;
@@ -108,6 +114,12 @@ export function backlogService(bb: BbPluginApi, ops: {
     manager.refresh();
     changed();
     return saved;
+  }
+
+  /** Only the user's answer moves a ticket on that waits for one. Anything else would lose the question. */
+  async function requireAnswered(t: StoredTicket) {
+    const run = t.status === "ready" && !busy(t) ? await recordOf(t) : null;
+    if (questionOf(run?.outcome ?? null)) throw Error(`T-${t.id} waits for the user's answer, so it can't be moved. It goes on by itself once they answer in its thread${run!.implementer ? ` ${run!.implementer.threadId}` : ""}.`);
   }
 
   async function chooseSpecialists(project: string | null, option: string) {
@@ -287,8 +299,10 @@ export function backlogService(bb: BbPluginApi, ops: {
     const active = new Set(plans.flatMap(s => s.tickets.filter(busy).map(t => t.id)));
     return Promise.all(plans.map(async s => ({
       ...s, approved: store.isApproved.spec(s), oldText: store.oldText(s), manager: manager.state(s.id), planningProject: await planningProject(s), tickets: await Promise.all(s.tickets.map(async t => {
-        const run = await recordOf(t);
         const running = active.has(t.id);
+        const found = await recordOf(t);
+        // It was taken out of the line before anything was done for it.
+        const run = !running && found?.outcome?.kind === "stopped" && !found.startedAt && !found.implementer && !found.baseCommit ? null : found;
         const result = running && run ? run.phase : isMerged(t) ? null : t.syncNote ? t.syncNote : !run ? null
           : requestedChanges(run.outcome) ? "Changes requested" : run.outcome?.kind === "approved" ? "Approved"
           : run.outcome?.kind === "fail" ? run.outcome.reason
@@ -385,6 +399,7 @@ export function backlogService(bb: BbPluginApi, ops: {
     if (busy(t)) return "Run active. Ting will sync after review.";
     const run = await recordOf(t);
     if (!run?.implementer || !run.branch || !run.baseCommit) throw Error("No implementation to sync.");
+    await requireAnswered(t);
     if (caller && caller !== run.implementer.threadId && caller !== store.spec(t.spec).thread)
       throw Error("Sync from the implementation or spec thread.");
     const { code: { repository }, githubToken, base } = await destination(t.project);
@@ -829,10 +844,12 @@ export function backlogService(bb: BbPluginApi, ops: {
     return { groups: groups.sort((a, b) => Number(a.ticket === null) - Number(b.ticket === null)) };
   }
 
-  // Check again immediately before queue admission, after every asynchronous lookup.
-  function checkSlot(spec: number) {
-    const plan = store.list().find(s => s.id === spec)!;
-    manager.checkSlot(spec, plan.tickets.filter(busy).map(t => t.id));
+  /** Take the tickets out of the line that have yet to start. */
+  async function leaveLine(spec: number) {
+    const waiting = store.list().find(s => s.id === spec)!.tickets.filter(t => t.project && ops.inLine(t.project, runId(t)));
+    for (const t of waiting) store.launched.remove(t.id);
+    await Promise.all(waiting.map(t => ops.stopJob(t.project!, runId(t))));
+    if (waiting.length) changed();
   }
 
   // A stacked spec starts one ticket per project at a time, so two starts cannot both open the spec PR.
@@ -851,13 +868,19 @@ export function backlogService(bb: BbPluginApi, ops: {
   async function runByHand(input: Parameters<typeof launchTicket>[0]) {
     store.requireApproved(input.id);
     const t = store.ticket(input.id);
-    // Finishing an interrupted publication takes no tokens, and a fix is not held back.
-    const tokens = t.project && !store.pending(t.id) && !isFix(t) ? await ops.tokens.read(t.project) : null;
-    if (tokens && isLow(tokens)) {
+    await requireAnswered(t);
+    const tokens = await fewTokens(t);
+    if (tokens) {
       const reset = tokens.resetsAt && resetTime(tokens.resetsAt, new Date());
       throw Error(`You have ${tokens.left}% of your tokens left${reset ? ` until ${reset.time}` : ""}. Choose Run on the ticket in Ting to start it anyway.`);
     }
     return runTicket(input);
+  }
+  /** What is left, when that is too little to start this ticket without asking. */
+  async function fewTokens(t: StoredTicket) {
+    // Finishing an interrupted publication takes no tokens, and a fix is not held back.
+    const tokens = t.project && !store.pending(t.id) && !isFix(t) ? await ops.tokens.read(t.project) : null;
+    return isLow(tokens) ? tokens : null;
   }
   const reReview = (key: Parameters<typeof launchReview>[0]) => startOne(Number(key.ticket.slice(2)), () => launchReview(key));
 
@@ -868,9 +891,6 @@ export function backlogService(bb: BbPluginApi, ops: {
   async function launchTicket({ id, revision, retry, cutOff, answered }: { id: number; revision: number; retry?: { project: string; spec: number; notes: string }; cutOff?: { run: RunRecord | null }; answered?: Job["carryOn"] },
     managed?: { allowed(): boolean; session: object }) {
     store.requireApproved(id);
-    // An answered ticket was running all along, so it does not wait for a slot in its spec.
-    const checkSpecSlot = (spec: number) => answered || checkSlot(spec);
-    checkSpecSlot(store.ticket(id).spec);
     const assigned = store.ticket(id).project;
     // What a restart cut off had started, so a ticket it builds on may have been sent back since.
     const prepare = cutOff ? store.prepareTarget : store.prepareRun;
@@ -922,10 +942,12 @@ export function backlogService(bb: BbPluginApi, ops: {
       : cutOff ? cutOff.run?.implementer ? { ...cutOff.run, after: "restart" as const } : undefined
       : retry ? undefined : await unfinished(project, last);
     if (managed && (!managed.allowed() || store.ticket(id).revision !== revision)) throw Error("Run changed before launch.");
-    checkSpecSlot(parent);
     store.requireApproved(id);
     store.launched.add(id);
     await ops.enqueue({
+      // An answered or cut off ticket was at work already, so it takes no new place in its spec.
+      waits: answered || cutOff?.run?.startedAt ? undefined
+        : running => manager.isFull(parent, running.flatMap(j => j.tracker.kind === "ting" && j.spec === ticket.spec ? [j.tracker.id] : [])),
       manager: managed?.session, resume, carryOn,
       project, githubToken, repository: code.repository, tracker: { kind: "ting", item: ticket, id, specThread, effort: current.effort },
       pullRequests: "spec", specPr, resolveTarget, notes: carryOn?.notes ?? cutOff?.run?.notes ?? ([findingNotes(current), retry?.notes].filter(Boolean).join("\n\n") || null), spec: ticket.spec, ticket: ticket.ticket,
@@ -1078,6 +1100,8 @@ export function backlogService(bb: BbPluginApi, ops: {
     const known = manager.state(id);
     await manager.control(input);
     if (action === "pause" && !known && running().length) manager.pauseAll(id);
+    if (action === "pause") await leaveLine(id);
+    ops.startWaiting(); // the limit can be another one now
     if (action === "stop") {
       // The user can have started some of them one by one.
       for (const t of running()) {
@@ -1273,6 +1297,7 @@ export function backlogService(bb: BbPluginApi, ops: {
     store.requireApproved(t.id);
     if (t.project !== key.project || id.spec !== key.spec || id.ticket !== key.ticket)
       throw new Error("Ticket assignment changed. Reopen this ticket.");
+    await requireAnswered(t);
     const previous = await recordOf(t);
     if (!previous?.implementer || !previous.branch || !previous.baseCommit || !previous.rounds.length || busy(t))
       throw new Error("No completed implementation is available for re-review.");
@@ -1292,7 +1317,8 @@ export function backlogService(bb: BbPluginApi, ops: {
     const plan = store.spec(t.spec);
     if (store.ticket(t.id).revision !== t.revision || (await ops.readRecord(t.project, id))?.queuedAt !== previous.queuedAt)
       throw new Error("The ticket or run changed. Reopen it before re-review.");
-    checkSlot(t.spec);
+    if (manager.isFull(t.spec, store.list().find(s => s.id === t.spec)!.tickets.filter(busy).map(other => other.id)))
+      throw Error("Spec concurrency limit reached. Wait for a ticket to finish.");
     store.requireApproved(t.id);
     store.launched.remove(t.id); // a re-review that is cut off can simply be asked for again
     await ops.enqueue({ ...id, project: t.project, githubToken, repository: code.repository,
@@ -1308,10 +1334,57 @@ export function backlogService(bb: BbPluginApi, ops: {
   async function stopTicket({ id }: { id: number }) {
     const t = store.ticket(id);
     store.launched.remove(id);
-    if (manager.state(t.spec)) await manager.control({ id: t.spec, action: "pause", revision: 0, limit: 1, tickets: [] });
+    if (manager.state(t.spec)) {
+      await manager.control({ id: t.spec, action: "pause", revision: 0, limit: 1, tickets: [] });
+      await leaveLine(t.spec);
+    }
     if (t.project) await ops.stopJob(t.project, runId(t));
     changed();
     return null;
+  }
+
+  /** The user moves a ticket to another column, by dragging or with a button. */
+  async function moveTicket({ id, revision, from, to }: { id: number; revision: number; from: Column; to: Column }): Promise<Moved> {
+    const refuse = (reason: string, thread: string | null = null): Moved => ({ kind: "refused", reason, thread });
+    const plan = (await backlog()).find(s => s.tickets.some(t => t.id === id));
+    const t = plan?.tickets.find(t => t.id === id);
+    // A running ticket goes from Running to Review and back by itself, and can be stopped in both.
+    const stops = !!t?.running && to === "Ready" && (from === "Running" || from === "Review");
+    if (!plan || !t || t.revision !== revision || (t.state.column !== from && !stops)) {
+      changed();
+      return refuse("It changed while you moved it. Look at it again first");
+    }
+    if (asks(t)) return refuse("Waits for your answer", t.run!.thread);
+    if (to === "Review") return refuse("It goes to Review by itself once its code is written");
+    if (to === "Done") return refuse("It is Done once it passes its review");
+    if (plan.droppedAt) return refuse("This spec is dropped. Bring it back first");
+    try {
+      if (to === "Ready" && t.status === "todo") {
+        if (!t.project) return refuse("Choose a project for it first");
+        store.markReady(t);
+        if (plan.approved && t.approved) manager.join(plan.id, id);
+        changed();
+        return { kind: "moved" };
+      }
+      if (stops) {
+        await stopTicket({ id });
+        return { kind: "moved" };
+      }
+      if (to === "Ready" && from !== "Done") return refuse("Nobody is working on it, so there is nothing to stop");
+      if (to === "Running" && from === "Done")
+        return canRequestChanges(plan, plan.pullRequests, t) ? { kind: "requestChanges" } : refuse("Only a ticket in an open pull request can be sent back");
+      if (to === "Running" && from === "Ready") {
+        const waiting = waitingLine(plan, t);
+        if (waiting) return refuse(waiting);
+        if (!plan.approved || !t.approved) return refuse(`Approve ${plan.approved ? "it" : "the spec"} first`);
+        if (await fewTokens(t)) return { kind: "fewTokens" };
+        await runTicket({ id, revision });
+        return { kind: "moved" };
+      }
+    } catch (error) {
+      return refuse(error instanceof Error ? error.message : String(error));
+    }
+    return refuse(`It can’t go from ${from} to ${to}`);
   }
 
   /** Stop from a run's own page, which names the run instead of the ticket. */
@@ -1586,6 +1659,7 @@ ${spec.body}`,
         const ticket = store.ticket(options.ticket);
         if (ticket.spec !== spec.id || ticket.pr || !["todo", "ready"].includes(ticket.status))
           throw new Error("Choose a To do or Ready ticket without a PR in this spec.");
+        if (options.status !== ticket.status) await requireAnswered(ticket);
         const project = ticket.project ?? (options["assign-default"] ? spec.planningProject ?? ctx.projectId ?? null : null);
         if (!project && options.status === "ready") throw new Error("Assign a project before marking Ready.");
         const chosen = options.specialists === undefined ? ticket.specialists : await chooseSpecialists(project, options.specialists);
@@ -1680,7 +1754,7 @@ ${spec.body}`,
         return null;
       },
       syncTicket: (input: { id: number }) => syncTicket(input), backlog, runTicket: ({ id, revision }: { id: number; revision: number }) => runByHand({ id, revision }),
-      runTicketAnyway: ({ id, revision }: { id: number; revision: number }) => runTicket({ id, revision }), reReview, stopTicket, planSpec, planStep, linkSpecPr,
+      runTicketAnyway: ({ id, revision }: { id: number; revision: number }) => runTicket({ id, revision }), reReview, stopTicket, moveTicket, planSpec, planStep, linkSpecPr,
       async deleteBacklogItem(target: Parameters<typeof store.remove>[0]) {
         const id = target.kind === "spec" ? target.id : target.spec;
         const thread = store.spec(id).thread;
@@ -1695,7 +1769,9 @@ ${spec.body}`,
       },
       async saveSpec(input: Parameters<typeof saveSpec>[0]) { return saveSpec(input); },
       async saveTicket(input: Parameters<typeof saveTicket>[0]) {
-        const current = input.id && input.status === "done" ? store.ticket(input.id) : null;
+        const before = input.id ? store.ticket(input.id) : null;
+        if (before && before.status !== input.status) await requireAnswered(before);
+        const current = input.status === "done" ? before : null;
         if (!current?.pr || current.status === "done" || current.syncNote === "Merged" || current.revision !== input.revision) return saveTicket(input);
         // Ask GitHub now instead of waiting for the scheduled sync.
         await syncTicket(current);

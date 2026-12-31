@@ -142,6 +142,12 @@ export function mergeBefore(plan: Tickets, t: TicketFacts) {
   return waitsFor(plan, t)?.pr;
 }
 
+/** What a ticket says while another one holds it back. */
+export function waitingLine(plan: Tickets, t: TicketFacts) {
+  const waits = waitsFor(plan, t);
+  return waits && (waits.pr ? `Waits for PR #${prNumber(waits.pr)} to merge` : `Waits for ${named(waits.ticket)}`);
+}
+
 /** Why a ticket that isn't running does not go on: a person has to act, its run failed, or a person stopped it. */
 function problem(plan: Tickets, t: TicketFacts): { kind: "person" | "failed" | "stopped"; line: string } | null {
   if (t.running || t.status === "done" || awaitsMerge(plan, t)) return null;
@@ -218,7 +224,7 @@ export function ticketState(plan: Tickets, t: TicketFacts): StateOfTicket {
   const stop = problem(plan, t);
   if (stop) return at(t.status === "todo" || asks(t) ? "To do" : stop.kind === "stopped" ? "Ready" : step, stop.line, stop.kind === "person" ? "needs you" : "stopped");
   if (awaitsMerge(plan, t)) return at("Review", `Waiting for PR #${prNumber(t.pr!)} to merge`, "needs you");
-  const waiting = waits && (waits.pr ? `Waits for PR #${prNumber(waits.pr)} to merge` : `Waits for ${named(waits.ticket)}`);
+  const waiting = waitingLine(plan, t);
   if (t.status === "todo") return at("To do", waiting);
   return at("Ready", waiting ?? (!t.project ? "Choose a project" : t.finding ? "Has a finding from the final review" : t.approved ? null : "Not approved yet"));
 }
@@ -355,7 +361,8 @@ function decide(facts: SpecFacts): StateOfSpec & { pull?: string; ticket?: numbe
     const reset = low.resetsAt && resetTime(low.resetsAt, new Date());
     return { state: "Waiting for tokens", line: `${low.left}% left${reset ? `. Starts again ${reset.on}` : ""}` };
   }
-  if (running[0]) return { state: "Running", line: activity(running[0]).spec };
+  const working = running.find(t => t.run?.phase !== "queued") ?? running[0];
+  if (working) return { state: "Running", line: activity(working).spec };
   if (holdsMerge) return { state: "Fixing checks", line: holdsMerge };
   if (live) return { state: "Running", line: "Starting the next ticket" };
 

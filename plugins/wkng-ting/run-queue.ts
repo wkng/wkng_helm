@@ -4,7 +4,8 @@ import { applyEvent, queuedRecord, runKey, runLabel, type RunRecord, type RunTic
 import { MAX_ISSUES_CAP, SPEC_STOPPED, type CarryOn, type SpecPr, type TingTicket } from "./ting.ts";
 
 export type Target = { pullRequests: "spec" | "ticket"; project: string; repository: string; githubToken: string; tracker: { kind: "ting"; item: TingTicket; id: number; specThread: string | null; /** The ticket's own, or null to follow the setting. */ effort: Effort | null } | { kind: "github" } | { kind: "markdown"; directory: string; baseBranch: string } };
-export type Job = Target & RunTicket & { manager?: object; notes: string | null; specPr: SpecPr | null; reviewOnly?: RunRecord; /** The run whose saved publication this one finishes. */ resume?: RunRecord; /** The unfinished run to continue in its own thread and worktree. `after`: see `CarryOn`. */ carryOn?: RunRecord & Pick<CarryOn, "after">; resolveTarget?: () => SpecPr; /** The merged branch, for a re-review that has no spec PR target. */ trunk?: string };
+export type Job = Target & RunTicket & { manager?: object; notes: string | null; specPr: SpecPr | null; reviewOnly?: RunRecord; /** The run whose saved publication this one finishes. */ resume?: RunRecord; /** The unfinished run to continue in its own thread and worktree. `after`: see `CarryOn`. */ carryOn?: RunRecord & Pick<CarryOn, "after">; resolveTarget?: () => SpecPr; /** The merged branch, for a re-review that has no spec PR target. */ trunk?: string;
+  /** Whether it has to stay in line although a slot is free, given what runs now. Only a job that starts new work has it, and pausing the spec takes that out of the line. */ waits?(running: Job[]): boolean };
 export const jobKey = (project: string, t: RunTicket) => `${project}:${runKey(t)}`;
 
 type Operations = {
@@ -76,11 +77,19 @@ export function createRunQueue(ops: Operations) {
     }
   }
 
+  const running = () => [...active.values()].map(a => a.job);
+  /** A new job would start at once: a slot is free, and nobody in line can take it. */
+  const hasRoom = () => active.size < MAX_ISSUES_CAP && [...pending.values()].every(({ job }) => job.waits?.(running()));
+  /** Whether this ticket's new work has yet to get a slot. */
+  const inLine = (project: string, t: RunTicket) => !!pending.get(jobKey(project, t))?.job.waits;
+
+  /** Start what can start. Call when something that `waits` looks at has changed. */
   function pump() {
     // Keep insertion order even if concurrent saves finish out of order.
     for (const [key, { job, queuedAt, ready, stopping }] of pending) {
       if (stopping) continue;
       if (!ready || active.size >= MAX_ISSUES_CAP) break;
+      if (job.waits?.(running())) continue;
       if (job.specPr && [...active.values()].some(({ job: other }) =>
         !(job.resolveTarget && other.resolveTarget && job.spec === other.spec) &&
         other.repository.toLowerCase() === job.repository.toLowerCase() && other.specPr?.branch === job.specPr?.branch)) continue;
@@ -137,5 +146,5 @@ export function createRunQueue(ops: Operations) {
   }
 
   const queued = () => [...pending.values()].map((entry) => entry.job);
-  return { enqueue, isBusy, active, queued, specRun, stopSpec, stopJob, stopAll, dispose };
+  return { enqueue, pump, hasRoom, inLine, isBusy, active, queued, specRun, stopSpec, stopJob, stopAll, dispose };
 }

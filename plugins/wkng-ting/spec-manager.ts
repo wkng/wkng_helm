@@ -281,10 +281,15 @@ export function specManager(ops: {
     changed(id, s);
     void advance(id, s);
   }
-  function checkSlot(id: number, active: number[]) {
+  /** The user marked a ticket ready that they had approved. A run of the whole spec takes it along. */
+  function join(id: number, ticket: number) {
     const s = sessions.get(id);
-    if (starting.has(id) || (s && active.length >= s.limit && (!s.paused || active.some(n => s.started.has(n)))))
-      throw Error("Spec concurrency limit reached. Wait for a ticket to finish.");
+    if (s && !s.paused && !s.ask) takeOn(id, [ticket]);
+  }
+  /** Whether the spec's run has as many tickets at work as it may, given the ones that are. */
+  function isFull(id: number, active: number[]) {
+    const s = sessions.get(id);
+    return !!s && active.length >= s.limit && (!s.paused || active.some(n => s.started.has(n)));
   }
   /** Pause a spec whose tickets the user started one by one, so that nothing else starts in it. */
   function pauseAll(id: number) {
@@ -381,7 +386,7 @@ export function specManager(ops: {
     s.message = message;
     changed(id, s);
   }
-  return { control, takeOn, pauseAll, pauseBroughtBack, goOn, state, checkSlot, forget, resume, hold, unblock, conclude,
+  return { control, takeOn, pauseAll, pauseBroughtBack, goOn, state, join, isFull, forget, resume, hold, unblock, conclude,
     forgetAll() { for (const id of [...sessions.keys(), ...starting.keys()]) forget(id); },
     refresh() { for (const [id, s] of sessions) if (!s.paused || s.followUp) void advance(id, s); },
     wakeForTokens,

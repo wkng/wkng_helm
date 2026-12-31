@@ -11,7 +11,7 @@ import { awaitsReview } from "../states.ts";
 import { evidenceService } from "../evidence.ts";
 import { createGitHub } from "../github.ts";
 import { publicationQueue } from "../publication.ts";
-import type { Job } from "../run-queue.ts";
+import { createRunQueue, type Job } from "../run-queue.ts";
 import type { RunRecord } from "../run-record.ts";
 import { rpcContract, type TrackerConfig } from "../rpc.ts";
 import type { SpecStats } from "../stats.ts";
@@ -208,8 +208,9 @@ function setup(t: TestContext) {
   });
   const start = () => backlogService(bb as unknown as BbPluginApi, {
     evidence,
-    specialists: async () => ({ mode: "suggest", skills: [] }), implementerEffort: async () => "medium", capacity: () => true, stopManaged: async () => stopWorker(), stopJob: async () => stopWorker(),
-    isBusy: (_, t) => t.ticket === busy,
+    specialists: async () => ({ mode: "suggest", skills: [] }), implementerEffort: async () => "medium", stopManaged: async () => stopWorker(),
+    capacity: () => queue?.hasRoom() ?? true, stopJob: async (project, t) => queue ? queue.stopJob(project, t) : stopWorker(),
+    isBusy: (project, t) => queue?.isBusy(project, t) ?? t.ticket === busy, inLine: (project, t) => queue?.inLine(project, t) ?? false, startWaiting: () => queue?.pump(),
     token: async () => "token", logs: join(root, "logs"),
     tokens: { known: () => tokens, read: async () => tokens },
     fetchBase: async (project, repository) => {
@@ -225,9 +226,36 @@ function setup(t: TestContext) {
     },
     requireTracker: async project => ({ kind: "local", code: { repository: project === "proj_api" ? "team/api" : "team/web", githubUser: "me", baseBranch: "main" } }) as unknown as TrackerConfig,
     readRecord: async (_, t) => records.get(t.ticket) ?? null,
-    enqueue: async job => { jobs.push(job); busy = job.ticket; },
+    enqueue: async job => { if (queue) return queue.enqueue(job); jobs.push(job); busy = job.ticket; },
   });
   let service = start();
+  /** The real queue, with several workers at once. Without it one ticket runs at a time and starts at once. */
+  let queue: ReturnType<typeof createRunQueue> | null = null;
+  const working = new Map<string, () => void>();
+  function manyWorkers() {
+    queue = createRunQueue({
+      async save(r) { records.set(r.ticket, r); },
+      execute: (job, signal) => new Promise<void>(end => {
+        jobs.push(job);
+        records.set(job.ticket, { ...records.get(job.ticket)!, implementer: { threadId: `thr_${job.ticket}`, startedAt: "2026-12-30T10:00:00Z" }, startedAt: "2026-12-30T10:00:00Z", baseCommit: "1", phase: "implementing" } as RunRecord);
+        working.set(job.ticket, end);
+        signal.addEventListener("abort", () => { records.set(job.ticket, { ...records.get(job.ticket)!, phase: "done", outcome: { kind: "stopped" } }); end(); });
+      }),
+      completed: job => void service.reconcile(undefined, Number(job.ticket.slice(2))),
+      slotsChanged() {}, onError: assert.fail,
+    });
+  }
+  /** One of several workers passes its review, or ends with `outcome`. */
+  async function ends(id: number, outcome?: RunRecord["outcome"]) {
+    const job = jobs.filter(j => j.ticket === `T-${id}`).at(-1)!, run = records.get(job.ticket)!;
+    if (outcome) records.set(job.ticket, { ...run, phase: "done", outcome, finishedAt: "2026-12-30T10:00:00Z" });
+    else {
+      pass(null, job);
+      records.set(job.ticket, { ...records.get(job.ticket)!, queuedAt: run.queuedAt });
+    }
+    working.get(job.ticket)!();
+    await settle();
+  }
   /** Ends the current run the way a stop or a restart does, with an implementer at work. */
   function stopWorker(progress: Partial<RunRecord> = {}) {
     if (!busy) return;
@@ -262,8 +290,7 @@ function setup(t: TestContext) {
     return pr;
   }
   /** The same for a spec whose tickets share one PR per repository. */
-  function pass(commits: { base: string; tip: string } | null = null) {
-    const job = jobs.at(-1)!;
+  function pass(commits: { base: string; tip: string } | null = null, job = jobs.at(-1)!) {
     const target = job.resolveTarget!();
     const { tip, number } = (job.repository === "team/api" ? api : hub).land(target.branch, target.title);
     const web = job.repository === "team/api" ? api : hub;
@@ -296,7 +323,7 @@ function setup(t: TestContext) {
     return finals.at(-1)!;
   }
   return { root, uploads, refused, tokens(left: number | null, resetsAt: string | null = null) { tokens = left === null ? null : { left, resetsAt }; }, wake: () => service.wakeForTokens(),
-    paths, reviewers, finals, settle, queued, logged, stopped, fetched, reviewerEdits() { edits = true; }, hub, api, db, records, pass, sent, pushes, jobs, work, board, ticket, approve, approvePlan, post,
+    paths, reviewers, finals, settle, queued, logged, stopped, fetched, reviewerEdits() { edits = true; }, hub, api, db, records, pass, manyWorkers, ends, sent, pushes, jobs, work, board, ticket, approve, approvePlan, post,
     get handlers() { return service.handlers; }, get commands() { return service.commands; },
     changes: async (ticket: number) => {
       const changes = await service.changesOfTicket({ ticket, ignoreWhitespace: false }, AbortSignal.timeout(20_000));
@@ -3716,4 +3743,219 @@ test("stats count each time the user sent a ticket back, and nothing else", asyn
   await f.reconcile();
   await fixThese(f, await commentsOf(f), [f.a, f.a, f.b]);
   assert.deepEqual(await corrections(), [2, 1, 3]);
+});
+
+/** A spec with four tickets that depend on nothing, and several workers. */
+async function crowded(t: TestContext) {
+  const f = await planned(t);
+  f.manyWorkers();
+  const { id } = await f.board();
+  await f.editTicket(f.b, "");
+  const { running: _, result: __, ...b } = await f.ticket(f.b);
+  await f.handlers.saveTicket({ ...b, after: null });
+  for (const title of ["Third", "Fourth"]) await f.handlers.saveTicket({ spec: id, title, body: "", project: "proj_web", status: "ready" });
+  await f.approvePlan();
+  const [c, d] = (await f.board()).tickets.slice(2).map(x => x.id) as [number, number];
+  const step = async (n: number) => { const { column, line } = (await f.ticket(n)).state; return [column, line]; };
+  return { ...f, c, d, step,
+    /** The user clicks Run on tickets that are approved. */
+    async click(...ids: number[]) { for (const n of ids) await f.handlers.runTicket({ id: n, revision: (await f.ticket(n)).revision }); await f.settle(); },
+    /** The user runs the spec, or a part of it, one ticket at a time. */
+    async runSpec(...ids: number[]) {
+      const { revision, tickets } = await f.board();
+      await f.handlers.manageSpec({ id, revision, action: "start", limit: 1, tickets: tickets.filter(x => ids.includes(x.id)).map(x => ({ id: x.id, revision: x.revision })) });
+      await f.settle();
+    } };
+}
+const IN_LINE = ["Running", "Waiting in line"];
+
+test("a ticket that the user starts in a spec at its own limit waits in line, and starts by itself before what the run has left", async t => {
+  const f = await crowded(t);
+  await f.runSpec(f.a, f.b);
+  await f.click(f.c);
+  assert.deepEqual(await f.step(f.c), IN_LINE);
+  assert.equal((await f.board()).state.line, "Building T-1 “First”");
+  assert.deepEqual(await f.queued(1), ["T-1"]);
+  await f.ends(f.a);
+  assert.deepEqual(await f.queued(2), ["T-1", "T-3"]);
+  await f.ends(f.c);
+  assert.deepEqual(await f.queued(3), ["T-1", "T-3", "T-2"]);
+});
+
+test("a retry in a spec at its own limit waits in line with its notes", async t => {
+  const f = await crowded(t);
+  await f.click(f.d, f.c);
+  await f.ends(f.d);
+  await f.ends(f.c, { kind: "fail", reason: "No clean commits" });
+  await f.runSpec(f.a);
+  const { revision } = await f.ticket(f.c);
+  await f.commands["retry-ticket"].run({ positionals: {}, passthrough: [], help: "", options: { spec: 1, ticket: f.c, revision, project: "proj_web", notes: "Commit first" } } as never, {} as never);
+  assert.deepEqual(await f.step(f.c), IN_LINE);
+  await f.ends(f.a);
+  assert.deepEqual(await f.queued(4), ["T-4", "T-3", "T-1", "T-3"]);
+  assert.match(f.jobs[3]!.notes!, /Commit first/);
+});
+
+test("a fourth ticket waits in line and starts when one of three ends", async t => {
+  const f = await crowded(t);
+  await f.click(f.a, f.b, f.c, f.d);
+  assert.deepEqual(await f.step(f.d), IN_LINE);
+  assert.deepEqual(await f.queued(3), ["T-1", "T-2", "T-3"]);
+  await f.ends(f.b);
+  assert.deepEqual(await f.queued(4), ["T-1", "T-2", "T-3", "T-4"]);
+});
+
+test("pausing the spec, stopping the ticket or changing the spec's text takes a ticket out of the line", async t => {
+  for (const how of ["pause", "stop", "text"] as const) {
+    const f = await crowded(t);
+    await f.runSpec(f.a);
+    await f.click(f.c);
+    if (how === "pause") await f.control("pause");
+    else if (how === "stop") await f.handlers.stopTicket({ id: f.c });
+    else await f.editSpec("New scope");
+    await f.settle();
+    // It never started, so there is no code to go on with.
+    assert.deepEqual([how, ...await f.step(f.c)], [how, "Ready", null]);
+    assert.equal((await f.ticket(f.a)).running, true);
+    await f.ends(f.a);
+    assert.deepEqual(await f.queued(1), ["T-1"], how);
+    await f.restart();
+    assert.deepEqual(await f.queued(1), ["T-1"], how);
+  }
+});
+
+test("a ticket that waits for its own spec's limit does not keep other specs from starting", async t => {
+  const f = await crowded(t);
+  await f.runSpec(f.a);
+  await f.click(f.c);
+  const other = await f.handlers.saveSpec({ title: "Other", body: "" });
+  const x = await f.handlers.saveTicket({ spec: other.id, title: "Elsewhere", body: "", project: "proj_api", status: "ready" });
+  await f.approve({ id: other.id, revision: other.revision, tickets: [{ id: x.id, revision: x.revision }] });
+  f.db.prepare("UPDATE specs SET thread='thr_other' WHERE id=?").run(other.id);
+  await f.handlers.manageSpec({ id: other.id, revision: other.revision, action: "start", limit: 1, tickets: [{ id: x.id, revision: x.revision }] });
+  assert.deepEqual(await f.queued(2), ["T-1", `T-${x.id}`]);
+});
+
+type Column = Awaited<ReturnType<ReturnType<typeof backlogService>["handlers"]["backlog"]>>[number]["tickets"][number]["state"]["column"];
+/** What dragging a card and the button for the same move send. */
+async function move(f: { ticket: Awaited<ReturnType<typeof planned>>["ticket"]; handlers: Awaited<ReturnType<typeof planned>>["handlers"]; settle(): Promise<unknown> }, id: number, to: Column) {
+  const { revision, state } = await f.ticket(id);
+  const moved = await f.handlers.moveTicket({ id, revision, from: state.column, to });
+  await f.settle();
+  return moved;
+}
+const MOVED = { kind: "moved" };
+
+test("moving a ticket to Ready marks it ready, and it starts only in a run of the whole spec that the user approved it for", async t => {
+  for (const [approved, running, starts] of [[true, true, true], [false, true, false], [true, false, false]] as const) {
+    const f = await crowded(t);
+    await f.set(f.c, "todo");
+    if (approved) await f.approvePlan([f.c]);
+    if (running) await f.runSpec(f.a, f.b);
+    assert.deepEqual(await move(f, f.c, "Ready"), MOVED);
+    assert.deepEqual([(await f.ticket(f.c)).status, (await f.ticket(f.c)).approved], ["ready", approved]);
+    if (running) { await f.ends(f.a); await f.queued(2); await f.ends(f.b); }
+    assert.equal((await f.queued(starts ? 3 : 0)).includes("T-3"), starts, `approved ${approved}, running ${running}`);
+  }
+});
+
+test("an agent that marks an approved ticket ready does not keep its approval", async t => {
+  const f = await crowded(t);
+  await f.set(f.c, "todo");
+  await f.approvePlan([f.c]);
+  await f.runSpec(f.a);
+  await f.commands["triage-ticket"].run({ positionals: {}, passthrough: [], help: "", options: { ticket: f.c, revision: (await f.ticket(f.c)).revision, status: "ready" } } as never, { threadId: "thr_spec" } as never);
+  await f.ends(f.a);
+  assert.deepEqual([(await f.ticket(f.c)).approved, await f.queued(1)], [false, ["T-1"]]);
+});
+
+test("moving a ticket to Running starts only that one, and moving it back stops it and keeps its code", async t => {
+  const f = await crowded(t);
+  assert.deepEqual(await move(f, f.b, "Running"), MOVED);
+  assert.deepEqual(await f.queued(1), ["T-2"]);
+  assert.deepEqual(await move(f, f.b, "Ready"), MOVED);
+  assert.deepEqual(await f.step(f.b), ["Ready", "Stopped, code is saved"]);
+  assert.deepEqual(await move(f, f.b, "Running"), MOVED);
+  assert.equal(f.jobs[1]!.carryOn?.implementer?.threadId, "thr_T-2");
+  // While it is reviewed it is in Review, and stopping it is the same move.
+  f.records.set("T-2", { ...f.records.get("T-2")!, phase: "reviewing", rounds: [{ round: 1, pass: null }] } as unknown as RunRecord);
+  assert.equal((await f.ticket(f.b)).state.column, "Review");
+  const { revision } = await f.ticket(f.b);
+  assert.deepEqual(await f.handlers.moveTicket({ id: f.b, revision, from: "Running", to: "Ready" }), MOVED);
+  await f.settle();
+  assert.equal((await f.ticket(f.b)).state.column, "Ready");
+});
+
+test("a move that isn't allowed changes nothing and says why", async t => {
+  const f = await planned(t);
+  const refused = async (id: number, to: Column, reason: RegExp) => {
+    const before = await f.ticket(id), moved = await move(f, id, to);
+    assert.equal(moved.kind, "refused");
+    assert.match(moved.kind === "refused" ? moved.reason : "", reason);
+    assert.deepEqual(await f.ticket(id), before);
+  };
+  await refused(f.a, "Running", /approve/i);
+  await f.approvePlan();
+  await refused(f.b, "Running", /^Waits for T-1 “First”$/);
+  await refused(f.a, "Review", /by itself/);
+  await refused(f.a, "Done", /review/);
+  await refused(f.a, "To do", /Ready to To do/);
+  assert.equal(f.jobs.length, 0);
+});
+
+test("a ticket that changed while it was moved stays where it is, and the board is read again", async t => {
+  const f = await crowded(t);
+  const { revision } = await f.ticket(f.a);
+  await f.editTicket(f.a, "New text");
+  await f.approvePlan([f.a]);
+  f.stale.length = 0;
+  assert.equal((await f.handlers.moveTicket({ id: f.a, revision, from: "Ready", to: "Running" })).kind, "refused");
+  assert.deepEqual([f.jobs.length, f.stale], [0, ["backlog"]]);
+  // An agent can move a ticket on without changing its text.
+  await f.click(f.b);
+  assert.equal((await f.handlers.moveTicket({ id: f.b, revision: (await f.ticket(f.b)).revision, from: "Ready", to: "Running" })).kind, "refused");
+});
+
+test("moving a ticket to Running with few tokens left asks first", async t => {
+  const f = await crowded(t);
+  f.tokens(14);
+  assert.deepEqual(await move(f, f.a, "Running"), { kind: "fewTokens" });
+  assert.equal(f.jobs.length, 0);
+});
+
+test("moving a Done ticket to Running opens Request changes while its pull request is open", async t => {
+  const f = await finished(t);
+  assert.deepEqual(await move(f, f.a, "Running"), { kind: "requestChanges" });
+  assert.equal((await f.ticket(f.a)).status, "done");
+  f.hub.squash(100);
+  await f.reconcile();
+  assert.equal((await move(f, f.a, "Running")).kind, "refused");
+});
+
+test("a ticket that waits for an answer can't be moved, keeps its approval and goes on with the answer", async t => {
+  const f = await planned(t);
+  await f.start();
+  await f.queued(1);
+  f.asks();
+  await f.ended(f.a);
+  await f.reconcile();
+  const before = await f.ticket(f.a);
+  const args = { positionals: {}, passthrough: [], help: "" }, ctx = { threadId: "thr_spec" } as never;
+  const { revision } = before;
+  for (const to of ["Ready", "Running", "Review", "Done"] as const)
+    assert.deepEqual(await move(f, f.a, to), { kind: "refused", reason: "Waits for your answer", thread: "thr_T-1" });
+  const { running: _, result: __, ...ticket } = before;
+  for (const status of ["todo", "review", "done"] as const)
+    await assert.rejects(f.handlers.saveTicket({ ...ticket, status }), /waits for the user's answer/);
+  for (const run of [
+    () => f.commands["triage-ticket"].run({ ...args, options: { ticket: f.a, revision, status: "todo" } } as never, ctx),
+    () => f.commands["sync-ticket"].run({ ...args, options: { ticket: f.a } } as never, ctx),
+    () => f.commands["review-ticket"].run({ ...args, options: { ticket: f.a, revision } } as never, ctx),
+    () => f.commands["retry-ticket"].run({ ...args, options: { spec: 1, ticket: f.a, revision, project: "proj_web", notes: "Use the order date" } } as never, ctx),
+  ]) await assert.rejects(async () => run(), /waits for the user's answer.*thr_T-1/);
+  assert.deepEqual(await f.ticket(f.a), before);
+  assert.equal(before.approved, true);
+  f.message();
+  await f.answered("thr_T-1");
+  assert.deepEqual(await f.queued(2), ["T-1", "T-1"]);
 });

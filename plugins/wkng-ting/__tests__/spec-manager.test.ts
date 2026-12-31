@@ -308,7 +308,6 @@ test("pause, stop and reload cancel Start even during the first plan read", asyn
   for (const action of ["pause", "stop", "dispose"] as const) {
     const f = fixture();
     const starting = f.control("start");
-    assert.throws(() => f.manager.checkSlot(7, []), /limit/);
     if (action === "dispose") f.manager.dispose();
     else await f.control(action);
     await starting;
@@ -319,16 +318,16 @@ test("pause, stop and reload cancel Start even during the first plan read", asyn
   }
 });
 
-test("manual queue admission shares the limit until managed workers drain", async () => {
+test("a spec is full at its own limit until the workers of its run have ended", async () => {
   const f = fixture();
   await f.control("start");
   await tick();
-  assert.throws(() => f.manager.checkSlot(7, [1]), /limit/);
-  f.manager.checkSlot(8, [1]);
+  assert.equal(f.manager.isFull(7, [1]), true);
+  assert.equal(f.manager.isFull(8, [1]), false);
   await f.control("pause");
-  assert.throws(() => f.manager.checkSlot(7, [1]), /limit/);
+  assert.equal(f.manager.isFull(7, [1]), true);
   await f.finish();
-  f.manager.checkSlot(7, []);
+  assert.equal(f.manager.isFull(7, []), false);
 });
 
 test("shared PR work waits for a passed review, not for the merge, then resumes once", async () => {

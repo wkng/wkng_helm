@@ -43,6 +43,7 @@ const table: [name: string, facts: Partial<SpecFacts>, state: string, line: stri
   ["a ticket added to finished work", { tickets: [done(1), ticket(2)], pulls: [pull()], finalReview: "passed" }, "Ready to run", "Ready to run"],
   ["writing code", { tickets: [writing(1), ticket(2)] }, "Running", "Building T-1 “Ticket 1”"],
   ["reviewing", { tickets: [ticket(1, { running: true, run: { phase: "reviewing", rounds: 2, outcome: null } })] }, "Running", "Reviewing T-1 “Ticket 1”"],
+  ["one ticket at work and an earlier one in line", { tickets: [{ ...writing(1), run: { phase: "queued", rounds: 0, outcome: null } }, writing(2)] }, "Running", "Building T-2 “Ticket 2”"],
   ["a run between two tickets", { session: live }, "Running", "Starting the next ticket"],
   ["a run that waits for a merge while another ticket could start", { strategy: "single", session: live, pulls: [pull()],
     tickets: [done(1), ticket(2, { after: 1, project: "proj_api" }), ticket(3)] }, "Needs you", "Merge PR #55 to continue"],

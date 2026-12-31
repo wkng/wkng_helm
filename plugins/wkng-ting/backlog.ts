@@ -710,6 +710,12 @@ export function createBacklog(db: Database, busy: (ticket: StoredTicket) => bool
     keepApproval(t);
     return true;
   }
+  /** The user moved a To do ticket to Ready. Its text is the same, so an approval of it stays. */
+  function markReady(t: Pick<StoredTicket, "id" | "revision">) {
+    if (!db.prepare("UPDATE tickets SET status='ready', revision=revision+1 WHERE id=? AND revision=? AND status='todo' RETURNING id").get(t.id, t.revision))
+      throw new Error("Ticket changed. Reload before editing.");
+    keepApproval(t);
+  }
   /** Ting recorded progress on `t`, as it was before. The work is still what the user approved. */
   function keepApproval(t: Pick<StoredTicket, "id" | "revision">) {
     db.prepare("UPDATE ticket_approvals SET revision=revision+1 WHERE ticket=? AND revision=?").run(t.id, t.revision);
@@ -1080,7 +1086,7 @@ export function createBacklog(db: Database, busy: (ticket: StoredTicket) => bool
   function bringBack(id: number) {
     if (!db.prepare("UPDATE specs SET droppedAt=NULL WHERE id=? AND droppedAt IS NOT NULL RETURNING id").get(id)) throw new Error("This spec is not dropped.");
   }
-  return { suggestionOf, saveSuggestion, closeSuggestion, acceptSuggestion, drop, bringBack, requireNotDropped, saveEscapedBug, escapedBugs, closedFindings, acceptFindings, finalReviewOf, saveFinalReview, saveFinalReviewer, reviewedSpec, finishFinalReview, approve, approvedSpec, oldText, isApproved, requireApproved, saveRun, savedRuns, launched, pullsOf, unmerged, savePullState, savePullChecks, saveFollowUp, requestsOf, saveRequests, requestOf, correctionsOf, requestChanges, startFix, endFix, fixNotes, needsSpecPull, recordSpecPull, syncLayer, sync, codePull, stackPlan, pending, remember, forget, linkPull, runBranch, remove, recordDocs, linkedPlan, list, spec, ticket, createPlan, saveSpec, saveTicket, prepareRun, prepareTarget, passed, commitsOf, saveCommits, attach, forThread };
+  return { suggestionOf, saveSuggestion, closeSuggestion, acceptSuggestion, drop, bringBack, requireNotDropped, saveEscapedBug, escapedBugs, closedFindings, acceptFindings, finalReviewOf, saveFinalReview, saveFinalReviewer, reviewedSpec, finishFinalReview, approve, approvedSpec, oldText, isApproved, requireApproved, saveRun, savedRuns, launched, pullsOf, unmerged, savePullState, savePullChecks, saveFollowUp, requestsOf, saveRequests, requestOf, correctionsOf, requestChanges, startFix, endFix, fixNotes, needsSpecPull, recordSpecPull, syncLayer, sync, codePull, stackPlan, pending, remember, forget, linkPull, runBranch, remove, recordDocs, linkedPlan, list, spec, ticket, createPlan, saveSpec, saveTicket, markReady, prepareRun, prepareTarget, passed, commitsOf, saveCommits, attach, forThread };
 }
 
 export function exportPlan(spec: StoredSpec & { tickets: StoredTicket[] }) {
