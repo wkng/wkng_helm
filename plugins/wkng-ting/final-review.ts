@@ -239,7 +239,7 @@ export function createFinalReviews(bb: BbPluginApi, store: ReturnType<typeof cre
     const { threads } = bb.sdk;
     const source = (await bb.sdk.projects.get({ projectId: at.project })).sources.find(x => x.isDefault);
     if (!source) throw new Error(`Project ${at.project} has no default source`);
-    const parent = await liveParent(bb, s.thread);
+    const parent = await liveParent(bb, store.spec(s.id).thread);
     const choice = await ops.reviewer(s.id, at.project);
     signal.throwIfAborted();
     const thread = await threads.spawn({

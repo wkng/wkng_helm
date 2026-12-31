@@ -1,6 +1,6 @@
 // What only the user's own click may do. The server takes these from this page, never as an RPC call.
 import type { Approval } from "../backlog";
-import type { ChangesWanted, CommentChoices, Comments, ModelsWanted } from "../backlog-service";
+import type { ChangesWanted, CommentChoices, Comments, ModelsWanted, NewSpecWanted } from "../backlog-service";
 import type { EvidenceChoice, EvidenceResult } from "../evidence-model";
 
 /** The user's click counts as approval of exactly these revisions. */
@@ -9,8 +9,11 @@ export function approve(spec: { id: number; revision: number }, tickets: Approva
   return post("approve", input, "Could not approve");
 }
 
-/** Chooses what new builders and reviewers of a spec work with. */
+/** Chooses who leads a spec, and what its new builders and reviewers work with. */
 export const chooseModels = (input: ModelsWanted) => post("models", input, "Could not save the models");
+
+/** Starts a spec from an idea, with the models chosen for it. */
+export const startSpec = (input: NewSpecWanted): Promise<{ threadId: string }> => post("new-spec", input, "Could not start the spec");
 
 /** Sends a Done ticket back with the user's note. */
 export const requestChanges = (input: ChangesWanted) => post("request-changes", input, "Could not request changes");

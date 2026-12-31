@@ -22,6 +22,9 @@ export const forStorage = (choice: ModelChoice) => choice.providerId === PROVIDE
 export const fromStorage = (stored: unknown) => z.object({ real: modelChoice }).safeParse(stored).data?.real ?? stored;
 
 export type Role = "builder" | "reviewer";
+/** `boss`: the spec's own thread. It has no setting, because without a choice it is Claude Code with its own default model. */
+export type SpecRole = "boss" | Role;
+export const roleNames: Record<SpecRole, string> = { boss: "Boss", builder: "Builder", reviewer: "Reviewer" };
 /** What each role of a spec without a choice of its own works with. */
 export type ModelSettings = Record<Role, ModelChoice>;
 

@@ -32,8 +32,10 @@ export function providerCommands<T extends InstalledSkill & { scope: string }>(s
 export type WorkerSkills = { skill: string; specialists: string[]; interfaceSkill: string };
 
 /** The message as bb's composer sends it. The skill it starts with is marked, so that each provider calls it in its own way. */
-export function skillInput(text: string) {
-  const command = /^\/(\S+) <ting>\n/.exec(text)?.[1];
+export const skillInput = (text: string) => marked(text, /^\/(\S+) <ting>\n/.exec(text)?.[1]);
+/** The same for a message that always starts with a skill. */
+export const commandInput = (text: string) => marked(text, /^\/(\S+) /.exec(text)?.[1]);
+function marked(text: string, command: string | undefined) {
   return [{ type: "text" as const, text, mentions: command ? [{ start: 0, end: command.length + 1,
     resource: { kind: "command" as const, trigger: "/" as const, name: command, source: "skill" as const, origin: "user" as const, label: command, argumentHint: null } }] : [] }];
 }

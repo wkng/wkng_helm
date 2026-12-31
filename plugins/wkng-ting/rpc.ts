@@ -155,6 +155,12 @@ export const rpcContract = defineRpcContract({
       providers: z.array(z.object({ id: z.string(), name: z.string(), needsFullAccess: z.boolean() })) }),
     tags: () => [modelSettingsTag],
   },
+  /** What a spec's thread works with now. `choice` is null while bb does not know its model yet. */
+  boss: {
+    input: z.object({ thread: z.string().min(1).max(100) }).strict(),
+    output: z.object({ providerId: z.string(), choice: modelChoice.nullable() }),
+    tags: ({ thread }) => draftTag({ threadId: thread }),
+  },
   saveSpec: { input: specInput, output: storedSpec },
   saveTicket: { input: sharedTicketInput, output: storedTicket },
   planSpec: { input: z.object({ id: z.number().int().positive(), project: projectId, skill: grillSkill.optional() }), output: z.string() },

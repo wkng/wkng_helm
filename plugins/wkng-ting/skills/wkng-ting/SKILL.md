@@ -52,8 +52,9 @@ requesting a spec workflow, because the change updates the ticket revision.
 show-plan also returns `effort`: the Implementer reasoning setting, the allowed levels and guidance. Follow it before you show
 the ticket breakdown. Pass an approved choice to `add-ticket` or `triage-ticket` with `--effort level`, or `none` to follow the setting again.
 
-The spec in show-plan has `builder` and `reviewer`: the model and effort the user chose for it. `null` follows the settings. Only the
-user can change them, with **Edit spec** on the Ting page.
+The spec in show-plan has `boss`, `builder` and `reviewer`: the model and effort the user chose for it. `null` follows the settings, or for
+the boss, the spec's own thread, what that thread already uses. Only the user can change them, with **Edit spec** on the Ting page. When
+Ting says that another thread leads the spec now, stop working on it and tell the user.
 
 ### Planning documents
 

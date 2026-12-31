@@ -9,7 +9,7 @@ const projects = [{ id: "proj_a", name: "One" }, { id: "proj_b", name: "Two" }];
 const first = { id: 8, revision: 1, title: "Build API", body: "", status: "ready" as const, after: null,
   project: "proj_a", spec: 7, specialists: [], effort: null, pr: null, repository: null, unmerged: null, tokens: null, running: false, approved: true, result: null, run: null };
 const second = { ...first, id: 9, title: "Ship UI", project: "proj_b", after: 8 };
-const plan: Plan = { strategy: "single", docsCommit: null, docsPr: null, builder: null, reviewer: null, id: 7, branch: "test", title: "Release", body: "", thread: null, planningProject: null, revision: 1, tickets: [first, second], state: { state: "Ready to run", line: "" }, pullRequests: [] };
+const plan: Plan = { strategy: "single", docsCommit: null, docsPr: null, boss: null, builder: null, reviewer: null, id: 7, branch: "test", title: "Release", body: "", thread: null, planningProject: null, revision: 1, tickets: [first, second], state: { state: "Ready to run", line: "" }, pullRequests: [] };
 const merged = { state: "Merged" as const, line: "Merged" };
 
 test("original spec and ticket views preserve cross-project links and readiness", () => {

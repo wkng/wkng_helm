@@ -7,11 +7,12 @@ import type { deletion } from "../backlog";
 import { ticketFields, withTicketFields, type TicketFields } from "../board";
 import { efforts } from "../effort";
 import { approvedSpecialists, defaultSpecialists, INTERFACE_SKILL } from "../execution-skills";
-import type { ModelChoice } from "../model-choice";
+import { roleNames, type ModelChoice, type SpecRole } from "../model-choice";
 import { rpcContract } from "../rpc";
 import { asks } from "../states";
+import type { GrillSkill } from "../skill-thread";
 import { textPatch } from "../text-patch";
-import { chooseModels } from "./approve";
+import { chooseModels, startSpec } from "./approve";
 import { Glyph, secondary } from "./Overview";
 import { clash, specHeading, ticketHeading, type Spec, type Ticket } from "./page";
 import { Back, buttonLook, PageFrame } from "./PageParts";
@@ -59,13 +60,15 @@ export function NewSpec({ project, projects }: { project: string; projects: Proj
   const [idea, setIdea] = useState("");
   const [target, setTarget] = useState(project);
   const { withDocs, setWithDocs, skill } = useGrillMode();
-  const start = experimental_useRpcMutation({ contract: rpcContract, method: "newIdea" });
-  const ready = idea.trim() !== "" && !start.isPending;
+  const [models, setModels] = useState(noChoice);
+  const settings = experimental_useRpcQuery({ contract: rpcContract, method: "modelSettings", input: { project: target } });
+  const { busy, error, attempt } = useAttempt();
+  const ready = idea.trim() !== "" && !busy && allConfirmed(models, settings.data);
   const submit = () => {
-    if (ready) start.mutate({ project: target, shared: true, idea: idea.trim(), skill }).then(({ threadId }) => navigate.toThread(threadId)).catch(() => undefined);
+    if (ready) void attempt(async () => navigate.toThread((await startSpec({ project: target, idea: idea.trim(), skill, ...models })).threadId));
   };
   return (
-    <PageFrame gap="@min-[1000px]:gap-7" title="New spec" back={<Back label="Specs" onClick={() => navigate.toPluginPanel(PANEL_PATH, { subPath: "" })} />} alert={<Problem error={start.error} />}>
+    <PageFrame gap="@min-[1000px]:gap-7" title="New spec" back={<Back label="Specs" onClick={() => navigate.toPluginPanel(PANEL_PATH, { subPath: "" })} />} alert={<Problem error={error ?? settings.error ?? null} />}>
       <form className="flex max-w-190 flex-col gap-5" onSubmit={e => { e.preventDefault(); submit(); }}>
         <div className="flex flex-col gap-8 rounded-[14px] border border-input bg-popover p-5 has-[textarea:focus-visible]:ring-2 has-[textarea:focus-visible]:ring-ring">
           <textarea autoFocus required aria-label="What do you want to build?" placeholder="What do you want to build?" maxLength={4000} value={idea} onChange={e => setIdea(e.target.value)}
@@ -79,10 +82,54 @@ export function NewSpec({ project, projects }: { project: string; projects: Proj
             <button type="submit" disabled={!ready} className={buttonLook(true)}>Start planning</button>
           </div>
         </div>
+        {settings.data && <RoleFields value={models} places={settings.data} onChange={setModels} />}
         <p className={cn("text-[14px] leading-5", secondary)}>Already talking to an agent about it? Write “make this a Ting spec” in that thread.</p>
       </form>
     </PageFrame>
   );
+}
+
+/** Plan in chat: who leads, builds and reviews, before the planning thread opens. */
+export function PlanSpec({ spec, project, skill, onClose }: { spec: Spec; project: string; skill: GrillSkill; onClose(): void }) {
+  const navigate = useBbNavigate();
+  const [withDocs, setWithDocs] = useState(skill === "grill-with-docs");
+  const [models, setModels] = useState<Models>({ boss: spec.boss, builder: spec.builder, reviewer: spec.reviewer });
+  const [before] = useState(models);
+  const settings = experimental_useRpcQuery({ contract: rpcContract, method: "modelSettings", input: { project } });
+  const plan = experimental_useRpcMutation({ contract: rpcContract, method: "planSpec" });
+  const { busy, error, attempt } = useAttempt();
+  const submit = () => void attempt(async () => {
+    const changed = changedModels(before, models);
+    if (changed) await chooseModels({ id: spec.id, ...changed });
+    navigate.toThread(await plan.mutate({ id: spec.id, project, skill: withDocs ? "grill-with-docs" : "grill-me" }));
+  });
+  return (
+    <PageFrame gap="@min-[1000px]:gap-7" title="Plan in chat" heading={specHeading(spec, new Date())} back={<Back label={spec.title} onClick={onClose} />} alert={<Problem error={error ?? settings.error ?? null} />}>
+      <form className="flex max-w-190 flex-col items-start gap-5" onSubmit={e => { e.preventDefault(); submit(); }}>
+        {settings.data && <RoleFields value={models} places={settings.data} onChange={setModels} />}
+        <Choice label="Update docs" value={withDocs ? "yes" : "no"} onChange={value => setWithDocs(value === "yes")} options={[["yes", "Yes"], ["no", "No"]]} />
+        <button type="submit" disabled={busy || !allConfirmed(models, settings.data)} className={buttonLook(true)}>Start planning</button>
+      </form>
+    </PageFrame>
+  );
+}
+
+/** Runs what the user asked for once at a time, and keeps why it failed. */
+function useAttempt() {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<Error | null>(null);
+  async function attempt(task: () => Promise<void>) {
+    setBusy(true);
+    setError(null);
+    try {
+      await task();
+    } catch (reason) {
+      setError(reason instanceof Error ? reason : Error(String(reason)));
+    } finally {
+      setBusy(false);
+    }
+  }
+  return { busy, error, attempt };
 }
 
 /** Cancel and Save, in the header of the page whose form is `form`. */
@@ -110,24 +157,83 @@ function Clash({ what, patch, keep, take }: { what: "spec" | "ticket"; patch: st
   );
 }
 
-/** What new builders or reviewers of a spec work with. Null follows the settings. */
-function ModelField({ label, value, setting, places, onChange }: {
-  label: string; value: ModelChoice | null; setting: ModelChoice; places: PluginRpcResult<typeof rpcContract.modelSettings>; onChange(value: ModelChoice | null): void;
+type Places = PluginRpcResult<typeof rpcContract.modelSettings>;
+type Models = Record<SpecRole, ModelChoice | null>;
+const noChoice: Models = { boss: null, builder: null, reviewer: null };
+const allConfirmed = (models: Models, places: Places | undefined) => !Object.values(models).some(choice => unconfirmed(choice, places?.providers ?? []));
+const differs = (from: ModelChoice | null, to: ModelChoice | null) => JSON.stringify(from) !== JSON.stringify(to);
+/** The roles whose choice is another one now, or null when there are none. */
+function changedModels(before: Models, now: Models): Partial<Models> | null {
+  const changed = (Object.keys(now) as SpecRole[]).filter(role => differs(before[role], now[role]));
+  return changed.length ? Object.fromEntries(changed.map(role => [role, now[role]])) : null;
+}
+
+/** A choice for each role of a spec whose thread has not started. */
+function RoleFields({ value, places, onChange }: { value: Models; places: Places; onChange(value: Models): void }) {
+  return (
+    <div className="flex flex-col gap-3">
+      <ModelField role="boss" value={value.boss} unset="Claude Code, default model" first={places.builder} places={places} onChange={boss => onChange({ ...value, boss })} />
+      <WorkerFields value={value} places={places} onChange={onChange} />
+    </div>
+  );
+}
+
+function WorkerFields({ value, places, onChange }: { value: Models; places: Places; onChange(value: Models): void }) {
+  return (["builder", "reviewer"] as const).map(role => <ModelField key={role} role={role} value={value[role]} unset={`From settings (${modelText(places[role])})`} first={places[role]}
+    places={places} onChange={choice => onChange({ ...value, [role]: choice })} />);
+}
+
+/** What a role of a spec works with. Null is what `unset` says. `first`: what the picker starts from. */
+function ModelField({ role, value, unset, first, places, onChange }: {
+  role: SpecRole; value: ModelChoice | null; unset: string; first: ModelChoice; places: Places; onChange(value: ModelChoice | null): void;
 }) {
-  const { environmentId, hostId, providers } = places;
-  const provider = providers.find(p => p.id === value?.providerId);
+  const label = roleNames[role];
   return (
     <div role="group" aria-label={label} className="flex min-w-0 flex-wrap items-center gap-x-4 gap-y-2">
-      <Choice label={label} value={value ? "own" : ""} onChange={own => onChange(own ? value ?? setting : null)}
-        options={[["", `From settings (${modelText(setting)})`], ["own", "Only for this spec"]]} />
-      {value && <ProviderModelPicker value={value} onChange={next => onChange(picked(value, next))}
-        routing={environmentId ? { kind: "environment", environmentId } : hostId ? { kind: "host", hostId } : undefined} />}
-      {value && provider?.needsFullAccess && <label className="flex w-full max-w-160 items-start gap-2.5 text-[14px] leading-5">
-        <input type="checkbox" required className="mt-1 shrink-0" checked={!!value.fullAccess}
-          onChange={e => { const { fullAccess: _, ...rest } = value; onChange(e.target.checked ? { ...rest, fullAccess: true } : rest); }} />
-        <span>Give {provider.name} full access as {label}. It has no sandbox in bb, so it can read and change anything on the machine without asking you.</span>
-      </label>}
+      <Choice label={label} value={value ? "own" : ""} onChange={own => onChange(own ? value ?? first : null)} options={[["", unset], ["own", "Only for this spec"]]} />
+      {value && <Picker value={value} places={places} onChange={onChange} />}
+      {value && <FullAccess role={role} value={value} places={places} onChange={onChange} />}
     </div>
+  );
+}
+
+/** The boss of a spec that has a thread. That thread keeps its provider, so another one needs the user's yes to a new thread. */
+function LeaderField({ now, value, places, agreed, onAgree, onChange }: {
+  now: ModelChoice; value: ModelChoice; places: Places; agreed: boolean; onAgree(agreed: boolean): void; onChange(value: ModelChoice): void;
+}) {
+  const moves = value.providerId !== now.providerId;
+  const name = places.providers.find(p => p.id === value.providerId)?.name ?? value.providerId;
+  return (
+    <div role="group" aria-label={roleNames.boss} className="flex min-w-0 flex-wrap items-center gap-x-4 gap-y-2">
+      <span className={cn("text-[13px] leading-4.5", secondary)}>{roleNames.boss}</span>
+      <Picker value={value} places={places} onChange={onChange} />
+      {moves && <FullAccess role="boss" value={value} places={places} onChange={onChange} />}
+      {moves && <Confirm checked={agreed} onChange={onAgree}>
+        Start a new thread with {name} as {roleNames.boss}. The conversation doesn’t come along: the new Boss starts by reading the spec, its tickets and what has happened so far. Running tickets go on, and the old thread stays open for reading.
+      </Confirm>}
+    </div>
+  );
+}
+
+function Picker({ value, places: { environmentId, hostId }, onChange }: { value: ModelChoice; places: Places; onChange(value: ModelChoice): void }) {
+  return <ProviderModelPicker value={value} onChange={next => onChange(picked(value, next))}
+    routing={environmentId ? { kind: "environment", environmentId } : hostId ? { kind: "host", hostId } : undefined} />;
+}
+
+function FullAccess({ role, value, places, onChange }: { role: SpecRole; value: ModelChoice; places: Places; onChange(value: ModelChoice): void }) {
+  const provider = places.providers.find(p => p.id === value.providerId);
+  const { fullAccess, ...rest } = value;
+  return provider?.needsFullAccess && <Confirm checked={!!fullAccess} onChange={yes => onChange(yes ? { ...rest, fullAccess: true } : rest)}>
+    Give {provider.name} full access as {roleNames[role]}. It has no sandbox in bb, so it can read and change anything on the machine without asking you.
+  </Confirm>;
+}
+
+function Confirm({ checked, onChange, children }: { checked: boolean; onChange(checked: boolean): void; children: ReactNode }) {
+  return (
+    <label className="flex w-full max-w-160 items-start gap-2.5 text-[14px] leading-5">
+      <input type="checkbox" required className="mt-1 shrink-0" checked={checked} onChange={e => onChange(e.target.checked)} />
+      <span>{children}</span>
+    </label>
   );
 }
 
@@ -140,33 +246,31 @@ export function EditSpec({ spec, projects, onClose }: { spec: Spec; projects: Pr
   const [title, setTitle] = useState(spec.title);
   const [text, setText] = useState(spec.body);
   const [target, setTarget] = useState(spec.planningProject ?? "");
-  const [builder, setBuilder] = useState(spec.builder);
-  const [reviewer, setReviewer] = useState(spec.reviewer);
+  const [models, setModels] = useState<Models>({ boss: spec.boss, builder: spec.builder, reviewer: spec.reviewer });
   /** The models this form started from, so that it only saves what the user changed here. */
-  const [before] = useState({ builder: spec.builder, reviewer: spec.reviewer });
+  const [before] = useState(models);
+  /** Another choice for the thread that leads the spec, and whether the user agreed to a new thread for it. */
+  const [leader, setLeader] = useState<ModelChoice | null>(null);
+  const [agreed, setAgreed] = useState(false);
+  const boss = experimental_useRpcQuery({ contract: rpcContract, method: "boss", input: { thread: spec.thread ?? "" }, enabled: !!spec.thread });
+  const now = boss.data?.choice ?? null;
+  const moves = !!leader && !!now && leader.providerId !== now.providerId;
   // Tickets are built on the machine of their own project.
   const settings = experimental_useRpcQuery({ contract: rpcContract, method: "modelSettings", input: { project: spec.tickets.find(t => t.project)?.project ?? spec.planningProject } });
   const saveText = experimental_useRpcMutation({ contract: rpcContract, method: "saveSpec" });
-  const [saving, setSaving] = useState(false);
-  const [error, setError] = useState<Error | null>(null);
+  const { busy: saving, error, attempt } = useAttempt();
   const clashes = !saving && clash(opened, spec);
-  const open = [builder, reviewer].some(choice => unconfirmed(choice, settings.data?.providers ?? []));
-  async function save() {
-    setSaving(true);
-    setError(null);
-    try {
-      const changed = (from: ModelChoice | null, to: ModelChoice | null) => JSON.stringify(from) !== JSON.stringify(to);
-      const models = { ...(changed(before.builder, builder) && { builder }), ...(changed(before.reviewer, reviewer) && { reviewer }) };
-      if (Object.keys(models).length) await chooseModels({ id: spec.id, ...models });
-      // Saving the same text again would only disturb a run.
-      if (clash(opened, { ...opened, title, body: text, planningProject: target || null }))
-        await saveText.mutate({ id: spec.id, revision: spec.revision, title, body: text, ...(target && { planningProject: target }) });
-      onClose();
-    } catch (reason) {
-      setError(reason instanceof Error ? reason : Error(String(reason)));
-      setSaving(false);
+  const open = !allConfirmed({ ...models, boss: spec.thread ? moves ? leader : null : models.boss }, settings.data) || (moves && !agreed);
+  const save = () => attempt(async () => {
+    // First, because a new boss starts by reading it. Saving the same text again would only disturb a run.
+    if (clash(opened, { ...opened, title, body: text, planningProject: target || null })) {
+      await saveText.mutate({ id: spec.id, revision: spec.revision, title, body: text, ...(target && { planningProject: target }) });
+      setOpened({ ...opened, title, body: text, planningProject: target || null });
     }
-  }
+    const changed = { ...changedModels(before, models), ...(leader && now && differs(now, leader) && { boss: leader, ...(moves && { newThread: true as const }) }) };
+    if (Object.keys(changed).length) await chooseModels({ id: spec.id, ...changed });
+    onClose();
+  });
   function take() {
     setOpened(spec);
     setTitle(spec.title);
@@ -175,7 +279,7 @@ export function EditSpec({ spec, projects, onClose }: { spec: Spec; projects: Pr
   }
   return (
     <PageFrame gap="@min-[1000px]:gap-7" title="Edit spec" heading={specHeading(spec, new Date())} back={<Back label={spec.title} onClick={onClose} />}
-      alert={clashes ? <Clash what="spec" patch={textPatch(specAsText(opened), specAsText(spec))} keep={() => setOpened(spec)} take={take} /> : <Problem error={error ?? settings.error ?? null} />}
+      alert={clashes ? <Clash what="spec" patch={textPatch(specAsText(opened), specAsText(spec))} keep={() => setOpened(spec)} take={take} /> : <Problem error={error ?? settings.error ?? boss.error ?? null} />}
       actions={<FormActions form={form} cancel={onClose} disabled={!title.trim() || saving || clashes || open} />}>
       <form id={form} className="flex max-w-215 flex-col gap-5" onSubmit={e => {
         e.preventDefault();
@@ -185,9 +289,12 @@ export function EditSpec({ spec, projects, onClose }: { spec: Spec; projects: Pr
         <Field label="Spec"><textarea maxLength={60000} value={text} onChange={e => setText(e.target.value)} className={cn(box, body, "min-h-75 [field-sizing:content]")} /></Field>
         <Choice label="Project for new tickets" value={target} onChange={setTarget} options={[...(spec.planningProject ? [] : [["", "None"] as const]), ...projectChoices(projects)]} />
         {settings.data && <div className="flex flex-col gap-3">
-          <ModelField label="Builder" value={builder} setting={settings.data.builder} places={settings.data} onChange={setBuilder} />
-          <ModelField label="Reviewer" value={reviewer} setting={settings.data.reviewer} places={settings.data} onChange={setReviewer} />
-          <p className={cn("text-[14px] leading-5", secondary)}>Counts from the next builder or reviewer that starts. A ticket that already has a builder keeps its model, also for fixes and Retry.</p>
+          {!spec.thread ? <RoleFields value={models} places={settings.data} onChange={setModels} /> : <>
+            {now && <LeaderField now={now} value={leader ?? now} places={settings.data} agreed={agreed} onAgree={setAgreed}
+              onChange={next => { if (next.providerId !== (leader ?? now).providerId) setAgreed(false); setLeader(next); }} />}
+            <WorkerFields value={models} places={settings.data} onChange={setModels} />
+          </>}
+          <p className={cn("text-[14px] leading-5", secondary)}>Another model for the Boss counts from its next turn. The others count from the next builder or reviewer that starts. A ticket that already has a builder keeps its model, also for fixes and Retry.</p>
         </div>}
         {(spec.approved || spec.oldText) && <p className={cn("text-[14px] leading-5", secondary)}>Running tickets finish with the old text. Nothing new starts until you say so.</p>}
       </form>

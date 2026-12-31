@@ -152,11 +152,20 @@ function setup(t: TestContext) {
   const records = new Map<string, RunRecord>();
   const jobs: Job[] = [];
   let busy: string | null = null;
-  const sent: string[] = [];
+  /** What Ting wrote in threads, and in which. */
+  const sent: string[] = [], sentTo: string[] = [];
   const pushes: { title: string; body: string }[] = [];
   /** The final reviewers Ting started. `end` lets one finish with its report, or with a thread that died. */
-  const finals: { id: string; prompt: string; model?: string; reasoningLevel?: string; parentThreadId?: string; parentNotifications?: string; end(output: string | null): void; output: string; ended: Promise<string> }[] = [];
+  const finals: { id: string; prompt: string; model?: string; reasoningLevel?: string; parentThreadId?: string; parentNotifications?: string; environmentId: string; over: boolean; end(output: string | null): void; output: string; ended: Promise<string> }[] = [];
   const stopped: string[] = [];
+  /** The provider and model of each thread, as bb has them. A thread that a test only names is a Claude Code thread. */
+  type Works = { providerId: string; model: string; reasoningLevel: string; serviceTier: string; permissionMode: string };
+  const works = new Map<string, Works>();
+  const worksWith = (thread: string): Works => works.get(thread) ?? { providerId: "claude-code", model: "claude-big", reasoningLevel: "high", serviceTier: "default", permissionMode: "auto" };
+  /** What happens to the next threads: bb refuses to make them, their first turn dies, or it dies after seconds without an answer. */
+  let nextThreads: "refused" | "dead" | "silent" | null = null;
+  /** Threads whose provider never answered. */
+  const silent = new Set<string>();
   /** Threads that Ting or the user archived. */
   const archived = new Set<string>();
   /** Threads whose last turn died. */
@@ -166,7 +175,7 @@ function setup(t: TestContext) {
   const logged: string[] = [];
   /** The tags of every read that Ting said is out of date. */
   const stale: string[] = [];
-  let worktree: string | null = null, planning = false;
+  let worktree: string | null = null, planned = false;
   let migrated = 0;
   /** What bb says is left for the account that does the work. Null: unknown. */
   let tokens: { left: number; resetsAt: string | null } | null = null;
@@ -180,14 +189,15 @@ function setup(t: TestContext) {
   /** Turns asked for in the builder's thread, as bb records them. */
   const turns: { createdAt: number; data: object }[] = [];
   /** The models that bb offers on the machine, with the efforts each one can work with. */
-  const catalog = new Map([["claude-big", ["low", "medium", "high", "max"]], ["claude-small", ["low", "medium"]], ["claude-tiny", ["low"]]]);
+  const catalog = new Map([["claude-big", ["low", "medium", "high", "max"]], ["claude-small", ["low", "medium"]], ["claude-tiny", ["low"]], ["gpt-6.3-astra", ["high", "max"]]]);
   let catalogError: { code: string } | null = null;
   /** The providers on the machine, with what bb says each one can do. The skills are the names it knows them under. */
   const provider = (displayName: string, permissionModes: string[], ...skills: string[]) => ({ displayName, permissionModes, skills, available: true });
+  const planning = ["grill-with-docs", "grill-me", "to-spec", "to-tickets"];
   const providers = new Map([
-    ["claude-code", provider("Claude Code", ["accept-edits", "auto", "full"], "mattpocock-skills:implement", "mattpocock-skills:code-review", "team:polish")],
-    ["codex", provider("Codex", ["accept-edits", "auto", "full"], "implement", "code-review", "polish")],
-    ["acp-opencode", provider("opencode", ["accept-edits", "full"], "implement", "code-review", "polish")],
+    ["claude-code", provider("Claude Code", ["accept-edits", "auto", "full"], "mattpocock-skills:implement", "mattpocock-skills:code-review", ...planning.map(name => `mattpocock-skills:${name}`), "team:polish")],
+    ["codex", provider("Codex", ["accept-edits", "auto", "full"], "implement", "code-review", ...planning, "polish")],
+    ["acp-opencode", provider("opencode", ["accept-edits", "full"], "implement", "code-review", ...planning, "polish")],
     ["bb-harness", provider("bb harness", ["full"], "browser-automation")],
   ]);
   const listed = () => [...providers].map(([id, p]) => ({ id, displayName: p.displayName, available: p.available, capabilities: { permissionModes: p.permissionModes, modelCatalogScope: "workspace" } }));
@@ -210,24 +220,36 @@ function setup(t: TestContext) {
       assert.equal(o.hostId, "host");
       assert.ok(o.projectId in paths);
       return { ...machine, providers: listed(), models: catalogError ? [] : [...catalog].map(([model, efforts]) => ({ model, reasoningDiscovery: "known", supportedReasoningEfforts: efforts.map(reasoningEffort => ({ reasoningEffort })) })), selectedOnlyModels: [], modelLoadError: catalogError };
-    } }, plugins: { callRpc: async (o: { input: typeof pushes[number] }) => { pushes.push(o.input); throw Error("offline"); } }, threads: { send: async (o: { input: { text: string }[] }) => void sent.push(o.input[0]!.text),
+    } }, plugins: { callRpc: async (o: { input: typeof pushes[number] }) => { pushes.push(o.input); throw Error("offline"); } }, threads: { send: async (o: { threadId: string; input: { text: string }[] }) => { sent.push(o.input[0]!.text); sentTo.push(o.threadId); },
+      defaultExecutionOptions: async (o: { threadId: string }) => worksWith(o.threadId),
+      update: async ({ threadId, ...change }: { threadId: string; model: string; reasoningLevel: string }) => {
+        if (!catalog.has(change.model)) throw Error(`Model "${change.model}" is not available`);
+        works.set(threadId, { ...worksWith(threadId), ...change });
+      },
       get: async (o: { threadId: string; signal?: AbortSignal }) => {
         const final = finals.find(x => x.id === o.threadId);
-        const status = dead.has(o.threadId) ? "error" : !final ? "idle" : !o.signal ? "active" : await Promise.race([final.ended, new Promise<string>((_, no) => o.signal?.addEventListener("abort", () => no(o.signal!.reason)))]);
-        return { projectId: "proj_web", status, archivedAt: archived.has(o.threadId) ? 1 : null, environmentId: worktree && o.threadId === "thr_w" || planning && o.threadId === "thr_spec" ? "env_w" : null };
+        const status = dead.has(o.threadId) ? "error" : !final || final.over ? "idle" : !o.signal ? "active" : await Promise.race([final.ended, new Promise<string>((_, no) => o.signal?.addEventListener("abort", () => no(o.signal!.reason)))]);
+        return { projectId: "proj_web", status, archivedAt: archived.has(o.threadId) ? 1 : null, environmentId: worktree && o.threadId === "thr_w" || planned && o.threadId === "thr_spec" ? "env_w" : final?.environmentId ?? null, providerId: worksWith(o.threadId).providerId };
       },
-      spawn: async (o: { prompt: string; parentThreadId?: string; parentNotifications?: string }) => {
+      spawn: async ({ input, ...o }: Partial<Works> & { prompt: string; input?: { text: string }[]; environment: { type: string; environmentId?: string }; parentThreadId?: string; parentNotifications?: string }) => {
+        if (nextThreads === "refused") throw Error("bb could not start a thread.");
         let finish!: (status: string) => void;
         const ended = new Promise<string>(r => { finish = r; });
-        const final = { ...o, id: `thr_final${finals.length + 1}`, output: "", ended, end(output: string | null) { this.output = output ?? ""; finish(output === null ? "error" : "idle"); } };
+        const id = `thr_final${finals.length + 1}`;
+        const final = { ...o, prompt: input?.[0]!.text ?? o.prompt, id, environmentId: o.environment.environmentId ?? `env_${id}`, output: "", over: false, ended, end(output: string | null) { this.output = output ?? ""; this.over = output !== null; finish(output === null ? "error" : "idle"); } };
         finals.push(final);
-        return { id: final.id };
+        works.set(id, { ...worksWith(id), ...Object.fromEntries((["providerId", "model", "reasoningLevel", "serviceTier", "permissionMode"] as const).flatMap(k => o[k] ? [[k, o[k]]] : [])) });
+        if (nextThreads === "dead" || nextThreads === "silent") silent.add(id);
+        if (nextThreads === "dead") dead.add(id);
+        if (nextThreads === "silent") setTimeout(() => dead.add(id), 3500);
+        return { id };
       },
       storageLocation: async (o: { threadId: string }) => ({ storageRootPath: join(root, o.threadId) }),
       output: async (o: { threadId: string }) => ({ output: finals.find(x => x.id === o.threadId)!.output }),
       stop: async (o: { threadId: string }) => void stopped.push(o.threadId), archive: async () => {},
-      events: { list: async (o: { types: string[] }) => o.types.includes("client/turn/requested") ? [...turns].reverse() : [] },
-      queuedMessages: { list: async () => [] } }, environments: { get: async () => ({ path: worktree, status: "ready", isGitRepo: true, isWorktree: true, branchName: "bb/work" }) }, projects: { commands: async (o: { provider: string }) => ({ commands: providers.get(o.provider)!.skills.map(name => ({ name, source: "skill", origin: "user" })) }), get: async (o: { projectId: keyof typeof paths }) => ({ sources: [{ isDefault: true, hostId: "host", path: paths[o.projectId] }] }) } },
+      events: { list: async (o: { threadId: string; types: string[] }) => o.types.includes("client/turn/requested") ? [...turns].reverse()
+        : o.types.includes("item/started") && finals.some(x => x.id === o.threadId) && !silent.has(o.threadId) ? [{ type: "item/started" }] : [] },
+      queuedMessages: { list: async () => [] } }, environments: { get: async (o: { environmentId: string }) => ({ id: o.environmentId, path: worktree, status: "ready", hostId: "host", isGitRepo: true, isWorktree: true, branchName: "bb/work" }) }, projects: { commands: async (o: { provider: string }) => ({ commands: providers.get(o.provider)!.skills.map(name => ({ name, source: "skill", origin: "user" })) }), get: async (o: { projectId: keyof typeof paths }) => ({ sources: [{ isDefault: true, hostId: "host", path: paths[o.projectId] }] }) } },
   };
   const evidence = evidenceService(bb as unknown as BbPluginApi, {
     tracker: async project => ({ kind: "ting", evidence: "automatic", pullRequests: "spec", code: { repository: project === "proj_api" ? "team/api" : "team/web", githubUser: "me", baseBranch: "main" } }),
@@ -240,10 +262,10 @@ function setup(t: TestContext) {
       return { url: `https://github.com/${s.repo}/pull/${s.pr}/artifacts/${uploads.length}`, demo: null };
     },
   });
-  const { workerSkills } = skillsService(bb as unknown as BbPluginApi, { defaults: async () => defaultSkills, trackerKey: project => project, now: () => new Date(),
+  const { workerSkills, planningCommands } = skillsService(bb as unknown as BbPluginApi, { defaults: async () => defaultSkills, trackerKey: project => project, now: () => new Date(),
     savedTracker: async () => ({ kind: "ting", specialists: { mode: "suggest", skills: specialists } }) as unknown as TrackerConfig });
   const start = () => backlogService(bb as unknown as BbPluginApi, {
-    workerSkills,
+    workerSkills, planningCommands,
     evidence,
     specialists: async () => ({ mode: "suggest", skills: [] }), modelSettings: async () => modelSettings, stopManaged: async () => stopWorker(),
     capacity: () => queue?.hasRoom() ?? true, stopJob: async (project, t) => queue ? queue.stopJob(project, t) : stopWorker(),
@@ -361,7 +383,7 @@ function setup(t: TestContext) {
   }
   return { askedFor, personOnly, unlisted, providers, machine, allowSpecialists(...names: typeof specialists) { specialists = names; }, catalog, modelSettings, stopWorker, catalogFails(code: string | null) { catalogError = code ? { code } : null; }, get service() { return service; },
     root, uploads, refused, tokens(left: number | null, resetsAt: string | null = null) { tokens = left === null ? null : { left, resetsAt }; }, wake: () => service.wakeForTokens(),
-    paths, reviewers, finals, settle, queued, logged, stopped, fetched, reviewerEdits() { edits = true; }, hub, api, db, records, pass, manyWorkers, ends, sent, pushes, jobs, work, board, ticket, approve, approvePlan, post,
+    paths, reviewers, finals, settle, queued, logged, stopped, fetched, reviewerEdits() { edits = true; }, hub, api, db, records, pass, manyWorkers, ends, sent, sentTo, works, nextThreads(next: typeof nextThreads) { nextThreads = next; }, pushes, jobs, work, board, ticket, approve, approvePlan, post,
     get handlers() { return service.handlers; }, get commands() { return service.commands; },
     changes: async (ticket: number) => {
       const changes = await service.changesOfTicket({ ticket, ignoreWhitespace: false }, AbortSignal.timeout(20_000));
@@ -373,7 +395,7 @@ function setup(t: TestContext) {
     /** The ticket's worktree, checked out from the project's checkout. */
     /** The planning thread works in a worktree of its own, whose branch has an open pull request. */
     async planningPull() {
-      planning = true;
+      planned = true;
       const send = (path: string, body: unknown) => hub.fetch(`https://api.github.com/repos/team/web${path}`, { method: "POST", body: JSON.stringify(body) });
       await send("/git/refs", { ref: "refs/heads/bb/work", sha: "9".repeat(40) });
       return ((await (await send("/pulls", { title: "Plan", body: "", head: "bb/work", base: "main", draft: false })).json()) as { number: number }).number;
@@ -4434,7 +4456,7 @@ test("two failed tickets that the user started by hand stop the run, and the use
 const small = claude("claude-small", "low"), tiny = claude("claude-tiny", "low");
 type Flow = ReturnType<typeof setup>;
 /** The user chooses in Edit spec. */
-const chooseModels = (f: Flow, id: number, choice: { builder?: ModelChoice | null; reviewer?: ModelChoice | null }, origin?: string) => f.post("/models", { id, ...choice }, origin);
+const chooseModels = (f: Flow, id: number, choice: { boss?: ModelChoice | null; newThread?: true; builder?: ModelChoice | null; reviewer?: ModelChoice | null }, origin?: string) => f.post("/models", { id, ...choice }, origin);
 /** What the job's next new builder, or its next reviewer, starts with. */
 async function builderOf(f: Flow, job: Job) {
   assert.ok(job.tracker.kind === "ting");
@@ -4736,4 +4758,205 @@ test("the final review runs on the spec's reviewer, with the access the user con
   await f.reconcile();
   const final = await f.reviewers(1) as unknown as { providerId: string; permissionMode: string; fullAccess?: boolean };
   assert.deepEqual([final.providerId, final.permissionMode, final.fullAccess], ["acp-opencode", "full", undefined]);
+});
+
+const astra: ModelChoice = { providerId: "codex", model: "gpt-6.3-astra", reasoningLevel: "high" };
+/** A command that an agent runs in its thread. */
+const runs = (f: Flow, threadId: string, command: string, options: object = {}) =>
+  (f.commands as unknown as Record<string, { run(input: object, ctx: object): Promise<{ stdout: string }> }>)[command]!.run({ positionals: {}, passthrough: [], help: "", options }, { threadId, projectId: "proj_web" });
+/** The user starts a spec on the New spec page. */
+const newSpec = async (f: Flow, choice: object = {}, origin?: string) =>
+  (await f.post("/new-spec", { project: "proj_web", idea: "Checkout", skill: "grill-with-docs", ...choice }, origin) as { threadId: string }).threadId;
+const planStep = async (f: Flow, threadId: string, step: "to-spec" | "to-tickets") => {
+  const { id, revision } = await f.board();
+  f.finals.find(x => x.id === threadId)!.end("");
+  return f.handlers.planStep({ threadId, id, revision, step });
+};
+/** The boss writes the spec and one ticket, and the user approves both. */
+async function planWithTicket(f: Flow, boss: string) {
+  await runs(f, boss, "save-plan", { revision: (await f.board()).revision, body: "Text" });
+  await runs(f, boss, "add-ticket", { title: "First", body: "", status: "ready" });
+  await f.approvePlan();
+  return (await f.board()).tickets[0]!;
+}
+
+for (const [name, boss, skill] of [["Codex", astra, ""], ["Claude Code", claude("claude-big", "max"), "mattpocock-skills:"]] as const)
+  test(`a boss on ${name} plans a spec, and opencode builds and reviews it under that thread`, async t => {
+    const f = setup(t);
+    const thread = await newSpec(f, { boss, builder: { ...opencode, ...yes }, reviewer: { ...opencode, ...yes } });
+    const works = f.works.get(thread)!;
+    assert.deepEqual([works.providerId, works.model, works.reasoningLevel, works.permissionMode], [boss.providerId, boss.model, boss.reasoningLevel, "auto"]);
+    assert.ok(f.finals[0]!.prompt.startsWith(`/${skill}grill-with-docs `));
+    await planStep(f, thread, "to-spec");
+    assert.ok(f.sent.at(-1)!.startsWith(`/${skill}to-spec `));
+    const ticket = await planWithTicket(f, thread);
+    await runs(f, thread, "spec-workflow", { mode: "next", revision: (await f.board()).revision, tickets: `${ticket.id}:${ticket.revision}` });
+    await f.queued(1);
+    assert.deepEqual(await workersOf(f, f.jobs[0]!), [["acp-opencode", "full", "implement"], ["acp-opencode", "full", "code-review"]]);
+    assert.equal(f.service.specThread(ticket.id), thread);
+    assert.deepEqual(await f.handlers.boss({ thread }), { providerId: boss.providerId, choice: boss });
+  });
+
+test("a spec without a choice for its boss starts Claude Code with its own default model", async t => {
+  const f = setup(t);
+  const spec = await f.handlers.saveSpec({ title: "Checkout", body: "Text" });
+  const thread = await f.handlers.planSpec({ id: spec.id, project: "proj_web" });
+  const { providerId, permissionMode, model, reasoningLevel, prompt } = f.finals[0] as unknown as Record<string, string>;
+  assert.deepEqual([providerId, permissionMode, model, reasoningLevel], ["claude-code", "auto", undefined, undefined]);
+  assert.ok(prompt!.startsWith("/mattpocock-skills:grill-with-docs "));
+  assert.equal((await f.board()).thread, thread);
+});
+
+test("a boss that can't lead stops the start by name, and the draft keeps the choice", async t => {
+  const f = setup(t);
+  const refused = async (boss: ModelChoice, reason: RegExp) => {
+    await assert.rejects(newSpec(f, { boss }), reason);
+    assert.deepEqual([f.finals, (await f.handlers.backlog()).sort((a, b) => b.id - a.id)[0]!.boss], [[], boss]);
+  };
+  f.providers.get("codex")!.skills = f.providers.get("codex")!.skills.filter(name => name !== "to-tickets");
+  await refused(astra, /Saved S-1.*Codex does not have the skill \/mattpocock-skills:to-tickets.*Boss/);
+  await refused({ ...opencode, model: "gone", ...yes }, /gone is not available any more.*Boss in Edit spec on S-2/);
+  // Nothing is saved for a choice that only the user can still complete, or that did not come from them.
+  await assert.rejects(newSpec(f, { boss: opencode }), /opencode only works with full access.*Boss/);
+  await assert.rejects(newSpec(f, { boss: astra }, ""), /Only the Ting page/);
+  assert.equal((await f.handlers.backlog()).length, 2);
+
+  await chooseModels(f, 2, { boss: { ...opencode, ...yes } });
+  const thread = await f.handlers.planSpec({ id: 2, project: "proj_web" });
+  assert.deepEqual((await f.handlers.boss({ thread })).choice, { ...opencode, ...yes });
+});
+
+test("another model for the boss keeps its thread", async t => {
+  const f = setup(t);
+  const thread = await newSpec(f, { boss: astra });
+  const { id } = await f.board();
+  await chooseModels(f, id, { boss: { ...astra, model: "claude-small", reasoningLevel: "low" } });
+  assert.deepEqual((await f.handlers.boss({ thread })).choice, { ...astra, model: "claude-small", reasoningLevel: "low" });
+  assert.deepEqual([(await f.board()).thread, f.finals.length], [thread, 1]);
+  await assert.rejects(chooseModels(f, id, { boss: { ...astra, model: "gone" } }), /gone.*not available/);
+  await assert.rejects(chooseModels(f, id, { boss: { ...astra, serviceTier: "fast" } }), /service tier.*in its thread/);
+  assert.equal((await f.handlers.boss({ thread })).choice!.model, "claude-small");
+  assert.deepEqual([(await f.board()).thread, f.finals.length], [thread, 1]);
+});
+
+test("a thread the user turned into a spec leads it with the provider it has", async t => {
+  const f = setup(t);
+  f.works.set("thr_mine", { ...opencode, serviceTier: "default", permissionMode: "accept-edits" });
+  await runs(f, "thr_mine", "create-plan", { title: "Checkout", body: "Text" });
+  const { id, revision } = await f.board();
+  await f.handlers.planStep({ threadId: "thr_mine", id, revision, step: "to-tickets" });
+  assert.ok(f.sent.at(-1)!.startsWith("/to-tickets "));
+  assert.deepEqual((await f.handlers.boss({ thread: "thr_mine" })).choice, opencode);
+  // Another model gives the thread no more access than it has, so there is nothing to confirm.
+  await chooseModels(f, id, { boss: { ...opencode, model: "claude-tiny" } });
+  assert.equal((await f.handlers.boss({ thread: "thr_mine" })).choice!.model, "claude-tiny");
+  f.works.set("thr_mine", { ...f.works.get("thr_mine")!, providerId: "bb-harness" });
+  await assert.rejects(f.handlers.planStep({ threadId: "thr_mine", id, revision, step: "to-tickets" }), /bb harness does not have the skill \/mattpocock-skills:to-tickets/);
+});
+
+/** A Claude Code boss with one ticket at work, another waiting, and a confirmed change to Codex. */
+async function changed(t: TestContext, before?: (f: Flow) => void) {
+  const f = setup(t);
+  const old = await newSpec(f, { builder: { ...opencode, ...yes } });
+  await runs(f, old, "add-ticket", { title: "Second", body: "", status: "ready" });
+  const first = await planWithTicket(f, old);
+  await f.run(first.id);
+  const id = (await f.board()).id, was = await f.board();
+  before?.(f);
+  const change = () => chooseModels(f, id, { boss: astra, newThread: true });
+  return { f, old, id, was, first, change };
+}
+
+test("another provider for the boss starts a new thread that takes over, while the work goes on", async t => {
+  const { f, old, id, was, first, change } = await changed(t);
+  await assert.rejects(chooseModels(f, id, { boss: astra }), /needs a new thread.*[Cc]onfirm/);
+  await assert.rejects(f.post("/models", { id, boss: astra, newThread: true }, ""), /Only the Ting page/);
+  assert.equal(f.finals.length, 1);
+  await change();
+  const now = await f.board(), boss = f.finals.at(-1)!;
+  assert.deepEqual([now.thread, f.finals.length, f.works.get(boss.id)!.model], [boss.id, 2, "gpt-6.3-astra"]);
+  assert.equal(boss.environmentId, f.finals[0]!.environmentId);
+  const kept = ({ approved, revision, manager, tickets }: typeof now) => ({ approved, revision, manager, tickets: tickets.map(t => [t.id, t.approved, t.running, t.revision]) });
+  assert.deepEqual(kept(now), kept(was));
+  assert.deepEqual([f.jobs.length, f.stopped, f.archived.size], [1, [], 0]);
+  assert.equal(f.service.specThread(first.id), boss.id);
+  assert.ok(JSON.parse((await runs(f, boss.id, "show-plan")).stdout).tickets.length === 2);
+
+  f.failed();
+  await f.ended(first.id);
+  assert.deepEqual(f.sentTo.at(-1), boss.id);
+  assert.ok(!f.sentTo.includes(old));
+});
+
+test("a thread that no longer leads a spec can't change it", async t => {
+  const { f, old, id, first, change } = await changed(t);
+  await change();
+  f.failed();
+  const { revision, tickets: [second, one] } = await f.board();
+  const before = await f.board();
+  const none = async (command: string, options: object = {}) => assert.rejects(runs(f, old, command, options), /leads S-1 now|spec thread/, command);
+  await none("show-plan");
+  for (const mode of ["next", "auto", "pause", "stop"]) await none("spec-workflow", { mode, revision, tickets: `${second!.id}:${second!.revision}` });
+  await none("save-plan", { revision, body: "Mine" });
+  await none("add-ticket", { title: "Mine", body: "" });
+  await none("suggest-ticket", { spec: id, title: "Mine", body: "" });
+  await none("triage-ticket", { ticket: second!.id, revision: second!.revision, status: "todo" });
+  await none("retry-ticket", { spec: id, ticket: first.id, revision: one!.revision, project: "proj_web", notes: "Again" });
+  await none("review-ticket", { ticket: first.id, revision: one!.revision });
+  await none("sync-ticket", { ticket: first.id });
+  await none("link-pr", { spec: id, revision, project: "proj_web", url: "https://github.com/team/web/pull/1" });
+  await none("publish-docs", { revision, "docs-commit": "a".repeat(40) });
+  await none("escaped-bug", { ticket: first.id, source: "user", severity: "normal", proof: "Fails" });
+  await assert.rejects(f.handlers.planStep({ threadId: old, id, revision, step: "to-tickets" }));
+  assert.throws(() => f.service.requireNoOtherBoss(old), /leads S-1 now/);
+  assert.deepEqual(await f.board(), before);
+  assert.deepEqual((await f.service.workerRow(old))?.spec, id);
+  // Another spec is none of its business, and stays open to it like to any thread.
+  const other = await f.handlers.saveSpec({ title: "Other", body: "" });
+  await runs(f, old, "suggest-ticket", { spec: other.id, title: "Idea", body: "" });
+});
+
+for (const [name, next, reason] of [["is refused by bb", "refused", /could not start a thread/], ["dies at once", "dead", /did not start/], ["gets no answer from its provider", "silent", /did not start/]] as const)
+  test(`the old boss still leads the spec when the new thread ${name}`, async t => {
+    const { f, old, id, was, change } = await changed(t, f => f.nextThreads(next));
+    await assert.rejects(change(), reason);
+    const now = await f.board();
+    assert.deepEqual([now.thread, now.boss], [old, was.boss]);
+    await runs(f, old, "spec-workflow", { mode: "pause" });
+    await runs(f, old, "add-ticket", { title: "Third", body: "" });
+    f.nextThreads(null);
+    await change();
+    assert.notEqual((await f.board()).thread, old);
+    assert.equal((await f.board()).id, id);
+  });
+
+test("a new boss that can't lead is refused before anything starts", async t => {
+  const { f, old, id } = await changed(t);
+  f.providers.get("acp-opencode")!.skills = ["implement", "code-review"];
+  const boss = (choice: ModelChoice) => chooseModels(f, id, { boss: choice, newThread: true, reviewer: tiny });
+  await assert.rejects(boss({ ...astra, model: "gone" }), /gone is not available/);
+  await assert.rejects(boss(opencode), /full access.*Boss/);
+  await assert.rejects(boss({ ...opencode, ...yes }), /opencode does not have the skill \/mattpocock-skills:grill-with-docs/);
+  await assert.rejects(chooseModels(f, id, { boss: null }), /Choose a provider/);
+  const { thread, reviewer } = await f.board();
+  assert.deepEqual([thread, reviewer, f.finals.length], [old, null, 1]);
+});
+
+test("two changes of the boss at the same time start one thread", async t => {
+  const { f, change } = await changed(t);
+  const answers = await Promise.allSettled([change(), change()]);
+  assert.deepEqual(answers.map(a => a.status).sort(), ["fulfilled", "rejected"]);
+  assert.equal(f.finals.length, 2);
+});
+
+test("no command of an agent changes who leads, builds or reviews, or approves", async t => {
+  const f = setup(t);
+  const thread = await newSpec(f, { boss: astra, builder: { ...opencode, ...yes } });
+  const before = await f.board();
+  const other = { boss: tiny, builder: tiny, reviewer: tiny };
+  await f.handlers.saveSpec(rpcContract.saveSpec.input.parse({ id: before.id, revision: before.revision, title: "Checkout", body: "", ...other }));
+  for (const path of ["/models", "/approve", "/new-spec"]) await assert.rejects(f.post(path, { id: before.id, revision: before.revision, tickets: [], ...other }, ""), /Only the Ting page/);
+  const after = await f.board();
+  assert.deepEqual([after.boss, after.builder, after.reviewer, after.approved, after.thread], [before.boss, before.builder, before.reviewer, false, thread]);
+  assert.ok(!Object.keys(rpcContract).some(name => /models$|approve$/i.test(name) && name !== "modelSettings"));
 });

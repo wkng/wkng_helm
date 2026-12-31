@@ -162,20 +162,31 @@ The ticket shows its effort, and the Run tab shows the one the run used.
 
 ### Models per spec
 
-Ting builds and reviews with the models in the plugin settings, which are Claude Code's. **Edit spec** can choose another **Builder** and
-**Reviewer** for one spec: any provider and model that bb has on the machine, each with its own effort. The builder starts every ticket of the spec, and the reviewer does its ticket reviews and final
-review. A ticket's own effort still wins for its builder. Planning, evidence and suggestions don't use the choice,
-and neither do GitHub issues and markdown tickets.
+A spec has three roles. **New spec**, **Plan in chat** and **Edit spec** can choose any provider and model that bb has on the machine for each,
+with its own effort:
+
+- The **Boss** is the spec's own thread. It plans the spec, writes the tickets, follows the runs and asks you about decisions. It doesn't build.
+  Without a choice it is Claude Code with its default model. A thread that you made into a spec is its boss, with the provider and model it has.
+- The **Builder** starts every ticket of the spec. A ticket's own effort still wins.
+- The **Reviewer** does the ticket reviews and the final review.
+
+Without a choice, the builder and reviewer use the models in the plugin settings, which are Claude Code's. Evidence and suggestions don't use the
+choices, and neither do GitHub issues and markdown tickets.
 
 A change counts from the next thread that Ting starts. A builder that already works keeps its provider and model for fixes, answers and **Retry**
 in the same thread. Changing the models keeps every approval, and only you can do it: agents see the choice in `show-plan` but
-can't change it. The spec shows its models when they differ from the settings, and the Run tab shows what each thread started with.
+can't change it, also not the boss. The spec shows the models in use, and the Run tab shows what each thread started with.
+
+Another model or effort for the boss counts from its next turn, in the same thread. bb can't change the provider of a thread, so another
+provider starts a new thread, after you confirm it. The conversation doesn't come along: the new boss reads the spec, its tickets and what has
+happened so far, and starts nothing. Running tickets go on and report to the new boss. The old thread stays open for reading but can't change
+the spec any more. If the new thread gets no answer from its provider, the old boss keeps the spec.
 
 A provider with bb's `auto` mode, such as Claude Code or Codex, always runs in it. A provider without it runs in `full` and can read
 and change anything on the machine without asking. You confirm that for each spec and role, and again after choosing another
 provider. The spec then shows **Full access**. bb's permission limit for the machine has to allow `full`.
 
-If the provider, the model, its effort, the access or a skill that the ticket needs is missing, Ting starts nothing and says what to
+If the provider, the model, its effort, the access or a skill that the role needs is missing, Ting starts nothing and says what to
 change. It never picks another provider or model.
 
 ### Changes to agent configuration
@@ -193,7 +204,7 @@ Code in that thread that is not committed does not come along, and the agent is 
 
 A spec opens on its tickets in five steps: To do, Ready, Running, Review and Done. Its buttons follow what it is doing, and **⋯** holds
 the rest, such as editing it or adding a ticket. A ticket opens on its own page: what to build, its checklist, what happened, evidence
-and code changes. An item on the checklist gets a tick when a review confirmed it. **Open thread** goes to the planning thread on a
+and code changes. An item on the checklist gets a tick when a review confirmed it. **Open thread** goes to the boss on a
 spec and to the builder on a ticket.
 
 **Code changes** on a ticket shows only what that ticket changed. While it is being built, that is its worktree compared with the commit

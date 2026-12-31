@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { applyEvent, applyImplementerEvents, queuedRecord, type RunEvent } from "../../run-record.ts";
-import { effortText, ownModels, reviewModels, elapsed, liveCommand, reviewSummary, runNote, runSteps, picked, runsOnSpec, unconfirmed, usedEffort, type Run } from "../../ui/run.ts";
+import { effortText, modelsInUse, reviewModels, elapsed, liveCommand, reviewSummary, runNote, runSteps, picked, runsOnSpec, unconfirmed, usedEffort, type Run } from "../../ui/run.ts";
 
 const T0 = Date.parse("2026-12-10T10:00:00Z");
 const at = (min: number) => new Date(T0 + min * 60_000).toISOString();
@@ -197,15 +197,22 @@ test("a builder that goes on keeps its effort when another model is chosen for t
   assert.equal(effortText({ effort: null, oldRun: built.queuedAt }, choice("tiny", "max"), setting, built), "max, from the spec · last run used high");
 });
 
-test("a spec shows only the models that differ from the settings", () => {
-  const settings = { builder: choice("big", "medium"), reviewer: choice("big", "high"), providers };
-  assert.deepEqual(ownModels({ builder: null, reviewer: null }, settings), []);
-  assert.deepEqual(ownModels({ builder: choice("big", "medium", "default"), reviewer: choice("big", "low") }, settings), ["Reviewer: big, low"]);
-  assert.deepEqual(ownModels({ builder: choice("small", "medium", "fast"), reviewer: null }, settings), ["Builder: small, medium, fast"]);
-  const open = { ...choice("big", "medium"), providerId: "acp-opencode", fullAccess: true as const };
-  assert.deepEqual(ownModels({ builder: open, reviewer: { ...choice("gpt", "high"), providerId: "codex" } }, settings), ["Builder: OpenCode, big, medium, Full access", "Reviewer: Codex, gpt, high"]);
+test("a spec shows who leads, builds and reviews it, and follows the settings where the user chose nothing", () => {
+  const settings = { builder: choice("big", "medium"), reviewer: choice("big", "high"), providers: [...providers, { id: "claude-code", name: "Claude Code", needsFullAccess: false }] };
+  const none = { thread: null, boss: null, builder: null, reviewer: null };
+  const workers = ["Builder: Claude Code, big, medium", "Reviewer: Claude Code, big, high"];
+  assert.deepEqual(modelsInUse(none, settings), ["Boss: Claude Code, default model", ...workers]);
+  const open = { ...choice("big", "medium"), providerId: "acp-opencode", fullAccess: true as const }, gpt = { ...choice("gpt", "high", "fast"), providerId: "codex" };
+  assert.deepEqual(modelsInUse({ ...none, boss: gpt, builder: open, reviewer: gpt }, settings),
+    ["Boss: Codex, gpt, high, fast", "Builder: OpenCode, big, medium, Full access", "Reviewer: Codex, gpt, high, fast"]);
   // It has got a sandbox since, and Ting uses it.
-  assert.deepEqual(ownModels({ builder: open, reviewer: null }, { ...settings, providers: [{ id: "acp-opencode", name: "OpenCode", needsFullAccess: false }] }), ["Builder: OpenCode, big, medium"]);
+  const sandboxed = { ...settings, providers: [{ id: "acp-opencode", name: "OpenCode", needsFullAccess: false }] };
+  assert.equal(modelsInUse({ ...none, builder: open }, sandboxed)[1], "Builder: OpenCode, big, medium");
+  // With a thread it is what that thread has now, whatever was chosen before.
+  const led = { ...none, thread: "thr_1", boss: gpt };
+  assert.equal(modelsInUse(led, settings, { providerId: "acp-opencode", choice: open })[0], "Boss: OpenCode, big, medium, Full access");
+  assert.equal(modelsInUse(led, settings, { providerId: "codex", choice: null })[0], "Boss: Codex");
+  assert.deepEqual(modelsInUse(led, settings), workers);
 });
 
 test("full access is confirmed for one provider, and asked again for another", () => {

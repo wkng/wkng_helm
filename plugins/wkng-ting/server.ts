@@ -155,7 +155,7 @@ export default async function plugin(bb: BbPluginApi) {
           const { startedWith, skills } = target.tracker.kind === "ting" ? await shared.newBuilder(target.tracker.id, effort, target.project)
             : { startedWith: { ...(await modelSettings()).builder, reasoningLevel: effort }, skills: await settingsSkills(target.project, "implement") };
           record(ticketRun(ticket), { type: "base", commit: base });
-          const specThread = target.tracker.kind === "ting" ? target.tracker.specThread : target.specPr?.managed?.threadId;
+          const specThread = target.tracker.kind === "ting" ? shared.specThread(target.tracker.id) : target.specPr?.managed?.threadId;
           const parent = await availableSpecThread(specThread);
           const spawned = await spawn(`Ting ${runLabel(ticketRun(ticket))}: ${ticket.title}`.slice(0, 80),
             prompt(skills), startedWith, `refs/remotes/origin/${from}`, parent);
@@ -278,7 +278,7 @@ export default async function plugin(bb: BbPluginApi) {
     runContext, pageRun, ticketRunId, githubProjects, projectTarget,
   } = createTrackers(bb, projectRuns, isBusy, readDraft);
 
-  const { handlers: skillHandlers, skillCatalog, workerSkills } = skillsService(bb, {
+  const { handlers: skillHandlers, skillCatalog, workerSkills, planningCommands } = skillsService(bb, {
     defaults: async () => executionSchema.parse(await settings.get()), trackerKey, savedTracker, now: () => new Date(),
   });
 
@@ -302,7 +302,7 @@ export default async function plugin(bb: BbPluginApi) {
       const { skills } = await skillCatalog({ project });
       return { ...config, skills: config.skills.map(s => ({ ...s, description: skills.find(i => i.name === s.name)?.description ?? null })) };
     },
-    modelSettings, workerSkills,
+    modelSettings, workerSkills, planningCommands,
     logs: { claude: join(process.env.CLAUDE_CONFIG_DIR ?? join(homedir(), ".claude"), "projects"), codex: process.env.CODEX_HOME ?? join(homedir(), ".codex") },
     evidence: {
       unpublished: key => evidence.unpublished(key),
@@ -914,7 +914,8 @@ export default async function plugin(bb: BbPluginApi) {
         }),
         stop: cliCommand({
           summary: "Stop every run and clear the queue: stops their threads and removes GitHub issues' in-progress labels",
-          async run() {
+          async run(_, ctx) {
+            shared.requireNoOtherBoss(ctx.threadId);
             shared.stopRuns();
             if (!active.size && !queued().length) return { exitCode: 0, stdout: "No run in progress." };
             await stopAll();

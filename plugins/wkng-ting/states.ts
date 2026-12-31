@@ -246,6 +246,8 @@ export function workerLine(now: StateOfTicket | null, round: number | null) {
 
 /** What the thread of a final reviewer says. */
 export const finalReviewerLine: SpecState = "Final review";
+/** What a thread that led a spec says after another one took over. */
+export const formerBossLine = "Another thread leads this spec now";
 
 /** What is wrong with a pull request, as far as GitHub has told. */
 function pullProblem(p: PullFact) {

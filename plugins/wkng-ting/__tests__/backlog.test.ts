@@ -547,3 +547,28 @@ test("a database from before providers could be chosen keeps its models and what
   assert.deepEqual([spec!.title, spec!.builder, spec!.reviewer, spec!.tickets.length], ["Checkout", chosen, null, 1]);
   assert.deepEqual({ ...db.prepare("SELECT thread, ticket, read, provider FROM ticket_threads").get() }, { thread: "thr_1", ticket: 9, read: 3, provider: null });
 });
+
+test("a spec from before its boss could be chosen keeps its thread and its models", () => {
+  const db = new DatabaseSync(":memory:");
+  const old = migrations.slice(0, migrations.findIndex(sql => sql.includes("specs ADD COLUMN boss")));
+  for (const sql of old) db.exec(sql);
+  const chosen = { providerId: "claude-code", model: "claude-opus-5-6", reasoningLevel: "high" };
+  db.prepare("INSERT INTO specs(id,title,body,revision,thread,reviewer) VALUES(4,'Checkout','Text',3,'thr_old',?)").run(JSON.stringify(chosen));
+  db.exec("INSERT INTO tickets(id,spec,title,body,status) VALUES(9,4,'Form','','ready')");
+  db.exec("INSERT INTO spec_approvals(spec,revision,title,body) VALUES(4,3,'Checkout','Text')");
+  for (const sql of migrations.slice(old.length)) db.exec(sql);
+  const store = createBacklog(db);
+  const [spec] = store.list();
+  assert.deepEqual([spec!.thread, spec!.boss, spec!.builder, spec!.reviewer, spec!.tickets.length, store.forThread("thr_old").id], ["thr_old", null, null, chosen, 1, 4]);
+  assert.ok(store.isApproved.spec(spec!));
+});
+
+test("a spec whose boss was replaced can be deleted", () => {
+  const { store, spec } = setup();
+  store.attach(spec.id, "thr_old", "proj_a");
+  store.handOver(spec.id, "thr_old", "thr_new", { providerId: "codex", model: "gpt", reasoningLevel: "high" });
+  assert.throws(() => store.handOver(spec.id, "thr_old", "thr_third", { providerId: "codex", model: "gpt", reasoningLevel: "high" }), /changed/);
+  assert.equal(store.forThread("thr_new").id, spec.id);
+  store.remove({ kind: "spec", id: spec.id, revision: spec.revision, tickets: [] });
+  assert.equal(store.list().length, 0);
+});

@@ -2,7 +2,7 @@
 import { builderEffort } from "../effort.ts";
 import { requestedChanges } from "../run-record.ts";
 import type { PluginRpcResult } from "@get-bb/plugin-sdk/app";
-import type { ModelChoice, ModelSettings, Role } from "../model-choice.ts";
+import { roleNames, type ModelChoice, type ModelSettings, type SpecRole } from "../model-choice.ts";
 import type { rpcContract } from "../rpc";
 
 export type Run = PluginRpcResult<(typeof rpcContract)["runs"]>[number];
@@ -81,19 +81,19 @@ export function unconfirmed(choice: ModelChoice | null, providers: Provider[]) {
   return provider?.needsFullAccess && !choice!.fullAccess ? provider.name : null;
 }
 
-const roleNames: Record<Role, string> = { builder: "Builder", reviewer: "Reviewer" };
+type Boss = PluginRpcResult<(typeof rpcContract)["boss"]>;
 
-/** The models of a spec that are not what the settings say now. */
-export function ownModels(spec: Record<Role, ModelChoice | null>, settings: ModelSettings & { providers: Provider[] }) {
-  return (["builder", "reviewer"] as const).flatMap(role => {
-    const chosen = spec[role], setting = settings[role];
-    if (!chosen) return [];
-    const provider = settings.providers.find(p => p.id === chosen.providerId);
-    if (chosen.providerId === setting.providerId) return modelText(chosen) === modelText(setting) ? [] : [`${roleNames[role]}: ${modelText(chosen)}`];
+/** Who leads, builds and reviews a spec now. `boss`: what its thread works with. Without it, a spec that has a thread says nothing about its boss. */
+export function modelsInUse(spec: Record<SpecRole, ModelChoice | null> & { thread: string | null }, settings: ModelSettings & { providers: Provider[] }, boss?: Boss) {
+  const provider = (id: string) => settings.providers.find(p => p.id === id);
+  const line = (role: SpecRole, id: string, choice: ModelChoice | null, full: boolean) =>
+    `${roleNames[role]}: ${[provider(id)?.name ?? id, ...(choice ? [modelText(choice)] : []), ...(full ? ["Full access"] : [])].join(", ")}`;
+  const chosen = (role: SpecRole, choice: ModelChoice) =>
     // A provider that has a sandbox by now uses it.
-    const full = chosen.fullAccess && provider?.needsFullAccess !== false;
-    return [`${roleNames[role]}: ${provider?.name ?? chosen.providerId}, ${modelText(chosen)}${full ? ", Full access" : ""}`];
-  });
+    line(role, choice.providerId, choice, !!choice.fullAccess && provider(choice.providerId)?.needsFullAccess !== false);
+  const leads = spec.thread ? boss && [line("boss", boss.providerId, boss.choice, !!boss.choice?.fullAccess)]
+    : [spec.boss ? chosen("boss", spec.boss) : `${roleNames.boss}: Claude Code, default model`];
+  return [...leads ?? [], chosen("builder", spec.builder ?? settings.builder), chosen("reviewer", spec.reviewer ?? settings.reviewer)];
 }
 
 /** The model of each review, when they were not all the same. A review from before Ting kept it is left out. */

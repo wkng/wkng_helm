@@ -1,17 +1,17 @@
 import { z } from "zod";
 import { cliCommand, experimental_BbHttpError, type BbPluginApi } from "@get-bb/plugin-sdk";
 import { builderEffort as nextEffort, effort, effortGuidance, efforts } from "./effort.ts";
-import { approvedSpecialists, resolveSpecialists, selectionGuidance, specialistNames, type SpecialistConfig, type WorkerSkills } from "./execution-skills.ts";
+import { approvedSpecialists, resolveSpecialists, commandInput, selectionGuidance, specialistNames, type SpecialistConfig, type WorkerSkills } from "./execution-skills.ts";
 import { changedSince, specManager, type Headline, type Plan as ManagedPlan } from "./spec-manager.ts";
 import { approval, bugSources, canSync, createBacklog, inRepository, isMerged, migrations, runId, severities, type ChangeRequest, type OldRun, type PullChecks, type StoredTicket, type TicketRequest } from "./backlog.ts";
 import { readChecks } from "./checks.ts";
 import { evidenceChoice, evidenceConfirmed, sendable, type Evidence, type EvidenceResult, type SpecEvidence } from "./evidence-model.ts";
-import { asks, canRequestChanges, isFix, isMergedSpec, isPaused, mergeHeldBy, pullForUser, pullNeedsUser, pullsToFix, specState, standing, ticketForUser, ticketState, finalReviewerLine, waitingLine, workerLine, type Column, type PullFact, type SpecFacts } from "./states.ts";
+import { asks, canRequestChanges, isFix, isMergedSpec, isPaused, mergeHeldBy, pullForUser, pullNeedsUser, pullsToFix, specState, standing, ticketForUser, ticketState, finalReviewerLine, formerBossLine, waitingLine, workerLine, type Column, type PullFact, type SpecFacts } from "./states.ts";
 import { createFinalReviews, type FinalReviewer } from "./final-review.ts";
 import { openSpecPull, readSpecPull, openPlanningDraft } from "./shared-pr.ts";
 import { ticketStack } from "./stack.ts";
 import { changeRequests, inspectPull, pullState, type Review } from "./ticket-sync.ts";
-import { modelChoice, needsFullAccess, requireAllowed, requireModel, type ModelChoice, type ModelSettings, type Role } from "./model-choice.ts";
+import { execution, modelChoice, needsFullAccess, requireAllowed, requireModel, roleNames, type ModelChoice, type ModelSettings, type Place, type Role, type SpecRole } from "./model-choice.ts";
 import { isLow, lowest, resetTime, type TokenReader } from "./tokens.ts";
 import { createGitHub, githubAnswers } from "./github.ts";
 import { createGit, requireSpecBranch, fetchBranch, fetchPull, githubRepository, originUrl } from "./git.ts";
@@ -21,13 +21,15 @@ import { draftTag, type ChangesOfSpec, type ChangesOfTicket, type Moved, type Tr
 import type { Job } from "./run-queue.ts";
 import type { CarryOn, PublicationStore, SpecPr } from "./ting.ts";
 import { bugsIn, canGoOn, passedChange, phaseSince, questionOf, requestedChanges, type RunRecord, type RunTicket } from "./run-record.ts";
+import { grillSkill } from "./drafts.ts";
 import { importScratch } from "./scratch.ts";
 import { scratchSource } from "./scratch-source.ts";
 import { createSuggestions } from "./suggestion.ts";
 import { createStats, formatStats } from "./stats.ts";
 import type { SessionLogs } from "./usage-log.ts";
-import { PROVIDER, planningGrill, planningStep, type GrillSkill } from "./skill-thread.ts";
+import { DEFAULT_GRILL, PROVIDER, planningGrill, planningStep, takeOverPrompt, type GrillSkill, type PlanningSkill } from "./skill-thread.ts";
 import { ghToken } from "./trackers.ts";
+import { ANSWER_EVENTS, waitStarted } from "./worker-status.ts";
 
 /** What the user decided about each comment they saw. `ticket` is null for one they left out. */
 const commentChoices = z.object({ id: z.number(), url: z.string(), choices: z.array(z.object({ key: z.string(), ticket: z.number().nullable() })) });
@@ -35,8 +37,13 @@ export type CommentChoices = z.infer<typeof commentChoices>;
 const changesWanted = z.object({ id: z.number(), revision: z.number(), note: z.string().max(10_000) });
 export type ChangesWanted = z.infer<typeof changesWanted>;
 /** A role that is left out keeps its choice. Null follows the settings again. */
-const modelsWanted = z.object({ id: z.number(), builder: modelChoice.nullable().optional(), reviewer: modelChoice.nullable().optional() });
+const roles = z.object({ boss: modelChoice.nullable().optional(), builder: modelChoice.nullable().optional(), reviewer: modelChoice.nullable().optional() });
+type Choices = z.infer<typeof roles>;
+/** `newThread`: the user confirmed that another provider for the boss starts a new thread. */
+const modelsWanted = roles.extend({ id: z.number(), newThread: z.literal(true).optional() });
 export type ModelsWanted = z.infer<typeof modelsWanted>;
+const newSpecWanted = roles.extend({ project: z.string().min(1), idea: z.string().trim().min(1).max(4000), skill: grillSkill });
+export type NewSpecWanted = z.infer<typeof newSpecWanted>;
 /** `tickets`: those that can take a comment. `waitsFor`: the ticket a comment belongs to, while that one is not Done. */
 export type Comments = { url: string; tickets: number[]; comments: { key: string; author: string; text: string; trusted: boolean; ticket: number | null; waitsFor: number | null }[] };
 
@@ -46,6 +53,8 @@ const fromUser = z.object({ initiator: z.literal("user"), senderThreadId: z.null
 /** Checks show up one by one after a push, so what passes sooner than this may not be all of them. */
 // shortcut: a check that first shows up later than this is missed until then; ask GitHub for the required checks if that happens.
 const SETTLE_MS = 2 * 60_000;
+/** How long a new boss can take to start before the old one keeps the spec. */
+const BOSS_START_MS = 90_000;
 
 export function reportStatus(t: StoredTicket, busy: boolean, run: Pick<RunRecord, "outcome" | "phase"> | null) {
   if (busy) return run?.phase === "queued" ? "Queued" : "Running";
@@ -67,6 +76,8 @@ export function backlogService(bb: BbPluginApi, ops: {
   modelSettings(): Promise<ModelSettings>;
   /** What a worker of this stage has to load on this provider. Throws when it lacks one of the skills. */
   workerSkills(project: string, stage: "implement" | "review", provider: { id: string; name: string }, specialists: string[]): Promise<WorkerSkills>;
+  /** The commands of these skills on the provider of a spec's boss. Throws when it lacks one. */
+  planningCommands(project: string, provider: { id: string; name: string }, skills: PlanningSkill[]): Promise<string[]>;
   capacity(): boolean;
   tokens: TokenReader;
   stopManaged(id: number, session: object): Promise<void>;
@@ -132,8 +143,8 @@ export function backlogService(bb: BbPluginApi, ops: {
     const source = (await bb.sdk.projects.get({ projectId: project })).sources.find(s => s.isDefault)!;
     return (await bb.sdk.environments.list({ projectId: project, hostId: source.hostId, path: source.path, status: "ready", limit: 1 }))[0]?.id ?? null;
   };
-  const adviceFor = (role: Role, specId: number) => {
-    const name = role === "builder" ? "Builder" : "Reviewer", where = `in Edit spec on S-${specId}.`;
+  const adviceFor = (role: SpecRole, specId: number) => {
+    const name = roleNames[role], where = `in Edit spec on S-${specId}.`;
     const model = `Choose another ${name} ${where}`;
     return { model, effort: model, access: `Confirm it for the ${name}, or choose another one, ${where}` };
   };
@@ -432,6 +443,8 @@ export function backlogService(bb: BbPluginApi, ops: {
   async function workerRow(thread: string): Promise<WorkerRow | null> {
     const reviewed = store.reviewedSpec(thread);
     if (reviewed !== null) return { spec: reviewed, ticket: null, line: finalReviewerLine, review: false };
+    const led = store.ledBefore(thread);
+    if (led) return { spec: led.id, ticket: null, line: formerBossLine, review: false };
     const work = stats.workOf(thread);
     if (!work) return null;
     const t = store.ticket(work.ticket);
@@ -1286,19 +1299,19 @@ export function backlogService(bb: BbPluginApi, ops: {
   });
 
   /** Full access only where the provider needs it, and then only with the user's yes. */
-  async function confirmed<T extends Partial<Record<Role, ModelChoice | null>>>(choice: T): Promise<T> {
-    if (!choice.builder && !choice.reviewer) return choice;
+  async function confirmed(choice: Choices): Promise<Choices> {
+    if (!Object.values(choice).some(Boolean)) return choice;
     const providers = await bb.sdk.providers.list({ signal: AbortSignal.timeout(20_000) });
-    const one = (role: Role) => {
+    const one = (role: SpecRole) => {
       const wanted = choice[role];
       const provider = wanted && providers.find(p => p.id === wanted.providerId);
       if (!wanted || !provider) return wanted; // the start checks it on the machine that does the work
       const { fullAccess, ...rest } = wanted;
       if (!needsFullAccess(provider)) return rest;
-      if (!fullAccess) throw Error(`${provider.displayName} only works with full access. Confirm that for the ${role === "builder" ? "Builder" : "Reviewer"} first.`);
+      if (!fullAccess) throw Error(`${provider.displayName} only works with full access. Confirm that for the ${roleNames[role]} first.`);
       return wanted;
     };
-    return { ...choice, ...(choice.builder && { builder: one("builder") }), ...(choice.reviewer && { reviewer: one("reviewer") }) };
+    return { boss: one("boss"), builder: one("builder"), reviewer: one("reviewer") };
   }
 
   // What work costs, and who does it, is the user's choice. Not a part of `saveSpec`, which agents can call.
@@ -1306,15 +1319,30 @@ export function backlogService(bb: BbPluginApi, ops: {
     if (!c.req.header("origin")) return Response.json({ error: "Only the Ting page can choose models." }, { status: 403 });
     const input = modelsWanted.safeParse(await c.req.json().catch(() => null));
     if (!input.success) return Response.json({ error: "Name the spec and a model for each role." }, { status: 400 });
-    const { id, ...choice } = input.data;
+    const { id, boss, newThread, ...choice } = input.data;
     if (!store.list().some(s => s.id === id)) return Response.json({ error: `S-${id} no longer exists.` }, { status: 409 });
     try {
-      store.chooseModels(id, await confirmed(choice));
+      const workers = await confirmed(choice);
+      if (boss !== undefined) await changeBoss(id, boss, !!newThread);
+      store.chooseModels(id, workers);
     } catch (error) {
       return Response.json({ error: error instanceof Error ? error.message : String(error) }, { status: 409 });
     }
     changed();
     return Response.json({});
+  });
+
+  // New idea without choices is the RPC method `newIdea`, which agents can call.
+  bb.http.route("POST", "/new-spec", async c => {
+    if (!c.req.header("origin")) return Response.json({ error: "Only the Ting page can choose models." }, { status: 403 });
+    const input = newSpecWanted.safeParse(await c.req.json().catch(() => null));
+    if (!input.success) return Response.json({ error: "Describe the idea in at most 4,000 characters, and choose a project." }, { status: 400 });
+    const { project, idea, skill, ...choice } = input.data;
+    try {
+      return Response.json(await newIdea(project, idea, skill, false, await confirmed(choice)));
+    } catch (error) {
+      return Response.json({ error: error instanceof Error ? error.message : String(error) }, { status: 409 });
+    }
   });
 
   // Like approval, only the user's own click on the page counts: until then no agent may get what someone wrote on GitHub.
@@ -1558,29 +1586,98 @@ export function backlogService(bb: BbPluginApi, ops: {
   }
 
   const starting = new Map<number, Promise<string>>();
-  async function start(id: number, project: string, skill?: GrillSkill) {
+  /** How the thread of a boss that the user chose starts, and what it calls this skill. It has to have every skill that planning needs. */
+  async function chosenBoss(id: number, boss: ModelChoice, place: Place, skill: GrillSkill) {
+    const choice = await requireModel(bb, place, boss, adviceFor("boss", id));
+    const [invoke] = await ops.planningCommands(place.projectId, { id: choice.providerId, name: await providerName(place.projectId, choice.providerId) }, [skill, "to-spec", "to-tickets"]);
+    return { works: execution(choice), invoke };
+  }
+  async function start(id: number, project: string, skill: GrillSkill = DEFAULT_GRILL) {
     const spec = store.spec(id);
     if (spec.thread) return spec.thread;
     project = spec.planningProject ?? project;
     const source = (await bb.sdk.projects.get({ projectId: project })).sources.find(s => s.isDefault);
     if (!source) throw new Error("Choose a planning project with a checkout.");
+    const { works, invoke } = spec.boss ? await chosenBoss(id, spec.boss, { hostId: source.hostId, projectId: project }, skill)
+      : { works: { providerId: PROVIDER, permissionMode: "auto" as const }, invoke: undefined };
     const thread = await bb.sdk.threads.spawn({
-      projectId: project, providerId: PROVIDER, permissionMode: "auto",
+      projectId: project, ...works,
       environment: { type: "host", hostId: source.hostId, workspace: { type: "managed-worktree", baseBranch: { kind: "default" } } },
       title: `Plan S-${id} · ${spec.title.slice(0, 60)}`,
-      prompt: `${planningGrill(skill)}
-This thread owns Ting S-${id}. Use bb wkng-ting show-plan to read it. Keep specs and tickets in Ting even if this repository uses another tracker. Do not commit during grilling. Never push or create issues directly. At spec approval Ting can publish an approved documentation commit.
+      input: commandInput(`${planningGrill(skill, invoke)}
+This thread owns Ting S-${id}. You lead the spec and do not build it: Ting starts the builders and reviewers. Use bb wkng-ting show-plan to read it. Keep specs and tickets in Ting even if this repository uses another tracker. Do not commit during grilling. Never push or create issues directly. At spec approval Ting can publish an approved documentation commit.
 ${spec.strategy === "stacked" ? "Ting opens one spec PR per repository and gives each ticket its own PR into it, one at a time. Keep tickets independently reviewable and identify sequential dependencies." : ""}
 
 ${spec.title}
-${spec.body}`,
+${spec.body}`),
     });
     const threadId = String(thread.id);
     store.attach(id, threadId, project);
     bb.rpc.experimental_invalidate([...draftTag({ threadId }), "backlog"]);
     return threadId;
   }
+  /** Specs whose boss is changing. */
+  const changing = new Set<number>();
+  function requireSameBoss(id: number) {
+    if (changing.has(id)) throw Error(`The Boss of S-${id} is changing. Try again in a moment.`);
+  }
+  /** Until there is a thread, the boss is only a choice. From then on it is that thread, whose provider bb can't change. */
+  async function changeBoss(id: number, boss: ModelChoice | null, newThread: boolean) {
+    requireSameBoss(id);
+    const { thread } = store.spec(id);
+    if (starting.has(id) || changing.has(id) || publishing.has(id) || (thread && dispatching.has(thread))) throw Error(`The thread of S-${id} is busy with a planning step. Try again in a moment.`);
+    changing.add(id);
+    try {
+      if (!thread) return store.chooseModels(id, await confirmed({ boss }));
+      if (!boss) throw Error("Choose a provider and a model for the Boss.");
+      const old = await bb.sdk.threads.get({ threadId: thread });
+      if (old.providerId === boss.providerId) return await changeModel(id, thread, boss);
+      if (!newThread) throw Error("Another provider for the Boss needs a new thread, and the conversation does not come along. Confirm that first.");
+      await takeOver(id, thread, old, (await confirmed({ boss })).boss!);
+    } finally {
+      changing.delete(id);
+    }
+  }
+  /** bb checks the model and the effort. The thread keeps the access it has. */
+  async function changeModel(id: number, thread: string, boss: ModelChoice) {
+    const { model, reasoningLevel, serviceTier } = boss;
+    const now = await bb.sdk.threads.defaultExecutionOptions({ threadId: thread });
+    if (serviceTier && serviceTier !== (now?.serviceTier ?? "default")) throw Error("Ting can't change the service tier of a Boss that already has a thread. Choose it in its thread.");
+    await bb.sdk.threads.update({ threadId: thread, model, reasoningLevel });
+    store.chooseModels(id, { boss });
+    bb.rpc.experimental_invalidate(draftTag({ threadId: thread }));
+  }
+  /** The old boss keeps the spec until the new thread is at work. */
+  async function takeOver(id: number, from: string, old: { projectId: string; environmentId: string | null }, boss: ModelChoice) {
+    const project = old.projectId;
+    const env = old.environmentId ? await bb.sdk.environments.get({ environmentId: old.environmentId }) : null;
+    // Agreed glossary and ADR changes can be only there.
+    const kept = env?.status === "ready" ? env : null;
+    const hostId = kept?.hostId ?? await hostOf(project);
+    const { works } = await chosenBoss(id, boss, { hostId, projectId: project }, DEFAULT_GRILL);
+    const refuse = (error: unknown): never => {
+      throw Error(`The new Boss did not start, so S-${id} keeps the one it has. ${error instanceof Error ? error.message : String(error)}`);
+    };
+    const { id: made } = await bb.sdk.threads.spawn({
+      projectId: project, ...works, title: `Lead S-${id} · ${store.spec(id).title.slice(0, 60)}`, prompt: takeOverPrompt(id),
+      environment: kept ? { type: "reuse", environmentId: kept.id } : { type: "host", hostId, workspace: { type: "managed-worktree", baseBranch: { kind: "default" } } },
+    }).catch(refuse);
+    const to = String(made);
+    try {
+      await waitStarted({
+        get: () => bb.sdk.threads.get({ threadId: to }),
+        answered: async () => (await bb.sdk.threads.events.list({ threadId: to, order: "asc", limit: "1", types: ANSWER_EVENTS })).length > 0,
+      }, BOSS_START_MS);
+      store.handOver(id, from, to, boss);
+    } catch (error) {
+      await bb.sdk.threads.stop({ threadId: to }).then(() => bb.sdk.threads.archive({ threadId: to })).catch(reason => bb.log.warn(`Could not end ${to}: ${reason}`));
+      refuse(error);
+    }
+    bb.rpc.experimental_invalidate([from, to].flatMap(threadId => draftTag({ threadId })));
+  }
+
   function planSpec({ id, project, skill }: { id: number; project: string; skill?: GrillSkill }) {
+    requireSameBoss(id);
     const existing = starting.get(id);
     if (existing) return existing;
     const task = start(id, project, skill).finally(() => starting.delete(id));
@@ -1588,11 +1685,22 @@ ${spec.body}`,
     return task;
   }
 
+  async function newIdea(project: string, idea: string, skill: GrillSkill, stacked = false, choice: Choices = {}) {
+    const spec = saveSpec({ strategy: stacked ? "stacked" : "single", title: idea.trim().split("\n")[0].slice(0, 200), body: idea, planningProject: project }, "idea");
+    store.chooseModels(spec.id, choice);
+    try {
+      return { threadId: await planSpec({ id: spec.id, project, skill }) };
+    } catch (error) {
+      throw new Error(`Saved S-${spec.id} in Drafts. Open it to resume planning. ${error instanceof Error ? error.message : String(error)}`);
+    }
+  }
+
   const dispatching = new Set<string>();
   async function planStep({ threadId, id, revision, step }: {
     threadId: string; id: number; revision: number; step: "to-spec" | "to-tickets";
   }) {
     if (dispatching.has(threadId)) throw new Error("Already sending a planning command.");
+    requireSameBoss(id);
     dispatching.add(threadId);
     try {
       const thread = await bb.sdk.threads.get({ threadId });
@@ -1600,8 +1708,9 @@ ${spec.body}`,
       const link = store.linkedPlan(threadId);
       if (!link || link.id !== id || link.revision !== revision || link.next !== step)
         throw new Error("The shared plan changed. Reopen it in Ting.");
-      await bb.sdk.threads.send({ threadId, mode: "auto",
-        input: [{ type: "text", text: planningStep(step, id, thread.providerId), mentions: [] }] });
+      const [invoke] = thread.providerId === PROVIDER ? []
+        : await ops.planningCommands(thread.projectId, { id: thread.providerId, name: await providerName(thread.projectId, thread.providerId) }, [step]);
+      await bb.sdk.threads.send({ threadId, mode: "auto", input: commandInput(planningStep(step, id, invoke)) });
       return null;
     } finally {
       dispatching.delete(threadId);
@@ -1618,6 +1727,7 @@ ${spec.body}`,
     if (spec.docsPr) throw new Error(`Planning docs already published at ${spec.docsPr}`);
     if (!/^[a-f0-9]{40}$/.test(commit)) throw new Error("Provide the full planning commit SHA.");
     if (publishing.has(spec.id)) throw new Error("Already publishing planning docs.");
+    requireSameBoss(spec.id);
     publishing.add(spec.id);
     try {
       const pending = store.recordDocs(spec.id, revision, commit, null);
@@ -1685,6 +1795,7 @@ ${spec.body}`,
       options: { ticket: { type: "integer", required: true, min: 1, max: 1000000000, description: "Ticket number" } },
       async run({ options }, ctx) {
         if (!ctx.threadId) throw Error("Run from a Ting implementation or spec thread.");
+        store.requireNoOtherBoss(ctx.threadId, store.ticket(options.ticket).spec);
         return { exitCode: 0, stdout: await syncTicket({ id: options.ticket }, ctx.threadId) };
       },
     }),
@@ -1712,7 +1823,8 @@ ${spec.body}`,
         project: { type: "string", required: true, description: "Implementation project ID" },
         notes: { type: "string", required: true, description: "Recovery instructions for the new worker" },
       },
-      async run({ options }) {
+      async run({ options }, ctx) {
+        store.requireNoOtherBoss(ctx.threadId, options.spec);
         await runByHand({ id: options.ticket, revision: options.revision, retry: options });
         return { exitCode: 0, stdout: `Queued S-${options.spec}/T-${options.ticket}` };
       },
@@ -1725,7 +1837,8 @@ ${spec.body}`,
         project: { type: "string", required: true, description: "Implementation project ID" },
         url: { type: "string", required: true, description: "Full GitHub PR URL" },
       },
-      async run({ options }) {
+      async run({ options }, ctx) {
+        store.requireNoOtherBoss(ctx.threadId, options.spec);
         const link = await linkSpecPr({ ...options, id: options.spec });
         return { exitCode: 0, stdout: `S-${link.spec} · ${link.repository}#${link.number} · ${link.branch} → ${link.base} · ${link.anchor}` };
       },
@@ -1857,7 +1970,8 @@ ${spec.body}`,
         title: { type: "string", required: true, description: "Ticket title" },
         body: { type: "string", required: true, description: "Ticket text" },
       },
-      async run({ options }) {
+      async run({ options }, ctx) {
+        store.requireNoOtherBoss(ctx.threadId, options.spec);
         const spec = store.spec(options.spec);
         // The first ticket ends planning, so a suggestion must not hide Write spec or Make tickets.
         if (spec.thread && store.linkedPlan(spec.thread)?.next)
@@ -1885,8 +1999,9 @@ ${spec.body}`,
         severity: { type: "string", required: true, description: "serious (data loss, security or a broken main flow) or normal" },
         proof: { type: "string", required: true, description: "A failing test or steps to reproduce" },
       },
-      async run({ options }) {
+      async run({ options }, ctx) {
         const t = store.ticket(options.ticket);
+        store.requireNoOtherBoss(ctx.threadId, t.spec);
         const source = z.enum(bugSources).safeParse(options.source), severity = z.enum(severities).safeParse(options.severity);
         if (!source.success) throw Error(`Choose a source: ${bugSources.join(", ")}.`);
         if (!severity.success) throw Error("Choose serious or normal.");
@@ -1912,6 +2027,12 @@ ${spec.body}`,
         const providers = await bb.sdk.providers.list(hostId ? { hostId, signal: AbortSignal.timeout(20_000) } : { signal: AbortSignal.timeout(20_000) });
         return { ...await ops.modelSettings(), hostId, environmentId: project && await environmentOf(project),
           providers: providers.map(p => ({ id: p.id, name: p.displayName, needsFullAccess: needsFullAccess(p) })) };
+      },
+      /** What the thread of a spec works with, as bb has it now. The user can also change its model in the thread itself. */
+      async boss({ thread }: { thread: string }) {
+        const [{ providerId }, now] = await Promise.all([bb.sdk.threads.get({ threadId: thread }), bb.sdk.threads.defaultExecutionOptions({ threadId: thread })]);
+        return { providerId, choice: now && { providerId, model: now.model, reasoningLevel: now.reasoningLevel,
+          ...(now.serviceTier !== "default" && { serviceTier: now.serviceTier }), ...(now.permissionMode === "full" && { fullAccess: true as const }) } };
       },
       /** Returns the new spec, which waits for the user's approval. */
       async acceptSuggestion({ id }: { id: number }) {
@@ -1965,13 +2086,8 @@ ${spec.body}`,
       return store.codePull(t, repository);
     },
     commands, stats, passed: store.passed, changesOfTicket, changesOfSpec, publication, linkedPlan: store.linkedPlan, workerRow,
-    async newIdea(project: string, idea: string, skill: GrillSkill, stacked = false) {
-      const spec = saveSpec({ strategy: stacked ? "stacked" : "single", title: idea.trim().split("\n")[0].slice(0, 200), body: idea, planningProject: project }, "idea");
-      try {
-        return { threadId: await start(spec.id, project, skill) };
-      } catch (error) {
-        throw new Error(`Saved S-${spec.id} in Drafts. Open it to resume planning. ${error instanceof Error ? error.message : String(error)}`);
-      }
-    },
+    newIdea, requireNoOtherBoss: store.requireNoOtherBoss,
+    /** The thread that leads the ticket's spec now, for the workers that start under it. */
+    specThread: (ticket: number) => store.spec(store.ticket(ticket).spec).thread,
   };
 }
