@@ -160,7 +160,8 @@ function List({ specs, projects, open }: { specs: Spec[]; projects: Projects; op
 
 /** `closed`: the user has to open the group. */
 function ListGroup({ group, folded, closed, specs, projects, open }: ReturnType<typeof groupSpecs<Spec>>[number] & { closed: boolean; projects: Projects; open: Open }) {
-  const [unfolded, setUnfolded] = useState(!closed);
+  const [opened, setOpened] = useState(false);
+  const unfolded = !closed || opened;
   const id = useId();
   const title = <><StateIcon name={group} /><span className="font-semibold">{group}</span> <span className={secondary}>{specs.length}</span></>;
   const line = "flex items-center gap-2 text-sm leading-5 max-md:text-[15px] max-md:leading-5.5";
@@ -168,7 +169,7 @@ function ListGroup({ group, folded, closed, specs, projects, open }: ReturnType<
     <section aria-labelledby={id}>
       <h2 id={id} className={cn("pb-2.5", unfolded ? "max-md:pb-2" : "max-md:pb-0")}>
         {closed ? (
-          <button type="button" aria-expanded={unfolded} onClick={() => setUnfolded(!unfolded)} className={cn(line, "rounded-sm", focus)}>
+          <button type="button" aria-expanded={unfolded} onClick={() => setOpened(!opened)} className={cn(line, "rounded-sm", focus)}>
             {title}
             <Glyph d={unfolded ? "M3.5 5.5L7 9l3.5-3.5" : "M5.5 3.5L9 7l-3.5 3.5"} />
           </button>

@@ -14,8 +14,7 @@ import { usePhone } from "./phone";
 const phoneBox = "min-h-30 w-full resize-none rounded-lg border border-input bg-popover p-3.5 text-[16px] leading-5.5 outline-none [field-sizing:content] focus-visible:border-ring";
 
 /** Its button is at the bottom of the page, with `form="answer"`. */
-export function AnswerBox({ send }: { send(answer: string): void }) {
-  const [answer, setAnswer] = useState("");
+export function AnswerBox({ answer, setAnswer, send }: { answer: string; setAnswer(answer: string): void; send(answer: string): void }) {
   return (
     <form id="answer" onSubmit={e => { e.preventDefault(); if (answer.trim()) send(answer.trim()); }}>
       <textarea aria-label="Your answer" required maxLength={10_000} value={answer} onChange={e => setAnswer(e.target.value)} className={phoneBox} />
@@ -23,8 +22,7 @@ export function AnswerBox({ send }: { send(answer: string): void }) {
   );
 }
 
-export function RequestChanges({ spec, busy, cancel, send }: { spec: Spec; busy: boolean; cancel(): void; send(note: string): void }) {
-  const [note, setNote] = useState("");
+export function RequestChanges({ spec, busy, note, setNote, cancel, send }: { spec: Spec; busy: boolean; note: string; setNote(note: string): void; cancel(): void; send(note: string): void }) {
   const next = isPaused({ tickets: spec.tickets, session: spec.manager }) ? "Goes back to Ready. It starts when you resume the spec." : "Goes back to Running, then gets reviewed again.";
   const field = { autoFocus: true, required: true, maxLength: 10_000, value: note, onChange: (e: ChangeEvent<HTMLTextAreaElement>) => setNote(e.target.value) };
   // The buttons are at the bottom of the page.

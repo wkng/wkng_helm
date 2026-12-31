@@ -574,7 +574,7 @@ export function phoneSpecLine(spec: Spec, line: string) {
   const asked = spec.tickets.flatMap(t => asks(t) ?? []);
   const [pull, ...others] = openPulls(spec);
   if (spec.state.state === "Needs you" && asked.length === 1) return asked[0]!.text;
-  if (spec.state.state === "Ready to merge" && pull && !others.length) return `All checks pass · PR #${pull.number}`;
+  if (spec.state.state === "Ready to merge" && pull?.total && !others.length) return `All checks pass · PR #${pull.number}`;
   return withoutNumbers(line);
 }
 

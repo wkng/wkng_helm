@@ -486,6 +486,7 @@ test("a spec's line on a phone is its question, or that it can be merged", () =>
   assert.equal(phoneSpecLine(spec({ tickets: [done(1), asking(2)] }), "T-2 asks a question"), "Which date?");
   assert.equal(phoneSpecLine(spec({ tickets: [asking(1), asking(2)] }), "2 questions"), "2 questions");
   assert.equal(phoneSpecLine(spec({ tickets: finished, finalReview: "passed" }), "Ready"), "All checks pass · PR #55");
+  assert.equal(phoneSpecLine(spec({ tickets: finished, finalReview: "passed", pulls: [pull({ total: null })] }), "PR #55 is ready to merge"), "PR #55 is ready to merge");
   assert.equal(phoneSpecLine(spec({ tickets: [writing(1)] }), "Building T-1 “Ticket 1”"), "Building “Ticket 1”");
 });
 

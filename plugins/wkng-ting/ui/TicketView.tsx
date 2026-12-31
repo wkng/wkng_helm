@@ -43,7 +43,7 @@ export function TicketView({ id, view, ...page }: Props & { id: string; view: Vi
   if (view === "evidence" && t.project) return <TicketEvidence t={t} alert={page.alert} input={{ project: t.project, spec: `S-${page.spec.id}`, ticket: id }} toTicket={() => toView(null)} />;
   return view && view !== "evidence" && view !== "request" && t.project
     ? <TodaysView {...page} t={t} input={{ project: t.project, spec: `S-${page.spec.id}`, ticket: id }} view={view} toTicket={() => toView(null)} />
-    : <TicketPage {...page} t={t} requesting={view === "request"} toSpec={toSpec} toView={toView} />;
+    : <TicketPage key={t.id} {...page} t={t} requesting={view === "request"} toSpec={toSpec} toView={toView} />;
 }
 
 function TicketPage({ spec, project, projects, alert, t, requesting, toSpec, toView }: Props & { t: Ticket; requesting: boolean; toSpec(): void; toView(view: View | null): void }) {
@@ -59,6 +59,10 @@ function TicketPage({ spec, project, projects, alert, t, requesting, toSpec, toV
   /** The question that the user answered here. It shows until the ticket goes on. */
   const [answered, setAnswered] = useState<string | null>(null);
   const question = `${t.run?.since} ${asks(t)?.text}`;
+  // What the user types is kept here, because turning a phone replaces everything inside the frame.
+  const [draft, setDraft] = useState({ question, answer: "" });
+  const [note, setNote] = useState("");
+  if (!requesting && note) setNote("");
   const canRequest = canRequestChanges(spec, spec.pullRequests, t);
   useReturnFocus(open !== null, more);
   useReturnFocus(requesting && canRequest, more);
@@ -149,7 +153,7 @@ function TicketPage({ spec, project, projects, alert, t, requesting, toSpec, toV
     </section>
   );
   const code = files && <LinkRow label={files.label} note={`${files.files} ${files.files === 1 ? "file" : "files"}`} open={() => toView("code")} />;
-  const form = requesting && canRequest && <RequestChanges spec={spec} busy={work.busy} cancel={() => toView(null)} send={note => void work.requestChanges(t, note, () => toView(null))} />;
+  const form = requesting && canRequest && <RequestChanges spec={spec} busy={work.busy} note={note} setNote={setNote} cancel={() => toView(null)} send={note => void work.requestChanges(t, note, () => toView(null))} />;
   const menu = <MoreMenu items={items} trigger={more} />;
   /** Fields and their buttons are apart on a phone, so that the buttons stay above the keyboard. */
   const submit = (form: string, label: string) => <button key={label} type="submit" form={form} disabled={work.busy} className={buttonLook(true)}>{label}</button>;
@@ -174,7 +178,7 @@ function TicketPage({ spec, project, projects, alert, t, requesting, toSpec, toV
       {phone ? <>
         {form}{why}
         {canAnswer(spec, t) && (answered === question ? <p role="status" className={cn("text-[15px] leading-5.5", secondary)}>Answer sent. The ticket goes on by itself.</p>
-          : <AnswerBox send={text => void work.attempt(async () => {
+          : <AnswerBox answer={draft.question === question ? draft.answer : ""} setAnswer={answer => setDraft({ question, answer })} send={text => void work.attempt(async () => {
             await sdk.threads.send({ threadId: t.run!.thread!, mode: "auto", input: [{ type: "text", text, mentions: [] }] });
             setAnswered(question);
           })} />)}

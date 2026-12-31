@@ -93,12 +93,13 @@ function ProjectPage({ project, route }: { project: Project; route: Route & { pr
 
   // With no tracker yet there are no specs to go back to: settings is the page until one is saved.
   if (!project.tracker || route.settings) {
-    if (phone) return <ForDesktop title="Project settings" back={<Back label="Specs" onClick={() => navigate.toPluginPanel(PANEL_PATH, { subPath: "" })} />} />;
+    const notice = phone && <ForDesktop title="Project settings" back={<Back label="Specs" onClick={() => navigate.toPluginPanel(PANEL_PATH, { subPath: "" })} />} />;
     const skills = !!project.tracker && !!route.skills;
     return <>
-      {/* Stays behind the skills page, so what is not saved yet is still there on the way back. */}
-      <div className={skills ? "hidden" : "h-full"}><SettingsPage project={project} onDone={skills ? undefined : toSpecs} /></div>
-      {skills && <SkillsPage project={project} onBack={toSettings} />}
+      {notice}
+      {/* Stays behind the skills page and the notice on a phone, so what is not saved yet is still there on the way back. */}
+      <div className={skills || phone ? "hidden" : "h-full"}><SettingsPage project={project} onDone={skills || phone ? undefined : toSpecs} /></div>
+      {skills && !phone && <SkillsPage project={project} onBack={toSettings} />}
     </>;
   }
   if (route.spec === null) {
