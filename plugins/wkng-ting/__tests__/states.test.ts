@@ -75,6 +75,8 @@ const table: [name: string, facts: Partial<SpecFacts>, state: string, line: stri
   ["changes requested on GitHub, with everything else in order", { tickets: allDone, pulls: [pull({ changesRequested: true })], finalReview: "passed" }, "Needs you", "Changes requested on PR #55"],
   ["changes requested before a failed check is fixed", { tickets: allDone, pulls: [pull({ changesRequested: true, checks: "failing" })], finalReview: "passed" }, "Needs you", "Changes requested on PR #55"],
   ["changes requested while the rest continues", { tickets: [done(1), writing(2)], pulls: [pull({ changesRequested: true })] }, "Needs you", "Changes requested on PR #55"],
+  ["changes requested on the planning PR of a plan nobody approved", { approved: false, pulls: [pull({ changesRequested: true })] }, "Waiting for approval", "Approve the plan to start"],
+  ["changes requested on a PR that finished tickets do not name", { tickets: [done(1, { pr: null, unmerged: null })], pulls: [pull({ changesRequested: true })] }, "Needs you", "Changes requested on PR #55"],
   ["a merged pull request with requested changes left", { tickets: allDone, pulls: [pull({ state: "merged", changesRequested: true })] }, "Merged", "Merged"],
   ["all Done, before the final review", { tickets: allDone, pulls: [pull()] }, "Final review", /2 tickets/],
   ["the final review runs", { tickets: allDone, pulls: [pull({ checks: "pending" })], finalReview: "running" }, "Final review", "Checking that the 2 tickets work together"],

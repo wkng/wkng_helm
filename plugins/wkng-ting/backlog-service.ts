@@ -829,7 +829,9 @@ export function backlogService(bb: BbPluginApi, ops: {
     const checkSpecSlot = (spec: number) => answered || checkSlot(spec);
     checkSpecSlot(store.ticket(id).spec);
     const assigned = store.ticket(id).project;
-    const { project, specThread: planner } = store.prepareRun(id, assigned && await repositoryOf(assigned));
+    // What a restart cut off had started, so a ticket it builds on may have been sent back since.
+    const prepare = cutOff ? store.prepareTarget : store.prepareRun;
+    const { project, specThread: planner } = prepare(id, assigned && await repositoryOf(assigned));
     if (store.ticket(id).revision !== revision) throw new Error("Ticket changed. Reload before running.");
     if (retry) {
       const t = store.ticket(id);
@@ -853,7 +855,7 @@ export function backlogService(bb: BbPluginApi, ops: {
         }
       }
     }
-    const { ticket, specThread } = store.prepareRun(id, code.repository);
+    const { ticket, specThread } = prepare(id, code.repository);
     const current = store.ticket(id);
     if (current.revision !== revision) throw new Error("Ticket changed. Reload before running.");
     if (current.pr && !current.pr.toLowerCase().startsWith(`https://github.com/${code.repository.toLowerCase()}/pull/`)) {

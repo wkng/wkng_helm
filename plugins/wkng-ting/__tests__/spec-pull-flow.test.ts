@@ -2830,6 +2830,34 @@ test("changes requested on a paused spec start when it is resumed, and on a fini
   assert.equal((await g.board()).state.state, "Running");
 });
 
+test("a restart leaves changes requested on a paused spec waiting", async t => {
+  const f = await planned(t);
+  await f.start();
+  await f.queued(1);
+  await f.control("pause");
+  f.pass();
+  await requestChanges(f, f.a);
+  await f.restart();
+  await f.settle();
+  assert.deepEqual([f.jobs.map(j => j.ticket), (await f.board()).state.line], [["T-1"], "You paused it"]);
+});
+
+test("a restart goes on with the ticket that was being built, not with the changes that wait for its place", async t => {
+  const f = await planned(t);
+  await f.start();
+  await f.queued(1);
+  f.pass();
+  await f.reconcile();
+  await f.queued(2);
+  await requestChanges(f, f.a);
+  await f.restart();
+  assert.deepEqual(await f.queued(3), ["T-1", "T-2", "T-2"]);
+  f.pass();
+  await f.reconcile();
+  assert.deepEqual(await f.queued(4), ["T-1", "T-2", "T-2", "T-1"]);
+  assert.equal((await f.board()).state.state, "Running");
+});
+
 test("a ticket with changes requested is not Done again when its run fails and the checks pass", async t => {
   const f = await single(t);
   f.hub.checks(100, FAILED);

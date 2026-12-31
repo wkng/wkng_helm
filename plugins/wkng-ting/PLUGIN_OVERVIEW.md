@@ -292,7 +292,7 @@ say which tickets they leave out. Within about five minutes of starting, Ting fi
 **Request changes** on a Done ticket sends it back with your note. It continues from the spec's latest code, is reviewed and becomes Done again,
 and then the final review and the checks run again. Tickets that depend on it stay Done. A merged spec doesn't offer it.
 
-When someone requests changes on the spec's PR, the spec shows as Needs you with the comments. Leave out the ones you don't want,
+When someone requests changes on the spec's PR and it has a ticket's work in it, the spec shows as Needs you with the comments. Leave out the ones you don't want,
 change which ticket each goes to, and choose **Fix these**. No comment reaches an agent before that, and then it is marked as untrusted. Comments from people
 who can't write to the repository are shown but never sent. The request stays open until you choose **Fix these**, the same person approves or
 dismisses it, or someone trusted approves a newer commit. In a spec with one PR per ticket, requested changes hold up the ticket instead.

@@ -316,7 +316,8 @@ function decide(facts: SpecFacts): StateOfSpec & { pull?: string; ticket?: numbe
   if (facts.reworded && !finished) return { state: "Needs you", line: "The spec changed after you approved it" };
   const closed = open.find(p => p.state === "closed");
   if (closed) return { state: "Needs you", line: `PR #${closed.number} was closed without a merge`, pull: closed.url };
-  const requested = open.find(p => p.changesRequested);
+  // On a PR without any ticket's work, such as the one with the planning docs, there is nothing to send back yet.
+  const requested = open.find(p => p.changesRequested && (finished || tickets.some(t => t.pr?.toLowerCase() === p.url.toLowerCase())));
   if (requested) return { state: "Needs you", line: pullNeedsUser(requested)!, pull: requested.url };
   if (facts.finalReview === "turnedDown") return { state: "Needs you", line: "What the final review asked for was closed without a fix" };
   if (unfixed[0]) return { state: "Needs you", line: pullNeedsUser(unfixed[0])!, pull: unfixed[0].url };

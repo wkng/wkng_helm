@@ -558,7 +558,7 @@ export function createBacklog(db: Database, busy: (ticket: StoredTicket) => bool
     return run;
   }
   /** The same for a run that has started. A ticket it builds on can be sent back meanwhile, which leaves that one's code where it was. */
-  function prepareTarget(id: number, repository: string) {
+  function prepareTarget(id: number, repository: string | null) {
     const { after } = ticket(id);
     return after && requestOf(after) ? runInput(id) : prepareRun(id, repository);
   }
@@ -891,6 +891,7 @@ export function createBacklog(db: Database, busy: (ticket: StoredTicket) => bool
         if (!t || t.status !== "done" || busy(t) || t.pr?.toLowerCase() !== url || !sendBack(plan, t, { ...link, project: t.project! }, t.finding ?? null, oldRuns))
           throw new Error(`T-${id} can't be sent back anymore. Reload to see why.`);
         db.prepare("INSERT INTO ticket_requests(ticket,request) VALUES(?,?)").run(id, JSON.stringify(request));
+        launched.remove(id); // a restart must not take it for work that was cut off
       }
       // New code gets a new try at the checks. Until then this ticket does what the user asked for.
       saveFollowUp(pull, { handledReviews: [...pull.followUp.handledReviews, ...reviews], ...(requests.has(pull.followUp.fix?.ticket ?? 0) && { fix: null, told: null }) });
