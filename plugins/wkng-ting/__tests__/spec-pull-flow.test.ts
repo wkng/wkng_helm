@@ -172,6 +172,8 @@ function setup(t: TestContext) {
   let tokens: { left: number; resetsAt: string | null } | null = null;
   /** What Ting read last. Like the real reader, asking for it only starts a new read. */
   let lastRead = tokens as { left: number; resetsAt: string | null } | null;
+  /** The builder's provider each time something looked at the tokens left. */
+  const askedFor: string[] = [];
   const byProvider = (left: typeof tokens) => left ? [{ provider: "Claude Code", ...left }] : [];
   /** Evidence that Ting put on GitHub, as "<ticket> on #<PR>". Uploads for a ticket in `refused` fail. */
   const uploads: string[] = [], refused = new Set<string>();
@@ -247,7 +249,7 @@ function setup(t: TestContext) {
     capacity: () => queue?.hasRoom() ?? true, stopJob: async (project, t) => queue ? queue.stopJob(project, t) : stopWorker(),
     isBusy: (project, t) => queue?.isBusy(project, t) ?? t.ticket === busy, inLine: (project, t) => queue?.inLine(project, t) ?? false, startWaiting: async () => queue?.startWaiting(),
     token: async () => "token", logs: { claude: join(root, "logs"), codex: join(root, "codex") },
-    tokens: { known() { const last = lastRead; lastRead = tokens; return byProvider(last); }, read: async () => byProvider(lastRead = tokens) },
+    tokens: { known(_, chosen) { askedFor.push(chosen?.builder?.providerId ?? "settings"); const last = lastRead; lastRead = tokens; return byProvider(last); }, read: async (_, chosen) => { askedFor.push(chosen?.builder?.providerId ?? "settings"); return byProvider(lastRead = tokens); } },
     fetchBase: async (project, repository) => {
       const tip = (repository === "team/api" ? api : hub).refs.get("main")!;
       // The fake GitHub's own commits are only numbers, so no checkout can hold them.
@@ -357,7 +359,7 @@ function setup(t: TestContext) {
     assert.equal(finals.length, count);
     return finals.at(-1)!;
   }
-  return { personOnly, unlisted, providers, machine, allowSpecialists(...names: typeof specialists) { specialists = names; }, catalog, modelSettings, stopWorker, catalogFails(code: string | null) { catalogError = code ? { code } : null; }, get service() { return service; },
+  return { askedFor, personOnly, unlisted, providers, machine, allowSpecialists(...names: typeof specialists) { specialists = names; }, catalog, modelSettings, stopWorker, catalogFails(code: string | null) { catalogError = code ? { code } : null; }, get service() { return service; },
     root, uploads, refused, tokens(left: number | null, resetsAt: string | null = null) { tokens = left === null ? null : { left, resetsAt }; }, wake: () => service.wakeForTokens(),
     paths, reviewers, finals, settle, queued, logged, stopped, fetched, reviewerEdits() { edits = true; }, hub, api, db, records, pass, manyWorkers, ends, sent, pushes, jobs, work, board, ticket, approve, approvePlan, post,
     get handlers() { return service.handlers; }, get commands() { return service.commands; },
@@ -4697,6 +4699,29 @@ test("a builder on opencode goes on in its thread after an answer, a restart and
   await chooseModels(f, a.spec, { builder: { ...opencode, model: "claude-tiny", ...yes } });
   await f.run(a.id);
   assert.equal(f.jobs.at(-1)!.carryOn?.after, "retry");
+});
+
+test("tokens left are those of a builder that goes on, and of the chosen one once its thread is gone", async t => {
+  const f = setup(t);
+  const a = await (await f.shared())("First", "proj_web");
+  await chooseModels(f, a.spec, { builder: codex });
+  await f.run(a.id);
+  f.stopWorker({ implementer: { threadId: "thr_w", startedAt: "", startedWith: codex } });
+  await chooseModels(f, a.spec, { builder: null });
+  const asked = async (look: () => Promise<unknown>) => { f.askedFor.length = 0; await look(); return [...new Set(f.askedFor)]; };
+  assert.deepEqual(await asked(f.board), ["codex"]);
+  assert.deepEqual(await asked(() => f.run(a.id)), ["codex"]);
+  assert.equal(f.jobs.at(-1)!.carryOn?.after, "retry");
+  f.askedFor.length = 0;
+  f.jobs.at(-1)!.waits!([]);
+  assert.deepEqual(f.askedFor, ["codex"]);
+
+  // The other way round, and with a new builder.
+  f.stopWorker({ implementer: { threadId: "thr_w", startedAt: "", startedWith: claude("claude-big", "low") } });
+  await chooseModels(f, a.spec, { builder: codex });
+  assert.deepEqual(await asked(f.board), ["claude-code"]);
+  f.archived.add("thr_w");
+  assert.deepEqual(await asked(f.board), ["codex"]);
 });
 
 test("the final review runs on the spec's reviewer, with the access the user confirmed for it", async t => {

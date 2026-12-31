@@ -344,7 +344,7 @@ ticket, which waits for your approval. **No thanks** ends it. A spec never gets 
 - **Corrections:** how often you sent the ticket back with **Request changes** or **Fix these**. Unknown for tickets that were Done before Ting counted them.
 
 A number is unknown when any part of it is, for example when a log is gone or the thread ran on another machine than bb's server. Totals
-say which tickets they leave out. Within about five minutes of starting, Ting fills in older tickets whose logs still exist.
+say which tickets they leave out, and are unknown themselves when a thread on another provider than Claude Code can't be counted. Within about five minutes of starting, Ting fills in older tickets whose logs still exist.
 
 ### Changes to finished work
 

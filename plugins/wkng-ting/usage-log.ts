@@ -136,8 +136,8 @@ async function readCodex(root: string, sessions: string[]) {
         if (!model || input < 0) throw new UnreadableLog("A session log has a format Ting does not know.");
         messages.set(id, { id, at: line.timestamp, model, input, cacheRead, cacheWrite, output: u.output_tokens });
       }
-      // Older versions of Codex did not write any, and 0 would be wrong.
-      if (!records) throw new UnreadableLog("A session log has no token counts.");
+      // A sub-agent that never got a turn used nothing. Older versions of Codex did not write any, and then 0 would be wrong.
+      if (!records && (model || file === files[first])) throw new UnreadableLog("A session log has no token counts.");
     }
   }
   return messages;

@@ -79,10 +79,10 @@ function setup(t: TestContext) {
       appendFileSync(join(folder, `${agent ?? `session-${thread}`}.jsonl`), text);
     },
     /** The log of a Codex session. One of a sub-agent names the session that started it. */
-    codexLog(thread: string, agent: string | null, model: string, usage: { input: number; cached: number; output: number }[]) {
+    codexLog(thread: string, agent: string | null, model: string | null, usage: { input: number; cached: number; output: number }[]) {
       const own = agent ?? `session-${thread}`, session = `session-${thread}`, folder = join(codex, "sessions", "2026", "12", "30");
       mkdirSync(folder, { recursive: true });
-      const lines = [{ type: "session_meta", payload: { id: own, session_id: session } }, { type: "turn_context", payload: { model } },
+      const lines = [{ type: "session_meta", payload: { id: own, session_id: session } }, ...(model ? [{ type: "turn_context", payload: { model } }] : []),
         { type: "response_item", payload: { text: SECRET } },
         ...usage.map((u, i) => ({ type: "token_usage_record", timestamp: at(12), payload: { session_id: session, response_id: `${own}-${i}`, usage: { input_tokens: u.input, cached_input_tokens: u.cached, output_tokens: u.output } } }))];
       writeFileSync(join(folder, `rollout-2026-12-30T12-1${agent ? 1 : 0}-00-${own}.jsonl`), lines.map(x => JSON.stringify(x) + "\n").join(""));
@@ -252,6 +252,7 @@ test("a Codex review counts with its sub-agents", async t => {
   const f = await reviewedBy(t, "codex");
   f.codexLog("thr_r", null, "gpt-big", [{ input: 100, cached: 60, output: 5 }, { input: 200, cached: 200, output: 1 }]);
   f.codexLog("thr_r", "agent", "gpt-small", [{ input: 30, cached: 0, output: 2 }]);
+  f.codexLog("thr_r", "idle", null, []); // it never got a turn, so it used nothing
   await f.done(f.id);
   await f.sync();
   const { tickets: [ticket], total } = await f.stats();
@@ -260,12 +261,21 @@ test("a Codex review counts with its sub-agents", async t => {
   assert.ok(!JSON.stringify(f.db.prepare("SELECT * FROM thread_usage").all()).includes(SECRET));
 });
 
-test("a Codex log without token counts is unknown, not 0", async t => {
-  const f = await reviewedBy(t, "codex");
-  f.codexLog("thr_r", null, "gpt-big", []);
-  await f.done(f.id);
-  await f.sync();
-  assert.deepEqual([(await f.stats()).tickets[0]!.tokens, (await f.stats()).total.tokens], [null, null]);
+test("a Codex log without token counts is unknown, not 0, and so is the total with it", async t => {
+  for (const [model, agent] of [["gpt-big", null], [null, null], ["gpt-big", "agent"]] as const) {
+    const f = await reviewedBy(t, "codex");
+    if (agent) f.codexLog("thr_r", null, "gpt-big", [{ input: 5, cached: 0, output: 1 }]);
+    f.codexLog("thr_r", agent, model, []);
+    const other = (await f.handlers.saveTicket({ spec: 1, title: "On Claude Code", body: "", project: "proj_web", status: "ready" })).id;
+    f.save(other, { implementer: implementer("thr_o") });
+    f.turn("thr_o", 20, 25);
+    f.log("thr_o", line("o1", 21, [7, 0, 0, 0]));
+    for (const id of [f.id, other]) await f.done(id);
+    await f.sync();
+    const { tickets, total } = await f.stats();
+    assert.deepEqual(tickets.map(x => x.tokens?.weighted ?? null), [null, 7]);
+    assert.deepEqual([total.tokens, total.tokensUnknown], [null, [`T-${f.id}`]]);
+  }
 });
 
 test("a provider that keeps no numbers for a whole thread makes its part and every total unknown", async t => {

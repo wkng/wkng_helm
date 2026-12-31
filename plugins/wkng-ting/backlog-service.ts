@@ -183,12 +183,19 @@ export function backlogService(bb: BbPluginApi, ops: {
     }
     await newReviewer(t.id, project);
   }
-  /** What does the work in the ticket's spec, whose limits decide whether it has to wait for tokens. */
-  function chosenModels(t: Pick<StoredTicket, "spec">) {
-    const { builder, reviewer } = store.spec(t.spec);
+  /** What does the ticket's next work, whose limits decide whether it has to wait for tokens. `goesOn`: the run whose builder continues, and keeps its model. */
+  function workingModels(t: Pick<StoredTicket, "spec">, goesOn?: RunRecord) {
+    const { builder: chosen, reviewer } = store.spec(t.spec);
+    const builder = goesOn ? goesOn.implementer?.startedWith : chosen;
     return { ...(builder && { builder }), ...(reviewer && { reviewer }) };
   }
-  const tokensLeft = async (t: StoredTicket) => lowest(await ops.tokens.read(t.project!, chosenModels(t)));
+  /** The run whose builder does the ticket's next work, if that is not a new one. A thread bb can't show counts as gone, and the start reports that. */
+  async function goingOn(t: StoredTicket, run: RunRecord | null) {
+    if (busy(t)) return run?.implementer ? run : undefined;
+    return unfinished(t.project!, run).catch(() => undefined);
+  }
+  const tokensLeft = async (t: StoredTicket, goesOn?: RunRecord) => lowest(await ops.tokens.read(t.project!, workingModels(t, goesOn)));
+  const tokensForNext = async (t: StoredTicket) => tokensLeft(t, await goingOn(t, await recordOf(t)));
 
   /** Only the user's answer moves a ticket on that waits for one. Anything else would lose the question. */
   async function requireAnswered(t: StoredTicket) {
@@ -230,7 +237,7 @@ export function backlogService(bb: BbPluginApi, ops: {
 
   type Plan = ReturnType<typeof store.list>[number];
   const manager = specManager({
-    changed, capacity: ops.capacity, tokens: t => tokensLeft(store.ticket(t.id)), saved: store.savedRuns, save: store.saveRun,
+    changed, capacity: ops.capacity, tokens: t => tokensForNext(store.ticket(t.id)), saved: store.savedRuns, save: store.saveRun,
     async stop(id, session) {
       store.launched.remove(id);
       await ops.stopManaged(id, session);
@@ -393,15 +400,16 @@ export function backlogService(bb: BbPluginApi, ops: {
     return Promise.all(plans.map(async s => ({
       ...s, approved: store.isApproved.spec(s), oldText: store.oldText(s), manager: manager.state(s.id), planningProject: await planningProject(s), tickets: await Promise.all(s.tickets.map(async t => {
         const running = active.has(t.id);
-        const left = t.project && t.status !== "done" ? ops.tokens.known(t.project, chosenModels(t)) : [];
         const found = await recordOf(t);
+        const goesOn = t.project && t.status !== "done" ? await goingOn(t, found) : undefined;
+        const left = t.project && t.status !== "done" ? ops.tokens.known(t.project, workingModels(t, goesOn)) : [];
         // It was taken out of the line before anything was done for it.
         const run = !running && found?.outcome?.kind === "stopped" && !found.startedAt && !found.implementer && !found.baseCommit ? null : found;
         const result = running && run ? run.phase : isMerged(t) ? null : t.syncNote ? t.syncNote : !run ? null
           : requestedChanges(run.outcome) ? "Changes requested" : run.outcome?.kind === "approved" ? "Approved"
           : run.outcome?.kind === "fail" ? run.outcome.reason
           : run.outcome?.kind === "pass" ? null : run.outcome?.kind ?? "Interrupted";
-        return { ...t, approved: store.isApproved.ticket(t), tokens: lowest(left), tokensLeft: left, heldByTokens: running && ops.inLine(t.project!, runId(t)) && heldByTokens(t, run?.anyway), running, result, repository: t.project && (repositories.get(t.project) ?? null), unmerged: store.unmerged(s, t), run: run ? { phase: run.phase, rounds: run.rounds.length, outcome: run.outcome, thread: run.implementer?.threadId ?? null, since: phaseSince(run), bugs: bugsIn(run.rounds.filter(r => r.finishedAt).at(-1)?.findings ?? null), reviewable: !running && t.status !== "done" && await canReview(t.project, run) } : null };
+        return { ...t, approved: store.isApproved.ticket(t), tokens: lowest(left), tokensLeft: left, heldByTokens: running && ops.inLine(t.project!, runId(t)) && heldByTokens(t, goesOn, run?.anyway), running, result, repository: t.project && (repositories.get(t.project) ?? null), unmerged: store.unmerged(s, t), run: run ? { phase: run.phase, rounds: run.rounds.length, outcome: run.outcome, thread: run.implementer?.threadId ?? null, since: phaseSince(run), bugs: bugsIn(run.rounds.filter(r => r.finishedAt).at(-1)?.findings ?? null), reviewable: !running && t.status !== "done" && await canReview(t.project, run) } : null };
       })),
     })).map(async read => {
       const s = await read;
@@ -965,7 +973,7 @@ export function backlogService(bb: BbPluginApi, ops: {
     store.requireApproved(input.id);
     const t = store.ticket(input.id);
     await requireAnswered(t);
-    const tokens = await fewTokens(t);
+    const tokens = await fewTokens(t, input.retry ? undefined : await goingOn(t, await recordOf(t)));
     if (tokens) {
       const reset = tokens.resetsAt && resetTime(tokens.resetsAt, new Date());
       throw Error(`You have ${tokens.left}% of your tokens left${reset ? ` until ${reset.time}` : ""}. Choose Run on the ticket in Ting to start it anyway.`);
@@ -980,13 +988,13 @@ export function backlogService(bb: BbPluginApi, ops: {
   /** Finishing an interrupted publication takes no tokens, and a fix is not held back. */
   const takesTokens = (t: StoredTicket) => !store.pending(t.id) && !isFix(t);
   /** Whether a ticket in line has to stay there until the tokens are back. `anyway`: the user chose not to wait for that. */
-  function heldByTokens(t: StoredTicket, anyway = false) {
+  function heldByTokens(t: StoredTicket, goesOn: RunRecord | undefined, anyway = false) {
     const run = manager.state(t.spec);
-    return !anyway && !(run?.anyway && !run.paused) && takesTokens(t) && isLow(lowest(ops.tokens.known(t.project!, chosenModels(t))));
+    return !anyway && !(run?.anyway && !run.paused) && takesTokens(t) && isLow(lowest(ops.tokens.known(t.project!, workingModels(t, goesOn))));
   }
   /** What is left, when that is too little to start this ticket without asking. */
-  async function fewTokens(t: StoredTicket) {
-    const tokens = t.project && takesTokens(t) ? await tokensLeft(t) : null;
+  async function fewTokens(t: StoredTicket, goesOn?: RunRecord) {
+    const tokens = t.project && takesTokens(t) ? await tokensLeft(t, goesOn) : null;
     return isLow(tokens) ? tokens : null;
   }
   const reReview = (key: Parameters<typeof launchReview>[0]) => startOne(Number(key.ticket.slice(2)), () => launchReview(key));
@@ -1012,7 +1020,6 @@ export function backlogService(bb: BbPluginApi, ops: {
     }
     const { code, githubToken, base } = await destination(project);
     const parent = store.ticket(id).spec;
-    await ops.tokens.read(project, chosenModels(store.ticket(id))); // the line looks at what was read last
     await syncReviewed(store.ticket(id), project, code.repository);
     const initial = store.runBranch(parent, project, code.repository, base);
     if (!initial.planningPr && planner) {
@@ -1039,6 +1046,7 @@ export function backlogService(bb: BbPluginApi, ops: {
       : cutOff ? cutOff.run?.implementer ? { ...cutOff.run, after: "restart" as const } : undefined
       : retry ? undefined : await unfinished(project, last);
     if (!interrupted) await requireWorkers(id, project, carryOn);
+    await tokensLeft(current, carryOn); // the line looks at what was read last
     if (managed && !managed.allowed()) throw Error("Automatic run paused.");
     await ensureSpecPull(parent, project, code.repository, base, githubToken);
     const resolveTarget = () => {
@@ -1056,7 +1064,7 @@ export function backlogService(bb: BbPluginApi, ops: {
     await ops.enqueue({
       // An answered or cut off ticket was at work already, so it takes no new place in its spec.
       waits: answered || cutOff?.run?.startedAt ? undefined
-        : running => heldByTokens(current, anyway) || manager.isFull(parent, running.flatMap(j => j.tracker.kind === "ting" && j.spec === ticket.spec ? [j.tracker.id] : [])),
+        : running => heldByTokens(current, carryOn, anyway) || manager.isFull(parent, running.flatMap(j => j.tracker.kind === "ting" && j.spec === ticket.spec ? [j.tracker.id] : [])),
       anyway,
       manager: managed?.session, resume, carryOn,
       project, githubToken, repository: code.repository, tracker: { kind: "ting", item: ticket, id, specThread, effort: current.effort },
@@ -1530,7 +1538,7 @@ export function backlogService(bb: BbPluginApi, ops: {
         const waiting = waitingLine(plan, t);
         if (waiting) return refuse(waiting);
         if (!plan.approved || !t.approved) return refuse(`Approve ${plan.approved ? "it" : "the spec"} first`);
-        if (await fewTokens(t)) return { kind: "fewTokens" };
+        if (await fewTokens(t, await goingOn(t, await recordOf(t)))) return { kind: "fewTokens" };
         await runTicket({ id, revision });
         return { kind: "moved" };
       }
@@ -1946,7 +1954,7 @@ ${spec.body}`,
     },
     newBuilder, newReviewer, builderEffort, builderSkills, requireWorkers,
     /** Ask again what is left for the accounts that do this ticket's work. */
-    readTokens: async (id: number) => { await tokensLeft(store.ticket(id)); },
+    readTokens: async (id: number) => { await tokensForNext(store.ticket(id)); },
     specialists(id: number) { return store.ticket(id).specialists; },
     evidenceTitle(id: number) { return store.ticket(id).title; },
     passedChange: async (key: RunTicket) => changeOf(store.ticket(Number(key.ticket.slice(2)))),

@@ -6,6 +6,7 @@ import { ownCommits } from "./git.ts";
 import { bugList, bugSection, type RunRecord } from "./run-record.ts";
 import { draftTag } from "./rpc.ts";
 import { serial } from "./serial.ts";
+import { PROVIDER } from "./skill-thread.ts";
 import type { FoundBug } from "./suggestion.ts";
 import { isMeasured, readUsage, UnreadableLog, type SessionLogs, type Usage } from "./usage-log.ts";
 
@@ -37,7 +38,7 @@ export type SpecStats = {
   spec: string; title: string; tickets: TicketStats[];
   /** Each number leaves out the tickets listed with it, because theirs is unknown. */
   total: {
-    /** `tokensUnknown`: the tickets with a part that can never be known, which makes the totals unknown too. */
+    /** `tokensUnknown`: the tickets with a part of another provider than Claude Code that is unknown, which makes the totals unknown too. */
     tokensUnknown: string[]; tokens: Total | null; tokensLeaveOut: string[]; tokensPer100Lines: number | null; tokensPer100LinesLeaveOut: string[];
     escapedBugs: number; falseAlarms: { wrong: number; findings: number; open: number } | null; falseAlarmsLeaveOut: string[]; corrections: number | null; correctionsLeaveOut: string[];
   };
@@ -306,12 +307,14 @@ export function createStats(bb: BbPluginApi, db: Database, store: ReturnType<typ
         falseAlarms: falseAlarmsOf(threads),
         corrections: store.correctionsOf(t.id),
       };
-      return { row, started };
+      // For Claude Code the total goes on without such a ticket, and names it.
+      const uncounted = threads.some(r => unmeasured(r) || (r.provider && r.provider !== PROVIDER && isMeasured(r.provider) && r.read !== r.turn));
+      return { row, started, uncounted };
     });
     const work = rows.filter(r => r.started).map(r => r.row);
     const except = (kept: TicketStats[]) => work.filter(t => !kept.includes(t)).map(t => t.ticket);
     const known = work.filter(t => t.tokens), sized = work.filter(t => t.tokensPer100Lines !== null), judged = work.filter(t => t.falseAlarms), counted = work.filter(t => t.corrections !== null);
-    const never = work.filter(t => t.unknownParts.length).map(t => t.ticket);
+    const never = rows.filter(r => r.started && r.uncounted).map(r => r.row.ticket);
     const sum = (tickets: TicketStats[]) => tickets.reduce<Usage>((total, t) => plus(total, t.tokens!), none);
     return {
       spec: `S-${id}`, title: plan.title, tickets: rows.map(r => r.row),
