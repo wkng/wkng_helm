@@ -40,7 +40,7 @@ export function importedPaths(from: string, content: string) {
  * shortcut: covers the providers bb ships, since bb does not say what a provider reads. Extend it when bb adds one.
  */
 export function isAgentConfig(path: string) {
-  return /(^|\/)(\.(claude|agents?|bb|codex|opencode|pi|omp|grok|cursor|gemini|hermes|fx)(\/|$)|(\.mcp\.json|opencode\.jsonc?|(CLAUDE|AGENTS|GEMINI)(\.local|\.override)?\.md)$)/i.test(foldPath(path));
+  return /(^|\/)(\.(claude|agents?|bb|codex|opencode|pi|omp|grok|cursor|gemini|hermes|fx)(\/|$)|(\.mcp\.json|\.cursorrules|\.?HERMES\.md|opencode\.jsonc?|(CLAUDE|AGENTS|GEMINI)(\.local|\.override)?\.md)$)/i.test(foldPath(path));
 }
 
 export function isTerraformState(path: string) {
