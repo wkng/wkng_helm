@@ -2,7 +2,7 @@ Ting keeps a shared backlog in bb and also supports GitHub Issues.
 
 ## Skill routing
 
-Ting uses the installed Matt Pocock skills in Claude Code. Enable the `mattpocock-skills` plugin for
+Ting uses the installed Matt Pocock skills, in Claude Code unless a spec chooses [another provider](#models-and-providers). Enable the `mattpocock-skills` plugin for
 the worker account. Ting uses qualified command names to avoid collisions with other commands.
 The skills own the interview, spec format, ticket breakdown, test strategy and review criteria.
 
@@ -22,7 +22,7 @@ The skills own the interview, spec format, ticket breakdown, test strategy and r
 
 Use bb’s Ting plugin settings to set **Ticket and fix skill** or
 **Independent review skill**. Enter an installed Claude Code command name, optionally with its
-plugin prefix. Use `bb plugin config wkng-ting` to see current values. For example, to switch
+plugin prefix. Other providers use their skill of the same name, with or without the prefix. Use `bb plugin config wkng-ting` to see current values. For example, to switch
 ticket implementation temporarily and restore the default, run these separately.
 
 ```sh
@@ -35,13 +35,13 @@ advisory prompt for Claude Code or Codex. Copy it into a separate thread in the 
 The preview sends nothing, saves no task text and has no effect on reviews. The prompt asks
 for read-only feedback. Use thread permissions to enforce access limits.
 
-Under **Claude Code automation**, each role inherits its plugin setting until you save an
+Under **Automation**, each role inherits its plugin setting until you save an
 override. Choose **Inherit** to clear one. Implementation and review use the assigned ticket project. Ting checks bb’s
 project skill list for the exact command and provider at execution time. Availability
 does not guarantee workflow compatibility. Try design critiques separately before
 changing a role that must commit work or return a review verdict.
 
-Claude Code receives the selected slash command first, followed by Ting’s workflow in
+The worker receives the selected slash command first, followed by Ting’s workflow in
 `<ting>` and the task context. Each ticket run reads its skill settings once for all rounds.
 **Run** on a ticket goes directly to the ticket skill. **Run** on a spec checks the
 approved revisions and dependencies itself and queues the first ticket, without a turn in the spec thread.
@@ -86,12 +86,26 @@ browser, headless and in their own thread. A UI they could not open is reported,
 implementer saves `before.png` and `after.png` in its thread storage. Ting asks once if its summary doesn't mention them. For
 useful checks, document how to start the app with test data and a test sign-in in `AGENTS.md`.
 
+### Models and providers
+
+**Edit** on a spec sets who builds its tickets and who reviews them, each with bb's own picker: any provider, model and effort that bb
+has on the machine. A role you leave alone follows the settings, which use Claude Code. Only you can choose, on the Ting page.
+
+- **Access.** A provider with bb's `auto` mode, such as Claude Code or Codex, always runs in it. A provider without it runs in `full`
+  and can read and change anything on the machine without asking. You confirm that once for each spec and role, and again after
+  choosing another provider. The spec then shows **Full access**. bb's permission limit for the machine has to allow `full`.
+- **Before the start.** Ting checks the provider, the model, the access and every skill the ticket needs. If something is missing it says
+  what, and starts nothing. It never switches provider or model by itself.
+- **Threads that exist** keep their provider, also for fixes, answers and **Retry**.
+
+GitHub issues, markdown tickets, planning and evidence capture use Claude Code.
+
 ### Specialists
 
 A Ting ticket can add specialist skills, such as one for interface polish while building or an
 accessibility check during review. Open **Project skills → Choose skills** in the project's settings and turn on installed
 Claude Code skills for building, for review or for both. A project can use up to 20, a ticket up to 5. The skills that run every
-build and every review show as on and are changed under **Claude Code automation**. Then pick under
+build and every review show as on and are changed under **Automation**. Then pick under
 **Specialists → Who chooses** who assigns them.
 
 | Mode | Who assigns |
@@ -279,10 +293,10 @@ there, in the same thread and worktree. When saved code only waits for a new rev
 
 ### Tokens
 
-Next to **Run**, Ting shows how much is left of the Claude Code limit on the machine that builds the ticket, from bb's provider usage. The
-limit with the least left counts. With less than 20% left a run starts no new tickets, and goes on by itself after the reset. Running
+Next to **Run**, Ting shows how much is left at the provider that does the work, on the machine that builds the ticket, from bb's provider
+usage. When the builder and the reviewer use different providers it shows both. The limit with the least left counts. With less than 20% left a run starts no new tickets, and goes on by itself after the reset. Running
 tickets, their reviews and fixes finish. **Continue now** goes on without waiting, and starting by hand asks first. When usage is
-unknown, or comes from a pool of accounts, Ting shows nothing and holds nothing back.
+unknown, or comes from a pool of accounts, Ting says so and holds nothing back.
 
 ### Final review
 
@@ -328,7 +342,8 @@ ticket, which waits for your approval. **No thanks** ends it. A spec never gets 
 
 - **Tokens per 100 changed lines:** every thread of the ticket, split into build, fixes and each review round, by model and effort. The
   weighted total is input × 1 + cache write × 1.25 + cache read × 0.1 + output × 5. The spec's planning and final review threads are not included.
-  Ting reads Claude's session logs when a turn ends, sub-agents included, and keeps only each message's ID, time, model and usage.
+  Ting reads the session logs of Claude Code and Codex when a turn ends, sub-agents included, and keeps only each message's ID, time, model and usage.
+  Other providers keep no numbers for a whole thread, so their part and the totals with it are unknown.
 - **Changed lines:** added plus deleted in the ticket's own commits, without merges, lockfiles, generated files and files marked `linguist-generated`.
   A line that a fix changes again counts again.
 - **Escaped bugs:** proven bugs found after the ticket was Done. A final review saves the ones it finds. Save others with

@@ -5,7 +5,7 @@ import type { PluginRpcResult } from "@get-bb/plugin-sdk/app";
 import type { rpcContract } from "../rpc";
 import { bugsIn, latestLines, requestedChanges } from "../run-record.ts";
 import { asks, awaitsReview, canBeNext, canRequestChanges, dayOf, durationOf, eligible, goesOn, isFix, isPaused, mergeBefore, named, problemIn, progressOf, resumable, startable, timedLine, toApprove, type Column, type SpecState } from "../states.ts";
-import { isLow, resetTime } from "../tokens.ts";
+import { isLow, lowest, resetTime } from "../tokens.ts";
 import type { TicketView } from "./route.ts";
 import type { Run } from "./run.ts";
 
@@ -105,21 +105,30 @@ export function selection(spec: Spec, action: "run" | "resume" | "retry", whole:
   return whole ? tickets.filter(t => eligible(t) || resumable(t)) : next ? [next] : [];
 }
 
-/** What is left for the tickets that a button starts. Null while Ting does not know. */
+/** What is left at each provider that would do the work of these tickets, by its name. */
+function leftByProvider(starting: Ticket[]) {
+  const names = [...new Set(starting.flatMap(t => t.tokensLeft.map(p => p.provider)))];
+  return names.map(name => ({ name, least: lowest(starting.flatMap(t => t.tokensLeft.filter(p => p.provider === name))) }));
+}
+
+/** What is left for the tickets that a button starts. Null until Ting has asked. */
 export function tokensLeft(starting: Ticket[]): { text: string; tone: Tone } | null {
-  const known = starting.flatMap(t => t.tokens ?? []);
-  if (!known.length) return null;
-  const least = known.reduce((a, b) => b.left < a.left ? b : a);
-  return { text: `${least.left}% tokens left`, tone: isLow(least) ? "warning" : "secondary" };
+  const all = leftByProvider(starting);
+  if (!all.length) return null;
+  const tone = all.some(p => isLow(p.least)) ? "warning" : "secondary";
+  const [one, ...others] = all;
+  if (others.length) return { text: `Tokens left: ${all.map(p => `${p.name} ${p.least ? `${p.least.left}%` : "unknown"}`).join(", ")}`, tone };
+  return { text: one!.least ? `${one!.least.left}% tokens left` : "Tokens left: unknown", tone };
 }
 
 /** The same with when that is over, for where there is room for it. */
 export function tokensLeftUntil(starting: Ticket[], now: Date) {
   const left = tokensLeft(starting);
-  if (!left) return null;
-  const { resetsAt } = starting.flatMap(t => t.tokens ?? []).reduce((a, b) => b.left < a.left ? b : a);
+  const all = leftByProvider(starting);
+  // Several providers reset at their own times.
+  const resetsAt = all.length === 1 && all[0]!.least?.resetsAt;
   const reset = resetsAt && resetTime(resetsAt, now);
-  return reset ? { ...left, text: `${left.text} until ${reset.time}` } : left;
+  return left && reset ? { ...left, text: `${left.text} until ${reset.time}` } : left;
 }
 
 export type LowQuestion = { title: string; text: string; wait: string };

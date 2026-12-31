@@ -1,12 +1,12 @@
 ---
 name: wkng-ting
-description: Run or inspect Ting (the wkng-ting plugin), which tracks shared specs in bb and turns ready tickets and GitHub issues into reviewed pull requests using fresh Claude Code threads. Use when the user asks to run Ting, check its progress, stop it, or see which issues it would pick.
+description: Run or inspect Ting (the wkng-ting plugin), which tracks shared specs in bb and turns ready tickets and GitHub issues into reviewed pull requests using fresh agent threads. Use when the user asks to run Ting, check its progress, stop it, or see which issues it would pick.
 ---
 
 # Ting (wkng-ting)
 
 Ting is plugin code, not an agent. For each eligible issue it starts one
-fresh Claude Code implementer thread (own worktree, default `/implement`), then a fresh
+fresh implementer thread (Claude Code, unless the user chose another provider for the spec; own worktree, default `/implement`), then a fresh
 reviewer child thread under it for each round (up to five per review base). Ting handles
 feedback directly with parent notifications off. It opens a PR or labels the
 issue `needs-human` with a comment. It never merges and never pushes `main`.

@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { cliCommand, experimental_BbHttpError, type BbPluginApi } from "@get-bb/plugin-sdk";
 import { builderEffort as nextEffort, effort, effortGuidance, efforts } from "./effort.ts";
-import { approvedSpecialists, resolveSpecialists, selectionGuidance, specialistNames, type SpecialistConfig } from "./execution-skills.ts";
+import { approvedSpecialists, resolveSpecialists, selectionGuidance, specialistNames, type SpecialistConfig, type WorkerSkills } from "./execution-skills.ts";
 import { changedSince, specManager, type Headline, type Plan as ManagedPlan } from "./spec-manager.ts";
 import { approval, bugSources, canSync, createBacklog, inRepository, isMerged, migrations, runId, severities, type ChangeRequest, type OldRun, type PullChecks, type StoredTicket, type TicketRequest } from "./backlog.ts";
 import { readChecks } from "./checks.ts";
@@ -11,8 +11,8 @@ import { createFinalReviews, type FinalReviewer } from "./final-review.ts";
 import { openSpecPull, readSpecPull, openPlanningDraft } from "./shared-pr.ts";
 import { ticketStack } from "./stack.ts";
 import { changeRequests, inspectPull, pullState, type Review } from "./ticket-sync.ts";
-import { modelChoice, requireModel, type ModelSettings, type Role } from "./model-choice.ts";
-import { isLow, resetTime, type TokenReader } from "./tokens.ts";
+import { modelChoice, needsFullAccess, requireAllowed, requireModel, type ModelChoice, type ModelSettings, type Role } from "./model-choice.ts";
+import { isLow, lowest, resetTime, type TokenReader } from "./tokens.ts";
 import { createGitHub, githubAnswers } from "./github.ts";
 import { createGit, requireSpecBranch, fetchBranch, fetchPull, githubRepository, originUrl } from "./git.ts";
 import { combine, heldBy, isInAny, missingCommits, pullChanges, ticketChanges, trunkHolds, worktreeBase } from "./ticket-changes.ts";
@@ -25,6 +25,7 @@ import { importScratch } from "./scratch.ts";
 import { scratchSource } from "./scratch-source.ts";
 import { createSuggestions } from "./suggestion.ts";
 import { createStats, formatStats } from "./stats.ts";
+import type { SessionLogs } from "./usage-log.ts";
 import { PROVIDER, planningGrill, planningStep, type GrillSkill } from "./skill-thread.ts";
 import { ghToken } from "./trackers.ts";
 
@@ -64,6 +65,8 @@ export function backlogService(bb: BbPluginApi, ops: {
   specialists(project: string): Promise<Omit<SpecialistConfig, "skills"> & { skills: (SpecialistConfig["skills"][number] & { description: string | null })[] }>;
   /** The models and efforts in the plugin settings, as they are now. */
   modelSettings(): Promise<ModelSettings>;
+  /** What a worker of this stage has to load on this provider. Throws when it lacks one of the skills. */
+  workerSkills(project: string, stage: "implement" | "review", provider: { id: string; name: string }, specialists: string[]): Promise<WorkerSkills>;
   capacity(): boolean;
   tokens: TokenReader;
   stopManaged(id: number, session: object): Promise<void>;
@@ -86,8 +89,7 @@ export function backlogService(bb: BbPluginApi, ops: {
   };
   /** Bring the latest commit of a base branch into the project's checkout, where every worktree can use it. */
   fetchBase(project: string, repository: string, githubToken: string, base: string): Promise<string>;
-  /** Claude's `projects` folder, with its session logs. */
-  logs: string;
+  logs: SessionLogs;
 }) {
   const db = bb.storage.database();
   bb.storage.migrate(db, migrations);
@@ -125,33 +127,68 @@ export function backlogService(bb: BbPluginApi, ops: {
     if (!source) throw Error(`Project ${project} has no default source`);
     return source.hostId;
   };
-  /** The model for a new thread. One the user chose is checked first, on the machine that will do the work. */
-  async function modelFor(role: Role, specId: number, hostId: string, own?: { ticket: number; effort: string }) {
+  /** bb's environment for the project's checkout. The picker needs it for providers that offer other models in each one. Null until a thread has worked there. */
+  const environmentOf = async (project: string) => {
+    const source = (await bb.sdk.projects.get({ projectId: project })).sources.find(s => s.isDefault)!;
+    return (await bb.sdk.environments.list({ projectId: project, hostId: source.hostId, path: source.path, status: "ready", limit: 1 }))[0]?.id ?? null;
+  };
+  const adviceFor = (role: Role, specId: number) => {
+    const name = role === "builder" ? "Builder" : "Reviewer", where = `in Edit spec on S-${specId}.`;
+    const model = `Choose another ${name} ${where}`;
+    return { model, effort: model, access: `Confirm it for the ${name}, or choose another one, ${where}` };
+  };
+  /** The model for a new thread. One the user chose is checked first, for the project where it will work. */
+  async function modelFor(role: Role, specId: number, project: string, own?: { ticket: number; effort: string }) {
     const chosen = store.spec(specId)[role];
     const choice = { ...chosen ?? (await ops.modelSettings())[role], ...(own && { reasoningLevel: own.effort }) };
     if (!chosen) return choice;
-    const model = `Choose another ${role === "builder" ? "Builder" : "Reviewer"} in Edit spec on S-${specId}.`;
-    await requireModel(bb, hostId, choice, { model, effort: own && store.ticket(own.ticket).effort ? `Change the effort of T-${own.ticket}, or: ${model}` : model });
-    return choice;
+    const advice = adviceFor(role, specId);
+    return requireModel(bb, { hostId: await hostOf(project), projectId: project }, choice, {
+      ...advice, ...(own && store.ticket(own.ticket).effort && { effort: `Change the effort of T-${own.ticket}, or: ${advice.model}` }),
+    });
   }
-  const newReviewer = (ticket: number, hostId: string) => modelFor("reviewer", store.ticket(ticket).spec, hostId);
-  const newBuilder = (ticket: number, effort: string, hostId: string) => modelFor("builder", store.ticket(ticket).spec, hostId, { ticket, effort });
+  const providerName = async (project: string, id: string) =>
+    (await bb.sdk.providers.list({ hostId: await hostOf(project), signal: AbortSignal.timeout(20_000) })).find(p => p.id === id)?.displayName ?? id;
+  /** The skills of the ticket's builder or reviewer, by the names that its provider uses. */
+  const skillsOn = async (stage: "implement" | "review", ticket: number, project: string, { providerId }: ModelChoice) =>
+    ops.workerSkills(project, stage, { id: providerId, name: providerId === PROVIDER ? providerId : await providerName(project, providerId) }, store.ticket(ticket).specialists);
+  async function newReviewer(ticket: number, project: string) {
+    const startedWith = await modelFor("reviewer", store.ticket(ticket).spec, project);
+    return { startedWith, skills: await skillsOn("review", ticket, project, startedWith) };
+  }
+  async function newBuilder(ticket: number, effort: string, project: string) {
+    const startedWith = await modelFor("builder", store.ticket(ticket).spec, project, { ticket, effort });
+    return { startedWith, skills: await skillsOn("implement", ticket, project, startedWith) };
+  }
+  /** The skills of a builder that already exists, which keeps its provider. */
+  async function builderSkills(ticket: number, project: string, run: RunRecord) {
+    return skillsOn("implement", ticket, project, run.implementer?.startedWith ?? (await ops.modelSettings()).builder);
+  }
   async function builderEffort(t: Pick<StoredTicket, "id" | "effort">, run?: RunRecord) {
     return nextEffort(t.effort, store.spec(store.ticket(t.id).spec).builder, (await ops.modelSettings()).builder, run).effort;
   }
   /** Before a run costs anything. `run`: the work of the builder that goes on with it. */
-  async function requireModels(t: StoredTicket, project: string, run?: RunRecord) {
-    const { builder, reviewer } = store.spec(t.spec);
-    if (!builder && !reviewer) return;
-    const hostId = await hostOf(project);
-    if (!run || run.implementer?.startedWith?.model === builder?.model) await newBuilder(t.id, await builderEffort(t, run), hostId);
-    await newReviewer(t.id, hostId);
+  async function requireWorkers(ticket: number, project: string, run?: RunRecord) {
+    const t = store.ticket(ticket);
+    const { builder } = store.spec(t.spec);
+    const before = run?.implementer?.startedWith;
+    if (!run) await newBuilder(t.id, await builderEffort(t), project);
+    else {
+      if (before?.model === builder?.model && before?.providerId === builder?.providerId) await modelFor("builder", t.spec, project, { ticket: t.id, effort: await builderEffort(t, run) });
+      // Its thread has no sandbox, and the user can have taken that back since.
+      else if (before?.fullAccess) await requireAllowed(bb, { hostId: await hostOf(project), projectId: project }, { ...before, fullAccess: builder?.providerId === before.providerId ? builder.fullAccess : undefined }, {
+        ...adviceFor("builder", t.spec), access: `The builder of T-${t.id} already works that way. Choose that provider as the Builder again in Edit spec on S-${t.spec}, or archive its thread to start over with another one.`,
+      });
+      await builderSkills(t.id, project, run);
+    }
+    await newReviewer(t.id, project);
   }
-  /** The models of the ticket's spec, whose limits decide whether it has to wait for tokens. */
+  /** What does the work in the ticket's spec, whose limits decide whether it has to wait for tokens. */
   function chosenModels(t: Pick<StoredTicket, "spec">) {
     const { builder, reviewer } = store.spec(t.spec);
-    return { builder: builder?.model, reviewer: reviewer?.model };
+    return { ...(builder && { builder }), ...(reviewer && { reviewer }) };
   }
+  const tokensLeft = async (t: StoredTicket) => lowest(await ops.tokens.read(t.project!, chosenModels(t)));
 
   /** Only the user's answer moves a ticket on that waits for one. Anything else would lose the question. */
   async function requireAnswered(t: StoredTicket) {
@@ -193,7 +230,7 @@ export function backlogService(bb: BbPluginApi, ops: {
 
   type Plan = ReturnType<typeof store.list>[number];
   const manager = specManager({
-    changed, capacity: ops.capacity, tokens: t => ops.tokens.read(t.project!, chosenModels(store.ticket(t.id))), saved: store.savedRuns, save: store.saveRun,
+    changed, capacity: ops.capacity, tokens: t => tokensLeft(store.ticket(t.id)), saved: store.savedRuns, save: store.saveRun,
     async stop(id, session) {
       store.launched.remove(id);
       await ops.stopManaged(id, session);
@@ -216,7 +253,7 @@ export function backlogService(bb: BbPluginApi, ops: {
 
   const finals = createFinalReviews(bb, store, {
     ...ops.finalReviewer, busy, changed, needsUser,
-    reviewer: async (id, project) => modelFor("reviewer", id, await hostOf(project)),
+    reviewer: async (id, project) => modelFor("reviewer", id, project),
     async destination(pull, id) {
       const project = pull.project ?? await planningProject(store.spec(id));
       if (!project) throw Error(`Choose a project for ${pull.repository}.`);
@@ -356,6 +393,7 @@ export function backlogService(bb: BbPluginApi, ops: {
     return Promise.all(plans.map(async s => ({
       ...s, approved: store.isApproved.spec(s), oldText: store.oldText(s), manager: manager.state(s.id), planningProject: await planningProject(s), tickets: await Promise.all(s.tickets.map(async t => {
         const running = active.has(t.id);
+        const left = t.project && t.status !== "done" ? ops.tokens.known(t.project, chosenModels(t)) : [];
         const found = await recordOf(t);
         // It was taken out of the line before anything was done for it.
         const run = !running && found?.outcome?.kind === "stopped" && !found.startedAt && !found.implementer && !found.baseCommit ? null : found;
@@ -363,7 +401,7 @@ export function backlogService(bb: BbPluginApi, ops: {
           : requestedChanges(run.outcome) ? "Changes requested" : run.outcome?.kind === "approved" ? "Approved"
           : run.outcome?.kind === "fail" ? run.outcome.reason
           : run.outcome?.kind === "pass" ? null : run.outcome?.kind ?? "Interrupted";
-        return { ...t, approved: store.isApproved.ticket(t), tokens: t.project && t.status !== "done" ? ops.tokens.known(t.project, chosenModels(t)) : null, heldByTokens: running && ops.inLine(t.project!, runId(t)) && heldByTokens(t, run?.anyway), running, result, repository: t.project && (repositories.get(t.project) ?? null), unmerged: store.unmerged(s, t), run: run ? { phase: run.phase, rounds: run.rounds.length, outcome: run.outcome, thread: run.implementer?.threadId ?? null, since: phaseSince(run), bugs: bugsIn(run.rounds.filter(r => r.finishedAt).at(-1)?.findings ?? null), reviewable: !running && t.status !== "done" && await canReview(t.project, run) } : null };
+        return { ...t, approved: store.isApproved.ticket(t), tokens: lowest(left), tokensLeft: left, heldByTokens: running && ops.inLine(t.project!, runId(t)) && heldByTokens(t, run?.anyway), running, result, repository: t.project && (repositories.get(t.project) ?? null), unmerged: store.unmerged(s, t), run: run ? { phase: run.phase, rounds: run.rounds.length, outcome: run.outcome, thread: run.implementer?.threadId ?? null, since: phaseSince(run), bugs: bugsIn(run.rounds.filter(r => r.finishedAt).at(-1)?.findings ?? null), reviewable: !running && t.status !== "done" && await canReview(t.project, run) } : null };
       })),
     })).map(async read => {
       const s = await read;
@@ -944,11 +982,11 @@ export function backlogService(bb: BbPluginApi, ops: {
   /** Whether a ticket in line has to stay there until the tokens are back. `anyway`: the user chose not to wait for that. */
   function heldByTokens(t: StoredTicket, anyway = false) {
     const run = manager.state(t.spec);
-    return !anyway && !(run?.anyway && !run.paused) && takesTokens(t) && isLow(ops.tokens.known(t.project!, chosenModels(t)));
+    return !anyway && !(run?.anyway && !run.paused) && takesTokens(t) && isLow(lowest(ops.tokens.known(t.project!, chosenModels(t))));
   }
   /** What is left, when that is too little to start this ticket without asking. */
   async function fewTokens(t: StoredTicket) {
-    const tokens = t.project && takesTokens(t) ? await ops.tokens.read(t.project, chosenModels(t)) : null;
+    const tokens = t.project && takesTokens(t) ? await tokensLeft(t) : null;
     return isLow(tokens) ? tokens : null;
   }
   const reReview = (key: Parameters<typeof launchReview>[0]) => startOne(Number(key.ticket.slice(2)), () => launchReview(key));
@@ -1000,7 +1038,7 @@ export function backlogService(bb: BbPluginApi, ops: {
       : answered ? answered
       : cutOff ? cutOff.run?.implementer ? { ...cutOff.run, after: "restart" as const } : undefined
       : retry ? undefined : await unfinished(project, last);
-    if (!interrupted) await requireModels(current, project, carryOn);
+    if (!interrupted) await requireWorkers(id, project, carryOn);
     if (managed && !managed.allowed()) throw Error("Automatic run paused.");
     await ensureSpecPull(parent, project, code.repository, base, githubToken);
     const resolveTarget = () => {
@@ -1239,6 +1277,22 @@ export function backlogService(bb: BbPluginApi, ops: {
     return Response.json({});
   });
 
+  /** Full access only where the provider needs it, and then only with the user's yes. */
+  async function confirmed<T extends Partial<Record<Role, ModelChoice | null>>>(choice: T): Promise<T> {
+    if (!choice.builder && !choice.reviewer) return choice;
+    const providers = await bb.sdk.providers.list({ signal: AbortSignal.timeout(20_000) });
+    const one = (role: Role) => {
+      const wanted = choice[role];
+      const provider = wanted && providers.find(p => p.id === wanted.providerId);
+      if (!wanted || !provider) return wanted; // the start checks it on the machine that does the work
+      const { fullAccess, ...rest } = wanted;
+      if (!needsFullAccess(provider)) return rest;
+      if (!fullAccess) throw Error(`${provider.displayName} only works with full access. Confirm that for the ${role === "builder" ? "Builder" : "Reviewer"} first.`);
+      return wanted;
+    };
+    return { ...choice, ...(choice.builder && { builder: one("builder") }), ...(choice.reviewer && { reviewer: one("reviewer") }) };
+  }
+
   // What work costs, and who does it, is the user's choice. Not a part of `saveSpec`, which agents can call.
   bb.http.route("POST", "/models", async c => {
     if (!c.req.header("origin")) return Response.json({ error: "Only the Ting page can choose models." }, { status: 403 });
@@ -1246,7 +1300,11 @@ export function backlogService(bb: BbPluginApi, ops: {
     if (!input.success) return Response.json({ error: "Name the spec and a model for each role." }, { status: 400 });
     const { id, ...choice } = input.data;
     if (!store.list().some(s => s.id === id)) return Response.json({ error: `S-${id} no longer exists.` }, { status: 409 });
-    store.chooseModels(id, choice);
+    try {
+      store.chooseModels(id, await confirmed(choice));
+    } catch (error) {
+      return Response.json({ error: error instanceof Error ? error.message : String(error) }, { status: 409 });
+    }
     changed();
     return Response.json({});
   });
@@ -1394,7 +1452,9 @@ export function backlogService(bb: BbPluginApi, ops: {
       throw new Error("Re-review needs an idle implementation thread with its worktree.");
     if (store.pending(t.id)) throw new Error("This ticket passed review, but publishing it was interrupted. Use Retry to finish it.");
     const { code, githubToken, base } = await destination(t.project);
-    await requireModels(t, t.project, previous);
+    // With a PR it is only a verdict, which gives the builder no work.
+    if (t.pr) await newReviewer(t.id, t.project);
+    else await requireWorkers(t.id, t.project, previous);
     // A ticket with a PR only needs a verdict on its commit. Otherwise a pass publishes it.
     let resolveTarget: (() => SpecPr) | undefined;
     if (!t.pr) {
@@ -1840,7 +1900,10 @@ ${spec.body}`,
     handlers: {
       manageSpec, dropBacklogSpec, bringBack, specEvidence,
       async modelSettings({ project }: { project: string | null }) {
-        return { ...await ops.modelSettings(), hostId: project && await hostOf(project) };
+        const hostId = project && await hostOf(project);
+        const providers = await bb.sdk.providers.list(hostId ? { hostId, signal: AbortSignal.timeout(20_000) } : { signal: AbortSignal.timeout(20_000) });
+        return { ...await ops.modelSettings(), hostId, environmentId: project && await environmentOf(project),
+          providers: providers.map(p => ({ id: p.id, name: p.displayName, needsFullAccess: needsFullAccess(p) })) };
       },
       /** Returns the new spec, which waits for the user's approval. */
       async acceptSuggestion({ id }: { id: number }) {
@@ -1881,7 +1944,9 @@ ${spec.body}`,
         return saveTicket({ ...input, revision });
       },
     },
-    newBuilder, newReviewer, builderEffort,
+    newBuilder, newReviewer, builderEffort, builderSkills, requireWorkers,
+    /** Ask again what is left for the accounts that do this ticket's work. */
+    readTokens: async (id: number) => { await tokensLeft(store.ticket(id)); },
     specialists(id: number) { return store.ticket(id).specialists; },
     evidenceTitle(id: number) { return store.ticket(id).title; },
     passedChange: async (key: RunTicket) => changeOf(store.ticket(Number(key.ticket.slice(2)))),

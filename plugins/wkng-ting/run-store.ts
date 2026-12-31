@@ -1,5 +1,5 @@
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
-import { runRecord, type RunRecord, type RunTicket } from "./run-record.ts";
+import { runRecord, savedRun, type RunRecord, type RunTicket } from "./run-record.ts";
 import { jobKey } from "./run-queue.ts";
 import { runsTag } from "./rpc.ts";
 
@@ -32,7 +32,7 @@ export function createRunStore(bb: BbPluginApi) {
     // events into the latest state even if an intermediate write failed.
     const key = jobKey(r.project, r);
     if (r.phase !== "queued") records.set(key, r);
-    await bb.storage.kv.set(`run:${key}`, r);
+    await bb.storage.kv.set(`run:${key}`, savedRun(r));
     if (r.phase === "queued") records.set(key, r);
   }
 

@@ -533,3 +533,17 @@ test("a spec from before models could be chosen keeps everything and follows the
   assert.deepEqual([spec!.title, spec!.body, spec!.revision, spec!.builder, spec!.reviewer, spec!.tickets[0]!.effort], ["Checkout", "Text", 3, null, null, "high"]);
   assert.ok(store.isApproved.spec(spec!));
 });
+
+test("a database from before providers could be chosen keeps its models and what it measured", () => {
+  const db = new DatabaseSync(":memory:");
+  const old = migrations.slice(0, migrations.findIndex(sql => sql.includes("ticket_threads ADD COLUMN provider")));
+  for (const sql of old) db.exec(sql);
+  const chosen = { providerId: "claude-code", model: "claude-opus-5-6", reasoningLevel: "high" };
+  db.prepare("INSERT INTO specs(id,title,body,builder) VALUES(4,'Checkout','Text',?)").run(JSON.stringify(chosen));
+  db.exec("INSERT INTO tickets(id,spec,title,body,status) VALUES(9,4,'Form','','done')");
+  db.exec("INSERT INTO ticket_threads(thread,ticket,startedAt,found,turn,read) VALUES('thr_1',9,'2026-12-30T12:00:00.000Z',0,3,3)");
+  for (const sql of migrations.slice(old.length)) db.exec(sql);
+  const [spec] = createBacklog(db).list();
+  assert.deepEqual([spec!.title, spec!.builder, spec!.reviewer, spec!.tickets.length], ["Checkout", chosen, null, 1]);
+  assert.deepEqual({ ...db.prepare("SELECT thread, ticket, read, provider FROM ticket_threads").get() }, { thread: "thr_1", ticket: 9, read: 3, provider: null });
+});

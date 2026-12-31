@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { effort } from "./effort.ts";
 import { specialistNames } from "./execution-skills.ts";
-import { modelChoice, type ModelChoice } from "./model-choice.ts";
+import { forStorage, fromStorage, modelChoice, type ModelChoice } from "./model-choice.ts";
 import { passedChangeShape, type PassedChange } from "./run-record.ts";
 
 const id = z.number().int().positive();
@@ -189,6 +189,8 @@ export const migrations = [
   // The provider, model and effort the user chose for each role, as JSON. NULL follows the settings.
   "ALTER TABLE specs ADD COLUMN builder TEXT",
   "ALTER TABLE specs ADD COLUMN reviewer TEXT",
+  // The provider that did the work. NULL until Ting has read the thread, and for threads that were read before other providers could be chosen.
+  "ALTER TABLE ticket_threads ADD COLUMN provider TEXT",
 ];
 
 /** Holds only for this commit and base branch. */
@@ -303,7 +305,7 @@ const storedRow = z.object({ specialists: z.string() }).loose()
 
 const json = (text: string | null) => text === null ? null : JSON.parse(text) as unknown;
 const specRow = z.object({ builder: z.string().nullable(), reviewer: z.string().nullable() }).loose()
-  .transform(row => ({ ...row, builder: json(row.builder), reviewer: json(row.reviewer) })).pipe(storedSpec);
+  .transform(row => ({ ...row, builder: fromStorage(json(row.builder)), reviewer: fromStorage(json(row.reviewer)) })).pipe(storedSpec);
 
 export type Database = { exec(sql: string): unknown; prepare(sql: string): {
   run(...args: (string | number | null)[]): unknown;
@@ -420,7 +422,7 @@ export function createBacklog(db: Database, busy: (ticket: StoredTicket) => bool
   /** Leaves the revision alone, because the models are not part of what the user approves. A role that is left out keeps its choice. */
   function chooseModels(id: number, { builder, reviewer }: { builder?: ModelChoice | null; reviewer?: ModelChoice | null }) {
     const current = spec(id);
-    const text = (choice: ModelChoice | null) => choice && JSON.stringify(choice);
+    const text = (choice: ModelChoice | null) => choice && JSON.stringify(forStorage(choice));
     db.prepare("UPDATE specs SET builder=?,reviewer=? WHERE id=?")
       .run(text(builder === undefined ? current.builder : builder), text(reviewer === undefined ? current.reviewer : reviewer), id);
   }

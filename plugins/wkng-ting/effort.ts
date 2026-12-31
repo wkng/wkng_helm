@@ -14,7 +14,7 @@ export type Effort = z.infer<typeof effort>;
 export function builderEffort(own: string | null, chosen: ModelChoice | null, setting: ModelChoice, run?: Pick<RunRecord, "effort" | "implementer">) {
   if (own) return { effort: own, from: "ticket" as const };
   const now = chosen ?? setting, before = run?.implementer?.startedWith;
-  const sameModel = before ? before.model === now.model : !run || !chosen;
+  const sameModel = before ? before.model === now.model && before.providerId === now.providerId : !run || !chosen;
   return sameModel ? { effort: now.reasoningLevel, from: chosen ? "spec" as const : "setting" as const }
     : { effort: run?.effort ?? before?.reasoningLevel ?? setting.reasoningLevel, from: "builder" as const };
 }

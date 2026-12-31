@@ -1,7 +1,7 @@
 // Ting's loop: pure control flow over injected tracker, pull-request, agent-thread and
 // git operations, so every rule here is enforced by code and covered by tests.
 import { ticketSections } from "./board.ts";
-import { INTERFACE_SKILL, noSpecialists, type ExecutionSkills, type InterfaceCheck, type Specialists } from "./execution-skills.ts";
+import { defaultSkills, INTERFACE_SKILL, type InterfaceCheck, type WorkerSkills } from "./execution-skills.ts";
 import type { ticketStack } from "./stack.ts";
 import type { ModelChoice } from "./model-choice.ts";
 import { claimId, judge, openFindings, parseAnswers, type Claim } from "./findings.ts";
@@ -138,6 +138,9 @@ export function boardTracker(getTicket: (t: RunTicket) => Promise<MarkdownTicket
   return { getTicket, started: nothing, failed: nothing, passed: nothing, stopped: nothing };
 }
 
+/** The prompt for a new worker, once it is known which provider it runs on. Without skills it uses the defaults. */
+export type SkillPrompt = (skills?: WorkerSkills) => string;
+
 export type TingDeps = {
   reservePublication?(): Promise<SpecPr>;
   /** Absent for stacked PRs and legacy markdown specs, which keep their own publication state. */
@@ -150,8 +153,8 @@ export type TingDeps = {
   pulls: PullRequests;
   agents: {
     /** Starts from `origin/<from>`, fetched fresh; `base` is the commit it starts at. */
-    spawnImplementer(ticket: Ticket, prompt: string, effort: string, from: string, expectedTip?: string, anchor?: string): Promise<{ threadId: string; base: string; startedWith: ModelChoice }>;
-    spawnReviewer(ticket: Ticket, implementerId: string, baseBranch: string, round: number, prompt: string): Promise<{ threadId: string; startedWith: ModelChoice }>;
+    spawnImplementer(ticket: Ticket, prompt: SkillPrompt, effort: string, from: string, expectedTip?: string, anchor?: string): Promise<{ threadId: string; base: string; startedWith: ModelChoice; skills?: WorkerSkills }>;
+    spawnReviewer(ticket: Ticket, implementerId: string, baseBranch: string, round: number, prompt: SkillPrompt): Promise<{ threadId: string; startedWith: ModelChoice; skills?: WorkerSkills }>;
     /** Resolves when the thread is idle; throws on timeout, error, or abort. */
     waitIdle(threadId: string, timeoutMs: number): Promise<void>;
     /** Without `effort` the thread keeps the one it has. */
@@ -186,9 +189,6 @@ export type TingDeps = {
 export type TingConfig = {
   /** How hard the implementer thinks, for the build and every fix. */
   effort: string;
-  skills?: ExecutionSkills;
-  /** Extra skills chosen for this ticket, by the stage that loads them. */
-  specialists?: Specialists;
   /** What reviews do when the ticket changes interface files. Unset: nothing. */
   interfaceCheck?: InterfaceCheck;
   /** What the implementer saves about its change. Default: screenshots only. */
@@ -226,10 +226,10 @@ const LOOK_HEADING = /^[#*\s]*where to look[*:\s]*$/i;
 /** `path:line — note`, tolerating a list marker, backticks and an em, en or spaced hyphen dash. */
 const LOOK_LINE = /^\s*(?:[-*]|\d+[.)])?\s*`?([^\s`:]+):(\d+)`?\s*(?:[—–]|\s-)\s*(.+?)\s*$/;
 
-/** The requested specialist an implementer reported as unavailable on its last line, or null. */
-export function unavailableSpecialist(output: string, requested: string[]) {
+/** The skill that a worker says on its last line it could not load, or null. */
+export function unavailableSkill(output: string, { skill, specialists }: Pick<WorkerSkills, "skill" | "specialists">) {
   const last = output.trimEnd().split("\n").at(-1)!.replace(/[*`]/g, "").trim();
-  return requested.find(name => last === `SPECIALIST UNAVAILABLE: ${name}`) ?? null;
+  return last === `SKILL UNAVAILABLE: ${skill}` ? skill : specialists.find(name => last === `SPECIALIST UNAVAILABLE: ${name}`) ?? null;
 }
 
 /** What the agent asks the user, in one sentence, and what they need to know to answer. */
@@ -315,6 +315,8 @@ export async function selectIssues(
 
 class IssueFailure extends Error {}
 
+const defaultWorker = (role: keyof typeof defaultSkills): WorkerSkills => ({ skill: defaultSkills[role], specialists: [], interfaceSkill: INTERFACE_SKILL });
+
 export async function runIssue(
   deps: TingDeps,
   cfg: TingConfig,
@@ -366,13 +368,13 @@ export async function runIssue(
   return result;
 }
 
-type ReviewOnly = { threadId: string; branch: string; base: string; previousRounds: number; /** An earlier run's review that had the interface check. */ interfaceReview?: EarlierReview; /** The reviews this change already had. */ rounds?: RunRecord["rounds"] };
+type ReviewOnly = { threadId: string; branch: string; base: string; previousRounds: number; /** An earlier run's review that had the interface check. */ interfaceReview?: EarlierReview; /** The reviews this change already had. */ rounds?: RunRecord["rounds"]; /** Of the builder that takes the fixes. */ skills?: WorkerSkills };
 
 /**
  * `after`: what the implementer's earlier work ended with. After a `restart` it goes on where it was, a `retry` also
  * gets five more reviews, and after an `answer` it is already at work, because the user wrote in its thread.
  */
-export type CarryOn = { threadId: string; base: string; rounds: RunRecord["rounds"]; after: "restart" | "retry" | "answer" };
+export type CarryOn = { threadId: string; base: string; rounds: RunRecord["rounds"]; after: "restart" | "retry" | "answer"; skills?: WorkerSkills };
 
 async function runIssueSteps(
   deps: TingDeps,
@@ -389,7 +391,6 @@ async function runIssueSteps(
   let pushed: string | undefined;
   const { tracker, agents, git } = deps;
   const label = runLabel(n);
-  const specialists = cfg.specialists ?? noSpecialists;
   let rounds = 0;
   // An answered implementer is already at work, so a stop has to reach it from the start.
   let implId: string | undefined = carryOn?.threadId;
@@ -418,10 +419,11 @@ async function runIssueSteps(
   };
 
   /** One fresh reviewer's verdict on `commit`, or null when it was cut off before giving one. */
-  async function review(ticket: Ticket, commit: string, files: number, branch: string, round: number, prompt: string, items: number): Promise<Verdict | null> {
-    const { threadId: id, startedWith } = await agents.spawnReviewer(ticket, implId!, branch, round, prompt);
+  async function review(ticket: Ticket, commit: string, files: number, branch: string, round: number, prompt: SkillPrompt, items: number): Promise<Verdict | null> {
+    const { threadId: id, startedWith, skills } = await agents.spawnReviewer(ticket, implId!, branch, round, prompt);
     revId = id;
     deps.record(n, { type: "review-started", round, threadId: id, commit, files, startedWith });
+    if (skills?.specialists.length) deps.record(n, { type: "specialists", names: skills.specialists });
     deps.log(`${label} reviewer ${id} round ${round}`);
     try {
       await settled(id, cfg.reviewerTimeoutMs);
@@ -435,6 +437,8 @@ async function runIssueSteps(
       const out = (await agents.output(id)).trim();
       const { path } = await agents.workspace(id);
       if (!(await git.isClean(path)) || (await git.head(path)) !== commit) throw new IssueFailure("The reviewer modified files. Review discarded.");
+      const missing = unavailableSkill(out, skills ?? defaultWorker("reviewSkill"));
+      if (missing) throw new IssueFailure(`The reviewer could not load /${missing}. Check that its provider has the skill in this project.`);
       if (out.endsWith("VERDICT: INTERRUPTED")) throw new IssueFailure(`Review interrupted · ${out.split("\n")[0]!.slice(0, 300)}`);
       if (verdictLine(out)) return parseVerdict(out, items);
       deps.log(`${label} reviewer ${id} returned no verdict`);
@@ -448,8 +452,6 @@ async function runIssueSteps(
   }
 
   deps.record(n, { type: "started" });
-  const requested = reviewOnly ? specialists.review : [...specialists.implement, ...specialists.review];
-  if (requested.length) deps.record(n, { type: "specialists", names: requested });
   await tracker.started(n);
   try {
     const ticket = await tracker.getTicket(n);
@@ -492,12 +494,14 @@ async function runIssueSteps(
     }
     await deps.principles(); // a wrong path should not cost an implementation first
     signal.throwIfAborted();
-    const impl = reviewOnly ?? carryOn ?? await agents.spawnImplementer(ticket, implementerPrompt(ticket, notes, cfg.skills?.ticketSkill, specialists.implement, cfg.captureRules), cfg.effort, from, parent?.parentTip ?? existing?.sha, parent?.anchor);
+    const impl = reviewOnly ?? carryOn ?? await agents.spawnImplementer(ticket, own => implementerPrompt(ticket, notes, own?.skill, own?.specialists, cfg.captureRules), cfg.effort, from, parent?.parentTip ?? existing?.sha, parent?.anchor);
     implId = impl.threadId;
+    const builderSkills = impl.skills ?? defaultWorker("ticketSkill");
     let base = impl.base;
     if (!reviewOnly && !carryOn) deps.record(n, { type: "effort", effort: cfg.effort });
     deps.record(n, { type: "implementer", threadId: implId, ...("startedWith" in impl && { startedWith: impl.startedWith }) });
     deps.log(`${label} implementer ${implId} ${carryOn ? "continues" : "started"}`);
+    if (!reviewOnly && builderSkills.specialists.length) deps.record(n, { type: "specialists", names: builderSkills.specialists });
     if (carryOn?.after === "restart") await tell(implId, carryOnPrompt());
     if (carryOn?.after === "retry") await tell(implId, retryPrompt(ticket));
     /** The implementer can stop to ask the user something. Only a Ting ticket goes on by itself after the answer. */
@@ -517,7 +521,7 @@ async function runIssueSteps(
       await settled(implId, cfg.implementerTimeoutMs);
       const question = await asked(implId);
       if (question) return waitForAnswer(question);
-      const missing = specialists.implement.length ? unavailableSpecialist(await agents.output(implId), specialists.implement) : null;
+      const missing = unavailableSkill(await agents.output(implId), builderSkills);
       if (missing) throw new IssueFailure(`The implementer could not load /${missing}. Check that the skill exists on the branch this run started from, or remove it from the ticket.`);
     }
     signal.throwIfAborted();
@@ -579,7 +583,7 @@ async function runIssueSteps(
       }
       signal.throwIfAborted();
       const reviewOnce = () => review(ticket, implHead, checked.files, ws.branch, round,
-        reviewerPrompt(ticket, ws.branch, base, round, limit, cfg.skills?.reviewSkill, specialists.review, { earlier, since, principles, interfaceStep, checklist, notes, claims }), checklist.length);
+        own => reviewerPrompt(ticket, ws.branch, base, round, limit, own?.skill, own?.specialists, { earlier, since, principles, interfaceStep, interfaceSkill: own?.interfaceSkill, checklist, notes, claims }), checklist.length);
       // A reviewer changes nothing, so one that was cut off can safely be replaced. Once.
       const verdict = await reviewOnce() ?? await reviewOnce();
       if (!verdict) throw new IssueFailure("Review interrupted twice. The reviewers returned no valid verdict.");
@@ -704,9 +708,11 @@ async function runIssueSteps(
       deps.record(n, { type: "fixing" });
       signal.throwIfAborted();
       implIsOurs = true;
-      await tell(implId, fixPrompt(findings, cfg.skills?.ticketSkill, ticket.kind === "ting" ? answerRules : ""));
+      await tell(implId, fixPrompt(findings, builderSkills.skill, ticket.kind === "ting" ? answerRules : ""));
       await settled(implId, cfg.fixTimeoutMs);
       signal.throwIfAborted();
+      const missing = unavailableSkill(await agents.output(implId), builderSkills);
+      if (missing) throw new IssueFailure(`The implementer could not load /${missing} for its fixes. Check that its provider has the skill in this project.`);
       await hearAnswers(implId);
       const question = await asked(implId);
       if (question) return waitForAnswer(question);

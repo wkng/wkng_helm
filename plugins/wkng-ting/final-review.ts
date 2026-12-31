@@ -2,7 +2,7 @@
 // nobody built. Tickets get their own reviews in ting.ts.
 import { experimental_BbHttpError, type BbPluginApi } from "@get-bb/plugin-sdk";
 import type { createBacklog, FinalFindings, FinalReview, OldRun, StoredTicket } from "./backlog.ts";
-import { ModelRefused, type ModelChoice } from "./model-choice.ts";
+import { execution, ModelRefused, type ModelChoice } from "./model-choice.ts";
 import { finalReviewPrompt } from "./prompts.ts";
 import { MAX_REVIEW_ROUNDS } from "./run-record.ts";
 import { liveParent, workerParent } from "./skill-thread.ts";
@@ -243,7 +243,7 @@ export function createFinalReviews(bb: BbPluginApi, store: ReturnType<typeof cre
     const choice = await ops.reviewer(s.id, at.project);
     signal.throwIfAborted();
     const thread = await threads.spawn({
-      projectId: at.project, ...choice, permissionMode: "auto",
+      projectId: at.project, ...execution(choice),
       title: `Ting S-${s.id} final review ${row.failed + 1}`, prompt, ...workerParent(parent),
       environment: { type: "host", hostId: source.hostId, workspace: { type: "managed-worktree", baseBranch: { kind: "named", name: pullRef(at.number) } } },
     });

@@ -11,7 +11,9 @@ export type ExecutionSkills = typeof defaultSkills;
 export function invokeSkill(name: string, workflow: string, context = "") {
   const command = skillName.parse(name).replace(/^\//, "");
   // Claude expands user-only skills only when the slash command leads the turn.
-  return `/${command} <ting>\n${workflow.trim()}\n</ting>` + (context ? "\n\n" + context : "");
+  // Not every provider expands the command when bb's own instructions come before it in the first message.
+  const loaded = `This work follows the \`${command}\` skill. If its instructions are not in this conversation yet, load it first, with your skill tool or by reading its SKILL.md. If you cannot load it, change nothing, explain why and end with exactly this line: SKILL UNAVAILABLE: ${command}`;
+  return `/${command} <ting>\n${loaded}\n\n${workflow.trim()}\n</ting>` + (context ? "\n\n" + context : "");
 }
 
 // Unknown keys are dropped: saved project settings can still hold the retired specSkill.
@@ -24,6 +26,16 @@ const BB_PREFIX = "bb-global-skills:";
 export function providerCommands<T extends InstalledSkill & { scope: string }>(skills: T[]): T[] {
   return skills.flatMap(s => s.scope.startsWith("bb-")
     ? [{ ...s, name: BB_PREFIX + s.name, providers: ["claude-code"] }, { ...s, providers: ["codex"] }] : [s]);
+}
+
+/** The skills one worker uses, by the names its provider knows them under. `interfaceSkill`: INTERFACE_SKILL. */
+export type WorkerSkills = { skill: string; specialists: string[]; interfaceSkill: string };
+
+/** The message as bb's composer sends it. The skill it starts with is marked, so that each provider calls it in its own way. */
+export function skillInput(text: string) {
+  const command = /^\/(\S+) <ting>\n/.exec(text)?.[1];
+  return [{ type: "text" as const, text, mentions: command ? [{ start: 0, end: command.length + 1,
+    resource: { kind: "command" as const, trigger: "/" as const, name: command, source: "skill" as const, origin: "user" as const, label: command, argumentHint: null } }] : [] }];
 }
 
 /** Any ticket can name this without project approval. Ting runs it once, in a review, if the ticket changes the interface. */
@@ -77,7 +89,7 @@ export function interfaceCheck(config: SpecialistConfig | undefined, names: stri
   return names.includes(INTERFACE_SKILL) ? "run" : "note";
 }
 
-/** Workers load specialists through the Skill tool, which refuses skills reserved for a person. */
+/** Workers load specialists themselves, and may not load skills reserved for a person. */
 export function isLoadable(content: string) {
   const frontmatter = /^---\r?\n([\s\S]*?)\r?\n---/.exec(content)?.[1] ?? "";
   return !/^disable-model-invocation:\s*true\s*$/m.test(frontmatter);

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import { applyEvent, applyImplementerEvents, latestLines, queuedRecord, markResolved, readImplementerEvents, runKey, runRecord, type RunEvent } from "../run-record.ts";
+import { applyEvent, applyImplementerEvents, latestLines, queuedRecord, markResolved, readImplementerEvents, runKey, runRecord, savedRun, type RunEvent } from "../run-record.ts";
 
 const gh3 = { ticket: "3", spec: null };
 
@@ -217,4 +217,10 @@ test("marking a failed run resolved is saved on its record; a record saved befor
   const marked = markResolved(failed, "b");
   assert.equal(runRecord.parse(JSON.parse(JSON.stringify(marked))).resolvedAt, "b");
   assert.deepEqual(marked.outcome, failed.outcome, "the review's verdict stays on record");
+});
+
+test("a run keeps the provider and the access that its threads started with", () => {
+  const open = { providerId: "acp-opencode", model: "vendor/big", reasoningLevel: "high", fullAccess: true as const };
+  const r = applyEvent(applyEvent(implementing(), { type: "implementer", threadId: "i", startedWith: open }, "b"), { type: "review-started", round: 1, threadId: "r", files: 1, startedWith: { ...open, providerId: "codex" } }, "c");
+  assert.deepEqual(runRecord.parse(JSON.parse(JSON.stringify(savedRun(r)))), r);
 });

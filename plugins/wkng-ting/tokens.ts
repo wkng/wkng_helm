@@ -1,11 +1,21 @@
 // How much of the token limit is left for the account that does the work, from bb's provider-usage.v1 contract.
 import { z } from "zod";
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
+import type { ModelChoice, Role } from "./model-choice.ts";
 import { PROVIDER } from "./skill-thread.ts";
 
 /** `left`: whole percent, rounded down, of the usage window with the least left. `resetsAt`: when that window resets, if known. */
 export const tokens = z.object({ left: z.number(), resetsAt: z.string().nullable() });
 export type Tokens = z.infer<typeof tokens>;
+
+/** What is left at one provider. `left`: null when bb does not know, which never holds work back. */
+export const providerTokens = z.object({ provider: z.string(), left: z.number().nullable(), resetsAt: z.string().nullable() });
+export type ProviderTokens = z.infer<typeof providerTokens>;
+/** The provider with the least left. Null when nothing is known about any of them. */
+export function lowest(all: ProviderTokens[]): Tokens | null {
+  const known = all.flatMap(({ left, resetsAt }) => left === null ? [] : [{ left, resetsAt }]);
+  return known.length ? known.reduce((a, b) => b.left < a.left ? b : a) : null;
+}
 
 /** With less than this left, no new ticket starts. */
 const ENOUGH = 20;
@@ -46,13 +56,13 @@ function leastLeft(limits: Limit[] | null, models: string[], now: number): Token
   return windows.length ? windows.reduce((a, b) => b.left < a.left ? b : a) : null;
 }
 
-/** The model of each role. */
-type Models = { builder: string; reviewer: string };
-/** `chosen`: the models that do the work instead of those in the settings. A limit on another model does not count. */
+/** What each role works with. */
+type Models = Record<Role, Pick<ModelChoice, "providerId" | "model">>;
+/** `chosen`: what does the work instead of the models in the settings. A limit on another model does not count. */
 export type TokenReader = {
-  /** The last known answer, at once. An old one is read again in the background. */
-  known(project: string, chosen?: Partial<Models>): Tokens | null;
-  read(project: string, chosen?: Partial<Models>): Promise<Tokens | null>;
+  /** The last known answer for each provider, at once. An old one is read again in the background, and one that was never read is left out. */
+  known(project: string, chosen?: Partial<Models>): ProviderTokens[];
+  read(project: string, chosen?: Partial<Models>): Promise<ProviderTokens[]>;
 };
 
 const FRESH_MS = 60_000;
@@ -60,14 +70,17 @@ const FRESH_MS = 60_000;
 export function createTokenReader(bb: BbPluginApi, ops: {
   /** The machine that builds this project's tickets. */
   host(project: string): Promise<string>;
-  /** The models in the settings. */
+  /** What the settings say. */
   models(): Promise<Models>;
   changed(): void;
 }): TokenReader {
-  const last = new Map<string, { limits: Limit[] | null; models: Models; at: number }>();
+  /** By project and provider. */
+  const last = new Map<string, { name: string; limits: Limit[] | null; at: number }>();
   const reading = new Map<string, Promise<void>>();
+  let settings: Models | null = null;
+  const keyOf = (project: string, provider: string) => `${project} ${provider}`;
 
-  async function measure(host: string): Promise<Limit[] | null> {
+  async function measure(host: string, provider: string): Promise<Limit[] | null> {
     const signal = AbortSignal.timeout(20_000);
     const { plugins } = bb.sdk;
     const sources = await plugins.experimental_discoverRpc({ method: LIST, signal });
@@ -75,7 +88,7 @@ export function createTokenReader(bb: BbPluginApi, ops: {
       const list = await plugins.callRpc({ pluginId, method: LIST, input: {}, outputSchema: resources, signal });
       return list.resources.map(r => ({ ...r, pluginId }));
     }));
-    const found = lists.flatMap(l => l.status === "fulfilled" ? l.value : []).filter(r => r.providerId === PROVIDER);
+    const found = lists.flatMap(l => l.status === "fulfilled" ? l.value : []).filter(r => r.providerId === provider);
     // shortcut: a pool of accounts counts as unknown, since the contract does not say which one gets the work; read the pool's own status if one is used.
     if (found.some(r => r.scope.kind === "shared")) return null;
     const own = found.find(r => r.scope.kind === "host" && r.scope.hostId === host);
@@ -89,49 +102,72 @@ export function createTokenReader(bb: BbPluginApi, ops: {
   }
 
   /** A failed read does not end a wait: what was used up stays used up until the reset, also after a restart. */
-  async function measureOrKeep(host: string) {
-    // The older key holds a single limit, and an older version that finds a list there can't start anything.
-    const key = `low-limits:${host}`, oldKey = `low-tokens:${host}`;
+  async function measureOrKeep(host: string, provider: string) {
+    // Older versions only know Claude Code. Their key holds a single limit, and one that finds a list there can't start anything.
+    const own = provider === PROVIDER;
+    const key = own ? `low-limits:${host}` : `low-limits:${host}:${provider}`, oldKey = `low-tokens:${host}`;
     try {
-      const now = await measure(host);
-      await bb.storage.kv.delete(oldKey);
+      const now = await measure(host, provider);
+      if (own) await bb.storage.kv.delete(oldKey);
       const low = now?.filter(l => l.resetsAt && isLow(l));
       if (low?.length) await bb.storage.kv.set(key, low);
       else await bb.storage.kv.delete(key);
       return now;
     } catch (error) {
       bb.log.warn(`Tokens left could not be read: ${error instanceof Error ? error.message.split("\n")[0] : String(error)}`);
-      return kept.nullish().parse(await bb.storage.kv.get<unknown>(key) ?? await bb.storage.kv.get<unknown>(oldKey)) ?? null;
+      return kept.nullish().parse(await bb.storage.kv.get<unknown>(key) ?? (own ? await bb.storage.kv.get<unknown>(oldKey) : null)) ?? null;
     }
   }
 
-  function answer(project: string, chosen: Partial<Models> = {}) {
-    const seen = last.get(project);
-    return seen ? leastLeft(seen.limits, [chosen.builder ?? seen.models.builder, chosen.reviewer ?? seen.models.reviewer], Date.now()) : null;
-  }
+  /** What the page calls it. */
+  const nameOf = (host: string, provider: string) => bb.sdk.providers.list({ hostId: host, signal: AbortSignal.timeout(20_000) })
+    .then(all => all.find(p => p.id === provider)?.displayName ?? provider, () => provider);
 
-  function refresh(project: string) {
-    const running = reading.get(project);
+  /** The models that do the work, by provider. */
+  function byProvider(chosen: Partial<Models>, fallback: Models) {
+    const models = new Map<string, string[]>();
+    for (const role of ["builder", "reviewer"] as const) {
+      const { providerId, model } = chosen[role] ?? fallback[role];
+      models.set(providerId, [...models.get(providerId) ?? [], model]);
+    }
+    return [...models];
+  }
+  const answer = (project: string, workers: [string, string[]][]) => workers.flatMap(([provider, models]) => {
+    const seen = last.get(keyOf(project, provider));
+    if (!seen) return [];
+    const least = leastLeft(seen.limits, models, Date.now());
+    return [{ provider: seen.name, left: least?.left ?? null, resetsAt: least?.resetsAt ?? null }];
+  });
+
+  function refresh(project: string, provider: string) {
+    const key = keyOf(project, provider);
+    const running = reading.get(key);
     if (running) return running;
-    const task = ops.host(project).then(measureOrKeep, () => null).then(async limits => {
-      const models = await ops.models();
-      const before = last.get(project)?.limits ?? null;
-      last.set(project, { limits, models, at: Date.now() });
-      if (JSON.stringify(limits) !== JSON.stringify(before)) ops.changed();
-    }).finally(() => reading.delete(project));
-    reading.set(project, task);
+    const task = (async () => {
+      const host = await ops.host(project).catch(() => null);
+      const [limits, name] = host === null ? [null, provider] : await Promise.all([measureOrKeep(host, provider), nameOf(host, provider)]);
+      const before = last.get(key);
+      last.set(key, { limits, name, at: Date.now() });
+      if (!before || JSON.stringify([limits, name]) !== JSON.stringify([before.limits, before.name])) ops.changed();
+    })().finally(() => reading.delete(key));
+    reading.set(key, task);
     return task;
   }
 
+  async function read(project: string, chosen: Partial<Models> = {}) {
+    settings = await ops.models();
+    const workers = byProvider(chosen, settings);
+    await Promise.all(workers.map(([provider]) => refresh(project, provider)));
+    return answer(project, workers);
+  }
+
   return {
-    async read(project, chosen) {
-      await refresh(project);
-      return answer(project, chosen);
-    },
-    known(project, chosen) {
-      const seen = last.get(project);
-      if (!seen || Date.now() - seen.at > FRESH_MS) void refresh(project).catch(error => bb.log.warn(`Tokens left could not be read: ${error}`));
-      return answer(project, chosen);
+    read,
+    known(project, chosen = {}) {
+      const workers = settings && byProvider(chosen, settings);
+      const old = !workers || workers.some(([provider]) => Date.now() - (last.get(keyOf(project, provider))?.at ?? 0) > FRESH_MS);
+      if (old) void read(project, chosen).catch(error => bb.log.warn(`Tokens left could not be read: ${error}`));
+      return workers ? answer(project, workers) : [];
     },
   };
 }

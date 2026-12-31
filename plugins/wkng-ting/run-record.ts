@@ -1,7 +1,7 @@
 // One ticket's Ting run as the Ting page shows it (Run and Review tabs): built
 // from the events ting.ts reports, saved per ticket so it outlives the run.
 import { z } from "zod";
-import { modelChoice, type ModelChoice } from "./model-choice.ts";
+import { forStorage, fromStorage, modelChoice, type ModelChoice } from "./model-choice.ts";
 
 /** Ting stops a ticket that still has bugs after this many reviews. */
 export const MAX_REVIEW_ROUNDS = 5;
@@ -162,10 +162,23 @@ export function phaseSince(r: RunRecord) {
 
 /** A saved run. Legacy GitHub records: `{issue: number}` in place of `ticket` and `spec`. */
 export const runRecord = z.preprocess((raw) => {
-  if (typeof raw !== "object" || raw === null || !("issue" in raw) || "ticket" in raw) return raw;
-  const { issue, ...rest } = raw as { issue: unknown };
+  if (typeof raw !== "object" || raw === null) return raw;
+  const saved = mapChoices(raw as Choices, fromStorage);
+  if (!("issue" in saved) || "ticket" in saved) return saved;
+  const { issue, ...rest } = saved as { issue: unknown };
   return { ...rest, ticket: typeof issue === "number" ? String(issue) : issue, spec: null };
 }, runRecordShape);
+
+/** What to save, for `runRecord` to read. */
+export const savedRun = (r: RunRecord) => mapChoices(r as Choices, choice => forStorage(choice as ModelChoice));
+
+type Started = { startedWith?: unknown };
+type Choices = { implementer?: Started | null; rounds?: Started[] };
+/** Changes each model that a thread of this run started with. */
+function mapChoices<T extends Choices>(run: T, change: (choice: unknown) => unknown): T {
+  const one = <S extends Started>(x: S): S => x.startedWith ? { ...x, startedWith: change(x.startedWith) } : x;
+  return { ...run, ...(run.implementer && { implementer: one(run.implementer) }), ...(run.rounds && { rounds: run.rounds.map(one) }) };
+}
 
 export type RunEvent =
   | { type: "started" }

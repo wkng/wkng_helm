@@ -16,7 +16,7 @@ import { Glyph, secondary } from "./Overview";
 import { clash, specHeading, ticketHeading, type Spec, type Ticket } from "./page";
 import { Back, buttonLook, PageFrame } from "./PageParts";
 import { PANEL_PATH } from "./route";
-import { modelText } from "./run";
+import { modelText, picked, unconfirmed } from "./run";
 import { sharedPath } from "./shared";
 import { Button, keepEscape } from "./ui";
 import { useGrillMode } from "./useGrillMode";
@@ -111,15 +111,22 @@ function Clash({ what, patch, keep, take }: { what: "spec" | "ticket"; patch: st
 }
 
 /** What new builders or reviewers of a spec work with. Null follows the settings. */
-function ModelField({ label, value, setting, hostId, onChange }: {
-  label: string; value: ModelChoice | null; setting: ModelChoice; hostId: string | null; onChange(value: ModelChoice | null): void;
+function ModelField({ label, value, setting, places, onChange }: {
+  label: string; value: ModelChoice | null; setting: ModelChoice; places: PluginRpcResult<typeof rpcContract.modelSettings>; onChange(value: ModelChoice | null): void;
 }) {
+  const { environmentId, hostId, providers } = places;
+  const provider = providers.find(p => p.id === value?.providerId);
   return (
     <div role="group" aria-label={label} className="flex min-w-0 flex-wrap items-center gap-x-4 gap-y-2">
       <Choice label={label} value={value ? "own" : ""} onChange={own => onChange(own ? value ?? setting : null)}
         options={[["", `From settings (${modelText(setting)})`], ["own", "Only for this spec"]]} />
-      {value && <ProviderModelPicker value={value} allowProviderChange={false} routing={hostId ? { kind: "host", hostId } : undefined}
-        onChange={({ model, reasoningLevel, serviceTier }) => onChange({ providerId: setting.providerId, model, reasoningLevel, ...(serviceTier && { serviceTier }) })} />}
+      {value && <ProviderModelPicker value={value} onChange={next => onChange(picked(value, next))}
+        routing={environmentId ? { kind: "environment", environmentId } : hostId ? { kind: "host", hostId } : undefined} />}
+      {value && provider?.needsFullAccess && <label className="flex w-full max-w-160 items-start gap-2.5 text-[14px] leading-5">
+        <input type="checkbox" required className="mt-1 shrink-0" checked={!!value.fullAccess}
+          onChange={e => { const { fullAccess: _, ...rest } = value; onChange(e.target.checked ? { ...rest, fullAccess: true } : rest); }} />
+        <span>Give {provider.name} full access as {label}. It has no sandbox in bb, so it can read and change anything on the machine without asking you.</span>
+      </label>}
     </div>
   );
 }
@@ -143,6 +150,7 @@ export function EditSpec({ spec, projects, onClose }: { spec: Spec; projects: Pr
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<Error | null>(null);
   const clashes = !saving && clash(opened, spec);
+  const open = [builder, reviewer].some(choice => unconfirmed(choice, settings.data?.providers ?? []));
   async function save() {
     setSaving(true);
     setError(null);
@@ -168,7 +176,7 @@ export function EditSpec({ spec, projects, onClose }: { spec: Spec; projects: Pr
   return (
     <PageFrame gap="@min-[1000px]:gap-7" title="Edit spec" heading={specHeading(spec, new Date())} back={<Back label={spec.title} onClick={onClose} />}
       alert={clashes ? <Clash what="spec" patch={textPatch(specAsText(opened), specAsText(spec))} keep={() => setOpened(spec)} take={take} /> : <Problem error={error ?? settings.error ?? null} />}
-      actions={<FormActions form={form} cancel={onClose} disabled={!title.trim() || saving || clashes} />}>
+      actions={<FormActions form={form} cancel={onClose} disabled={!title.trim() || saving || clashes || open} />}>
       <form id={form} className="flex max-w-215 flex-col gap-5" onSubmit={e => {
         e.preventDefault();
         void save();
@@ -177,8 +185,8 @@ export function EditSpec({ spec, projects, onClose }: { spec: Spec; projects: Pr
         <Field label="Spec"><textarea maxLength={60000} value={text} onChange={e => setText(e.target.value)} className={cn(box, body, "min-h-75 [field-sizing:content]")} /></Field>
         <Choice label="Project for new tickets" value={target} onChange={setTarget} options={[...(spec.planningProject ? [] : [["", "None"] as const]), ...projectChoices(projects)]} />
         {settings.data && <div className="flex flex-col gap-3">
-          <ModelField label="Builder" value={builder} setting={settings.data.builder} hostId={settings.data.hostId} onChange={setBuilder} />
-          <ModelField label="Reviewer" value={reviewer} setting={settings.data.reviewer} hostId={settings.data.hostId} onChange={setReviewer} />
+          <ModelField label="Builder" value={builder} setting={settings.data.builder} places={settings.data} onChange={setBuilder} />
+          <ModelField label="Reviewer" value={reviewer} setting={settings.data.reviewer} places={settings.data} onChange={setReviewer} />
           <p className={cn("text-[14px] leading-5", secondary)}>Counts from the next builder or reviewer that starts. A ticket that already has a builder keeps its model, also for fixes and Retry.</p>
         </div>}
         {(spec.approved || spec.oldText) && <p className={cn("text-[14px] leading-5", secondary)}>Running tickets finish with the old text. Nothing new starts until you say so.</p>}

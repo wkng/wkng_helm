@@ -305,7 +305,7 @@ function ProjectSkills({ project, skills, change, isSetUp, mode, changeMode }: {
           value={trialPrompt(selected.name, provider, task)} />
       </label>}
     </>}
-    <strong className="mt-1 border-t border-border pt-4">Claude Code automation</strong>
+    <strong className="mt-1 border-t border-border pt-4">Automation</strong>
     <p className="text-muted-foreground">Only choose skills that support the role’s workflow. Saving changes affects future runs in this project.</p>
     {roles.map(([role, label]) => {
       const current = skills[role]?.replace(/^\//, "") ?? "";

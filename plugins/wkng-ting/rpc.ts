@@ -1,4 +1,4 @@
-import { tokens } from "./tokens.ts";
+import { providerTokens, tokens } from "./tokens.ts";
 import { executionSchema, skillName, specialistConfig } from "./execution-skills.ts";
 // RPC contract between the Ting page (app.tsx) and the server. The app imports only its type.
 import { defineRpcContract } from "@get-bb/plugin-sdk";
@@ -127,7 +127,7 @@ export const rpcContract = defineRpcContract({
       unpublishedEvidence: z.array(z.number()),
       /** A check that would catch a kind of bug that reviews of this merged spec found more than once. Null once the user has answered. */
       suggestion: z.object({ times: z.number(), what: z.string() }).nullable(),
-      tickets: z.array(storedTicket.extend({ approved: z.boolean(), running: z.boolean(), result: z.string().nullable(), repository: z.string().nullable(), unmerged: z.string().nullable(), /** What is left for the account that would build it. Null while Ting does not know. */ tokens: tokens.nullable(), /** It waits in line, and too few tokens are left to start it. */ heldByTokens: z.boolean(),
+      tickets: z.array(storedTicket.extend({ approved: z.boolean(), running: z.boolean(), result: z.string().nullable(), repository: z.string().nullable(), unmerged: z.string().nullable(), /** What is left at the provider that has the least for it. Null while Ting does not know. */ tokens: tokens.nullable(), /** The same for each provider that would work on it. Empty until Ting has asked. */ tokensLeft: z.array(providerTokens), /** It waits in line, and too few tokens are left to start it. */ heldByTokens: z.boolean(),
         /** Who asked for changes in it after it was Done, until it passes again. */ sentBackBy: z.enum(["user", "github"]).nullable(),
         run: runRecordShape.pick({ phase: true, outcome: true }).extend({ rounds: z.number(), since: z.string().nullable(), /** The builder. */ thread: z.string().nullable(), bugs: z.number().nullable(), /** The builder's thread can take a new review. */ reviewable: z.boolean() }).nullable(),
         state: z.object({ column: z.enum(columns), line: z.string().nullable(), waitsFor: z.number().nullable(), mark: z.enum(marks).nullable(), since: z.string().optional() }) })) })),
@@ -151,7 +151,8 @@ export const rpcContract = defineRpcContract({
   /** What a role without a choice of its own works with now, and the machine that builds the project's tickets. */
   modelSettings: {
     input: z.object({ project: projectId.nullable() }).strict(),
-    output: z.object({ builder: modelChoice, reviewer: modelChoice, hostId: z.string().nullable() }),
+    output: z.object({ builder: modelChoice, reviewer: modelChoice, hostId: z.string().nullable(), /** The project's checkout, if bb has worked in it. */ environmentId: z.string().nullable(),
+      providers: z.array(z.object({ id: z.string(), name: z.string(), needsFullAccess: z.boolean() })) }),
     tags: () => [modelSettingsTag],
   },
   saveSpec: { input: specInput, output: storedSpec },

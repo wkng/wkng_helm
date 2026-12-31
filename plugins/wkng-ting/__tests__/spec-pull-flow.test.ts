@@ -12,7 +12,9 @@ import { evidenceService } from "../evidence.ts";
 import { createGitHub } from "../github.ts";
 import { publicationQueue } from "../publication.ts";
 import { createRunQueue, type Job } from "../run-queue.ts";
-import type { ModelChoice } from "../model-choice.ts";
+import { defaultSkills } from "../execution-skills.ts";
+import { execution, type ModelChoice } from "../model-choice.ts";
+import { skillsService } from "../skills-service.ts";
 import type { RunRecord } from "../run-record.ts";
 import { rpcContract, type TrackerConfig } from "../rpc.ts";
 import type { SpecStats } from "../stats.ts";
@@ -170,6 +172,7 @@ function setup(t: TestContext) {
   let tokens: { left: number; resetsAt: string | null } | null = null;
   /** What Ting read last. Like the real reader, asking for it only starts a new read. */
   let lastRead = tokens as { left: number; resetsAt: string | null } | null;
+  const byProvider = (left: typeof tokens) => left ? [{ provider: "Claude Code", ...left }] : [];
   /** Evidence that Ting put on GitHub, as "<ticket> on #<PR>". Uploads for a ticket in `refused` fail. */
   const uploads: string[] = [], refused = new Set<string>();
   /** Turns asked for in the builder's thread, as bb records them. */
@@ -177,6 +180,17 @@ function setup(t: TestContext) {
   /** The models that bb offers on the machine, with the efforts each one can work with. */
   const catalog = new Map([["claude-big", ["low", "medium", "high", "max"]], ["claude-small", ["low", "medium"]], ["claude-tiny", ["low"]]]);
   let catalogError: { code: string } | null = null;
+  /** The providers on the machine, with what bb says each one can do. The skills are the names it knows them under. */
+  const provider = (displayName: string, permissionModes: string[], ...skills: string[]) => ({ displayName, permissionModes, skills, available: true });
+  const providers = new Map([
+    ["claude-code", provider("Claude Code", ["accept-edits", "auto", "full"], "mattpocock-skills:implement", "mattpocock-skills:code-review", "team:polish")],
+    ["codex", provider("Codex", ["accept-edits", "auto", "full"], "implement", "code-review", "polish")],
+    ["acp-opencode", provider("opencode", ["accept-edits", "full"], "implement", "code-review", "polish")],
+    ["bb-harness", provider("bb harness", ["full"], "browser-automation")],
+  ]);
+  const listed = () => [...providers].map(([id, p]) => ({ id, displayName: p.displayName, available: p.available, capabilities: { permissionModes: p.permissionModes, modelCatalogScope: "workspace" } }));
+  const machine = { permissionCeiling: "full" };
+  let specialists: { name: string; stage: "implement" | "review" }[] = [];
   const modelSettings = { builder: claude("claude-big", "medium"), reviewer: claude("claude-big", "high") };
   const kv = new Map<string, unknown>();
   const pages = new Map<string, (c: unknown) => Promise<Response>>();
@@ -185,9 +199,13 @@ function setup(t: TestContext) {
     http: { route(method: string, path: string, handler: (c: unknown) => Promise<Response>) { assert.equal(method, "POST"); pages.set(path, handler); } },
     storage: { kv: { get: async (k: string) => kv.get(k), set: async (k: string, v: unknown) => void kv.set(k, structuredClone(v)) }, database: () => db, migrate(_: unknown, sql: string[]) { sql.slice(migrated).forEach(s => db.exec(s)); migrated = sql.length; } },
     rpc: { experimental_invalidate(tags: string[]) { stale.push(...tags); } },
-    sdk: { providers: { models: async (o: { hostId: string }) => {
+    sdk: { skills: {
+      list: async () => ({ skills: providers.get("claude-code")!.skills.map(name => ({ id: name, name, description: null, scope: "plugin", providers: ["claude-code"] })) }),
+      getContent: async () => ({ content: "" }),
+    }, providers: { list: async () => listed(), models: async (o: { hostId: string; projectId: string }) => {
       assert.equal(o.hostId, "host");
-      return { models: catalogError ? [] : [...catalog].map(([model, efforts]) => ({ model, reasoningDiscovery: "known", supportedReasoningEfforts: efforts.map(reasoningEffort => ({ reasoningEffort })) })), selectedOnlyModels: [], modelLoadError: catalogError };
+      assert.ok(o.projectId in paths);
+      return { ...machine, providers: listed(), models: catalogError ? [] : [...catalog].map(([model, efforts]) => ({ model, reasoningDiscovery: "known", supportedReasoningEfforts: efforts.map(reasoningEffort => ({ reasoningEffort })) })), selectedOnlyModels: [], modelLoadError: catalogError };
     } }, plugins: { callRpc: async (o: { input: typeof pushes[number] }) => { pushes.push(o.input); throw Error("offline"); } }, threads: { send: async (o: { input: { text: string }[] }) => void sent.push(o.input[0]!.text),
       get: async (o: { threadId: string; signal?: AbortSignal }) => {
         const final = finals.find(x => x.id === o.threadId);
@@ -205,7 +223,7 @@ function setup(t: TestContext) {
       output: async (o: { threadId: string }) => ({ output: finals.find(x => x.id === o.threadId)!.output }),
       stop: async (o: { threadId: string }) => void stopped.push(o.threadId), archive: async () => {},
       events: { list: async (o: { types: string[] }) => o.types.includes("client/turn/requested") ? [...turns].reverse() : [] },
-      queuedMessages: { list: async () => [] } }, environments: { get: async () => ({ path: worktree, status: "ready", isGitRepo: true, isWorktree: true, branchName: "bb/work" }) }, projects: { get: async (o: { projectId: keyof typeof paths }) => ({ sources: [{ isDefault: true, hostId: "host", path: paths[o.projectId] }] }) } },
+      queuedMessages: { list: async () => [] } }, environments: { get: async () => ({ path: worktree, status: "ready", isGitRepo: true, isWorktree: true, branchName: "bb/work" }) }, projects: { commands: async (o: { provider: string }) => ({ commands: providers.get(o.provider)!.skills.map(name => ({ name, source: "skill", origin: "user" })) }), get: async (o: { projectId: keyof typeof paths }) => ({ sources: [{ isDefault: true, hostId: "host", path: paths[o.projectId] }] }) } },
   };
   const evidence = evidenceService(bb as unknown as BbPluginApi, {
     tracker: async project => ({ kind: "ting", evidence: "automatic", pullRequests: "spec", code: { repository: project === "proj_api" ? "team/api" : "team/web", githubUser: "me", baseBranch: "main" } }),
@@ -218,13 +236,16 @@ function setup(t: TestContext) {
       return { url: `https://github.com/${s.repo}/pull/${s.pr}/artifacts/${uploads.length}`, demo: null };
     },
   });
+  const { workerSkills } = skillsService(bb as unknown as BbPluginApi, { defaults: async () => defaultSkills, trackerKey: project => project, now: () => new Date(),
+    savedTracker: async () => ({ kind: "ting", specialists: { mode: "suggest", skills: specialists } }) as unknown as TrackerConfig });
   const start = () => backlogService(bb as unknown as BbPluginApi, {
+    workerSkills,
     evidence,
     specialists: async () => ({ mode: "suggest", skills: [] }), modelSettings: async () => modelSettings, stopManaged: async () => stopWorker(),
     capacity: () => queue?.hasRoom() ?? true, stopJob: async (project, t) => queue ? queue.stopJob(project, t) : stopWorker(),
     isBusy: (project, t) => queue?.isBusy(project, t) ?? t.ticket === busy, inLine: (project, t) => queue?.inLine(project, t) ?? false, startWaiting: async () => queue?.startWaiting(),
-    token: async () => "token", logs: join(root, "logs"),
-    tokens: { known() { const last = lastRead; lastRead = tokens; return last; }, read: async () => lastRead = tokens },
+    token: async () => "token", logs: { claude: join(root, "logs"), codex: join(root, "codex") },
+    tokens: { known() { const last = lastRead; lastRead = tokens; return byProvider(last); }, read: async () => byProvider(lastRead = tokens) },
     fetchBase: async (project, repository) => {
       const tip = (repository === "team/api" ? api : hub).refs.get("main")!;
       // The fake GitHub's own commits are only numbers, so no checkout can hold them.
@@ -334,7 +355,7 @@ function setup(t: TestContext) {
     assert.equal(finals.length, count);
     return finals.at(-1)!;
   }
-  return { catalog, modelSettings, stopWorker, catalogFails(code: string | null) { catalogError = code ? { code } : null; }, get service() { return service; },
+  return { providers, machine, allowSpecialists(...names: typeof specialists) { specialists = names; }, catalog, modelSettings, stopWorker, catalogFails(code: string | null) { catalogError = code ? { code } : null; }, get service() { return service; },
     root, uploads, refused, tokens(left: number | null, resetsAt: string | null = null) { tokens = left === null ? null : { left, resetsAt }; }, wake: () => service.wakeForTokens(),
     paths, reviewers, finals, settle, queued, logged, stopped, fetched, reviewerEdits() { edits = true; }, hub, api, db, records, pass, manyWorkers, ends, sent, pushes, jobs, work, board, ticket, approve, approvePlan, post,
     get handlers() { return service.handlers; }, get commands() { return service.commands; },
@@ -4413,9 +4434,9 @@ const chooseModels = (f: Flow, id: number, choice: { builder?: ModelChoice | nul
 /** What the job's next new builder, or its next reviewer, starts with. */
 async function builderOf(f: Flow, job: Job) {
   assert.ok(job.tracker.kind === "ting");
-  return f.service.newBuilder(job.tracker.id, await f.service.builderEffort(job.tracker), "host");
+  return (await f.service.newBuilder(job.tracker.id, await f.service.builderEffort(job.tracker), job.project)).startedWith;
 }
-const reviewerOf = (f: Flow, job: Job) => f.service.newReviewer(Number(job.ticket.slice(2)), "host");
+const reviewerOf = async (f: Flow, job: Job) => (await f.service.newReviewer(Number(job.ticket.slice(2)), job.project)).startedWith;
 
 test("two specs with different models each start their builder and reviewers with their own", async t => {
   const f = setup(t);
@@ -4556,3 +4577,131 @@ async function bothDone(f: Flow) {
   }
   await f.reconcile();
 }
+
+const opencode: ModelChoice = { providerId: "acp-opencode", model: "claude-small", reasoningLevel: "low" }, codex: ModelChoice = { ...opencode, providerId: "codex" };
+const yes = { fullAccess: true } as const;
+/** What each worker of a job starts with, and the skill it is called with. */
+async function workersOf(f: Flow, job: Job) {
+  assert.ok(job.tracker.kind === "ting");
+  const builder = await f.service.newBuilder(job.tracker.id, await f.service.builderEffort(job.tracker), job.project);
+  const reviewer = await f.service.newReviewer(job.tracker.id, job.project);
+  return [builder, reviewer].map(w => [w.startedWith.providerId, execution(w.startedWith).permissionMode, w.skills.skill]);
+}
+
+test("a spec is built and reviewed by the providers the user chose, each with its own skills and access", async t => {
+  const f = setup(t);
+  const claudeCode = ["claude-code", "auto"], [build, review] = ["mattpocock-skills:implement", "mattpocock-skills:code-review"];
+  const a = await (await f.shared())("First", "proj_web");
+  await f.run(a.id);
+  const [job] = f.jobs as [Job];
+  assert.deepEqual(await workersOf(f, job), [[...claudeCode, build], [...claudeCode, review]]);
+  await chooseModels(f, a.spec, { reviewer: { ...opencode, ...yes } });
+  assert.deepEqual(await workersOf(f, job), [[...claudeCode, build], ["acp-opencode", "full", "code-review"]]);
+  await chooseModels(f, a.spec, { builder: { ...opencode, ...yes }, reviewer: null });
+  assert.deepEqual(await workersOf(f, job), [["acp-opencode", "full", "implement"], [...claudeCode, review]]);
+  await chooseModels(f, a.spec, { builder: codex, reviewer: { ...opencode, ...yes } });
+  assert.deepEqual(await workersOf(f, job), [["codex", "auto", "implement"], ["acp-opencode", "full", "code-review"]]);
+});
+
+test("a model without effort levels starts, whatever effort the picker or the ticket names", async t => {
+  const f = setup(t);
+  const a = await (await f.shared())("First", "proj_web");
+  f.catalog.set(opencode.model, []);
+  await chooseModels(f, a.spec, { builder: { ...opencode, ...yes } });
+  await f.run(a.id);
+  assert.equal(f.jobs.length, 1);
+  assert.equal((await workersOf(f, f.jobs[0] as Job))[0]![0], "acp-opencode");
+});
+
+test("a provider without a sandbox needs the user's yes for that spec and role, and one with a sandbox never gets full access", async t => {
+  const f = setup(t);
+  const a = await (await f.shared())("First", "proj_web");
+  const nothingStarted = () => assert.deepEqual([f.jobs, f.hub.pulls, f.finals], [[], [], []]);
+  await assert.rejects(chooseModels(f, a.spec, { builder: opencode }), /opencode only works with full access.*Builder/);
+  await assert.rejects(chooseModels(f, a.spec, { builder: { ...opencode, ...yes }, reviewer: opencode }), /Reviewer/);
+  await assert.rejects(chooseModels(f, a.spec, { builder: { ...opencode, ...yes } }, ""), /Only the Ting page/);
+  assert.equal((await f.board()).builder, null);
+
+  // It had a sandbox when it was chosen, so nobody was asked.
+  const { permissionModes } = f.providers.get("codex")!;
+  await chooseModels(f, a.spec, { builder: { ...codex, ...yes } });
+  assert.deepEqual((await f.board()).builder, codex);
+  f.providers.get("codex")!.permissionModes = ["accept-edits", "full"];
+  await assert.rejects(f.run(a.id), /Codex only works with full access, which you have not confirmed/);
+  nothingStarted();
+  f.providers.get("codex")!.permissionModes = permissionModes;
+
+  await chooseModels(f, a.spec, { builder: { ...opencode, ...yes } });
+  f.machine.permissionCeiling = "auto";
+  await assert.rejects(f.run(a.id), /this machine's permission limit in bb is auto/);
+  nothingStarted();
+  f.machine.permissionCeiling = "full";
+  await f.run(a.id);
+  assert.equal(f.jobs.length, 1);
+  // Changing to another provider and back asks again.
+  await chooseModels(f, a.spec, { builder: codex });
+  await assert.rejects(chooseModels(f, a.spec, { builder: opencode }), /full access/);
+});
+
+test("a provider that is gone, or that lacks a skill, stops the start by name before anything is made", async t => {
+  const f = setup(t);
+  f.allowSpecialists({ name: "team:polish", stage: "implement" });
+  const a = await (await f.shared())("First", "proj_web");
+  await f.handlers.saveTicket({ ...a, specialists: ["team:polish"] });
+  const refused = async (choice: Parameters<typeof chooseModels>[2], reason: RegExp) => {
+    await chooseModels(f, a.spec, { builder: null, reviewer: null, ...choice });
+    await assert.rejects(f.run(a.id), reason);
+    assert.deepEqual([f.jobs, f.hub.pulls, f.finals], [[], [], []]);
+  };
+  await refused({ builder: { ...opencode, providerId: "bb-harness", ...yes } }, /bb harness does not have the skill \/mattpocock-skills:implement/);
+  await refused({ reviewer: { ...opencode, providerId: "bb-harness", ...yes } }, /bb harness does not have the skill \/mattpocock-skills:code-review.*Reviewer/);
+  f.providers.get("acp-opencode")!.skills.pop();
+  await refused({ builder: { ...opencode, ...yes } }, /opencode does not have the skill \/team:polish/);
+  f.providers.get("codex")!.available = false;
+  await refused({ builder: codex }, /Codex is not available on this machine/);
+  await refused({ reviewer: { ...codex, providerId: "gone" } }, /gone is not available/);
+  f.providers.get("codex")!.available = true;
+  await chooseModels(f, a.spec, { builder: codex, reviewer: null });
+  await f.run(a.id);
+  const { skills } = await f.service.newBuilder(a.id, "low", "proj_web");
+  assert.deepEqual([skills.skill, skills.specialists], ["implement", ["polish"]]);
+});
+
+test("a builder on opencode goes on in its thread after an answer, a restart and a Retry", async t => {
+  const f = setup(t);
+  const a = await (await f.shared())("First", "proj_web");
+  await chooseModels(f, a.spec, { builder: { ...opencode, ...yes } });
+  await f.run(a.id);
+  const implementer = { threadId: "thr_w", startedAt: "", startedWith: { ...opencode, ...yes } };
+  f.asks();
+  Object.assign(f.records.get(`T-${a.id}`)!, { implementer });
+  f.message();
+  await f.answered("thr_w");
+  assert.deepEqual([f.jobs.length, f.jobs.at(-1)!.carryOn?.after], [2, "answer"]);
+  await f.restart({ implementer, outcome: null });
+  assert.deepEqual([f.jobs.length, f.jobs.at(-1)!.carryOn?.after], [3, "restart"]);
+  const run = f.jobs.at(-1)!.carryOn!;
+  assert.equal((await f.service.builderSkills(a.id, "proj_web", run)).skill, "implement");
+
+  // Another builder for new work leaves this one alone, but takes back what the user allowed it.
+  f.stopWorker({ implementer });
+  await chooseModels(f, a.spec, { builder: codex });
+  await assert.rejects(f.run(a.id), /opencode only works with full access.*T-1 already works that way/);
+  await chooseModels(f, a.spec, { builder: { ...opencode, model: "claude-tiny", ...yes } });
+  await f.run(a.id);
+  assert.equal(f.jobs.at(-1)!.carryOn?.after, "retry");
+});
+
+test("the final review runs on the spec's reviewer, with the access the user confirmed for it", async t => {
+  const f = setup(t);
+  const add = await f.shared();
+  const a = await add("First", "proj_web"), b = await add("Second", "proj_web");
+  await chooseModels(f, a.spec, { reviewer: { ...opencode, ...yes } });
+  for (const x of [a, b]) {
+    await f.run(x.id);
+    f.pass();
+  }
+  await f.reconcile();
+  const final = await f.reviewers(1) as unknown as { providerId: string; permissionMode: string; fullAccess?: boolean };
+  assert.deepEqual([final.providerId, final.permissionMode, final.fullAccess], ["acp-opencode", "full", undefined]);
+});

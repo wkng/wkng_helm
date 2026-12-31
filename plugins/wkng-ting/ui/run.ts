@@ -68,19 +68,39 @@ export function effortText(t: { effort: string | null; oldRun?: string | null },
 export const modelText = ({ model, reasoningLevel, serviceTier }: ModelChoice) =>
   [model, reasoningLevel, ...(serviceTier && serviceTier !== "default" ? [serviceTier] : [])].join(", ");
 
+/** A provider as bb has it now. `needsFullAccess`: it has no sandbox, so it can only work without limits. */
+export type Provider = { id: string; name: string; needsFullAccess: boolean };
+
+/** The choice that the picker returned. What the user confirmed counts only for the provider they confirmed it for. */
+export const picked = (before: ModelChoice, { providerId, model, reasoningLevel, serviceTier }: Omit<ModelChoice, "fullAccess">): ModelChoice =>
+  ({ providerId, model, reasoningLevel, ...(serviceTier && { serviceTier }), ...(before.fullAccess && before.providerId === providerId && { fullAccess: true as const }) });
+
+/** The provider's name while the user still has to confirm that this role gets full access. */
+export function unconfirmed(choice: ModelChoice | null, providers: Provider[]) {
+  const provider = providers.find(p => p.id === choice?.providerId);
+  return provider?.needsFullAccess && !choice!.fullAccess ? provider.name : null;
+}
+
 const roleNames: Record<Role, string> = { builder: "Builder", reviewer: "Reviewer" };
 
 /** The models of a spec that are not what the settings say now. */
-export function ownModels(spec: Record<Role, ModelChoice | null>, settings: ModelSettings) {
+export function ownModels(spec: Record<Role, ModelChoice | null>, settings: ModelSettings & { providers: Provider[] }) {
   return (["builder", "reviewer"] as const).flatMap(role => {
-    const chosen = spec[role] && modelText(spec[role]);
-    return chosen && chosen !== modelText(settings[role]) ? [`${roleNames[role]}: ${chosen}`] : [];
+    const chosen = spec[role], setting = settings[role];
+    if (!chosen) return [];
+    const provider = settings.providers.find(p => p.id === chosen.providerId);
+    if (chosen.providerId === setting.providerId) return modelText(chosen) === modelText(setting) ? [] : [`${roleNames[role]}: ${modelText(chosen)}`];
+    // A provider that has a sandbox by now uses it.
+    const full = chosen.fullAccess && provider?.needsFullAccess !== false;
+    return [`${roleNames[role]}: ${provider?.name ?? chosen.providerId}, ${modelText(chosen)}${full ? ", Full access" : ""}`];
   });
 }
 
 /** The model of each review, when they were not all the same. A review from before Ting kept it is left out. */
 export function reviewModels(r: Run) {
-  const known = r.rounds.flatMap(x => x.startedWith ? [{ round: x.round, text: modelText(x.startedWith) }] : []);
+  const started = r.rounds.flatMap(x => x.startedWith ? [{ round: x.round, choice: x.startedWith }] : []);
+  const mixed = new Set(started.map(x => x.choice.providerId)).size > 1;
+  const known = started.map(({ round, choice }) => ({ round, text: (mixed ? `${choice.providerId}, ` : "") + modelText(choice) }));
   return new Set(known.map(x => x.text)).size > 1 ? known.map(x => `Review ${x.round}: ${x.text}`) : [];
 }
 

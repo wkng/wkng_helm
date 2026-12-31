@@ -8,10 +8,12 @@ const now = new Date(2026, 11, 30, 18, 45);
 const at = (hour: number, minute: number, day = 30) => new Date(2026, 11, day, hour, minute).toISOString();
 const PR = "https://github.com/team/web/pull/55";
 
-type Part = Partial<TicketFacts> & { title?: string };
+type Part = Partial<TicketFacts> & { title?: string; tokensLeft?: Ticket["tokensLeft"] };
+/** What is left at one provider. */
+const left = (left: number | null, resetsAt: string | null = null, provider = "Claude Code") => ({ provider, left, resetsAt });
 const ticket = (id: number, over: Part = {}): TicketFacts => ({
   id, spec: 1, title: `Ticket ${id}`, body: "", revision: 1, after: null, project: "proj_web", status: "ready", specialists: [], effort: null,
-  pr: null, repository: "team/web", unmerged: null, tokens: null, running: false, approved: true, result: null, run: null, ...over,
+  pr: null, repository: "team/web", unmerged: null, tokens: null, tokensLeft: [], running: false, approved: true, result: null, run: null, ...over,
 });
 type RunPart = NonNullable<TicketFacts["run"]> & { thread?: string };
 const run = (over: Partial<RunPart>) => ({ phase: "done", outcome: null, rounds: 0, since: null, bugs: null, thread: "thr_builder", reviewable: true, ...over }) as RunPart;
@@ -309,13 +311,16 @@ test("an open form notices only a change that saving would undo", () => {
   assert.equal(clash({ title: "A", body: "B", planningProject: null }, { title: "A", body: "C", planningProject: null }), true);
 });
 
-test("tokens left are for the tickets that would start, and unknown shows nothing", () => {
-  const left = (...all: (number | null)[]) => tokensLeft(spec({ tickets: all.map((n, i) => ticket(i + 1, { tokens: n === null ? null : { left: n, resetsAt: null } })) }).tickets);
-  assert.equal(left(null, null), null);
-  assert.equal(left(), null);
-  assert.deepEqual(left(62, 40, null), { text: "40% tokens left", tone: "secondary" });
-  assert.equal(left(20)?.tone, "secondary");
-  assert.deepEqual(left(0), { text: "0% tokens left", tone: "warning" });
+test("tokens left are for the tickets that would start, at each provider that would do the work", () => {
+  const shown = (...all: Ticket["tokensLeft"][]) => tokensLeft(spec({ tickets: all.map((tokensLeft, i) => ticket(i + 1, { tokensLeft })) }).tickets);
+  assert.equal(shown(), null);
+  assert.equal(shown([], []), null); // Ting has not asked yet
+  assert.deepEqual(shown([left(62)], [left(40)], [left(null)]), { text: "40% tokens left", tone: "secondary" });
+  assert.equal(shown([left(20)])?.tone, "secondary");
+  assert.deepEqual(shown([left(0)]), { text: "0% tokens left", tone: "warning" });
+  assert.deepEqual(shown([left(null)]), { text: "Tokens left: unknown", tone: "secondary" });
+  assert.deepEqual(shown([left(40), left(null, null, "OpenCode")], [left(62)]), { text: "Tokens left: Claude Code 40%, OpenCode unknown", tone: "secondary" });
+  assert.deepEqual(shown([left(40), left(3, null, "Codex")]), { text: "Tokens left: Claude Code 40%, Codex 3%", tone: "warning" });
 });
 
 test("starting by hand asks first only when too few tokens are left", () => {
@@ -499,9 +504,10 @@ test("a phone lists the steps with what runs first and what is done folded", () 
 });
 
 test("tokens left on a phone say until when, for the ticket with the least left", () => {
-  const { tickets } = spec({ tickets: [ticket(1, { tokens: { left: 62, resetsAt: at(21, 0) } }), ticket(2, { tokens: { left: 80, resetsAt: at(23, 0) } })] });
+  const { tickets } = spec({ tickets: [ticket(1, { tokensLeft: [left(62, at(21, 0))] }), ticket(2, { tokensLeft: [left(80, at(23, 0))] })] });
   assert.equal(tokensLeftUntil(tickets, now)?.text, "62% tokens left until 21:00");
-  assert.equal(tokensLeftUntil(spec({ tickets: [ticket(1, { tokens: { left: 62, resetsAt: null } })] }).tickets, now)?.text, "62% tokens left");
+  assert.equal(tokensLeftUntil(spec({ tickets: [ticket(1, { tokensLeft: [left(62)] })] }).tickets, now)?.text, "62% tokens left");
+  assert.equal(tokensLeftUntil(spec({ tickets: [ticket(1, { tokensLeft: [left(62, at(21, 0)), left(80, at(23, 0), "Codex")] })] }).tickets, now)?.text, "Tokens left: Claude Code 62%, Codex 80%");
   assert.equal(tokensLeftUntil(spec().tickets, now), null);
 });
 
