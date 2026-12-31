@@ -56,6 +56,7 @@ export function EvidenceTab({ input }: { input: Key }) {
             {preview.files.filter(f => f.name.startsWith(side)).map(f => f.name.endsWith(".png")
               ? <img key={f.name} className="w-full rounded-lg border border-border" alt={side} src={"data:image/png;base64," + f.content} />
               : <video key={f.name} controls className="w-full rounded-lg" src={"data:video/mp4;base64," + f.content} />)}
+            {report[`${side}Output`] && <pre className="rounded-lg border border-border p-3 text-xs whitespace-pre-wrap break-words">{report[`${side}Output`]}</pre>}
             <p className="whitespace-pre-wrap break-words text-foreground/80">{report[side]}</p>
           </div>)}
         </div>
