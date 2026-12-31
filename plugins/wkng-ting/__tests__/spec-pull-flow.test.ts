@@ -3782,6 +3782,23 @@ test("a ticket that the user starts in a spec at its own limit waits in line, an
   assert.deepEqual(await f.queued(3), ["T-1", "T-3", "T-2"]);
 });
 
+test("stopping or dropping the spec starts nothing that waits in line", async t => {
+  for (const how of ["stop", "drop"] as const) {
+    const f = await crowded(t);
+    await f.runSpec(f.a);
+    await f.click(f.c);
+    assert.deepEqual(await f.step(f.c), IN_LINE);
+    if (how === "stop") await f.control("stop");
+    else await f.handlers.dropBacklogSpec({ id: 1 });
+    await f.settle();
+    assert.deepEqual(await f.queued(1), ["T-1"], how);
+    assert.equal((await f.ticket(f.a)).running, false);
+    if (how === "drop") await f.handlers.bringBack({ id: 1 });
+    // It never started, so there is no code to go on with.
+    assert.deepEqual([how, ...await f.step(f.c)], [how, "Ready", null]);
+  }
+});
+
 test("a retry in a spec at its own limit waits in line with its notes", async t => {
   const f = await crowded(t);
   await f.click(f.d, f.c);
@@ -3950,6 +3967,7 @@ test("a ticket that waits for an answer can't be moved, keeps its approval and g
   for (const run of [
     () => f.handlers.runTicketAnyway({ id: f.a, revision }),
     () => f.commands["triage-ticket"].run({ ...args, options: { ticket: f.a, revision, status: "todo" } } as never, ctx),
+    () => f.commands["triage-ticket"].run({ ...args, options: { ticket: f.a, revision, status: "ready" } } as never, ctx),
     () => f.commands["sync-ticket"].run({ ...args, options: { ticket: f.a } } as never, ctx),
     () => f.commands["review-ticket"].run({ ...args, options: { ticket: f.a, revision } } as never, ctx),
     () => f.commands["retry-ticket"].run({ ...args, options: { spec: 1, ticket: f.a, revision, project: "proj_web", notes: "Use the order date" } } as never, ctx),

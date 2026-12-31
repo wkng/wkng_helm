@@ -1103,11 +1103,13 @@ export function backlogService(bb: BbPluginApi, ops: {
     const running = () => store.list().find(s => s.id === id)?.tickets.filter(busy) ?? [];
     if (action === "stop") finals.stop(id);
     const known = manager.state(id);
-    await manager.control(input);
+    // Out of the line first: without the run its limit is gone, and what waits would start.
+    if (action === "stop") await Promise.all([leaveLine(id), manager.control(input)]);
+    else await manager.control(input);
     if (action === "pause" && !known && running().length) manager.pauseAll(id);
     if (action === "pause") await leaveLine(id);
-    ops.startWaiting(); // the limit can be another one now
-    if (action === "stop") {
+    if (action !== "stop") ops.startWaiting(); // the limit can be another one now
+    else {
       // The user can have started some of them one by one.
       for (const t of running()) {
         store.launched.remove(t.id);
@@ -1664,7 +1666,8 @@ ${spec.body}`,
         const ticket = store.ticket(options.ticket);
         if (ticket.spec !== spec.id || ticket.pr || !["todo", "ready"].includes(ticket.status))
           throw new Error("Choose a To do or Ready ticket without a PR in this spec.");
-        if (options.status !== ticket.status) await requireAnswered(ticket);
+        // Also when it stays Ready: saving it takes away its approval, and with that the answer.
+        await requireAnswered(ticket);
         const project = ticket.project ?? (options["assign-default"] ? spec.planningProject ?? ctx.projectId ?? null : null);
         if (!project && options.status === "ready") throw new Error("Assign a project before marking Ready.");
         const chosen = options.specialists === undefined ? ticket.specialists : await chooseSpecialists(project, options.specialists);
