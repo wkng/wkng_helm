@@ -3,7 +3,7 @@ import { cliCommand, experimental_BbHttpError, type BbPluginApi } from "@get-bb/
 import { effort, effortGuidance, efforts } from "./effort.ts";
 import { approvedSpecialists, resolveSpecialists, selectionGuidance, specialistNames, type SpecialistConfig } from "./execution-skills.ts";
 import { changedSince, specManager, type Headline, type Plan as ManagedPlan } from "./spec-manager.ts";
-import { approval, bugSources, canSync, createBacklog, inRepository, isMerged, migrations, runId, severities, type ChangeRequest, type PullChecks, type StoredTicket, type TicketRequest } from "./backlog.ts";
+import { approval, bugSources, canSync, createBacklog, inRepository, isMerged, migrations, runId, severities, type ChangeRequest, type OldRun, type PullChecks, type StoredTicket, type TicketRequest } from "./backlog.ts";
 import { readChecks } from "./checks.ts";
 import { evidenceChoice, evidenceConfirmed, sendable, type Evidence, type EvidenceResult, type SpecEvidence } from "./evidence-model.ts";
 import { asks, canRequestChanges, isFix, isMergedSpec, isPaused, mergeHeldBy, pullForUser, pullNeedsUser, pullsToFix, specState, standing, ticketForUser, ticketState, finalReviewerLine, waitingLine, workerLine, type Column, type PullFact, type SpecFacts } from "./states.ts";
@@ -19,7 +19,7 @@ import { defaultBranch } from "./remote-files.ts";
 import { draftTag, type ChangesOfSpec, type ChangesOfTicket, type Moved, type TrackerConfig, type WorkerRow } from "./rpc.ts";
 import type { Job } from "./run-queue.ts";
 import type { CarryOn, PublicationStore, SpecPr } from "./ting.ts";
-import { bugsIn, canGoOn, phaseSince, questionOf, requestedChanges, type RunRecord, type RunTicket } from "./run-record.ts";
+import { bugsIn, canGoOn, passedChange, phaseSince, questionOf, requestedChanges, type RunRecord, type RunTicket } from "./run-record.ts";
 import { importScratch } from "./scratch.ts";
 import { scratchSource } from "./scratch-source.ts";
 import { createSuggestions } from "./suggestion.ts";
@@ -194,10 +194,16 @@ export function backlogService(bb: BbPluginApi, ops: {
     accepted(id) { manager.conclude(id, "You accepted the spec without the changes the final review asked for."); },
     found: startAgain,
   });
-  /** When each ticket's last run was queued. */
   async function oldRuns(tickets: StoredTicket[]) {
-    const runs = await Promise.all(tickets.map(async t => [t.id, t.project ? (await ops.readRecord(t.project, runId(t)))?.queuedAt : undefined] as const));
-    return new Map(runs.flatMap(([id, queuedAt]) => queuedAt ? [[id, queuedAt] as const] : []));
+    const runs = await Promise.all(tickets.map(async t => [t, t.project ? await ops.readRecord(t.project, runId(t)) : null] as const));
+    return new Map<number, OldRun>(runs.flatMap(([t, run]) => run ? [[t.id, { queuedAt: run.queuedAt, change: changeOnPull(t, run) }] as const] : []));
+  }
+  /** The passed change that the PR has from this ticket, given its last run. A fix that failed on a ticket that is Done again left the one from before. */
+  function changeOnPull(t: StoredTicket, run: RunRecord) {
+    const passed = passedChange(run);
+    if (passed || t.status !== "done" || t.oldRun !== run.queuedAt) return passed;
+    const before = store.changeBefore(t.id), failed = run.rounds.find(r => r.commit)?.commit;
+    return before && { ...before, failed: [...before.failed, ...(failed ? [failed] : [])] };
   }
   /** Tickets went back to Ready with something to fix. */
   async function startAgain(id: number, tickets: number[]) {
@@ -1797,6 +1803,10 @@ ${spec.body}`,
     },
     specialists(id: number) { return store.ticket(id).specialists; },
     evidenceTitle(id: number) { return store.ticket(id).title; },
+    async passedChange({ project, ...key }: RunTicket & { project: string }) {
+      const run = await ops.readRecord(project, key);
+      return run && changeOnPull(store.ticket(Number(key.ticket.slice(2))), run);
+    },
     codePull(spec: string, ticket: string, project: string, repository: string) {
       const t = store.ticket(Number(ticket.slice(2)));
       if (runId(t).spec !== spec || runId(t).ticket !== ticket || t.project !== project)

@@ -197,7 +197,7 @@ function setup(t: TestContext) {
   };
   const evidence = evidenceService(bb as unknown as BbPluginApi, {
     tracker: async project => ({ kind: "ting", evidence: "automatic", pullRequests: "spec", code: { repository: project === "proj_api" ? "team/api" : "team/web", githubUser: "me", baseBranch: "main" } }),
-    pull: async (k, repo) => service.codePull(k.spec!, k.ticket, k.project, repo), title: async () => "Title", run: async k => records.get(k.ticket) ?? null,
+    pull: async (k, repo) => service.codePull(k.spec!, k.ticket, k.project, repo), title: async () => "Title", change: k => service.passedChange(k),
     token: async () => "token", acquire: publicationQueue(),
     upload: async s => {
       const ticket = s.label.replace(/^S-\d+-/, "");
@@ -2884,6 +2884,53 @@ test("published evidence stays published while its sent-back ticket is fixed, un
   }
   f.leavesEvidence(a, { summary: "Not reviewed yet" });
   assert.deepEqual(await row(), ["stale", url]);
+});
+
+test("evidence is ready again when a failed check passes after a fix that changed nothing", async t => {
+  const f = await withEvidence(t, 1);
+  const [a] = f.ids as [number];
+  // The second time, the run before the fix is itself one that failed.
+  for (const jobs of [2, 3]) {
+    f.hub.checks(100, FAILED);
+    await f.reconcileLater();
+    assert.equal((await f.queued(jobs)).length, jobs);
+    f.failed();
+    f.hub.checks(100, { runs: [{}] });
+    await f.reconcileLater();
+    await f.restart();
+    const { state, unpublishedEvidence } = await f.board();
+    assert.deepEqual([state.state, unpublishedEvidence, await f.states()], ["Ready to merge", [a], [[a, "ready"]]]);
+  }
+  assert.deepEqual(await f.publish([a]), { failed: [] });
+  assert.deepEqual(await f.states(), [[a, "published"]]);
+  assert.match(f.body(), /What T-1 did/);
+});
+
+test("evidence is out of date when the pull request got the code of a fix that did not pass", async t => {
+  const f = await withEvidence(t, 1);
+  const [a] = f.ids as [number];
+  const shown = await f.read();
+  f.hub.checks(100, FAILED);
+  await f.reconcileLater();
+  await f.queued(2);
+  f.changesRequested();
+  // The user pushes what the fix made, although its review found bugs.
+  const { tip } = f.hub.land((await f.board()).branch, "By hand");
+  f.records.get(`T-${a}`)!.rounds[0]!.commit = tip;
+  f.hub.checks(100, { runs: [{}] });
+  await f.reconcileLater();
+  assert.equal((await f.ticket(a)).status, "done");
+  assert.deepEqual(await f.states(), [[a, "stale"]]);
+  assert.equal((await f.publish([a], shown)).failed.length, 1);
+  // A later fix that changes nothing does not make it right again.
+  f.hub.checks(100, FAILED);
+  await f.reconcileLater();
+  await f.queued(3);
+  f.failed();
+  f.hub.checks(100, { runs: [{}] });
+  await f.reconcileLater();
+  assert.deepEqual([(await f.ticket(a)).status, await f.states()], ["done", [[a, "stale"]]]);
+  assert.deepEqual(f.uploads, []);
 });
 
 test("when one ticket's evidence can't be published the others are kept, and it can be tried again", async t => {

@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { effort } from "./effort.ts";
 import { specialistNames } from "./execution-skills.ts";
+import { passedChangeShape, type PassedChange } from "./run-record.ts";
 
 const id = z.number().int().positive();
 export const linkedPlanShape = z.object({ id, revision: id, next: z.enum(["to-spec", "to-tickets"]).nullable(), total: z.number(), completed: z.number() });
@@ -38,6 +39,8 @@ export const storedSpec = z.object({ ...fields, ...saved, strategy: z.enum(["sin
   /** When the user dropped the spec. */
   droppedAt: z.string().nullish() });
 export type StoredTicket = z.infer<typeof storedTicket>;
+/** A ticket's last run when the ticket is sent back: when it was queued, and the passed change that is on the PR. */
+export type OldRun = { queuedAt: string; change: PassedChange | null };
 export type StoredSpec = z.infer<typeof storedSpec>;
 
 // Append only. Branch identity must also be unique across separate bb servers.
@@ -178,6 +181,8 @@ export const migrations = [
   // How often a person sent the ticket back. NULL for one that was finished before Ting counted that.
   "ALTER TABLE tickets ADD COLUMN corrections INTEGER DEFAULT 0",
   "UPDATE tickets SET corrections=NULL WHERE status='done' OR oldRun IS NOT NULL",
+  // What was on the PR when the ticket was last sent back, as JSON. The run that made it is overwritten by the next one.
+  "ALTER TABLE tickets ADD COLUMN passedChange TEXT",
 ];
 
 /** Holds only for this commit and base branch. */
@@ -822,7 +827,7 @@ export function createBacklog(db: Database, busy: (ticket: StoredTicket) => bool
    * ticket, or null when none can take it: a ticket with its own PR into the spec's is never reopened, and one
    * with a finding that was closed without a fix has to keep it.
    */
-  function startFix(id: number, url: string, notes: string, oldRuns: Map<number, string>) {
+  function startFix(id: number, url: string, notes: string, oldRuns: Map<number, OldRun>) {
     db.exec("BEGIN IMMEDIATE");
     try {
       const plan = list().find(s => s.id === id)!;
@@ -899,7 +904,7 @@ export function createBacklog(db: Database, busy: (ticket: StoredTicket) => bool
     }
   }
   /** Put a Done ticket back to Ready on the PR it is in. False when its work can't change there anymore. */
-  function sendBack(plan: ReturnType<typeof list>[number], t: StoredTicket, pull: SpecPull | undefined, finding: string | null, oldRuns: Map<number, string>) {
+  function sendBack(plan: ReturnType<typeof list>[number], t: StoredTicket, pull: SpecPull | undefined, finding: string | null, oldRuns: Map<number, OldRun>) {
     const known = !pull || t.pr!.toLowerCase() === plan.docsPr?.toLowerCase() || plan.pulls.some(p => p.repository === pull.repository && p.number === pull.number);
     // A spec holds one link per repository. If a merged PR has it, this ticket has to keep its own.
     const held = !known && plan.pulls.some(p => p.repository.toLowerCase() === pull.repository.toLowerCase());
@@ -910,10 +915,16 @@ export function createBacklog(db: Database, busy: (ticket: StoredTicket) => bool
       insertPull(pull);
       plan.pulls.push(pull);
     }
-    db.prepare("UPDATE tickets SET status='ready', pr=NULL, syncNote=NULL, syncedHead=NULL, finding=?, oldRun=?, revision=revision+1 WHERE id=?")
-      .run(finding, oldRuns.get(t.id) ?? "", t.id);
+    const old = oldRuns.get(t.id);
+    db.prepare("UPDATE tickets SET status='ready', pr=NULL, syncNote=NULL, syncedHead=NULL, finding=?, oldRun=?, passedChange=?, revision=revision+1 WHERE id=?")
+      .run(finding, old?.queuedAt ?? "", old?.change ? JSON.stringify(old.change) : null, t.id);
     keepApproval(t);
     return true;
+  }
+  /** The passed change that was on the PR when this ticket was last sent back. */
+  function changeBefore(id: number): PassedChange | null {
+    const { passedChange } = z.object({ passedChange: z.string().nullable() }).parse(db.prepare("SELECT passedChange FROM tickets WHERE id=?").get(id));
+    return passedChange === null ? null : passedChangeShape.parse(JSON.parse(passedChange));
   }
   /** Why a person sent this ticket back, until it passes again. */
   function requestOf(id: number): TicketRequest | null {
@@ -926,7 +937,7 @@ export function createBacklog(db: Database, busy: (ticket: StoredTicket) => bool
   }
   const forgetRequest = (id: number) => { db.prepare("DELETE FROM ticket_requests WHERE ticket=?").run(id); };
   /** A person sends Done tickets on one open PR back: all of them, or none. `reviews`: the reviews on GitHub this deals with. */
-  function requestChanges(link: SpecPull, requests: Map<number, TicketRequest>, reviews: number[], oldRuns: Map<number, string>) {
+  function requestChanges(link: SpecPull, requests: Map<number, TicketRequest>, reviews: number[], oldRuns: Map<number, OldRun>) {
     db.exec("BEGIN IMMEDIATE");
     try {
       const plan = list().find(s => s.id === link.spec)!;
@@ -953,7 +964,7 @@ export function createBacklog(db: Database, busy: (ticket: StoredTicket) => bool
    * to Ready. Everything else becomes a new To do ticket. `oldRuns`: when each ticket's last run was queued.
    * Returns the tickets that went back and the new ones.
    */
-  function finishFinalReview(id: number, review: FinalReview, { problems, missing, bugs }: FinalFindings, pulls: SpecPull[], oldRuns: Map<number, string>) {
+  function finishFinalReview(id: number, review: FinalReview, { problems, missing, bugs }: FinalFindings, pulls: SpecPull[], oldRuns: Map<number, OldRun>) {
     db.exec("BEGIN IMMEDIATE");
     try {
       const plan = list().find(s => s.id === id)!;
@@ -1086,7 +1097,7 @@ export function createBacklog(db: Database, busy: (ticket: StoredTicket) => bool
   function bringBack(id: number) {
     if (!db.prepare("UPDATE specs SET droppedAt=NULL WHERE id=? AND droppedAt IS NOT NULL RETURNING id").get(id)) throw new Error("This spec is not dropped.");
   }
-  return { suggestionOf, saveSuggestion, closeSuggestion, acceptSuggestion, drop, bringBack, requireNotDropped, saveEscapedBug, escapedBugs, closedFindings, acceptFindings, finalReviewOf, saveFinalReview, saveFinalReviewer, reviewedSpec, finishFinalReview, approve, approvedSpec, oldText, isApproved, requireApproved, saveRun, savedRuns, launched, pullsOf, unmerged, savePullState, savePullChecks, saveFollowUp, requestsOf, saveRequests, requestOf, correctionsOf, requestChanges, startFix, endFix, fixNotes, needsSpecPull, recordSpecPull, syncLayer, sync, codePull, stackPlan, pending, remember, forget, linkPull, runBranch, remove, recordDocs, linkedPlan, list, spec, ticket, createPlan, saveSpec, saveTicket, markReady, prepareRun, prepareTarget, passed, commitsOf, saveCommits, attach, forThread };
+  return { suggestionOf, saveSuggestion, closeSuggestion, acceptSuggestion, drop, bringBack, requireNotDropped, saveEscapedBug, escapedBugs, closedFindings, acceptFindings, finalReviewOf, saveFinalReview, saveFinalReviewer, reviewedSpec, finishFinalReview, approve, approvedSpec, oldText, isApproved, requireApproved, saveRun, savedRuns, launched, pullsOf, unmerged, savePullState, savePullChecks, saveFollowUp, requestsOf, saveRequests, requestOf, correctionsOf, requestChanges, changeBefore, startFix, endFix, fixNotes, needsSpecPull, recordSpecPull, syncLayer, sync, codePull, stackPlan, pending, remember, forget, linkPull, runBranch, remove, recordDocs, linkedPlan, list, spec, ticket, createPlan, saveSpec, saveTicket, markReady, prepareRun, prepareTarget, passed, commitsOf, saveCommits, attach, forThread };
 }
 
 export function exportPlan(spec: StoredSpec & { tickets: StoredTicket[] }) {

@@ -1,7 +1,7 @@
 // The review of a whole spec once all its tickets are Done. It looks only for tickets that clash and for parts that
 // nobody built. Tickets get their own reviews in ting.ts.
 import { experimental_BbHttpError, type BbPluginApi } from "@get-bb/plugin-sdk";
-import type { createBacklog, FinalFindings, FinalReview, StoredTicket } from "./backlog.ts";
+import type { createBacklog, FinalFindings, FinalReview, OldRun, StoredTicket } from "./backlog.ts";
 import { finalReviewPrompt } from "./prompts.ts";
 import { MAX_REVIEW_ROUNDS } from "./run-record.ts";
 import { liveParent, PROVIDER, workerParent } from "./skill-thread.ts";
@@ -80,8 +80,7 @@ export function createFinalReviews(bb: BbPluginApi, store: ReturnType<typeof cre
   busy(t: StoredTicket): boolean;
   /** The project a PR belongs to, with a token for its repository and the base branch from its settings. */
   destination(pull: { project: string | null; repository: string }, planningThread: number): Promise<{ project: string; githubToken: string; base: string }>;
-  /** When each ticket's last run was queued. */
-  oldRuns(tickets: StoredTicket[]): Promise<Map<number, string>>;
+  oldRuns(tickets: StoredTicket[]): Promise<Map<number, OldRun>>;
   changed(): void;
   passed(spec: number): Promise<void>;
   /** The user accepted the spec without the changes its last review asked for. */

@@ -6,10 +6,10 @@ import { tmpdir } from "node:os";
 import { promisify } from "node:util";
 import { execFile } from "node:child_process";
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
-import { current, evidenceService, passedChange } from "../evidence.ts";
+import { current, evidenceService } from "../evidence.ts";
 import { capturePrompt, evidenceBody, readPreview } from "../evidence-files.ts";
 import { publicationQueue } from "../publication.ts";
-import { applyEvent, queuedRecord, type RunRecord } from "../run-record.ts";
+import { applyEvent, passedChange, queuedRecord, type RunRecord } from "../run-record.ts";
 
 const snapshot = { repo: "team/app", pr: 12, base: "a".repeat(40), head: "b".repeat(40), label: "S-1-T-1" };
 const report = { summary: "Count open only", before: "12 total", after: "3 open", verified: "mock", unverified: "production", mockOnly: true as const };
@@ -85,7 +85,7 @@ test("live worktree preview and simulated publication require the same approved 
   const service = evidenceService(bb as unknown as BbPluginApi, {
     tracker: async () => ({ kind: "ting", code: { repository: snapshot.repo, githubUser: "test", baseBranch: null }, evidence: "manual", pullRequests: "spec" }),
     token: async () => "fixture", acquire: publicationQueue(), title: async () => "Test", pull: async () => 12,
-    run: async () => null,
+    change: async () => null,
     upload: async () => { uploads++; return { url: "https://github.com/team/app/pull/12/artifacts/1", demo: null }; },
   });
   t.mock.method(globalThis, "fetch", async (_: string, init: RequestInit) => {
@@ -132,7 +132,7 @@ async function implementerEvidence(t: TestContext, evidence: "manual" | "automat
     : { ...pull, state: state.open ? "open" : "closed", head: ref("c".repeat(40)), base: ref("d".repeat(40)) }));
   const service = evidenceService(bb as unknown as BbPluginApi, {
     tracker: async () => ({ kind: "ting", code: { repository: snapshot.repo, githubUser: "test", baseBranch: null }, evidence, pullRequests: "spec" }),
-    token: async () => "fixture", acquire: publicationQueue(), title: async () => "Test", pull: async () => 12, run: async () => state.run,
+    token: async () => "fixture", acquire: publicationQueue(), title: async () => "Test", pull: async () => 12, change: async () => passedChange(state.run),
     upload: async s => { state.uploaded = s.head; return { url: "https://github.com/team/app/pull/12/artifacts/1", demo: null }; },
   });
   return { root, state, service };

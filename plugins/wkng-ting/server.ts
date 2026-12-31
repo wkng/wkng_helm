@@ -18,7 +18,7 @@ import { FinalReviewRefused } from "./final-review.ts";
 import { createGitHub } from "./github.ts";
 import { afterDispatch, afterIdle, draft, draftForSpec, grillingLog, makeTickets, openDrafts, specLinks, startDraft, withPublishedSpec, withTickets, writeSpec, type Draft } from "./drafts.ts";
 import { boardTag, draftTag, draftsTag, ghAccountsTag, rpcContract, slotsTag, trackersTag, viewedTag } from "./rpc.ts";
-import { IMPLEMENTER_EVENT_TYPES, applyEvent, interfaceReview, markResolved, publishedCommits, queuedRecord, readImplementerEvents, runLabel, type RunRecord, type RunTicket } from "./run-record.ts";
+import { IMPLEMENTER_EVENT_TYPES, applyEvent, interfaceReview, markResolved, passedChange, publishedCommits, queuedRecord, readImplementerEvents, runLabel, type RunRecord, type RunTicket } from "./run-record.ts";
 import { readWorker, waitIdle } from "./worker-status.ts";
 import { evidenceService } from "./evidence.ts";
 import { sendable } from "./evidence-model.ts";
@@ -357,7 +357,11 @@ export default async function plugin(bb: BbPluginApi) {
 
   const acquire = publicationQueue();
   const evidence = evidenceService(bb, {
-    tracker: requireTracker, acquire, run: key => readRecord(key.project, key),
+    tracker: requireTracker, acquire,
+    async change(key) {
+      if (key.spec && /^S-\d+$/.test(key.spec) && /^T-\d+$/.test(key.ticket)) return shared.passedChange(key);
+      return passedChange(await readRecord(key.project, key));
+    },
     async title(key) {
       if (key.spec && /^S-\d+$/.test(key.spec) && /^T-\d+$/.test(key.ticket))
         return shared.evidenceTitle(Number(key.ticket.slice(2)));

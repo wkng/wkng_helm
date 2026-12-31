@@ -6,7 +6,7 @@ import { createGitHub, githubRest } from "./github.ts";
 import { ghToken } from "./trackers.ts";
 import { evidenceTag, type TrackerConfig } from "./rpc.ts";
 import { PROVIDER } from "./skill-thread.ts";
-import { runKey, type RunRecord, type RunTicket } from "./run-record.ts";
+import { runKey, type PassedChange, type RunTicket } from "./run-record.ts";
 import { publicationQueue } from "./publication.ts";
 
 type Key = RunTicket & { project: string };
@@ -21,21 +21,12 @@ export function current(p: Pull, s: Snapshot) {
   return sameRepo(p, s.repo) && p.head.sha === s.head && p.base.sha === s.base;
 }
 
-/** The commit range a passed run put on its PR, the thread that made it, and when work on its last commit began. */
-export function passedChange(run: RunRecord | null) {
-  const last = run?.rounds.at(-1);
-  if (run?.outcome?.kind !== "pass" || !run.implementer || !run.baseCommit || !last?.pass || !last.commit) return null;
-  // The code of an earlier review was changed after it, so files from before that show something else.
-  const earlier = run.rounds.filter(r => r.commit !== last.commit).at(-1);
-  return { pr: run.outcome.pr, thread: run.implementer.threadId, base: run.baseCommit, head: last.commit,
-    since: earlier ? Date.parse(earlier.finishedAt ?? earlier.startedAt) : 0 };
-}
-
 export function evidenceService(bb: BbPluginApi, ops: {
   tracker(project: string): Promise<TrackerConfig>;
   pull(key: Key, repo: string): Promise<number | undefined>;
   title(key: Key): Promise<string>;
-  run(key: Key): Promise<RunRecord | null>;
+  /** The passed change whose code is on the ticket's PR. Null while the ticket has none. */
+  change(key: Key): Promise<PassedChange | null>;
   token?: typeof ghToken;
   upload?: typeof publishArtifacts;
   acquire: ReturnType<typeof publicationQueue>;
@@ -61,13 +52,13 @@ export function evidenceService(bb: BbPluginApi, ops: {
   }
 
   type Target = { repo: string; pr: number; get(): Promise<Pull>; contains(commit: string, branch: string): Promise<boolean> };
-  type Change = ReturnType<typeof passedChange>;
+  type Change = PassedChange | null;
 
   /** The ticket's evidence: a capture of its present commit, else what its implementer left. `older`: a capture that its present commit replaced. */
   async function find(key: Key, t: { mode: string; repo: string; pr: number }): Promise<{ capture: Capture | null; older: Capture | null; change: Change }> {
     const saved = await bb.storage.kv.get<Capture>(storageKey(key));
     const capture = saved && saved.repo === t.repo && saved.pr === t.pr ? saved : null;
-    const change = passedChange(await ops.run(key));
+    const change = await ops.change(key);
     if (capture && (!capture.ticketHead || !change || capture.ticketHead === change.head)) return { capture, older: null, change };
     if (t.mode !== "automatic" || change?.pr !== t.pr) return { capture, older: null, change };
     return { older: capture, change, capture: { repo: t.repo, pr: t.pr, base: change.base, head: change.head, ticketHead: change.head,
@@ -81,12 +72,18 @@ export function evidenceService(bb: BbPluginApi, ops: {
     return !!c.ticketHead || (c.head !== change.head && !await t.contains(change.head, c.head));
   }
 
-  /** Whether the PR still has the commit that the evidence shows. A rewritten branch does not. */
-  const holds = async (p: Pull, c: Capture, t: Target) => p.head.sha === c.head || await t.contains(c.head, p.head.ref);
+  /** Whether the PR still has the commit that the evidence shows, and no code of a later fix that did not pass. A rewritten branch does not have it. */
+  async function holds(p: Pull, c: Capture, change: Change, t: Target) {
+    if (p.head.sha === c.head) return true;
+    if (!await t.contains(c.head, p.head.ref)) return false;
+    for (const commit of change?.failed ?? [])
+      if (await t.contains(commit, p.head.ref) && !await t.contains(commit, c.head)) return false;
+    return true;
+  }
 
   async function publishable(key: Key, c: Capture, t: Target) {
-    const p = await t.get();
-    return sameRepo(p, c.repo) && !await replaced(c, passedChange(await ops.run(key)), t) && await holds(p, c, t);
+    const p = await t.get(), change = await ops.change(key);
+    return sameRepo(p, c.repo) && !await replaced(c, change, t) && await holds(p, c, change, t);
   }
 
   async function exclusive(key: Key, fn: () => Promise<void>) {
@@ -123,7 +120,7 @@ export function evidenceService(bb: BbPluginApi, ops: {
         environment: { type: "host", hostId: source.hostId, workspace: { type: "managed-worktree",
           baseBranch: { kind: "named", name: "refs/remotes/origin/" + p.head.ref } } },
       });
-      const ticketHead = passedChange(await ops.run(key))?.head;
+      const ticketHead = (await ops.change(key))?.head;
       await bb.storage.kv.set(storageKey(key), { ...s, thread: String(thread.id), ...(ticketHead && { ticketHead }) });
     });
   }
@@ -155,7 +152,7 @@ export function evidenceService(bb: BbPluginApi, ops: {
       const published = !!c.url && c.published === preview!.digest;
       const done = (): Evidence => ({ ...info, preview, status: "published", message: "Published", url: c.url, ...(c.demo && { demo: c.demo }) });
       if (!sameRepo(p, c.repo)) return published ? done() : { ...info, preview, status: "closed", message: `PR #${c.pr} is closed, so nothing can be published to it.` };
-      if (!await holds(p, c, t)) return stale(c, preview);
+      if (!await holds(p, c, change, t)) return stale(c, preview);
       if (published) return done();
       // Ting checked the implementer's worktree before review, and bb removes it once the ticket passes.
       if (c.source !== "implementer") {
