@@ -6,6 +6,7 @@ import { finalReviewPrompt } from "./prompts.ts";
 import { MAX_REVIEW_ROUNDS } from "./run-record.ts";
 import { liveParent, PROVIDER, workerParent } from "./skill-thread.ts";
 import { pullState } from "./ticket-sync.ts";
+import { draftTag } from "./rpc.ts";
 import { readWorker, waitIdle, WorkerEnded } from "./worker-status.ts";
 import { pullRef } from "./git.ts";
 
@@ -247,7 +248,11 @@ export function createFinalReviews(bb: BbPluginApi, store: ReturnType<typeof cre
     const threadId = String(thread.id);
     let idle = false;
     try {
-      if (!disposed) store.saveFinalReview(s.id, { ...row, thread: threadId });
+      if (!disposed) {
+        store.saveFinalReviewer(threadId, s.id);
+        store.saveFinalReview(s.id, { ...row, thread: threadId });
+        bb.rpc.experimental_invalidate(draftTag({ threadId }));
+      }
       await waitIdle(threads, threadId, TIMEOUT_MS, signal);
       idle = true;
       const output = (await readWorker(() => threads.output({ threadId, signal }), signal)).output ?? "";

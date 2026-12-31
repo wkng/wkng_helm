@@ -185,15 +185,16 @@ export function problemIn(finding: string) {
 /** A sentence that goes on after a colon. A word like "PR" keeps its capitals. */
 export const goesOn = (text: string) => /^[A-Z](?![A-Z])/.test(text) ? text[0]!.toLowerCase() + text.slice(1) : text;
 
+const reviewName = (round: number) => round > MAX_REVIEW_ROUNDS ? `Review ${round}` : `Review ${round} of ${MAX_REVIEW_ROUNDS}`;
+
 function activity(t: TicketFacts): { line: string; spec: string; untimed?: true } {
   const round = t.run?.rounds ?? 0;
-  const review = round > MAX_REVIEW_ROUNDS ? `review ${round}` : `review ${round} of ${MAX_REVIEW_ROUNDS}`;
   const bugs = t.run?.bugs ? `${t.run.bugs} ${t.run.bugs === 1 ? "bug" : "bugs"}` : "bugs";
-  const fixing = { line: `Fixing ${bugs} · ${review}`, spec: `Fixing ${named(t)}`, untimed: true as const };
+  const fixing = { line: `Fixing ${bugs} · ${goesOn(reviewName(round))}`, spec: `Fixing ${named(t)}`, untimed: true as const };
   switch (t.run?.phase) {
     // Work that goes on after a review does what that review asked for.
     case "implementing": return round ? fixing : t.finding ? { line: `Fixing: ${goesOn(problemIn(t.finding).title)}`, spec: `Fixing ${named(t)}`, untimed: true } : { line: "Writing code", spec: `Building ${named(t)}` };
-    case "reviewing": return { line: round ? `R${review.slice(1)}` : "Reviewing", spec: `Reviewing ${named(t)}` };
+    case "reviewing": return { line: round ? reviewName(round) : "Reviewing", spec: `Reviewing ${named(t)}` };
     case "fixing": return fixing;
     case "publishing-wait": return { line: "Waiting to publish", spec: `Publishing ${named(t)}` };
     case "reconciling": return { line: "Adding the latest changes", spec: `Publishing ${named(t)}` };
@@ -221,6 +222,14 @@ export function ticketState(plan: Tickets, t: TicketFacts): StateOfTicket {
   if (t.status === "todo") return at("To do", waiting);
   return at("Ready", waiting ?? (!t.project ? "Choose a project" : t.finding ? "Has a finding from the final review" : t.approved ? null : "Not approved yet"));
 }
+
+/** What the thread of a builder or reviewer says. `now`: its ticket's state, or null when that is about later work. `round`: null for a builder. */
+export function workerLine(now: StateOfTicket | null, round: number | null) {
+  return now ? now.line ?? now.column : round ? reviewName(round) : "Earlier build";
+}
+
+/** What the thread of a final reviewer says. */
+export const finalReviewerLine: SpecState = "Final review";
 
 /** What is wrong with a pull request, as far as GitHub has told. */
 function pullProblem(p: PullFact) {

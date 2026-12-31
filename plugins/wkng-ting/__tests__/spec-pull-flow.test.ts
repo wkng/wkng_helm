@@ -13,7 +13,7 @@ import { createGitHub } from "../github.ts";
 import { publicationQueue } from "../publication.ts";
 import type { Job } from "../run-queue.ts";
 import type { RunRecord } from "../run-record.ts";
-import type { TrackerConfig } from "../rpc.ts";
+import { rpcContract, type TrackerConfig } from "../rpc.ts";
 
 type Pull = { number: number; state: string; merged: boolean; merged_at?: string; draft: boolean; title: string; body: string; user: { id: number };
   base: { ref: string; sha?: string }; head: { ref: string; sha: string; repo: { full_name: string } } };
@@ -158,6 +158,8 @@ function setup(t: TestContext) {
   const fetched: { number: number; tip: string; since: string | null }[] = [];
   let edits = false;
   const logged: string[] = [];
+  /** The tags of every read that Ting said is out of date. */
+  const stale: string[] = [];
   let worktree: string | null = null;
   let migrated = 0;
   /** What bb says is left for the account that does the work. Null: unknown. */
@@ -172,7 +174,7 @@ function setup(t: TestContext) {
     log: { warn(line: string) { logged.push(line); } },
     http: { route(method: string, path: string, handler: (c: unknown) => Promise<Response>) { assert.equal(method, "POST"); pages.set(path, handler); } },
     storage: { kv: { get: async (k: string) => kv.get(k), set: async (k: string, v: unknown) => void kv.set(k, structuredClone(v)) }, database: () => db, migrate(_: unknown, sql: string[]) { sql.slice(migrated).forEach(s => db.exec(s)); migrated = sql.length; } },
-    rpc: { experimental_invalidate() {} },
+    rpc: { experimental_invalidate(tags: string[]) { stale.push(...tags); } },
     sdk: { plugins: { callRpc: async (o: { input: typeof pushes[number] }) => { pushes.push(o.input); throw Error("offline"); } }, threads: { send: async (o: { input: { text: string }[] }) => void sent.push(o.input[0]!.text), 
       get: async (o: { threadId: string; signal?: AbortSignal }) => {
         const final = finals.find(x => x.id === o.threadId);
@@ -279,6 +281,12 @@ function setup(t: TestContext) {
     await approve({ id, revision, tickets: tickets.filter(t => !ids || ids.includes(t.id)).map(t => ({ id: t.id, revision: t.revision })) });
   }
   const settle = () => new Promise(r => setTimeout(r, 20));
+  /** Jobs are queued a moment after the call that causes them. */
+  const queued = async (count: number) => {
+    for (let i = 0; i < 100 && jobs.length < count; i++) await new Promise(r => setTimeout(r, 5));
+    await settle();
+    return jobs.map(j => j.ticket);
+  };
   /** The final reviewers so far, once a new one has had time to start. */
   async function reviewers(count: number) {
     for (let i = 0; i < 100 && finals.length < count; i++) await new Promise(r => setTimeout(r, 5));
@@ -287,7 +295,7 @@ function setup(t: TestContext) {
     return finals.at(-1)!;
   }
   return { root, uploads, refused, tokens(left: number | null, resetsAt: string | null = null) { tokens = left === null ? null : { left, resetsAt }; }, wake: () => service.wakeForTokens(),
-    paths, reviewers, finals, settle, logged, stopped, fetched, reviewerEdits() { edits = true; }, hub, api, db, records, pass, sent, pushes, jobs, work, board, ticket, approve, approvePlan, post,
+    paths, reviewers, finals, settle, queued, logged, stopped, fetched, reviewerEdits() { edits = true; }, hub, api, db, records, pass, sent, pushes, jobs, work, board, ticket, approve, approvePlan, post,
     get handlers() { return service.handlers; }, get commands() { return service.commands; },
     changes: async (ticket: number) => {
       const changes = await service.changesOfTicket({ ticket, ignoreWhitespace: false }, AbortSignal.timeout(20_000));
@@ -321,7 +329,7 @@ function setup(t: TestContext) {
       busy = null;
     },
     /** A message in the builder's thread: from the user, unless `from` says otherwise. */
-    message(from: object = {}, at = Date.parse("2026-12-30T10:05:00Z")) { turns.push({ createdAt: at, data: { initiator: "user", senderThreadId: null, originPluginId: null, ...from } }); },
+    message(from: object = {}, at = Date.parse("2026-12-30T10:05:00Z")) { turns.push({ createdAt: at, data: { initiator: "user", senderThreadId: null, ...from } }); },
     /** The current run ends with findings and leaves its commits in the worktree. */
     changesRequested() {
       const job = jobs.at(-1)!;
@@ -358,7 +366,7 @@ function setup(t: TestContext) {
       t.mock.timers.enable({ apis: ["Date"], now });
       await service.reconcile();
     },
-    archived, dead,
+    archived, dead, stale,
     /** The builder of a ticket that passed left this report. `reviews`: when each review of its code ended, the last one passing. */
     leavesEvidence(id: number, { summary = `What T-${id} did`, madeAt = "2026-12-01T00:00:00Z", reviews = [] as string[] } = {}) {
       const run = records.get(`T-${id}`)!, last = run.rounds.at(-1)!;
@@ -368,6 +376,16 @@ function setup(t: TestContext) {
       mkdirSync(folder, { recursive: true });
       writeFileSync(path, JSON.stringify({ summary, before: "Old", after: "New", verified: "Tests", unverified: "Phone", mockOnly: true }));
       utimesSync(path, new Date(madeAt), new Date(madeAt));
+    },
+    /** What the row at the top of this thread says. */
+    row: (thread: string) => service.workerRow(thread),
+    /** The current run gets this far, saved the way the server saves each step. */
+    step(id: number, builder: string, phase: RunRecord["phase"], ...reviewers: string[]) {
+      const at = (minute: number) => `2026-12-01T10:0${minute}:00Z`;
+      const record = { implementer: { threadId: builder, startedAt: at(0) }, branch: null, baseCommit: "1", queuedAt: builder, startedAt: at(0), finishedAt: null, fixingSince: null, phase, outcome: null,
+        rounds: reviewers.map((threadId, i) => ({ round: i + 1, threadId, startedAt: at(i + 1), finishedAt: phase === "reviewing" && i === reviewers.length - 1 ? null : at(i + 1), pass: false, findings: "## Bugs\n1. Wrong date\n", bugs: 1 })) } as unknown as RunRecord;
+      records.set(`T-${id}`, record);
+      service.stats.track(id, record);
     },
     /** What the reviews of a ticket found, saved as they finish. */
     reviewsFound(id: number, ...reviews: string[]) {
@@ -842,13 +860,7 @@ async function planned(t: TestContext) {
   await f.commands["add-ticket"].run({ ...args, options: { title: "Second", body: "", status: "ready", after: first } } as never, ctx);
   const [a, b] = (await f.board()).tickets.map(x => x.id) as [number, number];
   const selection = async (ids = [a, b]) => (await f.board()).tickets.filter(x => ids.includes(x.id)).map(x => ({ id: x.id, revision: x.revision }));
-  /** Jobs are queued a moment after the call that causes them. */
-  const queued = async (count: number) => {
-    for (let i = 0; i < 100 && f.jobs.length < count; i++) await new Promise(r => setTimeout(r, 5));
-    await new Promise(r => setTimeout(r, 20));
-    return f.jobs.map(j => j.ticket);
-  };
-  return { ...f, a, b, queued, titles: () => f.pushes.map(p => p.title.replace("Ting · S-1 ", "")),
+  return { ...f, a, b, titles: () => f.pushes.map(p => p.title.replace("Ting · S-1 ", "")),
     get handlers() { return f.handlers; }, get commands() { return f.commands; },
     async start() {
       await f.approvePlan();
@@ -1328,8 +1340,7 @@ test("fixes after a merge keep using the new PR, also when the spec was linked t
   f.pass();
   await f.reconcile();
   (await f.reviewers(1)).end(problem(a.id)); // links the spec to PR #200
-  await f.settle();
-  assert.equal(f.jobs.length, 3);
+  assert.equal((await f.queued(3)).length, 3);
   f.pass();
   f.api.squash(200);
   await f.reconcile();
@@ -1615,10 +1626,7 @@ test("the final review covers every repository, also a PR that is already merged
 
   // A problem in that fix goes back to its own, open PR.
   again.end(problem(fix));
-  await f.settle();
-  await f.reconcile();
-  if (f.jobs.length === 3) await f.run(fix);
-  assert.equal(f.jobs.length, 4);
+  assert.equal((await f.queued(4)).length, 4);
   assert.deepEqual([f.jobs[3]!.ticket, f.jobs[3]!.resolveTarget!().planningPr, f.jobs[3]!.resolveTarget!().branch], [`T-${fix}`, 201, target.branch]);
   assert.equal(f.pass(), 201);
   await f.reconcile();
@@ -1913,7 +1921,7 @@ test("a spec in several repositories is ready when all its pull requests are", a
   assert.deepEqual((await f.board()).state, { state: "Fixing checks", line: "Waiting for checks on PR #200" });
   f.api.checks(200, FAILED);
   await f.reconcileLater();
-  await f.settle();
+  await f.queued(3);
   assert.deepEqual([f.jobs.length, f.jobs.at(-1)!.ticket, f.jobs.at(-1)!.repository], [3, `T-${a.id}`, "team/api"]);
   f.pass();
   await f.reconcileLater();
@@ -2059,7 +2067,7 @@ test("a paused spec remembers when it was paused after a restart", async t => {
   await f.approvePlan();
   const { id, revision, tickets } = await f.board();
   await f.handlers.manageSpec({ id, revision, action: "start", limit: 1, tickets: tickets.map(t => ({ id: t.id, revision: t.revision })) });
-  await f.settle();
+  await f.queued(1);
   f.pass();
   await f.handlers.manageSpec({ id, revision, action: "pause", limit: 1, tickets: [] });
   t.mock.timers.setTime(Date.parse("2026-12-30T09:00:00Z"));
@@ -2073,6 +2081,73 @@ test("a dropped spec stays on the board as Dropped, with the day it was dropped"
   await f.plan();
   await f.handlers.dropBacklogSpec({ id: 1 });
   assert.deepEqual((await f.board()).state, { state: "Dropped", line: "Dropped", at: "2026-12-18T09:00:00.000Z" });
+});
+
+test("a builder's and a reviewer's thread say what their ticket is doing, and an earlier one only what it was", async t => {
+  const f = setup(t);
+  const add = await f.shared();
+  const { id } = await add("First", "proj_web");
+  await f.run(id);
+  const row = (line: string, review = false) => ({ spec: 1, ticket: id, line, review });
+  f.step(id, "thr_b1", "implementing");
+  assert.deepEqual(await f.row("thr_b1"), row("Writing code"));
+  f.step(id, "thr_b1", "reviewing", "thr_r1");
+  assert.deepEqual([await f.row("thr_b1"), await f.row("thr_r1")], [row("Review 1 of 5"), row("Review 1 of 5", true)]);
+  f.step(id, "thr_b1", "fixing", "thr_r1");
+  assert.deepEqual(await f.row("thr_r1"), row("Fixing 1 bug · review 1 of 5", true));
+  f.step(id, "thr_b1", "reviewing", "thr_r1", "thr_r2");
+  assert.deepEqual([await f.row("thr_r1"), await f.row("thr_r2")], [row("Review 1 of 5", true), row("Review 2 of 5", true)]);
+
+  // Another builder starts over, so the reviews of the first one are not on the ticket's review page any more.
+  f.step(id, "thr_b2", "implementing");
+  assert.deepEqual([await f.row("thr_b1"), await f.row("thr_r2"), await f.row("thr_b2")], [row("Earlier build"), row("Review 2 of 5"), row("Writing code")]);
+});
+
+test("a builder's thread says Done once its ticket is, and has no row once the ticket is deleted", async t => {
+  const f = setup(t);
+  const add = await f.shared();
+  const { id } = await add("First", "proj_web");
+  await f.run(id);
+  f.step(id, "thr_w", "implementing");
+  f.pass();
+  assert.equal((await f.row("thr_w"))?.line, "Done");
+  await f.handlers.deleteBacklogItem({ kind: "ticket", spec: 1, id, revision: (await f.ticket(id)).revision });
+  assert.equal(await f.row("thr_w"), null);
+});
+
+test("a final reviewer's thread leads to its spec, also after the review, until the spec is deleted", async t => {
+  const f = await finished(t);
+  const first = await f.reviewers(1);
+  const row = { spec: 1, ticket: null, line: "Final review", review: false };
+  assert.deepEqual(await f.row(first.id), row);
+  first.end(PASS);
+  await f.settle();
+  assert.deepEqual(await f.row(first.id), row);
+  const { id, revision, tickets } = await f.board();
+  await f.handlers.deleteBacklogItem({ kind: "spec", id, revision, tickets: tickets.map(x => ({ id: x.id, revision: x.revision })) });
+  assert.equal(await f.row(first.id), null);
+});
+
+test("a thread asks for its row again only when Ting starts to use it, or while it has a row", async t => {
+  const f = await finished(t);
+  const { id } = await f.reviewers(1);
+  const tags = rpcContract.draft.tags!;
+  const none = tags({ threadId: "thr_other" }, null);
+  assert.equal(await f.row("thr_other"), null);
+  assert.equal(f.stale.some(tag => none.includes(tag)), false);
+  assert.ok(tags({ threadId: id }, { worker: (await f.row(id))! }).includes("backlog"));
+
+  // Opened before Ting knew the thread, so its first answer was that there is no row.
+  const waiting = (threadId: string) => f.stale.filter(tag => tags({ threadId }, null).includes(tag)).length;
+  assert.equal(waiting(id), 1);
+  f.step(1, "thr_new", "implementing");
+  f.step(1, "thr_new", "reviewing", "thr_review");
+  assert.deepEqual([waiting("thr_new"), waiting("thr_review")], [1, 1]);
+});
+
+test("a thread that becomes a spec gets its row without a reload", async t => {
+  const f = await planned(t);
+  assert.ok(f.stale.some(tag => rpcContract.draft.tags!({ threadId: "thr_spec" }, null).includes(tag)));
 });
 
 /** The effort a run's implementer gets, or null when it follows the setting. */

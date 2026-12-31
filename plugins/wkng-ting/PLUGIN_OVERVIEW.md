@@ -213,6 +213,8 @@ its plan and tickets before uninstalling Ting, which removes plugin data.
 - bb groups new implementation threads under the linked spec thread, with each review under its
   implementer. If the spec thread is missing or archived, the implementation starts at the top level.
   Worker results stay in Ting without waking the planning agent. Each worker uses a separate worktree.
+- The threads that build and review Ting's own tickets have the same row at the top: the ticket's number, what it is doing
+  now and **Open in Ting**. A final reviewer's row opens the spec. A thread from an earlier review says which round it was.
   Uncommitted files in the planning worktree are never inherited. Passing work publishes to GitHub using the strategy selected at spec creation. Ting records the link. In a single-PR spec the ticket is then Done, before the merge. A closed PR takes it back to Review. Changes requested on GitHub leave it Done, and the spec waits for you (see [Changes to finished work](#changes-to-finished-work)). The spec stays under Active until all its PRs are merged.
 - Projects previously using markdown open the shared backlog by default. **Legacy markdown board**
   still reads existing files. Existing plans are not imported, deleted or modified by this change.
