@@ -14,6 +14,9 @@ export function useWork(spec: Spec) {
   const reReview = experimental_useRpcMutation({ contract: rpcContract, method: "reReview" });
   const stop = experimental_useRpcMutation({ contract: rpcContract, method: "stopTicket" });
   const back = experimental_useRpcMutation({ contract: rpcContract, method: "bringBack" });
+  const drop = experimental_useRpcMutation({ contract: rpcContract, method: "dropBacklogSpec" });
+  const accept = experimental_useRpcMutation({ contract: rpcContract, method: "acceptSuggestion" });
+  const decline = experimental_useRpcMutation({ contract: rpcContract, method: "declineSuggestion" });
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
@@ -65,6 +68,10 @@ export function useWork(spec: Spec) {
     goOnAnyway: () => attempt(() => control("continue", [])),
     pause: () => attempt(() => control("pause", [])),
     stop: () => attempt(() => control("stop", [])),
+    drop: () => attempt(() => drop.mutate({ id: spec.id })),
+    /** `open` gets the new spec. */
+    acceptSuggestion: (open: (spec: number) => void) => attempt(async () => open(await accept.mutate({ id: spec.id }))),
+    declineSuggestion: () => attempt(() => decline.mutate({ id: spec.id })),
     bringBack: () => attempt(() => back.mutate({ id: spec.id })),
     /** Lets a stopped final review go on, or accepts findings that were closed without a fix. */
     approveReview: () => attempt(() => approve(spec, [])),

@@ -15,7 +15,7 @@ export type Tone = "plain" | "secondary" | "accent" | "success" | "warning" | "d
 
 /** Something the user can do. `primary`: the one that moves the work on. */
 export type Action = { label: string; primary?: true } & (
-  | { do: "plan" | "run" | "resume" | "retry" | "pause" | "stop" | "accept" | "finalReview" | "bringBack" | "readReview" | "edit" | "continue" | "startAnyway" | "changes" }
+  | { do: "plan" | "run" | "resume" | "retry" | "pause" | "stop" | "accept" | "finalReview" | "bringBack" | "acceptSuggestion" | "declineSuggestion" | "readReview" | "edit" | "continue" | "startAnyway" | "changes" }
   | { do: "approve"; tickets: number[] }
   | { do: "reReview"; ticket: number }
   | { do: "thread"; thread: string }
@@ -24,7 +24,7 @@ export type Action = { label: string; primary?: true } & (
   | { do: "view"; ticket: number; view: TicketView | null }
 );
 export type Heading = { label: string; tone: Tone; details: string[] };
-export type Banner = { title: string; tone?: "success"; text?: string; aside?: string; action?: Action };
+export type Banner = { title: string; tone?: "success"; text?: string; aside?: string; action?: Action; /** Answers, shown as buttons. */ choices?: Action[] };
 
 const count = (n: number, one: string) => `${n} ${n === 1 ? one : `${one}s`}`;
 const inWords = (items: string[]) => items.length < 3 ? items.join(" and ") : `${items.slice(0, -1).join(", ")} and ${items.at(-1)}`;
@@ -250,6 +250,8 @@ export function specBanner(spec: Spec, now: Date): Banner | null {
       return { title: verified(spec, openPulls(spec)), tone: "success",
         ...(first && { text: `Evidence for ${count(n, "ticket")} isn’t published yet.`, action: { do: "view", label: "Look through and publish", ticket: first, view: "evidence" } }) };
     }
+    case "Merged": return spec.suggestion && { title: `Reviews found the same bug ${spec.suggestion.times} times`, text: spec.suggestion.what,
+      choices: [{ do: "declineSuggestion", label: "No thanks" }, { do: "acceptSuggestion", label: "Make it a ticket", primary: true }] };
     case "Dropped": {
       const [left] = openPulls(spec);
       return left ? { title: `PR #${left.number} is still open`, text: "Close it on GitHub if you won’t use the code.", action: openPull(left.url) } : null;

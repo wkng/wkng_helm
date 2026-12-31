@@ -269,6 +269,24 @@ spec's thread without waking it. Final reviews run one at a time across all spec
 
 Pausing a spec lets a final review finish but starts no fixes.
 
+### Drop, bring back and delete
+
+**⋯ → Drop** is for a spec you won't finish. It ends running work and moves the spec to Dropped. Its threads, code, tickets and pull
+requests stay, and the spec says when a pull request is still open. Nothing in it starts, also not after a restart, a token reset or an
+answer to a ticket's question. A merged spec can't be dropped.
+
+**Bring back** restores the tickets. If you didn't change the text, your approval still counts, but nothing starts until you choose it.
+A spec with an open pull request comes back paused, so Ting doesn't fix that pull request before you resume. A final review waits for
+**Run final review**. The exception is a ticket whose question you have answered: it goes on with your answer.
+
+**⋯ → Delete** removes the spec and its tickets for good, and asks first.
+
+### A suggestion after the merge
+
+When reviews in a spec listed two or more bugs, one short thread compares them after the merge, with the reviewer's model. If the same
+kind of bug came up more than once, the spec suggests one check that would catch it. **Make it a ticket** creates a new spec with that
+ticket, which waits for your approval. **No thanks** ends it. A spec never gets a second suggestion.
+
 ### What a ticket cost
 
 `bb wkng-ting stats --spec N` prints four numbers per ticket, with totals for the spec. Add `--json` for JSON. It only reads what Ting has saved.

@@ -120,7 +120,7 @@ export const migrations = [
   "ALTER TABLE pull_states ADD COLUMN followUp TEXT",
   // When GitHub merged the PR. NULL for one that merged before Ting kept this, until GitHub is asked again.
   "ALTER TABLE pull_states ADD COLUMN mergedAt TEXT",
-  // shortcut: only read so far, so nothing in Ting drops a spec yet. The Drop action sets it.
+  // NULL unless the user dropped the spec.
   "ALTER TABLE specs ADD COLUMN droppedAt TEXT",
   // NULL follows the Implementer reasoning setting.
   "ALTER TABLE tickets ADD COLUMN effort TEXT",
@@ -158,6 +158,17 @@ export const migrations = [
   )`,
   // What each run of a ticket published: the commit it started from and its last one. None for a ticket published before Ting kept them.
   "CREATE TABLE ticket_ranges (id INTEGER PRIMARY KEY, ticket INTEGER NOT NULL REFERENCES tickets(id) ON DELETE CASCADE, repository TEXT NOT NULL, base TEXT NOT NULL, tip TEXT NOT NULL, earlierMissing INTEGER NOT NULL DEFAULT 0)",
+  // The bugs a review listed, in its own words. NULL without a list, and for a review from before Ting kept them here.
+  "ALTER TABLE ticket_threads ADD COLUMN findings TEXT",
+  // What Ting suggests after a spec's merge, as JSON. No row until it has looked.
+  "CREATE TABLE spec_suggestions (spec INTEGER PRIMARY KEY REFERENCES specs(id) ON DELETE CASCADE, suggestion TEXT NOT NULL)",
+  // Specs that merged before Ting made suggestions get none.
+  `INSERT INTO spec_suggestions SELECT id, '{"status":"closed"}' FROM specs s
+    WHERE EXISTS (SELECT 1 FROM tickets WHERE spec=s.id)
+      AND NOT EXISTS (SELECT 1 FROM tickets t WHERE t.spec=s.id AND (t.status<>'done' OR (t.pr IS NOT NULL AND t.syncNote IS NOT 'Merged'
+        AND NOT EXISTS (SELECT 1 FROM pull_states p WHERE p.state='merged' AND lower(t.pr)=lower('https://github.com/' || p.repository || '/pull/' || p.number)))))
+      AND NOT EXISTS (SELECT 1 FROM spec_pulls l WHERE l.spec=s.id
+        AND NOT EXISTS (SELECT 1 FROM pull_states p WHERE p.state='merged' AND p.repository=l.repository AND p.number=l.number))`,
 ];
 
 /** Holds only for this commit and base branch. */
@@ -219,6 +230,13 @@ export const finalReview = z.object({
   accepted: z.array(z.string()).default([]),
 });
 export type FinalReview = z.infer<typeof finalReview>;
+/** `asking`: a thread compares the bugs. `closed`: there is nothing to suggest, or the user has answered. */
+export const suggestion = z.discriminatedUnion("status", [
+  z.object({ status: z.literal("asking"), thread: z.string() }),
+  z.object({ status: z.literal("open"), /** How often reviews found it. */ times: z.number(), what: z.string(), title: z.string(), body: z.string(), project: z.string().nullable() }),
+  z.object({ status: z.literal("closed") }),
+]);
+export type Suggestion = z.infer<typeof suggestion>;
 export const bugSources = ["final-review", "ci", "user", "spot-check", "after-merge"] as const;
 /** Serious is data loss, security or a broken main flow. */
 export const severities = ["serious", "normal"] as const;
@@ -427,6 +445,7 @@ export function createBacklog(db: Database, busy: (ticket: StoredTicket) => bool
         db.prepare("DELETE FROM spec_approvals WHERE spec=?").run(target.id);
         db.prepare("DELETE FROM spec_runs WHERE spec=?").run(target.id);
         db.prepare("DELETE FROM final_reviews WHERE spec=?").run(target.id);
+        db.prepare("DELETE FROM spec_suggestions WHERE spec=?").run(target.id);
         db.prepare("DELETE FROM stack_layers WHERE spec=?").run(target.id);
         db.prepare("DELETE FROM spec_pulls WHERE spec=?").run(target.id);
         db.prepare("DELETE FROM scratch_imports WHERE spec=?").run(target.id);
@@ -864,6 +883,34 @@ export function createBacklog(db: Database, busy: (ticket: StoredTicket) => bool
     return z.array(z.object({ ticket: id.nullable(), source: z.enum(bugSources), severity: z.enum(severities).nullable(), proof: z.string() }))
       .parse(db.prepare("SELECT ticket,source,severity,proof FROM escaped_bugs WHERE spec=? ORDER BY id").all(spec));
   }
+  function suggestionOf(spec: number): Suggestion | null {
+    const row = db.prepare("SELECT suggestion FROM spec_suggestions WHERE spec=?").get(spec);
+    return row == null ? null : suggestion.parse(JSON.parse(z.object({ suggestion: z.string() }).parse(row).suggestion));
+  }
+  function saveSuggestion(spec: number, value: Suggestion) {
+    db.prepare("INSERT INTO spec_suggestions(spec,suggestion) VALUES(?,?) ON CONFLICT DO UPDATE SET suggestion=excluded.suggestion").run(spec, JSON.stringify(value));
+  }
+  /** The user answers a suggestion, once. Returns what it was. */
+  function closeSuggestion(spec: number) {
+    const open = suggestionOf(spec);
+    if (open?.status !== "open") throw new Error("This suggestion was already answered.");
+    saveSuggestion(spec, { status: "closed" });
+    return open;
+  }
+  /** Makes the suggested check a ticket in a spec of its own, which nobody has approved. */
+  function acceptSuggestion(from: number) {
+    db.exec("BEGIN IMMEDIATE");
+    try {
+      const { times, what, title, body, project } = closeSuggestion(from);
+      const made = saveSpec({ title, body: `Reviews of S-${from} “${spec(from).title}” found the same kind of bug ${times} times. ${what}`, planningProject: project });
+      saveTicket({ spec: made.id, title, body, project, status: project ? "ready" : "todo" });
+      db.exec("COMMIT");
+      return made;
+    } catch (error) {
+      db.exec("ROLLBACK");
+      throw error;
+    }
+  }
   const revisionRow = z.object({ revision: id });
   const approvedSpec = (id: number) => {
     const row = db.prepare("SELECT revision FROM spec_approvals WHERE spec=?").get(id);
@@ -899,9 +946,10 @@ export function createBacklog(db: Database, busy: (ticket: StoredTicket) => bool
       throw error;
     }
   }
-  /** Before every start. Only `approve` can make this pass, and only the Ting page can call that. */
+  /** Before every start. Only `approve` can make this pass, and only the Ting page can call that. In a dropped spec nothing starts. */
   function requireApproved(id: number) {
     const t = ticket(id), plan = spec(t.spec);
+    requireNotDropped(plan);
     if (!isApproved.spec(plan)) throw new Error(notApproved(`S-${plan.id}`, plan.id));
     if (!isApproved.ticket(t)) throw new Error(notApproved(`T-${id}`, plan.id));
   }
@@ -919,11 +967,18 @@ export function createBacklog(db: Database, busy: (ticket: StoredTicket) => bool
     clear() { db.exec("DELETE FROM launched_tickets"); },
     list: () => z.array(z.object({ ticket: id })).parse(db.prepare("SELECT ticket FROM launched_tickets ORDER BY ticket").all()).map(row => row.ticket),
   };
+  function requireNotDropped(s: Pick<StoredSpec, "id" | "droppedAt">) {
+    if (s.droppedAt) throw new Error(`S-${s.id} is dropped. Bring it back first.`);
+  }
+  /** The user won't finish this spec. Its tickets, approval and pull requests are kept. */
+  function drop(id: number) {
+    if (!db.prepare("UPDATE specs SET droppedAt=? WHERE id=? AND droppedAt IS NULL RETURNING id").get(new Date().toISOString(), id)) throw new Error("This spec is already dropped.");
+  }
   /** The user goes on with a spec they had dropped. Its tickets and approval were kept. */
   function bringBack(id: number) {
     if (!db.prepare("UPDATE specs SET droppedAt=NULL WHERE id=? AND droppedAt IS NOT NULL RETURNING id").get(id)) throw new Error("This spec is not dropped.");
   }
-  return { bringBack, saveEscapedBug, escapedBugs, closedFindings, acceptFindings, finalReviewOf, saveFinalReview, finishFinalReview, approve, approvedSpec, oldText, isApproved, requireApproved, saveRun, savedRuns, launched, pullsOf, unmerged, savePullState, savePullChecks, saveFollowUp, startFix, endFix, fixNotes, needsSpecPull, recordSpecPull, syncLayer, sync, codePull, stackPlan, pending, remember, forget, linkPull, runBranch, remove, recordDocs, linkedPlan, list, spec, ticket, createPlan, saveSpec, saveTicket, prepareRun, passed, commitsOf, saveCommits, attach, forThread };
+  return { suggestionOf, saveSuggestion, closeSuggestion, acceptSuggestion, drop, bringBack, requireNotDropped, saveEscapedBug, escapedBugs, closedFindings, acceptFindings, finalReviewOf, saveFinalReview, finishFinalReview, approve, approvedSpec, oldText, isApproved, requireApproved, saveRun, savedRuns, launched, pullsOf, unmerged, savePullState, savePullChecks, saveFollowUp, startFix, endFix, fixNotes, needsSpecPull, recordSpecPull, syncLayer, sync, codePull, stackPlan, pending, remember, forget, linkPull, runBranch, remove, recordDocs, linkedPlan, list, spec, ticket, createPlan, saveSpec, saveTicket, prepareRun, passed, commitsOf, saveCommits, attach, forThread };
 }
 
 export function exportPlan(spec: StoredSpec & { tickets: StoredTicket[] }) {

@@ -3,8 +3,9 @@ import { z } from "zod";
 import { experimental_BbHttpError, type BbPluginApi } from "@get-bb/plugin-sdk";
 import { runId, type createBacklog, type Database, type EscapedBug, type StoredTicket } from "./backlog.ts";
 import { ownCommits } from "./git.ts";
-import type { RunRecord } from "./run-record.ts";
+import { bugList, bugSection, type RunRecord } from "./run-record.ts";
 import { serial } from "./serial.ts";
+import type { FoundBug } from "./suggestion.ts";
 import { readUsage, UnreadableLog, type Usage } from "./usage-log.ts";
 
 /** What each kind of token counts for in the weighted total, in twentieths so that sums stay whole. */
@@ -78,11 +79,11 @@ export function createStats(bb: BbPluginApi, db: Database, store: ReturnType<typ
   const threadsOf = (ticket: number) => z.array(threadRow).parse(db.prepare("SELECT * FROM ticket_threads WHERE ticket=? ORDER BY startedAt, thread").all(ticket));
   const allThreads = () => z.array(threadRow).parse(db.prepare("SELECT * FROM ticket_threads ORDER BY startedAt").all());
 
-  function addThread(t: Pick<Thread, "thread" | "ticket" | "implementer" | "round" | "startedAt" | "found" | "review" | "bugs">) {
+  function addThread(t: Pick<Thread, "thread" | "ticket" | "implementer" | "round" | "startedAt" | "found" | "review" | "bugs">, findings: string | null = null) {
     // What Ting followed itself is better than what it finds later.
-    db.prepare(`INSERT INTO ticket_threads(thread,ticket,implementer,round,startedAt,found,review,bugs) VALUES(?,?,?,?,?,?,?,?)
-      ON CONFLICT(thread) DO UPDATE SET found=0, review=excluded.review, bugs=excluded.bugs WHERE excluded.found=0`)
-      .run(t.thread, t.ticket, t.implementer, t.round, t.startedAt, t.found, t.review, t.bugs);
+    db.prepare(`INSERT INTO ticket_threads(thread,ticket,implementer,round,startedAt,found,review,bugs,findings) VALUES(?,?,?,?,?,?,?,?,?)
+      ON CONFLICT(thread) DO UPDATE SET found=0, review=excluded.review, bugs=excluded.bugs, findings=excluded.findings WHERE excluded.found=0`)
+      .run(t.thread, t.ticket, t.implementer, t.round, t.startedAt, t.found, t.review, t.bugs, findings);
   }
 
   /** Save what a run says about its threads and findings. It can be saved again after every step. */
@@ -93,12 +94,21 @@ export function createStats(bb: BbPluginApi, db: Database, store: ReturnType<typ
       addThread({ thread: implementer.threadId, ticket, implementer: null, round: null, startedAt: implementer.startedAt, found: 0, review: null, bugs: null });
       for (const r of run.rounds) {
         addThread({ thread: r.threadId, ticket, implementer: implementer.threadId, round: r.round, startedAt: r.startedAt, found: 0,
-          review: r.bugs === undefined ? "old" : r.finishedAt ? "done" : "open", bugs: r.bugs ?? null });
+          review: r.bugs === undefined ? "old" : r.finishedAt ? "done" : "open", bugs: r.bugs ?? null }, bugSection(r.findings) ?? null);
         for (const a of r.answers ?? [])
           db.prepare("INSERT INTO review_answers(thread,bug,wrong,reason,agreed) VALUES(?,?,?,?,?) ON CONFLICT DO UPDATE SET wrong=excluded.wrong, reason=excluded.reason, agreed=excluded.agreed")
             .run(r.threadId, a.bug, Number(a.wrong), a.reason, a.agreed === null ? null : Number(a.agreed));
       }
     });
+  }
+
+  /** What reviews found in a spec, oldest first. A bug that a later review found wrong too was none. */
+  function bugsOf(spec: number): FoundBug[] {
+    const reviews = z.array(z.object({ thread: z.string(), ticket: z.number(), findings: z.string() }))
+      .parse(db.prepare("SELECT thread, ticket, findings FROM ticket_threads WHERE findings IS NOT NULL AND ticket IN (SELECT id FROM tickets WHERE spec=?) ORDER BY startedAt, thread").all(spec));
+    const wrong = db.prepare("SELECT 1 FROM review_answers WHERE thread=? AND bug=? AND wrong=1 AND agreed=1");
+    return [...reviews.flatMap(r => bugList(r.findings).filter(b => !wrong.get(r.thread, b.number)).map(b => ({ ticket: r.ticket, text: b.text }))),
+      ...store.escapedBugs(spec).filter(b => b.source === "final-review").map(b => ({ ticket: b.ticket, text: b.proof }))];
   }
 
   /** Count the lines of work that passed, once. */
@@ -292,6 +302,7 @@ export function createStats(bb: BbPluginApi, db: Database, store: ReturnType<typ
   const onlyUsage = ({ input, cacheWrite, cacheRead, output }: Usage): Usage => ({ input, cacheWrite, cacheRead, output });
 
   return {
+    bugsOf,
     track, of,
     /** A turn of any thread ended. Reads its usage if it worked on a ticket. */
     turnEnded(thread: string) {

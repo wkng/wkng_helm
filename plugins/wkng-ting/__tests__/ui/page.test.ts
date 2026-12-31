@@ -92,6 +92,16 @@ test("the banner explains what Ting does with the whole spec", () => {
   assert.equal(banner(spec({ tickets: [asking(1)] })), null);
 });
 
+test("a merged spec shows its suggestion with both answers, and a dropped one its open pull request", () => {
+  const merged = { tickets: finished, pulls: [pull({ state: "merged", mergedAt: at(9, 0) })] };
+  const what = "Counts were wrong for empty lists. A test could catch it next time.";
+  const b = specBanner(spec(merged, { suggestion: { times: 3, what } }), now)!;
+  assert.deepEqual([b.title, b.text, buttons(b.choices!)], ["Reviews found the same bug 3 times", what, "No thanks, *Make it a ticket"]);
+  assert.equal(specBanner(spec(merged, { suggestion: null }), now), null);
+  const dropped = specBanner(spec({ tickets: [done(1), ticket(2)], droppedAt: at(9, 0) }), now)!;
+  assert.deepEqual([dropped.title, dropped.action?.label], ["PR #55 is still open", "Open PR #55"]);
+});
+
 test("one ticket or the whole spec starts what is left, and a retry only what stopped with its run", () => {
   const ids = (s: Spec, ...how: [Parameters<typeof selection>[1], boolean]) => selection(s, ...how).map(t => t.id);
   const plan = spec({ tickets: [done(1), buggy(2), ticket(3, { after: 2 }), ticket(4), ticket(5, { status: "todo" }), asking(6)] });

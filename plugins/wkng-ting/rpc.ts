@@ -109,6 +109,8 @@ export const rpcContract = defineRpcContract({
       finalReview: z.object({ passed: z.boolean(), startedAt: z.string().nullable(), report: z.string().nullable() }).nullable(),
       /** The tickets of a spec that is ready to merge whose evidence nobody has published. */
       unpublishedEvidence: z.array(z.number()),
+      /** A check that would catch a kind of bug that reviews of this merged spec found more than once. Null once the user has answered. */
+      suggestion: z.object({ times: z.number(), what: z.string() }).nullable(),
       tickets: z.array(storedTicket.extend({ approved: z.boolean(), running: z.boolean(), result: z.string().nullable(), repository: z.string().nullable(), unmerged: z.string().nullable(), /** What is left for the account that would build it. Null while Ting does not know. */ tokens: tokens.nullable(),
         run: runRecordShape.pick({ phase: true, outcome: true }).extend({ rounds: z.number(), since: z.string().nullable(), /** The builder. */ thread: z.string().nullable(), bugs: z.number().nullable(), /** The builder's thread can take a new review. */ reviewable: z.boolean() }).nullable(),
         state: z.object({ column: z.enum(columns), line: z.string().nullable(), waitsFor: z.number().nullable(), mark: z.enum(marks).nullable(), since: z.string().optional() }) })) })),
@@ -119,8 +121,13 @@ export const rpcContract = defineRpcContract({
     /** `continue`: go on although few tokens are left. */ action: z.enum(["next", "start", "continue", "pause", "stop"]), limit: z.number().int().min(1).max(MAX_PARALLEL),
     tickets: z.array(z.object({ id: z.number().int().positive(), revision: z.number().int().positive() })),
   }), output: z.null() },
+  /** Stop a spec's work for good, or until it is brought back. `dropSpec` is for markdown specs. */
+  dropBacklogSpec: { input: z.object({ id: z.number().int().positive() }).strict(), output: z.null() },
   /** Go on with a spec that was dropped. */
   bringBack: { input: z.object({ id: z.number().int().positive() }).strict(), output: z.null() },
+  /** Make the suggested check a ticket in a new spec. Returns that spec. */
+  acceptSuggestion: { input: z.object({ id: z.number().int().positive() }).strict(), output: z.number() },
+  declineSuggestion: { input: z.object({ id: z.number().int().positive() }).strict(), output: z.null() },
   linkSpecPr: { input: z.object({ id: z.number().int().positive(), revision: z.number().int().positive(),
     project: projectId, url: z.string().max(512) }).strict(), output: specPull },
   deleteBacklogItem: { input: deletion, output: z.null() },
