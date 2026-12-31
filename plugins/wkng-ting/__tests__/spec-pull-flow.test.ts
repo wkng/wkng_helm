@@ -4334,6 +4334,30 @@ test("a ticket that the user started by hand and that fails notifies them once",
   }
 });
 
+test("a failure that a run has yet to announce is announced once when the user pauses or stops the run, not when they drop the spec", async t => {
+  for (const how of ["pause", "move", "stop", "drop"] as const) {
+    const f = await crowded(t);
+    const { id, revision, tickets } = await f.board();
+    await f.handlers.manageSpec({ id, revision, action: "start", limit: 3, tickets: tickets.slice(0, 2).map(x => ({ id: x.id, revision: x.revision })) });
+    await f.queued(2);
+    await move(f, f.d, "Running");
+    await f.ends(f.d, FAILED_RUN);
+    assert.equal(f.pushes.length, 0);
+    if (how === "move") await move(f, f.b, "Ready");
+    else if (how === "drop") await f.handlers.dropBacklogSpec({ id });
+    else await f.control(how);
+    await f.settle();
+    const told = how === "drop" ? [] : ["T-4: Failed"];
+    assert.deepEqual(f.pushes.map(p => p.body), told, how);
+    assert.equal(f.sent.filter(text => text.includes("T-4 needs attention")).length, told.length, how);
+    if (how === "pause") await f.ends(f.b);
+    if (how === "pause" || how === "move") await f.ends(f.a);
+    if (how !== "drop") await f.control("stop");
+    await f.settle();
+    assert.equal(f.pushes.length, told.length, how);
+  }
+});
+
 test("a run is not done while a ticket that the user started next to it is stopped", async t => {
   const f = await crowded(t);
   const { id, revision, tickets } = await f.board();

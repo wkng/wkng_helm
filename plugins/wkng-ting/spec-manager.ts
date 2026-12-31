@@ -32,6 +32,8 @@ export function changedSince(plan: Plan, ids: Iterable<number>) {
   return changed.length ? `${changed.join(" and ")} changed after you approved ${changed.length === 1 ? "it" : "them"}. Approve ${changed.length === 1 ? "it" : "them"} in Ting to continue.` : null;
 }
 
+const hasFailed = (t: Item) => t.status === "ready" && !t.running && !asks(t) && ["fail", "changes"].includes(t.run?.outcome?.kind ?? "");
+
 // A run used to end with the plugin session, so that a reload never started work nobody had seen. Approval now
 // holds the revision of the spec and of each ticket, so a run may continue by itself while those still match.
 export function specManager(ops: {
@@ -146,7 +148,7 @@ export function specManager(ops: {
         if (!s.remaining.size) {
           if (asking) return active.length ? undefined : waitForAnswer();
           const asked = plan.tickets.filter(t => t.finding && t.status !== "done").map(t => `T-${t.id}`).join(" and ");
-          const failed = plan.tickets.filter(t => t.status === "ready" && !t.running && !asks(t) && ["fail", "changes"].includes(t.run?.outcome?.kind ?? "")).map(t => `T-${t.id}`);
+          const failed = plan.tickets.filter(hasFailed).map(t => `T-${t.id}`);
           if (!active.length) await pause(stuck.length ? attention : asked ? `The final review still asks for ${asked}. The spec is not done until that is handled.`
             : plan.reviewTurnedDown ? "What the final review asked for was closed without a fix. Accept that in Ting, or build it." : s.ask ? "Ticket finished. Ask before starting another ticket."
             : failed.length ? `The run is over, but ${failed.join(" and ")} ${failed.length === 1 ? "is" : "are"} still stopped.` : COMPLETE);
@@ -237,6 +239,7 @@ export function specManager(ops: {
     if (action === "pause" || action === "stop") {
       starting.delete(id);
       if (!current) return null;
+      const wasLive = !current.paused;
       current.paused = true;
       if (current.halted !== "user") current.haltedAt = new Date().toISOString();
       current.halted = "user";
@@ -245,6 +248,7 @@ export function specManager(ops: {
       changed(id, current);
       if (action === "stop") forget(id);
       if (action === "stop") await Promise.all([...current.started].map(ticket => ops.stop(ticket, current)));
+      if (wasLive) await tellFailed(id, current);
       return null;
     }
     if (action === "continue") {
@@ -281,6 +285,17 @@ export function specManager(ops: {
     changed(id, s);
     void advance(id, s);
     return null;
+  }
+  /** The user ended this run before it told them about these tickets. */
+  async function tellFailed(id: number, s: Session) {
+    const plan = await ops.read(id);
+    const failed = plan.droppedAt ? [] : plan.tickets.filter(t => s.started.has(t.id) && hasFailed(t)).map(t => t.id);
+    if (!failed.length) return;
+    for (const t of failed) s.told.add(t);
+    const reason = `${failed.map(t => `T-${t}`).join(" and ")} need${failed.length === 1 ? "s" : ""} attention. Check the run and review.`;
+    // Pausing and stopping do not wait for these to arrive.
+    void ops.report(id, failed, reason).catch(() => undefined);
+    void ops.notify(id, failed, "needs you", reason);
   }
   /** A run that is going takes these on. They are finished work that was sent back, so what it knew about them is out of date. */
   function takeOn(id: number, tickets: number[]) {
