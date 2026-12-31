@@ -198,11 +198,16 @@ export function backlogService(bb: BbPluginApi, ops: {
     const runs = await Promise.all(tickets.map(async t => [t, t.project ? await ops.readRecord(t.project, runId(t)) : null] as const));
     return new Map<number, OldRun>(runs.flatMap(([t, run]) => run ? [[t.id, { queuedAt: run.queuedAt, change: changeOnPull(t, run) }] as const] : []));
   }
+  async function changeOf(t: StoredTicket) {
+    const run = t.project ? await ops.readRecord(t.project, runId(t)) : null;
+    return run && changeOnPull(t, run);
+  }
   /** The passed change that the PR has from this ticket, given its last run. A fix that failed on a ticket that is Done again left the one from before. */
   function changeOnPull(t: StoredTicket, run: RunRecord) {
-    const passed = passedChange(run);
-    if (passed || t.status !== "done" || t.oldRun !== run.queuedAt) return passed;
-    const before = store.changeBefore(t.id), failed = run.rounds.find(r => r.commit)?.commit;
+    const passed = passedChange(run), before = store.changeBefore(t.id);
+    if (passed) return before?.head === passed.head ? { ...passed, later: before.later } : passed;
+    if (t.status !== "done" || t.oldRun !== run.queuedAt) return null;
+    const failed = run.rounds.find(r => r.commit)?.commit;
     return before && { ...before, later: [...before.later, ...(failed ? [failed] : [])] };
   }
   /** Tickets went back to Ready with something to fix. */
@@ -516,13 +521,15 @@ export function backlogService(bb: BbPluginApi, ops: {
           const requests = state !== "open" ? [] : plan.strategy === "single" ? await belonging(plan, p, await changeRequests(p.repository, githubToken, { number: p.number, head, author })) : [];
           const checks = state === "open" ? await checksOf(p, githubToken, { head, target: base, branch, conflict }) : null;
           const ended = await endedFix(plan, p.followUp.fix?.ticket);
+          const fixed = plan.tickets.find(t => t.id === p.followUp.fix?.ticket && t.status === "done");
+          const passed = fixed ? await changeOf(fixed) : null;
           // A ticket that was published meanwhile moved the PR, so this answer can be about an older commit.
           if (revisions(plan.id) !== asked) continue;
           if (!p.followUp.fix && state === p.state && head === p.head && base === p.target && mergedAt === p.mergedAt && (!checks || JSON.stringify(checks) === JSON.stringify(p.known)) && JSON.stringify(requests) === JSON.stringify(store.requestsOf(p.repository, p.number))) continue;
           store.savePullState(p.repository, p.number, state, head, base, mergedAt);
           if (checks) store.savePullChecks(p.repository, p.number, checks);
           store.saveRequests(p.repository, p.number, requests);
-          if (checks?.checks === "passing" && checks.conflict === false) store.endFix(plan.id, p.url, ended);
+          if (checks?.checks === "passing" && checks.conflict === false) store.endFix(plan.id, p.url, ended, passed);
           changed();
           manager.refresh();
         } catch (e) {
@@ -1808,10 +1815,7 @@ ${spec.body}`,
     },
     specialists(id: number) { return store.ticket(id).specialists; },
     evidenceTitle(id: number) { return store.ticket(id).title; },
-    async passedChange({ project, ...key }: RunTicket & { project: string }) {
-      const run = await ops.readRecord(project, key);
-      return run && changeOnPull(store.ticket(Number(key.ticket.slice(2))), run);
-    },
+    passedChange: async (key: RunTicket) => changeOf(store.ticket(Number(key.ticket.slice(2)))),
     codePull(spec: string, ticket: string, project: string, repository: string) {
       const t = store.ticket(Number(ticket.slice(2)));
       if (runId(t).spec !== spec || runId(t).ticket !== ticket || t.project !== project)

@@ -2998,6 +2998,37 @@ test("evidence is out of date when the user fixed the check with their own commi
   assert.deepEqual(f.uploads, []);
 });
 
+test("evidence of a fix that passed is out of date once the user had to fix the check themselves", async t => {
+  for (const own of [false, true]) {
+    const f = await withEvidence(t, 1);
+    const [a] = f.ids as [number];
+    f.hub.checks(100, FAILED);
+    await f.reconcileLater();
+    await f.queued(2);
+    f.pass();
+    f.leavesEvidence(a, { summary: "The fix" });
+    f.hub.checks(100, FAILED);
+    await f.reconcileLater();
+    const shown = await f.read();
+    assert.deepEqual([(await f.board()).state.state, await f.states()], ["Needs you", [[a, "ready"]]]);
+    if (own) f.hub.land((await f.board()).branch, "My own fix");
+    f.hub.checks(100, { runs: [{}] });
+    await f.reconcileLater();
+    assert.deepEqual([(await f.board()).state.state, await f.states()], ["Ready to merge", [[a, own ? "stale" : "ready"]]]);
+    assert.equal((await f.publish([a], shown)).failed.length, own ? 1 : 0);
+    assert.equal(f.uploads.length, own ? 0 : 1);
+    if (!own) continue;
+    // A later fix that changes nothing does not make it right again.
+    f.hub.checks(100, FAILED);
+    await f.reconcileLater();
+    await f.queued(3);
+    f.failed();
+    f.hub.checks(100, { runs: [{}] });
+    await f.reconcileLater();
+    assert.deepEqual([(await f.ticket(a)).status, await f.states()], ["done", [[a, "stale"]]]);
+  }
+});
+
 test("evidence of a ticket whose fix failed stays ready when only another ticket moved the pull request", async t => {
   for (const own of [false, true]) {
     const f = await withEvidence(t, 2);

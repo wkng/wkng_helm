@@ -847,8 +847,9 @@ export function createBacklog(db: Database, busy: (ticket: StoredTicket) => bool
   /**
    * The PR is good again, so its next problem gets a try of its own. `ended`: the fix run that ended without a pass, if
    * any. Its ticket was finished before the fix, so it is Done again, unless the user has changed what it asks for.
+   * `passed`: what the fix put on the PR when it did pass.
    */
-  function endFix(id: number, url: string, ended: string | null) {
+  function endFix(id: number, url: string, ended: string | null, passed: PassedChange | null) {
     db.exec("BEGIN IMMEDIATE");
     try {
       const plan = list().find(s => s.id === id)!;
@@ -860,9 +861,9 @@ export function createBacklog(db: Database, busy: (ticket: StoredTicket) => bool
         // That run says nothing about the code on the PR.
         db.prepare("UPDATE tickets SET status='done', pr=?, syncNote=NULL, syncedHead=NULL, oldRun=?, revision=revision+1 WHERE id=?").run(url, ended, t.id);
         keepApproval(t);
-        const change = changeBefore(t.id), unknown = change?.prHead && pull.head ? unknownSince(plan, t.id, pull, change.prHead) : null;
-        if (unknown) db.prepare("UPDATE tickets SET passedChange=? WHERE id=?").run(JSON.stringify({ ...change, later: [...change!.later, unknown] }), t.id);
-      }
+        const change = changeBefore(t.id);
+        if (change?.prHead) noteUnknown(plan, t.id, pull, change, change.prHead);
+      } else if (fix?.ticket && passed) noteUnknown(plan, fix.ticket, pull, passed, passed.head);
       if (over) saveFollowUp(pull, { fix: null, told: null });
       db.exec("COMMIT");
     } catch (error) {
@@ -870,10 +871,15 @@ export function createBacklog(db: Database, busy: (ticket: StoredTicket) => bool
       throw error;
     }
   }
+  /** Remember with this ticket's change that someone else put code on the PR since `from`. */
+  function noteUnknown(plan: ReturnType<typeof list>[number], id: number, pull: { repository: string; head: string | null }, change: PassedChange, from: string) {
+    const unknown = pull.head && unknownSince(plan, id, { ...pull, head: pull.head }, from);
+    if (unknown) db.prepare("UPDATE tickets SET passedChange=? WHERE id=?").run(JSON.stringify({ ...change, later: [...change.later, unknown] }), id);
+  }
   /** The last commit on the PR since `from` that no other ticket put there. Null when there is none. */
-  function unknownSince(plan: ReturnType<typeof list>[number], id: number, pull: { repository: string; head: string | null }, from: string) {
+  function unknownSince(plan: ReturnType<typeof list>[number], id: number, pull: { repository: string; head: string }, from: string) {
     const others = commitsOf(plan.tickets.map(t => t.id)).filter(c => c.ticket !== id && c.repository.toLowerCase() === pull.repository.toLowerCase());
-    let at = pull.head!;
+    let at = pull.head;
     // Each run starts from, or was reconciled with, the head that it then replaces.
     for (let c; at !== from && (c = others.find(c => c.tip === at)); ) at = c.base;
     return at === from ? null : at;
@@ -931,7 +937,7 @@ export function createBacklog(db: Database, busy: (ticket: StoredTicket) => bool
     keepApproval(t);
     return true;
   }
-  /** The passed change that was on the PR when this ticket was last sent back. */
+  /** The passed change that was on the PR when this ticket was last sent back, or that a fix put there before someone else added code. */
   function changeBefore(id: number): PassedChange | null {
     const { passedChange } = z.object({ passedChange: z.string().nullable() }).parse(db.prepare("SELECT passedChange FROM tickets WHERE id=?").get(id));
     return passedChange === null ? null : passedChangeShape.parse(JSON.parse(passedChange));
