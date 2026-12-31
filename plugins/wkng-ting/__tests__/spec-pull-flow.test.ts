@@ -3933,10 +3933,42 @@ test("a ticket that changed while it was moved stays where it is, and the board 
   assert.equal((await f.handlers.moveTicket({ id: f.b, revision: (await f.ticket(f.b)).revision, from: "Ready", to: "Running" })).kind, "refused");
 });
 
+/** Whether the page still shows why this move was refused. */
+async function stillHolds(f: Pick<Awaited<ReturnType<typeof planned>>, "board">, moved: Awaited<ReturnType<typeof move>>, id: number) {
+  const plan = await f.board();
+  return moved.kind === "refused" && moved.seen === standing(plan, plan.tickets.find(t => t.id === id)!);
+}
+
+test("a refusal ends when what it is about ends, also when the ticket itself stays the same", async t => {
+  const f = await planned(t);
+  await f.start();
+  await f.queued(1);
+  f.pass();
+  await f.reconcile();
+  await f.queued(2);
+  await f.handlers.stopTicket({ id: f.b });
+  await requestChanges(f, f.a);
+  const waits = await move(f, f.b, "Running");
+  assert.deepEqual([waits.kind === "refused" && waits.reason, await stillHolds(f, waits, f.b)], ["Waits for T-1 “First”", true]);
+  const { line } = (await f.ticket(f.b)).state;
+  await f.handlers.runTicket({ id: f.a, revision: (await f.ticket(f.a)).revision });
+  await f.queued(3);
+  f.pass();
+  await f.reconcile();
+  assert.equal((await f.ticket(f.b)).state.line, line);
+  assert.equal(await stillHolds(f, waits, f.b), false);
+
+  await f.handlers.dropBacklogSpec({ id: 1 });
+  const dropped = await move(f, f.b, "Running");
+  assert.deepEqual([dropped.kind === "refused" && dropped.reason, await stillHolds(f, dropped, f.b)], ["This spec is dropped. Bring it back first", true]);
+  await f.handlers.bringBack({ id: 1 });
+  assert.equal(await stillHolds(f, dropped, f.b), false);
+});
+
 test("a refusal holds for the ticket as it is now, until the ticket moves on", async t => {
   const f = await planned(t);
   await f.approvePlan();
-  const holds = async (moved: Awaited<ReturnType<typeof move>>, id: number) => moved.kind === "refused" && moved.seen === standing(await f.ticket(id));
+  const holds = (moved: Awaited<ReturnType<typeof move>>, id: number) => stillHolds(f, moved, id);
   const waits = await move(f, f.b, "Running"), done = await move(f, f.a, "Done");
   assert.deepEqual([await holds(waits, f.b), await holds(done, f.a)], [true, true]);
   await f.start();
@@ -3975,11 +4007,11 @@ test("a ticket that waits for an answer can't be moved, keeps its approval and g
   f.asks();
   await f.ended(f.a);
   await f.reconcile();
-  const before = await f.ticket(f.a);
+  const before = await f.ticket(f.a), seen = standing(await f.board(), before);
   const args = { positionals: {}, passthrough: [], help: "" }, ctx = { threadId: "thr_spec" } as never;
   const { revision } = before;
   for (const to of ["Ready", "Running", "Review", "Done"] as const)
-    assert.deepEqual(await move(f, f.a, to), { kind: "refused", reason: "Waits for your answer", thread: "thr_T-1", seen: standing(before) });
+    assert.deepEqual(await move(f, f.a, to), { kind: "refused", reason: "Waits for your answer", thread: "thr_T-1", seen });
   const { running: _, result: __, ...ticket } = before;
   for (const status of ["todo", "review", "done"] as const)
     await assert.rejects(f.handlers.saveTicket({ ...ticket, status }), /waits for the user's answer/);

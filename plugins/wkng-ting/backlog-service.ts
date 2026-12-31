@@ -1355,17 +1355,16 @@ export function backlogService(bb: BbPluginApi, ops: {
     const read = async () => (await backlog()).find(s => s.tickets.some(t => t.id === id));
     const refuse = async (reason: string, thread: string | null = null): Promise<Moved> => {
       // Read again, because trying to start it can have changed it.
-      const now = (await read())?.tickets.find(t => t.id === id);
-      return { kind: "refused", reason, thread, seen: now ? standing(now) : "" };
+      const now = await read(), ticket = now?.tickets.find(t => t.id === id);
+      // The page shows the reason once it sees the same.
+      changed();
+      return { kind: "refused", reason, thread, seen: now && ticket ? standing(now, ticket) : "" };
     };
     const plan = await read();
     const t = plan?.tickets.find(t => t.id === id);
     // A running ticket goes from Running to Review and back by itself, and can be stopped in both.
     const stops = !!t?.running && to === "Ready" && (from === "Running" || from === "Review");
-    if (!plan || !t || t.revision !== revision || (t.state.column !== from && !stops)) {
-      changed();
-      return refuse("It changed while you moved it. Look at it again first");
-    }
+    if (!plan || !t || t.revision !== revision || (t.state.column !== from && !stops)) return refuse("It changed while you moved it. Look at it again first");
     if (asks(t)) return refuse("Waits for your answer", t.run!.thread);
     if (to === "Review") return refuse("It goes to Review by itself once its code is written");
     if (to === "Done") return refuse("It is Done once it passes its review");

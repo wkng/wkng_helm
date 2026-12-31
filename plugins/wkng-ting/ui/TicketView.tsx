@@ -112,7 +112,7 @@ function TicketPage({ spec, project, projects, alert, t, requesting, toSpec, toV
     <PageFrame gap={requesting && canRequest ? "@min-[1000px]:gap-7" : "@min-[1000px]:gap-11"} title={t.title} heading={ticketHeading(spec, t, now)}
       back={<Back label={spec.title} onClick={toSpec} />}
       alert={<>{alert}{(work.error ?? runError?.message) && <p role="alert" className="text-[14px] leading-5 text-destructive">{work.error ?? runError?.message}</p>}
-        {refusal?.seen === standing(t) && <div className="flex flex-wrap items-center gap-2.5">
+        {refusal?.seen === standing(spec, t) && <div className="flex flex-wrap items-center gap-2.5">
           <p role="alert" className="text-[14px] leading-5 text-warning">{refusal.reason}.</p>
           {refusal.thread && <button type="button" onClick={() => navigate.toThread(refusal.thread!)} className={buttonLook()}>Open thread</button>}
         </div>}</>}

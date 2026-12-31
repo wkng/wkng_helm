@@ -131,7 +131,7 @@ export function SpecView({ spec, project, projects, alert }: { spec: Spec; proje
   const question = asking && asking === starter ? lowQuestion(starting(asking), !!spec.thread, now) : null;
   const moved = spec.tickets.find(t => t.id === moving && startable(spec, t));
   // Once the ticket moves on, its card says what it does now.
-  const refused = spec.tickets.find(t => t.id === refusal?.ticket && standing(t) === refusal.seen);
+  const refused = spec.tickets.find(t => t.id === refusal?.ticket && standing(spec, t) === refusal.seen);
   const canWait = !!moved && ticketCanWait(spec, moved);
   const moveQuestion = moved && !question ? lowQuestion([moved], canWait, now) : null;
 
