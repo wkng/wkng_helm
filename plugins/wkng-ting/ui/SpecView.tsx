@@ -4,14 +4,15 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import { cn } from "@/lib/utils";
 import { exportPlan } from "../backlog";
 import { rpcContract } from "../rpc";
-import { DEFAULT_GRILL } from "../skill-thread";
+import { DEFAULT_GRILL, type GrillSkill } from "../skill-thread";
 import { named, startable, type Column } from "../states";
-import { DeleteDialog, EditSpec, field, TicketForm, type Projects } from "./BacklogForms";
+import { DeleteDialog, EditSpec, field, PlanSpec, TicketForm, type Projects } from "./BacklogForms";
 import { GithubComments, useGithubComments } from "./ChangeRequests";
 import { focus, secondary } from "./Overview";
 import { choosesAmount, hasCode, lowQuestion, phoneSpecActions, phoneSpecHeading, requestedPull, rewordedSpec, selection, specActions, specBanner, specHeading, ticketCanWait, tokensLeft, tokensLeftUntil, verified, type Action, type Spec, type Ticket } from "./page";
 import { ActionButton, AskLow, Back, CheckMark, LinkRow, menuItems, MoreMenu, notice, onDesktop, PageFrame, Segmented, toneText, useReturnFocus, type MenuItem } from "./PageParts";
 import { usePhone } from "./phone";
+import { modelsInUse } from "./run";
 import { ApprovalPage, SpecChanges, TicketsLeft } from "./PlanPages";
 import { PANEL_PATH } from "./route";
 import { sharedPath, specView } from "./shared";
@@ -29,9 +30,10 @@ export function SpecView({ spec, project, projects, alert }: { spec: Spec; proje
   const now = useNow();
   const phone = usePhone();
   const work = useWork(spec);
-  const plan = experimental_useRpcMutation({ contract: rpcContract, method: "planSpec" });
   const [amount, setAmount] = useState<"one" | "whole">("one");
   const [open, setOpen] = useState<Open>(null);
+  /** The skill to plan with, while the user chooses who leads. */
+  const [planning, setPlanning] = useState<GrillSkill | null>(null);
   const [dialog, setDialog] = useState<Dialog>(null);
   const [asking, setAsking] = useState<Start | null>(null);
   const [refusal, setRefusal] = useRefusal(spec);
@@ -39,7 +41,7 @@ export function SpecView({ spec, project, projects, alert }: { spec: Spec; proje
   const [moving, setMoving] = useState<number | null>(null);
   const github = useGithubComments(spec);
   const more = useRef<HTMLButtonElement>(null);
-  useReturnFocus(open !== null, more);
+  useReturnFocus(open !== null || planning !== null, more);
   useReturnFocus(dialog !== null && dialog !== "review", more);
 
   const toSpec = () => setOpen(null);
@@ -59,8 +61,6 @@ export function SpecView({ spec, project, projects, alert }: { spec: Spec; proje
     else if (moved.kind === "fewTokens") setMoving(t.id);
     else if (moved.kind === "requestChanges") navigate.toPluginPanel(PANEL_PATH, { subPath: `${sharedPath(project, String(spec.id), `T-${t.id}`)}/request` });
   });
-  const planWith = (skill: typeof DEFAULT_GRILL) => work.attempt(async () =>
-    navigate.toThread(await plan.mutate({ id: spec.id, project: projects.find(p => p.id === spec.planningProject)?.id ?? project, skill })));
 
   function act(action: Action) {
     switch (action.do) {
@@ -78,7 +78,7 @@ export function SpecView({ spec, project, projects, alert }: { spec: Spec; proje
       case "reReview": return void work.reviewTicket(spec.tickets.find(t => t.id === action.ticket)!);
       case "accept": case "finalReview": return void work.approveReview();
       case "fixComments": return github.fix ? void work.fixComments(github.fix) : undefined;
-      case "plan": return void planWith(DEFAULT_GRILL);
+      case "plan": return setPlanning(DEFAULT_GRILL);
       case "readReview": return setDialog("review");
       case "code": return toCode();
       case "evidence": return toEvidence();
@@ -86,6 +86,7 @@ export function SpecView({ spec, project, projects, alert }: { spec: Spec; proje
     }
   }
 
+  if (planning && !spec.thread) return <PlanSpec spec={spec} project={projects.find(p => p.id === spec.planningProject)?.id ?? project} skill={planning} onClose={() => setPlanning(null)} />;
   if (open === "edit") return <EditSpec spec={spec} projects={projects} onClose={toSpec} />;
   if (open === "addTicket") return <TicketForm spec={spec} projects={projects} onClose={toSpec} />;
   if (open === "text") return (
@@ -110,7 +111,7 @@ export function SpecView({ spec, project, projects, alert }: { spec: Spec; proje
   const otherGrill = DEFAULT_GRILL === "grill-me" ? "grill-with-docs" : "grill-me";
   const items: MenuItem[] = [
     ...(phone ? menuItems(below, act, navigate) : []),
-    ...(!phone && actions.some(a => a.do === "edit") ? [] : [{ label: "Edit spec", text: "Name and text", disabled: phone && onDesktop, choose: () => setOpen("edit") }]),
+    ...(!phone && actions.some(a => a.do === "edit") ? [] : [{ label: "Edit spec", text: "Name, text and models", disabled: phone && onDesktop, choose: () => setOpen("edit") }]),
     ...(over ? [] : [{ label: "Add a ticket", text: spec.pullRequests.some(p => p.state === "open") ? "Joins this pull request" : "Becomes part of this spec", disabled: phone && onDesktop, choose: () => setOpen("addTicket") }]),
     ...(ready || !hasCode(spec) || (!phone && actions.some(a => a.do === "code")) ? [] : [{ label: "Code changes", text: "What all tickets changed together", choose: toCode }]),
     ...(hasCode(spec) && !ready ? [{ label: "Evidence", text: "Look through and publish", choose: toEvidence }] : []),
@@ -118,8 +119,8 @@ export function SpecView({ spec, project, projects, alert }: { spec: Spec; proje
     ...((running || (spec.manager && !spec.manager.paused)) && !actions.some(a => a.do === "stop")
       ? [{ label: "Stop now", text: "Ends running work, keeps the code", choose: () => void work.stop() }] : []),
     ...(spec.thread || over ? [] : [
-      ...(actions.some(a => a.do === "plan") ? [] : [{ label: "Plan in chat", text: "Opens a planning thread", choose: () => void planWith(DEFAULT_GRILL) }]),
-      { label: otherGrill === "grill-with-docs" ? "Plan with docs" : "Plan without docs", text: otherGrill === "grill-with-docs" ? "Also updates the glossary and decisions" : "Leaves the glossary and decisions alone", choose: () => void planWith(otherGrill) },
+      ...(actions.some(a => a.do === "plan") ? [] : [{ label: "Plan in chat", text: "Opens a planning thread", choose: () => setPlanning(DEFAULT_GRILL) }]),
+      { label: otherGrill === "grill-with-docs" ? "Plan with docs" : "Plan without docs", text: otherGrill === "grill-with-docs" ? "Also updates the glossary and decisions" : "Leaves the glossary and decisions alone", choose: () => setPlanning(otherGrill) },
     ]),
     ...pulls.filter(url => !linked.has(url)).map(url => ({ label: `Open PR #${url.split("/").pop()}`, text: url.split("/").slice(3, 5).join("/"), choose: () => navigate.openUrl(url) })),
     ...(spec.pulls.some(p => p.project === project) ? [] : [{ label: "Link a pull request", text: "Tickets are published to it", disabled: phone && onDesktop, choose: () => setDialog("link") }]),
@@ -160,6 +161,7 @@ export function SpecView({ spec, project, projects, alert }: { spec: Spec; proje
         ))}
         {menu}
       </>}>
+      <Models spec={spec} />
       {phone && starts >= 0 && howMuch}
       {phone && left && <p className={cn("text-[13px] leading-4.5", toneText[left.tone])}>{left.text}</p>}
       {ready && <Ready spec={spec} toEvidence={toEvidence} toCode={toCode} />}
@@ -203,6 +205,13 @@ export function SpecView({ spec, project, projects, alert }: { spec: Spec; proje
       </Sheet>}
     </PageFrame>
   );
+}
+
+/** Who leads, builds and reviews. */
+function Models({ spec }: { spec: Spec }) {
+  const { data } = experimental_useRpcQuery({ contract: rpcContract, method: "modelSettings", input: { project: null } });
+  const boss = experimental_useRpcQuery({ contract: rpcContract, method: "boss", input: { thread: spec.thread ?? "" }, enabled: !!spec.thread });
+  return data && <p className={cn("text-[13px] leading-4.5 wrap-anywhere", secondary)}>{modelsInUse(spec, data, boss.data).join(" · ")}</p>;
 }
 
 /** What was checked before a spec could be merged, and what there is to look at. */

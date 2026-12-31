@@ -7,7 +7,7 @@ function fixture() {
   const item = (id: number): Item => ({ approved: true, id, spec: 7, revision: 1, title: "Work", body: "", status: "ready",
     project: "proj_web", after: null, specialists: [], effort: null, pr: null, repository: null, unmerged: null, tokens: null, running: false, result: null, run: null });
   const a = item(1), b = item(2);
-  const plan: Plan = { approved: true, id: 7, title: "Spec", body: "", revision: 1, docsCommit: null, docsPr: null,
+  const plan: Plan = { approved: true, id: 7, title: "Spec", body: "", revision: 1, docsCommit: null, docsPr: null, boss: null, builder: null, reviewer: null,
     thread: "thr_spec", branch: "spec", planningProject: "proj_web", strategy: "single", tickets: [a, b] };
   const events: string[] = [];
   const notices: string[] = [];

@@ -30,9 +30,10 @@ test("only a merged PR triggers automatic spec cleanup", () => {
 });
 
 test("agent configuration covers settings, skills, tools and instruction files at any depth", () => {
-  for (const path of [".claude/settings.json", "packages/a/.bb/skills/x/SKILL.md", ".agents/x", ".mcp.json", "AGENTS.md", "docs/CLAUDE.md", "CLAUDE.local.md", "agents.override.md", "AGENT\u017f.md", ".mcp.j\u017fon"])
+  for (const path of [".claude/settings.json", "packages/a/.bb/skills/x/SKILL.md", ".agents/x", ".mcp.json", "AGENTS.md", "docs/CLAUDE.md", "CLAUDE.local.md", "agents.override.md", "AGENT\u017f.md", ".mcp.j\u017fon",
+    ".codex/config.toml", "packages/a/.opencode/plugins/x.ts", "opencode.json", "packages/a/opencode.jsonc", ".pi/skills/x/SKILL.md", ".gemini/settings.json", "GEMINI.md", ".cursorrules", ".hermes.md", "HERMES.md"])
     assert.equal(rules.isAgentConfig(path), true, path);
-  for (const path of ["src/a.ts", "docs/agents/domain.md", "MY_AGENTS.md", "AGENTS.md.ts", "mcp.json"])
+  for (const path of ["src/a.ts", "docs/agents/domain.md", "MY_AGENTS.md", "AGENTS.md.ts", "mcp.json", "src/opencode.json.ts", "docs/codex/a.md"])
     assert.equal(rules.isAgentConfig(path), false, path);
 });
 

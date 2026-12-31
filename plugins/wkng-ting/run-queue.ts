@@ -15,8 +15,8 @@ type Operations = {
   stopWorker?(threadId: string): Promise<void>;
   notifyStopped?(threadId: string, ticket: string): Promise<void>;
   completed?(job: Job): void;
-  /** Ask again what is left for the accounts that build these projects. New work in line may have to wait for that. */
-  readTokens?(projects: string[]): Promise<unknown>;
+  /** Ask again what is left for the accounts that do these jobs. New work in line may have to wait for that. */
+  readTokens?(waiting: Job[]): Promise<unknown>;
   slotsChanged(): void;
   onError(error: unknown): void;
 };
@@ -87,8 +87,8 @@ export function createRunQueue(ops: Operations) {
   const inLine = (project: string, t: RunTicket) => !!pending.get(jobKey(project, t))?.job.waits;
 
   async function readTokens() {
-    const projects = new Set([...pending.values()].flatMap(({ job }) => job.waits ? [job.project] : []));
-    if (projects.size) await ops.readTokens?.([...projects]);
+    const waiting = queued().filter(job => job.waits);
+    if (waiting.length) await ops.readTokens?.(waiting);
   }
   /** Start what no longer has to wait. Call when something that `waits` looks at can have changed. */
   async function startWaiting() {

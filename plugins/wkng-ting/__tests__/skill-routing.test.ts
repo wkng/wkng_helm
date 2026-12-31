@@ -33,8 +33,8 @@ function fixture(approved: Approved = { mode: "suggest", skills: [] }) {
   };
   const unexpected = async (): Promise<never> => { throw new Error("Planning must not touch workers or code trackers"); };
   const shared = backlogService(bb as unknown as BbPluginApi, {
-    specialists: async () => approved, implementerEffort: async () => "medium", evidence: { unpublished: unexpected, inspect: unexpected, publish: unexpected }, fetchBase: async () => "", finalReviewer: { settings: async () => ({ model: "model", reasoningLevel: "high" }), fetch: async () => { throw Error("unused"); }, untouched: async () => true },
-    logs: "/nowhere", tokens: { known: () => null, read: async () => null }, capacity: () => true, stopManaged: unexpected, isBusy: () => false, inLine: () => false, async startWaiting() {}, requireTracker: unexpected, readRecord: async () => null, enqueue: unexpected, stopJob: unexpected,
+    specialists: async () => approved, planningCommands: async () => [], workerSkills: async () => ({ skill: "implement", specialists: [], interfaceSkill: "better-interface" }), modelSettings: async () => ({ builder: { providerId: "claude-code", model: "model", reasoningLevel: "medium" }, reviewer: { providerId: "claude-code", model: "model", reasoningLevel: "high" } }), evidence: { unpublished: unexpected, inspect: unexpected, publish: unexpected }, fetchBase: async () => "", finalReviewer: { fetch: async () => { throw Error("unused"); }, untouched: async () => true },
+    logs: { claude: "/nowhere", codex: "/nowhere" }, tokens: { known: () => [], read: async () => [] }, capacity: () => true, stopManaged: unexpected, isBusy: () => false, inLine: () => false, async startWaiting() {}, requireTracker: unexpected, readRecord: async () => null, enqueue: unexpected, stopJob: unexpected,
   });
   return { ...shared, sent, pushes, busy: () => { status = "active"; } };
 }
@@ -235,7 +235,7 @@ test("spec reports show queue and worker outcomes over stale ready status", () =
 });
 
 test("the wrapper accepts only a skill name, keeps Ting instructions separate and preserves context", () => {
-  assert.equal(invokeSkill("/team:build", "Workflow", "Ticket"), "/team:build <ting>\nWorkflow\n</ting>\n\nTicket");
+  assert.match(invokeSkill("/team:build", "Workflow", "Ticket"), /^\/team:build <ting>\n[^\n]+\n\nWorkflow\n<\/ting>\n\nTicket$/);
   for (const invalid of ["", "/a b", "a\n/b", "one;two", "<ting>", "//bad"]) assert.throws(() => invokeSkill(invalid, "rules"));
 });
 

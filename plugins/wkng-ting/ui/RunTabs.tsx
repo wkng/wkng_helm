@@ -4,7 +4,7 @@ import { cn } from "@/lib/utils";
 import type { PullRequest } from "../board";
 import { rpcContract } from "../rpc";
 import { MAX_REVIEW_ROUNDS, latestLines } from "../run-record";
-import { elapsed, isActive, liveCommand, reviewSummary, runSteps, usedEffort, type Run, type StepState } from "./run";
+import { elapsed, isActive, liveCommand, reviewModels, reviewSummary, runSteps, usedEffort, type Run, type StepState } from "./run";
 import { Button, Card, RegrillGlyph, RingGlyph, SectionLabel, accentText } from "./ui";
 
 // The ticket panel's Run and Review tabs, laid out as the Paper designs "B6 · Running
@@ -18,8 +18,8 @@ export function useRun(input: Key) {
   return experimental_useRpcQuery({ contract: rpcContract, method: "run", input });
 }
 
-/** `tracker`: where the ticket lives, which decides what makes it ready. `effort`: the ticket's own, if it has one. */
-export function RunTab({ input, canImplement, tracker, effort }: { input: Key; effort: string | null; canImplement: boolean; tracker: "github" | "local" | "ting" }) {
+/** `tracker`: where the ticket lives, which decides what makes it ready. `effort` and `reviewEffort`: what the ticket or its spec names for new work, if either does. */
+export function RunTab({ input, canImplement, tracker, effort, reviewEffort }: { input: Key; effort: string | null; reviewEffort: string | null; canImplement: boolean; tracker: "github" | "local" | "ting" }) {
   const { data, error, isLoading } = useRun(input);
   const navigate = useBbNavigate();
   const stop = experimental_useRpcMutation({ contract: rpcContract, method: "stopRun" });
@@ -33,7 +33,8 @@ export function RunTab({ input, canImplement, tracker, effort }: { input: Key; e
       </Shell>
     );
   }
-  const steps = runSteps(r, { implementer: usedEffort(r, effort, data.implementerReasoning), reviewer: data.reviewerReasoning }, MAX_REVIEW_ROUNDS);
+  const steps = runSteps(r, { implementer: usedEffort(r, effort, data.implementerReasoning), reviewer: r.rounds.length ? data.reviewerReasoning : reviewEffort ?? data.reviewerReasoning }, MAX_REVIEW_ROUNDS);
+  const models = reviewModels(r);
   return (
     <Shell
       footer={
@@ -83,6 +84,7 @@ export function RunTab({ input, canImplement, tracker, effort }: { input: Key; e
           </div>
         ))}
       </Card>
+      {models.length > 0 && <p className="text-[13px] text-muted-foreground">{models.join(" · ")}</p>}
       {r.specialists.length > 0 && <p className="text-[13px] text-muted-foreground">Specialists requested: {r.specialists.join(", ")}</p>}
       {r.interrupted && <p className="text-[13px] text-muted-foreground">{reviewSummary(r, MAX_REVIEW_ROUNDS, null)?.title}</p>}
       {data.live && <Live run={r} live={data.live} />}

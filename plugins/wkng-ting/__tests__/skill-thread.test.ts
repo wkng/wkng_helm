@@ -37,8 +37,8 @@ test("switching Docs off uses plain grilling without file edits", () => {
   assert.doesNotMatch(prompt, /grill-with-docs/);
 });
 
-test("manually linked non-Claude threads use the project skill name", () => {
-  assert.match(planningStep("to-spec", 3, "codex"), /^Use the \/to-spec skill.*S-3/);
+test("a thread on another provider gets the skill by the name it knows", () => {
+  assert.match(planningStep("to-spec", 3, "/to-spec"), /^\/to-spec .*S-3/);
 });
 
 test("nested workers are visible without waking a parent or sharing its lifecycle", () => {
@@ -49,13 +49,13 @@ test("nested workers are visible without waking a parent or sharing its lifecycl
 });
 
 test("planning offers approved documentation publication before the first implementation", () => {
-  assert.match(planningStep("to-spec", 3, "claude-code"), /approval.*--docs-commit FULL_SHA.*Never push directly/);
-  assert.match(planningStep("to-tickets", 3, "claude-code"), /publish-docs --revision N --docs-commit FULL_SHA.*add-ticket/);
+  assert.match(planningStep("to-spec", 3), /approval.*--docs-commit FULL_SHA.*Never push directly/);
+  assert.match(planningStep("to-tickets", 3), /publish-docs --revision N --docs-commit FULL_SHA.*add-ticket/);
 });
 
 test("planning and ticket breakdown use direct searches instead of temporary scripts", () => {
-  for (const prompt of [planningGrill(), planningGrill("grill-me"), planningStep("to-spec", 1, "claude-code"),
-    planningStep("to-tickets", 1, "claude-code")]) {
+  for (const prompt of [planningGrill(), planningGrill("grill-me"), planningStep("to-spec", 1),
+    planningStep("to-tickets", 1)]) {
     assert.match(prompt, /Never run generated shell scripts with bash/);
     assert.match(prompt, /rg -n/);
   }

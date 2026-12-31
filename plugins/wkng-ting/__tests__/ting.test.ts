@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { principlesFile } from "../principles.ts";
 import { runView, trackerConfig } from "../rpc.ts";
-import { interfaceCheck, resolveSpecialists, type SpecialistConfig } from "../execution-skills.ts";
+import { interfaceCheck, type SpecialistConfig, type WorkerSkills } from "../execution-skills.ts";
 import {
   githubTracker,
   boardTracker,
@@ -20,7 +20,7 @@ import {
   type GitHubClient,
   type MarkdownTicket,
   type PendingPublication,
-  unavailableSpecialist,
+  unavailableSkill,
 } from "../ting.ts";
 import { applyEvent, interfaceReview, queuedRecord, runLabel, type RunEvent, type RunRecord, type RunTicket } from "../run-record.ts";
 import { WorkerEnded } from "../worker-status.ts";
@@ -36,6 +36,9 @@ const cfg: TingConfig = {
 };
 
 type FakeOpts = {
+  /** The skills of the worker for each stage. */
+  builder?: WorkerSkills;
+  reviewer?: WorkerSkills;
   candidates?: Candidate[];
   blockers?: Record<number, number>;
   subIssues?: Record<number, number>;
@@ -98,16 +101,16 @@ function fake(opts: FakeOpts = {}) {
     agents: {
       spawnImplementer: async (ticket, prompt, effort, from) => {
         efforts.push(effort);
-        prompts.push(prompt);
+        prompts.push(prompt(opts.builder));
         calls.push(`spawn impl ${ticket.title} from ${from}`);
-        return { threadId: `impl-${++spawned}`, base: `base-of-${from}` };
+        return { threadId: `impl-${++spawned}`, base: `base-of-${from}`, startedWith: { providerId: "claude-code", model: "builder-model", reasoningLevel: effort }, skills: opts.builder };
       },
       spawnReviewer: async (ticket, implementerId, base, round, prompt) => {
-        prompts.push(prompt);
+        prompts.push(prompt(opts.reviewer));
         calls.push(`spawn review r${round} from ${base} under ${implementerId}`);
         const id = `rev-${++spawned}`;
         reviewerIds.add(id);
-        return id;
+        return { threadId: id, startedWith: { providerId: "claude-code", model: `reviewer-model-${round}`, reasoningLevel: "high" }, skills: opts.reviewer };
       },
       waitIdle: async (id) => opts.onWait?.(id),
       send: async (id, text, effort) => {
@@ -140,6 +143,7 @@ function fake(opts: FakeOpts = {}) {
   return { deps, github, calls, events, prompts, efforts, prs, edits, bases };
 }
 
+const using = (skill: string, ...specialists: string[]): WorkerSkills => ({ skill, specialists, interfaceSkill: INTERFACE_SKILL });
 const one: RunTicket = { ticket: "1", spec: null };
 const live = () => new AbortController().signal;
 
@@ -1245,10 +1249,9 @@ test("evidence rules reach the implementer only when set, and a fix keeps the ti
 });
 
 test("custom skill settings drive the implementer, fixes and each review", async () => {
-  const { deps, prompts } = fake({ verdicts: ["issue\nVERDICT: FAIL", "VERDICT: PASS"] });
+  const { deps, prompts } = fake({ verdicts: ["issue\nVERDICT: FAIL", "VERDICT: PASS"], builder: using("local:build"), reviewer: using("local:check") });
   deps.agents.send = async (_, text) => { prompts.push(text); };
-  const skills = { ticketSkill: "local:build", reviewSkill: "/local:check" };
-  const result = await runIssue(deps, { ...cfg, skills }, one, live());
+  const result = await runIssue(deps, cfg, one, live());
   assert.equal(result.outcome, "pass");
   assert.deepEqual(prompts.map(p => p.split(" ")[0]), ["/local:build", "/local:check", "/local:build", "/local:check"]);
   assert.ok(prompts.every(p => p.includes("<ting>") && p.includes("</ting>")));
@@ -1275,50 +1278,75 @@ test("the implementer builds, continues and fixes with the run's effort, and the
 });
 
 test("specialists reach only the worker for their stage and are recorded once", async () => {
-  const { deps, prompts, events } = fake();
-  const specialists = { implement: ["polish"], review: ["audit"] };
-  await runIssue(deps, { ...cfg, specialists }, one, live());
+  const { deps, prompts, events } = fake({ builder: using("implement", "polish"), reviewer: using("code-review", "audit") });
+  await runIssue(deps, cfg, one, live());
   const [impl, review] = prompts;
-  assert.match(impl, /Skill tool: `polish`/);
+  assert.match(impl, /specialist skills [^:]*: `polish`/);
   assert.doesNotMatch(impl, /audit/);
-  assert.match(review, /Skill tool: `audit`/);
+  assert.match(review, /specialist skills, [^:]*: `audit`/);
   assert.doesNotMatch(review, /polish/);
-  assert.equal(events.filter(e => e === "#1 specialists").length, 1);
+  assert.equal(events.filter(e => e === "#1 specialists").length, 2);
 
   const plain = fake();
   await runIssue(plain.deps, cfg, one, live());
-  assert.ok(plain.prompts.every(p => !p.includes("Skill tool")));
+  assert.ok(plain.prompts.every(p => !p.includes("specialist skills")));
   assert.ok(!plain.events.includes("#1 specialists"));
 });
 
 test("unmerged agent configuration stops every review, whichever skills are used", async () => {
-  const skills = { ticketSkill: "team:build", reviewSkill: "team:review" };
-  for (const extra of [{}, { skills }, { specialists: { implement: [], review: ["audit"] } }]) {
-    const { deps, calls } = fake({ agentConfig: [".claude/settings.json"] });
-    const result = await runIssue(deps, { ...cfg, ...extra }, one, live());
+  for (const extra of [{}, { builder: using("team:build"), reviewer: using("team:review", "audit") }]) {
+    const { deps, calls } = fake({ agentConfig: [".claude/settings.json"], ...extra });
+    const result = await runIssue(deps, cfg, one, live());
     assert.match(result.outcome === "fail" ? result.reason : "", /unmerged agent configuration/);
     assert.ok(!calls.some(c => c.startsWith("spawn review") || c.startsWith("push")));
-    assert.equal((await runIssue(fake().deps, { ...cfg, ...extra }, one, live())).outcome, "pass");
+    assert.equal((await runIssue(fake(extra).deps, cfg, one, live())).outcome, "pass");
   }
 });
 
 test("an implementer that cannot load a specialist stops the run by name, without a commit nudge", async () => {
-  const { deps, calls } = fake({ cleanAfterNudges: 1 });
+  const { deps, calls } = fake({ cleanAfterNudges: 1, builder: using("team:build", "team:polish") });
   deps.agents.output = async () => "Skill tool: unknown skill.\n\n**SPECIALIST UNAVAILABLE: `team:polish`**\n";
-  const result = await runIssue(deps, { ...cfg, specialists: { implement: ["team:polish"], review: [] } }, one, live());
+  const result = await runIssue(deps, cfg, one, live());
   assert.match(result.outcome === "fail" ? result.reason : "", /could not load \/team:polish/);
   assert.ok(!calls.some(c => c.startsWith("send") || c.startsWith("spawn review") || c.startsWith("push")));
 });
 
+test("a worker that cannot load its own skill stops the run before anything is reviewed or published", async () => {
+  const said = (skill: string) => `I found no such skill.\n\nSKILL UNAVAILABLE: ${skill}`;
+  const built = fake({ builder: using("build"), reviewer: using("check") });
+  built.deps.agents.output = async () => said("build");
+  const implemented = await runIssue(built.deps, cfg, one, live());
+  assert.match(implemented.outcome === "fail" ? implemented.reason : "", /could not load \/build/);
+  assert.ok(!built.calls.some(c => c.startsWith("spawn review") || c.startsWith("push")));
+
+  const reviewed = fake({ builder: using("build"), reviewer: using("check"), verdicts: [said("check")] });
+  const result = await runIssue(reviewed.deps, cfg, one, live());
+  assert.match(result.outcome === "fail" ? result.reason : "", /reviewer could not load \/check/);
+  assert.ok(!reviewed.calls.some(c => c.startsWith("push")));
+});
+
+test("a builder that goes on gets its fixes with the skill of its own provider", async () => {
+  const ticket = { kind: "ting" as const, spec: "S-3", ticket: "T-5", title: "Follow-up", text: "", specText: "" };
+  const { deps, calls } = fake({ verdicts: ["bug\nVERDICT: FAIL", "VERDICT: PASS"], reviewer: using("check") });
+  const sent: string[] = [];
+  deps.tracker = boardTracker(async () => ticket);
+  const { send } = deps.agents;
+  deps.agents.send = async (...args) => { sent.push(`${args[0]} ${args[1].split(" ")[0]}`); return send(...args); };
+  const carryOn = { threadId: "impl-0", base: "before", rounds: [], after: "restart" as const, skills: using("build") };
+  assert.equal((await runIssue(deps, cfg, ticket, live(), { carryOn })).outcome, "pass");
+  assert.equal(sent[1], "impl-0 /build");
+  assert.ok(!calls.some(c => c.startsWith("spawn impl")));
+});
+
 test("only a requested specialist on the last line counts as unavailable", () => {
-  assert.equal(unavailableSpecialist("SPECIALIST UNAVAILABLE: other", ["polish"]), null);
-  assert.equal(unavailableSpecialist("SPECIALIST UNAVAILABLE: polish\nLoaded on retry. Done.", ["polish"]), null);
+  assert.equal(unavailableSkill("SPECIALIST UNAVAILABLE: other", using("build", "polish")), null);
+  assert.equal(unavailableSkill("SPECIALIST UNAVAILABLE: polish\nLoaded on retry. Done.", using("build", "polish")), null);
 });
 
 const INTERFACE_SKILL = "interfaces:better-interface";
 /** The run settings of a ticket with these specialists. `names`: null for a tracker whose tickets cannot name any. */
 const choice = (names: string[] | null, project?: SpecialistConfig): Partial<TingConfig> =>
-  ({ specialists: resolveSpecialists(project, names ?? []), interfaceCheck: interfaceCheck(project, names) });
+  ({ interfaceCheck: interfaceCheck(project, names) });
 const naming = choice([INTERFACE_SKILL]);
 /** Which reviews of a run, counted from 1, were asked for the interface check, and which to note that the ticket leaves it out. */
 async function interfaceChecks(opts: FakeOpts, extra: Partial<TingConfig> = naming, reviewOnly?: Parameters<typeof runIssue>[4]) {
@@ -1326,7 +1354,7 @@ async function interfaceChecks(opts: FakeOpts, extra: Partial<TingConfig> = nami
   const reviews: string[] = [];
   const recorded: Extract<RunEvent, { type: "review" }>[] = [];
   const { spawnReviewer } = run.deps.agents;
-  run.deps.agents.spawnReviewer = async (...args) => { reviews.push(args[4]); return spawnReviewer(...args); };
+  run.deps.agents.spawnReviewer = async (...args) => { reviews.push(args[4]()); return spawnReviewer(...args); };
   run.deps.git.requireAncestor = async () => {};
   const { record } = run.deps;
   run.deps.record = (t, e) => { if (e.type === "review") recorded.push(e); record(t, e); };
@@ -1511,4 +1539,21 @@ test("findings that look like the summary or checklist lines stay in the finding
   assert.deepEqual(reported, [["No file is saved.", [1]], ["No file is saved.", null], ["Half works.", [1]], ["Works.", [1, 2]]]);
   assert.deepEqual(rounds.map(r => r.findings), [bug, bug, quoted, note]);
   assert.match(prs[0]!.body, /Confirmed: the round 1 bug is fixed/);
+});
+
+test("a run keeps the model that each builder and reviewer started with", async () => {
+  const ticket = { spec: null, ticket: "1" };
+  const run = async (before = queuedRecord("proj", ticket, null, ""), extra: Parameters<typeof runIssue>[4] = {}) => {
+    const f = fake({ verdicts: ["VERDICT: FAIL", "VERDICT: PASS"] });
+    let record = before;
+    f.deps.record = (_, e) => { record = applyEvent(record, e, "now"); };
+    await runIssue(f.deps, cfg, ticket, live(), extra);
+    return { record, models: [record.implementer!.startedWith?.model, ...record.rounds.map(r => r.startedWith?.model)] };
+  };
+  const { record, models } = await run();
+  assert.deepEqual(models, ["builder-model", "reviewer-model-1", "reviewer-model-2"]);
+  const carryOn = { threadId: record.implementer!.threadId, base: "before", rounds: [], after: "restart" as const };
+  assert.equal((await run(record, { carryOn })).models[0], "builder-model");
+  const { startedWith: _, ...old } = record.implementer!;
+  assert.equal((await run({ ...record, implementer: old }, { carryOn })).models[0], undefined);
 });

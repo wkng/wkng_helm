@@ -3,11 +3,11 @@
 import { createHash } from "node:crypto";
 import { experimental_PluginRpcRefusal, type BbPluginApi } from "@get-bb/plugin-sdk";
 import {
-  approvedSpecialists, catalog, defaultSpecialists, INTERFACE_SKILL, isLoadable, providerCommands, resolveSkills, TOO_MANY, tooMany,
-  type ExecutionSkills, type InstalledSkill, type Role, type SpecialistConfig,
+  approvedSpecialists, catalog, defaultSpecialists, INTERFACE_SKILL, isLoadable, providerCommands, resolveSkills, resolveSpecialists, TOO_MANY, tooMany,
+  type ExecutionSkills, type InstalledSkill, type Role, type SpecialistConfig, type WorkerSkills,
 } from "./execution-skills.ts";
 import { boardTag, trackersTag, type SkillRow, type TrackerConfig } from "./rpc.ts";
-import { PROVIDER } from "./skill-thread.ts";
+import { command, PROVIDER, type PlanningSkill } from "./skill-thread.ts";
 
 type Stage = SpecialistConfig["skills"][number]["stage"];
 type Choices = Pick<TrackerConfig, "skills" | "specialists">;
@@ -113,6 +113,54 @@ export function skillsService(bb: BbPluginApi, ops: {
     if (missing) throw Error(`/${missing} is unavailable for ${PROVIDER} in this project. Check Ting project skills or enable the skill.`);
     const [reserved] = await reservedIn(project, installed.filter(s => names.includes(s.name)));
     if (reserved) throw Error(`/${reserved} can only be started by a person, so Ting cannot use it as a specialist.`);
+  }
+
+  /** Finds the name that a provider uses for a skill. */
+  async function knownTo(project: string, provider: string) {
+    const names = new Set(provider === PROVIDER ? forWorkers(await listed(project)).map(s => s.name)
+      : (await bb.sdk.projects.commands({ projectId: project, provider })).commands.filter(c => c.source === "skill").map(c => c.name));
+    return (name: string) => [name, shortName(name)].find(n => names.has(n));
+  }
+  function lacks(provider: { name: string }, skill: string, role: string): never {
+    throw Error(`${provider.name} does not have the skill /${skill} in this project, so nothing was started. Add the skill for ${provider.name}, or choose another ${role} in Edit spec.`);
+  }
+  /** The commands of these planning skills on the provider of a spec's boss. Throws when it lacks one. */
+  async function planningCommands(project: string, provider: { id: string; name: string }, skills: PlanningSkill[]) {
+    const known = await knownTo(project, provider.id);
+    return skills.map(skill => {
+      const name = bare(command(skill));
+      return `/${known(name) ?? lacks(provider, name, "Boss")}`;
+    });
+  }
+
+  /**
+   * What a worker on this provider has to load, by the names it knows them under. Throws when it lacks one.
+   * `specialists`: those of the ticket. The settings hold the names that Claude Code uses, and other providers can know
+   * the same skill without its plugin: "mattpocock-skills:implement" is "implement" in Codex.
+   */
+  async function workerSkills(project: string, stage: Stage, provider: { id: string; name: string }, specialists: string[]): Promise<WorkerSkills> {
+    const tracker = await ops.savedTracker(project);
+    const own = resolveSpecialists(tracker?.specialists, specialists)[stage];
+    if (provider.id === PROVIDER) {
+      const { defaults, skills } = await skillCatalog({ project });
+      const role = roleOf[stage];
+      const skill = bare(resolveSkills(defaults, tracker?.skills, skills, [role], PROVIDER)[role]);
+      await requireSpecialists(project, own);
+      return { skill, specialists: own, interfaceSkill: INTERFACE_SKILL };
+    }
+    const main = bare({ ...await ops.defaults(), ...tracker?.skills }[roleOf[stage]]);
+    const known = await knownTo(project, provider.id);
+    const called = (name: string) => known(name) ?? lacks(provider, name, stage === "implement" ? "Builder" : "Reviewer");
+    const result = { skill: called(main), specialists: own.map(called), interfaceSkill: known(INTERFACE_SKILL) ?? INTERFACE_SKILL };
+    if (own.length) {
+      // bb lists no providers for its own skills, which every provider gets.
+      const installed = (await bb.sdk.skills.list({ projectId: project, environmentId: null })).skills.filter(s => !s.providers.length || s.providers.includes(provider.id));
+      const unlisted = result.specialists.find(name => !installed.some(s => s.name === name));
+      if (unlisted) throw Error(`Ting could not check whether ${provider.name} may start the skill /${unlisted} itself, so nothing was started. Remove it from the ticket, or choose another ${stage === "implement" ? "Builder" : "Reviewer"} in Edit spec.`);
+      const [reserved] = await reservedIn(project, installed.filter(s => result.specialists.includes(s.name)));
+      if (reserved) throw Error(`/${reserved} can only be started by a person, so Ting cannot use it as a specialist.`);
+    }
+    return result;
   }
 
   async function skillCatalog({ project }: ProjectRef) {
@@ -234,5 +282,5 @@ export function skillsService(bb: BbPluginApi, ops: {
       return null;
     }),
   };
-  return { handlers, skillCatalog, requireSpecialists };
+  return { handlers, skillCatalog, workerSkills, planningCommands };
 }

@@ -35,9 +35,12 @@ export function importedPaths(from: string, content: string) {
     .map(name => foldPath(posix.join(posix.dirname(from), name))).filter(path => path !== ".." && !path.startsWith("../"));
 }
 
-/** Instructions, skills, commands, hooks, tools and settings a worktree supplies to its own agents. */
+/**
+ * Instructions, skills, commands, hooks, tools and settings a worktree supplies to its own agents.
+ * shortcut: covers the providers bb ships, since bb does not say what a provider reads. Extend it when bb adds one.
+ */
 export function isAgentConfig(path: string) {
-  return /(^|\/)(\.(claude|agents|bb)(\/|$)|(\.mcp\.json|(CLAUDE|AGENTS)(\.local|\.override)?\.md)$)/i.test(foldPath(path));
+  return /(^|\/)(\.(claude|agents?|bb|codex|opencode|pi|omp|grok|cursor|gemini|hermes|fx)(\/|$)|(\.mcp\.json|\.cursorrules|\.?HERMES\.md|opencode\.jsonc?|(CLAUDE|AGENTS|GEMINI)(\.local|\.override)?\.md)$)/i.test(foldPath(path));
 }
 
 export function isTerraformState(path: string) {

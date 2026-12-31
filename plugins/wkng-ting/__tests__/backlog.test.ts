@@ -519,3 +519,56 @@ test("upgrading leaves the corrections of tickets that were finished before Ting
   const added = store.saveTicket({ spec: 1, title: "Later", body: "", project: null, status: "todo" });
   assert.deepEqual([1, 2, 3, added.id].map(store.correctionsOf), [null, null, 0, 0]);
 });
+
+test("a spec from before models could be chosen keeps everything and follows the settings", () => {
+  const db = new DatabaseSync(":memory:");
+  const old = migrations.slice(0, migrations.findIndex(sql => sql.includes("specs ADD COLUMN builder")));
+  for (const sql of old) db.exec(sql);
+  db.exec("INSERT INTO specs(id,title,body,revision) VALUES(4,'Checkout','Text',3)");
+  db.exec("INSERT INTO tickets(id,spec,title,body,status,effort) VALUES(9,4,'Form','','ready','high')");
+  db.exec("INSERT INTO spec_approvals(spec,revision,title,body) VALUES(4,3,'Checkout','Text')");
+  for (const sql of migrations.slice(old.length)) db.exec(sql);
+  const store = createBacklog(db);
+  const [spec] = store.list();
+  assert.deepEqual([spec!.title, spec!.body, spec!.revision, spec!.builder, spec!.reviewer, spec!.tickets[0]!.effort], ["Checkout", "Text", 3, null, null, "high"]);
+  assert.ok(store.isApproved.spec(spec!));
+});
+
+test("a database from before providers could be chosen keeps its models and what it measured", () => {
+  const db = new DatabaseSync(":memory:");
+  const old = migrations.slice(0, migrations.findIndex(sql => sql.includes("ticket_threads ADD COLUMN provider")));
+  for (const sql of old) db.exec(sql);
+  const chosen = { providerId: "claude-code", model: "claude-opus-5-6", reasoningLevel: "high" };
+  db.prepare("INSERT INTO specs(id,title,body,builder) VALUES(4,'Checkout','Text',?)").run(JSON.stringify(chosen));
+  db.exec("INSERT INTO tickets(id,spec,title,body,status) VALUES(9,4,'Form','','done')");
+  db.exec("INSERT INTO ticket_threads(thread,ticket,startedAt,found,turn,read) VALUES('thr_1',9,'2026-12-30T12:00:00.000Z',0,3,3)");
+  for (const sql of migrations.slice(old.length)) db.exec(sql);
+  const [spec] = createBacklog(db).list();
+  assert.deepEqual([spec!.title, spec!.builder, spec!.reviewer, spec!.tickets.length], ["Checkout", chosen, null, 1]);
+  assert.deepEqual({ ...db.prepare("SELECT thread, ticket, read, provider FROM ticket_threads").get() }, { thread: "thr_1", ticket: 9, read: 3, provider: null });
+});
+
+test("a spec from before its boss could be chosen keeps its thread and its models", () => {
+  const db = new DatabaseSync(":memory:");
+  const old = migrations.slice(0, migrations.findIndex(sql => sql.includes("specs ADD COLUMN boss")));
+  for (const sql of old) db.exec(sql);
+  const chosen = { providerId: "claude-code", model: "claude-opus-5-6", reasoningLevel: "high" };
+  db.prepare("INSERT INTO specs(id,title,body,revision,thread,reviewer) VALUES(4,'Checkout','Text',3,'thr_old',?)").run(JSON.stringify(chosen));
+  db.exec("INSERT INTO tickets(id,spec,title,body,status) VALUES(9,4,'Form','','ready')");
+  db.exec("INSERT INTO spec_approvals(spec,revision,title,body) VALUES(4,3,'Checkout','Text')");
+  for (const sql of migrations.slice(old.length)) db.exec(sql);
+  const store = createBacklog(db);
+  const [spec] = store.list();
+  assert.deepEqual([spec!.thread, spec!.boss, spec!.builder, spec!.reviewer, spec!.tickets.length, store.forThread("thr_old").id], ["thr_old", null, null, chosen, 1, 4]);
+  assert.ok(store.isApproved.spec(spec!));
+});
+
+test("a spec whose boss was replaced can be deleted", () => {
+  const { store, spec } = setup();
+  store.attach(spec.id, "thr_old", "proj_a");
+  store.handOver(spec.id, "thr_old", "thr_new", { providerId: "codex", model: "gpt", reasoningLevel: "high" });
+  assert.throws(() => store.handOver(spec.id, "thr_old", "thr_third", { providerId: "codex", model: "gpt", reasoningLevel: "high" }), /changed/);
+  assert.equal(store.forThread("thr_new").id, spec.id);
+  store.remove({ kind: "spec", id: spec.id, revision: spec.revision, tickets: [] });
+  assert.equal(store.list().length, 0);
+});

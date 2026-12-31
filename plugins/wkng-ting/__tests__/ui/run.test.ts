@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { applyEvent, applyImplementerEvents, queuedRecord, type RunEvent } from "../../run-record.ts";
-import { effortText, elapsed, liveCommand, reviewSummary, runNote, runSteps, runsOnSpec, usedEffort, type Run } from "../../ui/run.ts";
+import { effortText, modelsInUse, reviewModels, elapsed, liveCommand, reviewSummary, runNote, runSteps, picked, runsOnSpec, unconfirmed, usedEffort, type Run } from "../../ui/run.ts";
 
 const T0 = Date.parse("2026-12-10T10:00:00Z");
 const at = (min: number) => new Date(T0 + min * 60_000).toISOString();
@@ -170,11 +170,67 @@ test("a run shows the effort it used, and before that the one it will use", () =
   assert.equal(usedEffort(run([[0, { type: "implementer", threadId: "impl" }]]), "max", "medium"), "medium");
 });
 
+const providers = [{ id: "claude-code", name: "Claude Code", needsFullAccess: false }, { id: "codex", name: "Codex", needsFullAccess: false },
+  { id: "acp-opencode", name: "OpenCode", needsFullAccess: true }, { id: "pi", name: "Pi", needsFullAccess: true }];
+const choice = (model: string, reasoningLevel: string, serviceTier?: string) => ({ providerId: "claude-code" as const, model, reasoningLevel, ...(serviceTier && { serviceTier }) });
+
 test("a ticket shows the effort it will use, and the last run's when that differs", () => {
+  const setting = choice("big", "medium"), high = choice("big", "high");
+  const own = (effort: "low" | "max" | null) => ({ effort });
   const built = run([[0, { type: "effort", effort: "low" }], [0, { type: "implementer", threadId: "impl" }]]);
-  assert.equal(effortText(null, "medium", null), "medium, from the setting");
-  assert.equal(effortText("max", "medium", null), "max");
-  assert.equal(effortText("low", "medium", built), "low");
-  assert.equal(effortText("max", "medium", built), "max · last run used low");
-  assert.equal(effortText(null, "medium", built), "medium, from the setting · last run used low");
+  assert.equal(effortText(own(null), null, setting, null), "medium, from the setting");
+  assert.equal(effortText(own(null), high, setting, null), "high, from the spec");
+  assert.equal(effortText(own("max"), high, setting, null), "max");
+  assert.equal(effortText(own("low"), null, setting, built), "low");
+  assert.equal(effortText(own("max"), null, setting, built), "max · last run used low");
+  assert.equal(effortText(own(null), null, setting, built), "medium, from the setting · last run used low");
+});
+
+test("a builder that goes on keeps its effort when another model is chosen for the spec", () => {
+  const setting = choice("big", "medium"), small = choice("small", "high");
+  const built = run([[0, { type: "effort", effort: "high" }], [0, { type: "implementer", threadId: "impl", startedWith: small }]]);
+  assert.equal(effortText({ effort: null }, choice("tiny", "max"), setting, built), "high, kept from the last run");
+  assert.equal(effortText({ effort: null }, null, setting, built), "high, kept from the last run");
+  assert.equal(effortText({ effort: null }, choice("small", "max"), setting, built), "max, from the spec · last run used high");
+  assert.equal(effortText({ effort: "low" }, choice("tiny", "max"), setting, built), "low · last run used high");
+  // A ticket that was sent back after its run starts with a new builder.
+  assert.equal(effortText({ effort: null, oldRun: built.queuedAt }, choice("tiny", "max"), setting, built), "max, from the spec · last run used high");
+});
+
+test("a spec shows who leads, builds and reviews it, and follows the settings where the user chose nothing", () => {
+  const settings = { builder: choice("big", "medium"), reviewer: choice("big", "high"), providers: [...providers, { id: "claude-code", name: "Claude Code", needsFullAccess: false }] };
+  const none = { thread: null, boss: null, builder: null, reviewer: null };
+  const workers = ["Builder: Claude Code, big, medium", "Reviewer: Claude Code, big, high"];
+  assert.deepEqual(modelsInUse(none, settings), ["Boss: Claude Code, default model", ...workers]);
+  const open = { ...choice("big", "medium"), providerId: "acp-opencode", fullAccess: true as const }, gpt = { ...choice("gpt", "high", "fast"), providerId: "codex" };
+  assert.deepEqual(modelsInUse({ ...none, boss: gpt, builder: open, reviewer: gpt }, settings),
+    ["Boss: Codex, gpt, high, fast", "Builder: OpenCode, big, medium, Full access", "Reviewer: Codex, gpt, high, fast"]);
+  // It has got a sandbox since, and Ting uses it.
+  const sandboxed = { ...settings, providers: [{ id: "acp-opencode", name: "OpenCode", needsFullAccess: false }] };
+  assert.equal(modelsInUse({ ...none, builder: open }, sandboxed)[1], "Builder: OpenCode, big, medium");
+  // With a thread it is what that thread has now, whatever was chosen before.
+  const led = { ...none, thread: "thr_1", boss: gpt };
+  assert.equal(modelsInUse(led, settings, { providerId: "acp-opencode", choice: open })[0], "Boss: OpenCode, big, medium, Full access");
+  assert.equal(modelsInUse(led, settings, { providerId: "codex", choice: null })[0], "Boss: Codex");
+  assert.deepEqual(modelsInUse(led, settings), workers);
+});
+
+test("full access is confirmed for one provider, and asked again for another", () => {
+  const open = { ...choice("big", "medium"), providerId: "acp-opencode" }, confirmed = { ...open, fullAccess: true as const };
+  assert.deepEqual([null, choice("big", "high"), { ...open, providerId: "codex" }, confirmed].map(c => unconfirmed(c, providers)), [null, null, null, null]);
+  assert.equal(unconfirmed(open, providers), "OpenCode");
+  assert.equal(unconfirmed(picked(confirmed, { ...open, model: "small" }), providers), null);
+  assert.equal(unconfirmed(picked(confirmed, { ...open, providerId: "pi" }), providers), "Pi");
+  assert.equal("fullAccess" in picked(confirmed, choice("big", "high")), false);
+  assert.equal(unconfirmed(picked(picked(confirmed, choice("big", "high")), open), providers), "OpenCode");
+});
+
+test("run details name the models that did the work, and nothing for a run from before Ting kept them", () => {
+  const review = (round: number, startedWith?: ReturnType<typeof choice>) => ({ type: "review-started" as const, round, threadId: `rev${round}`, files: 1, ...(startedWith && { startedWith }) });
+  const labels = (r: Run) => runSteps(r, { implementer: "low", reviewer: "high" }, 5).slice(1, 3).map(s => s.label);
+  const old = run([[0, { type: "implementer", threadId: "impl" }], [1, review(1)]]);
+  assert.deepEqual([labels(old), reviewModels(old)], [["Implementer · low", "Reviewer · high · read only"], []]);
+  const changed = run([[0, { type: "implementer", threadId: "impl", startedWith: choice("small", "low") }], [1, review(1, choice("big", "high"))], [2, review(2, choice("tiny", "medium"))]]);
+  assert.deepEqual(labels(changed), ["Implementer · small · low", "Reviewer · tiny · medium · read only"]);
+  assert.deepEqual(reviewModels(changed), ["Review 1: big, high", "Review 2: tiny, medium"]);
 });

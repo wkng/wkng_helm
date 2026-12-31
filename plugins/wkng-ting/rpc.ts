@@ -1,4 +1,4 @@
-import { tokens } from "./tokens.ts";
+import { providerTokens, tokens } from "./tokens.ts";
 import { executionSchema, skillName, specialistConfig } from "./execution-skills.ts";
 // RPC contract between the Ting page (app.tsx) and the server. The app imports only its type.
 import { defineRpcContract } from "@get-bb/plugin-sdk";
@@ -9,6 +9,7 @@ import { searchHit, specDetail, specSummary, ticketDetail } from "./board.ts";
 import { evidenceMode, evidenceView, specEvidence } from "./evidence-model.ts";
 import { ticketCode } from "./code.ts";
 import { ghAccount } from "./gh-accounts.ts";
+import { modelChoice } from "./model-choice.ts";
 import { lookLine, runRecordShape } from "./run-record.ts";
 import { fileChange } from "./file-change.ts";
 import { columns, marks, specStates } from "./states.ts";
@@ -61,6 +62,7 @@ export const draftTag = (input: { threadId: string }) => [`draft:${input.threadI
 export const draftsTag = (input: { project: string }) => [`drafts:${input.project}`];
 export const runsTag = (input: { project: string }) => [`runs:${input.project}`];
 export const slotsTag = "slots";
+export const modelSettingsTag = "model-settings";
 export const evidenceTag = "evidence";
 
 /**
@@ -125,7 +127,7 @@ export const rpcContract = defineRpcContract({
       unpublishedEvidence: z.array(z.number()),
       /** A check that would catch a kind of bug that reviews of this merged spec found more than once. Null once the user has answered. */
       suggestion: z.object({ times: z.number(), what: z.string() }).nullable(),
-      tickets: z.array(storedTicket.extend({ approved: z.boolean(), running: z.boolean(), result: z.string().nullable(), repository: z.string().nullable(), unmerged: z.string().nullable(), /** What is left for the account that would build it. Null while Ting does not know. */ tokens: tokens.nullable(), /** It waits in line, and too few tokens are left to start it. */ heldByTokens: z.boolean(),
+      tickets: z.array(storedTicket.extend({ approved: z.boolean(), running: z.boolean(), result: z.string().nullable(), repository: z.string().nullable(), unmerged: z.string().nullable(), /** What is left at the provider that has the least for it. Null while Ting does not know. */ tokens: tokens.nullable(), /** The same for each provider that would work on it. Empty until Ting has asked. */ tokensLeft: z.array(providerTokens), /** It waits in line, and too few tokens are left to start it. */ heldByTokens: z.boolean(),
         /** Who asked for changes in it after it was Done, until it passes again. */ sentBackBy: z.enum(["user", "github"]).nullable(),
         run: runRecordShape.pick({ phase: true, outcome: true }).extend({ rounds: z.number(), since: z.string().nullable(), /** The builder. */ thread: z.string().nullable(), bugs: z.number().nullable(), /** The builder's thread can take a new review. */ reviewable: z.boolean() }).nullable(),
         state: z.object({ column: z.enum(columns), line: z.string().nullable(), waitsFor: z.number().nullable(), mark: z.enum(marks).nullable(), since: z.string().optional() }) })) })),
@@ -146,6 +148,19 @@ export const rpcContract = defineRpcContract({
   linkSpecPr: { input: z.object({ id: z.number().int().positive(), revision: z.number().int().positive(),
     project: projectId, url: z.string().max(512) }).strict(), output: specPull },
   deleteBacklogItem: { input: deletion, output: z.null() },
+  /** What a role without a choice of its own works with now, and the machine that builds the project's tickets. */
+  modelSettings: {
+    input: z.object({ project: projectId.nullable() }).strict(),
+    output: z.object({ builder: modelChoice, reviewer: modelChoice, hostId: z.string().nullable(), /** The project's checkout, if bb has worked in it. */ environmentId: z.string().nullable(),
+      providers: z.array(z.object({ id: z.string(), name: z.string(), needsFullAccess: z.boolean() })) }),
+    tags: () => [modelSettingsTag],
+  },
+  /** What a spec's thread works with now. `choice` is null while bb does not know its model yet. */
+  boss: {
+    input: z.object({ thread: z.string().min(1).max(100) }).strict(),
+    output: z.object({ providerId: z.string(), choice: modelChoice.nullable() }),
+    tags: ({ thread }) => draftTag({ threadId: thread }),
+  },
   saveSpec: { input: specInput, output: storedSpec },
   saveTicket: { input: sharedTicketInput, output: storedTicket },
   planSpec: { input: z.object({ id: z.number().int().positive(), project: projectId, skill: grillSkill.optional() }), output: z.string() },

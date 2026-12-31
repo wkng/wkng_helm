@@ -6,8 +6,9 @@ import { ownCommits } from "./git.ts";
 import { bugList, bugSection, type RunRecord } from "./run-record.ts";
 import { draftTag } from "./rpc.ts";
 import { serial } from "./serial.ts";
+import { PROVIDER } from "./skill-thread.ts";
 import type { FoundBug } from "./suggestion.ts";
-import { readUsage, UnreadableLog, type Usage } from "./usage-log.ts";
+import { isMeasured, readUsage, UnreadableLog, type SessionLogs, type Usage } from "./usage-log.ts";
 
 /** What each kind of token counts for in the weighted total, in twentieths so that sums stay whole. */
 const TWENTIETHS = { input: 20, cacheWrite: 25, cacheRead: 2, output: 100 };
@@ -24,6 +25,8 @@ export type TicketStats = {
   ticket: string; title: string; status: string;
   /** Null when any part of it is unknown. `tokensUnknown` says why. */
   tokens: Total | null; tokensUnknown: string | null; parts: Part[];
+  /** The parts whose provider keeps no numbers for a whole thread. */
+  unknownParts: { part: string; provider: string }[];
   changedLines: number | null; tokensPer100Lines: number | null;
   escapedBugs: Omit<EscapedBug, "ticket">[];
   /** `open`: findings that nobody has settled yet. Null when nobody kept count. */
@@ -35,7 +38,8 @@ export type SpecStats = {
   spec: string; title: string; tickets: TicketStats[];
   /** Each number leaves out the tickets listed with it, because theirs is unknown. */
   total: {
-    tokens: Total | null; tokensLeaveOut: string[]; tokensPer100Lines: number | null; tokensPer100LinesLeaveOut: string[];
+    /** `tokensUnknown`: the tickets with a part of another provider than Claude Code that is unknown, which makes the totals unknown too. */
+    tokensUnknown: string[]; tokens: Total | null; tokensLeaveOut: string[]; tokensPer100Lines: number | null; tokensPer100LinesLeaveOut: string[];
     escapedBugs: number; falseAlarms: { wrong: number; findings: number; open: number } | null; falseAlarmsLeaveOut: string[]; corrections: number | null; correctionsLeaveOut: string[];
   };
   /** Bugs from the final review that name no ticket. */
@@ -45,6 +49,7 @@ export type SpecStats = {
 const threadRow = z.object({
   thread: z.string(), ticket: z.number(), implementer: z.string().nullable(), round: z.number().nullable(), startedAt: z.string(), endedAt: z.string().nullable(),
   found: z.number(), turn: z.number().nullable(), read: z.number().nullable(), review: z.enum(["old", "open", "done"]).nullable(), bugs: z.number().nullable(),
+  provider: z.string().nullable(),
 });
 type Thread = z.infer<typeof threadRow>;
 const usageRow = z.object({ thread: z.string(), at: z.string(), model: z.string(), effort: z.string().nullable(), input: z.number(), cacheWrite: z.number(), cacheRead: z.number(), output: z.number() });
@@ -55,8 +60,7 @@ const request = z.object({ execution: z.object({ reasoningLevel: z.string().null
 const iso = (at: number) => new Date(at).toISOString();
 
 export function createStats(bb: BbPluginApi, db: Database, store: ReturnType<typeof createBacklog>, ops: {
-  /** Claude's `projects` folder, with the log of every session on this machine. */
-  logs: string;
+  logs: SessionLogs;
   busy(t: StoredTicket): boolean;
   readRecord(t: StoredTicket): Promise<RunRecord | null>;
 }) {
@@ -153,9 +157,9 @@ export function createStats(bb: BbPluginApi, db: Database, store: ReturnType<typ
     const row = db.prepare("SELECT * FROM ticket_threads WHERE thread=?").get(thread);
     if (row == null) return;
     const known = threadRow.parse(row);
-    let state: string;
+    let state: string, provider: string;
     try {
-      state = (await bb.sdk.threads.get({ threadId: thread })).status;
+      ({ status: state, providerId: provider } = await bb.sdk.threads.get({ threadId: thread }));
     } catch (error) {
       if (error instanceof experimental_BbHttpError && error.status === 404) return; // deleted
       throw error;
@@ -164,9 +168,13 @@ export function createStats(bb: BbPluginApi, db: Database, store: ReturnType<typ
     const { sessions, efforts, turn, endedAt } = await turnsOf(thread);
     const reread = again.delete(thread);
     if (known.read === turn && !reread) return;
+    if (!isMeasured(provider)) {
+      db.prepare("UPDATE ticket_threads SET provider=?, turn=?, endedAt=? WHERE thread=?").run(provider, turn, endedAt, thread);
+      return;
+    }
     try {
       // A thread that never had a turn used nothing.
-      const messages = turn ? await readUsage(ops.logs, sessions.length ? sessions : ["unknown"]) : [];
+      const messages = turn ? await readUsage(ops.logs, provider, sessions.length ? sessions : ["unknown"]) : [];
       atomic(() => {
         for (const m of messages) {
           const effort = efforts.filter(e => e.at <= m.at).at(-1) ?? efforts[0];
@@ -174,11 +182,11 @@ export function createStats(bb: BbPluginApi, db: Database, store: ReturnType<typ
             ON CONFLICT(message) DO UPDATE SET at=excluded.at, model=excluded.model, input=excluded.input, cacheWrite=excluded.cacheWrite, cacheRead=excluded.cacheRead, output=excluded.output
             WHERE thread=excluded.thread`).run(m.id, thread, m.at, m.model, effort?.effort ?? null, m.input, m.cacheWrite, m.cacheRead, m.output);
         }
-        db.prepare("UPDATE ticket_threads SET turn=?, read=?, endedAt=? WHERE thread=?").run(turn, turn, endedAt, thread);
+        db.prepare("UPDATE ticket_threads SET provider=?, turn=?, read=?, endedAt=? WHERE thread=?").run(provider, turn, turn, endedAt, thread);
       });
     } catch (error) {
       if (!(error instanceof UnreadableLog)) throw error;
-      db.prepare("UPDATE ticket_threads SET turn=?, endedAt=? WHERE thread=?").run(turn, endedAt, thread);
+      db.prepare("UPDATE ticket_threads SET provider=?, turn=?, endedAt=? WHERE thread=?").run(provider, turn, endedAt, thread);
       warn(`Thread ${thread}`, error);
     }
   }
@@ -232,12 +240,19 @@ export function createStats(bb: BbPluginApi, db: Database, store: ReturnType<typ
       });
     if (gaps) return "a thread is missing";
     if (threads.some(r => r.turn === null)) return "not read yet";
-    return threads.some(r => r.read !== r.turn) ? "logs can't be read" : null;
+    if (threads.some(r => r.read !== r.turn && !unmeasured(r))) return "logs can't be read";
+    const without = [...new Set(threads.filter(unmeasured).map(r => r.provider))];
+    return without.length ? `${without.join(" and ")} keeps no numbers for a whole thread` : null;
   }
+  /** Nothing can tell what this thread used. One that never had a turn used nothing. */
+  const unmeasured = (t: Thread) => !!t.provider && !isMeasured(t.provider) && t.turn !== 0;
+  const reviewNames = (threads: Thread[]) => [...new Set(threads.filter(t => t.implementer).map(r => `${r.implementer} ${r.round}`))];
+  const unknownPartsOf = (threads: Thread[]) => threads.filter(unmeasured).map(t => ({ provider: t.provider!,
+    part: t.implementer ? `review ${reviewNames(threads).indexOf(`${t.implementer} ${t.round}`) + 1}` : threads.some(r => r.implementer === t.thread) ? "build and fixes" : "build" }));
 
   function partsOf(ticket: number, threads: Thread[]) {
     const reviews = threads.filter(t => t.implementer);
-    const names = [...new Set(reviews.map(r => `${r.implementer} ${r.round}`))];
+    const names = reviewNames(threads);
     // The implementer waits during a review, so what it does after the first one is a fix.
     const built = reviews[0] && (reviews[0].endedAt ?? reviews[0].startedAt);
     const parts = new Map<string, Part & { order: number }>();
@@ -278,28 +293,34 @@ export function createStats(bb: BbPluginApi, db: Database, store: ReturnType<typ
       const threads = threadsOf(t.id);
       const started = threads.length > 0 || ops.busy(t) || t.oldRun != null || !["todo", "ready"].includes(t.status);
       const tokensUnknown = started ? why(t, threads) : "not started";
-      const parts = tokensUnknown ? [] : partsOf(t.id, threads);
+      const unknownParts = unknownPartsOf(threads);
+      // The other parts are complete, unless something else is wrong too.
+      const onlyThose = unknownParts.length > 0 && !ops.busy(t) && threads.every(r => unmeasured(r) || (r.turn !== null && r.read === r.turn));
+      const parts = tokensUnknown && !onlyThose ? [] : partsOf(t.id, threads);
       const usage = parts.reduce<Usage>(plus, none);
       const changedLines = ops.busy(t) ? null : linesOf(t.id, threads);
       const row: TicketStats = {
         ticket: `T-${t.id}`, title: t.title, status: ops.busy(t) ? "running" : t.status,
-        tokens: tokensUnknown ? null : { ...usage, weighted: weighted(usage) }, tokensUnknown, parts, changedLines,
+        tokens: tokensUnknown ? null : { ...usage, weighted: weighted(usage) }, tokensUnknown, parts, unknownParts, changedLines,
         tokensPer100Lines: tokensUnknown || !changedLines ? null : per100(usage, changedLines),
         escapedBugs: bugs.filter(b => b.ticket === t.id).map(({ ticket: _, ...bug }) => bug),
         falseAlarms: falseAlarmsOf(threads),
         corrections: store.correctionsOf(t.id),
       };
-      return { row, started };
+      // For Claude Code the total goes on without such a ticket, and names it.
+      const uncounted = threads.some(r => unmeasured(r) || (r.provider && r.provider !== PROVIDER && isMeasured(r.provider) && r.read !== r.turn));
+      return { row, started, uncounted };
     });
     const work = rows.filter(r => r.started).map(r => r.row);
     const except = (kept: TicketStats[]) => work.filter(t => !kept.includes(t)).map(t => t.ticket);
     const known = work.filter(t => t.tokens), sized = work.filter(t => t.tokensPer100Lines !== null), judged = work.filter(t => t.falseAlarms), counted = work.filter(t => t.corrections !== null);
+    const never = rows.filter(r => r.started && r.uncounted).map(r => r.row.ticket);
     const sum = (tickets: TicketStats[]) => tickets.reduce<Usage>((total, t) => plus(total, t.tokens!), none);
     return {
       spec: `S-${id}`, title: plan.title, tickets: rows.map(r => r.row),
       total: {
-        tokens: known.length ? { ...onlyUsage(sum(known)), weighted: weighted(sum(known)) } : null, tokensLeaveOut: except(known),
-        tokensPer100Lines: sized.length ? per100(sum(sized), sized.reduce((lines, t) => lines + t.changedLines!, 0)) : null, tokensPer100LinesLeaveOut: except(sized),
+        tokensUnknown: never, tokens: known.length && !never.length ? { ...onlyUsage(sum(known)), weighted: weighted(sum(known)) } : null, tokensLeaveOut: except(known),
+        tokensPer100Lines: sized.length && !never.length ? per100(sum(sized), sized.reduce((lines, t) => lines + t.changedLines!, 0)) : null, tokensPer100LinesLeaveOut: except(sized),
         escapedBugs: bugs.length,
         falseAlarms: judged.length ? judged.map(t => t.falseAlarms!).reduce((a, b) => ({ wrong: a.wrong + b.wrong, findings: a.findings + b.findings, open: a.open + b.open })) : null,
         falseAlarmsLeaveOut: except(judged),
@@ -353,19 +374,21 @@ const usageLine = (u: Usage & { weighted: number }) => `${number(u.weighted)} we
 
 export function formatStats(s: SpecStats): string {
   const { total } = s;
+  const unknownTotal = `unknown${total.tokensUnknown.length ? `, because of ${total.tokensUnknown.join(", ")}` : leavesOut(total.tokensLeaveOut)}`;
   return [
     `${s.spec} · ${s.title}`,
     ...s.tickets.flatMap(t => ["", `${t.ticket} · ${t.status} · ${t.title}`, ...(t.tokensUnknown === "not started" && !t.escapedBugs.length ? ["  Not started"] : [
       `  Tokens: ${t.tokens ? usageLine(t.tokens) : `unknown, ${t.tokensUnknown}`}`,
       ...t.parts.map(p => `    ${p.part}, ${p.model} ${p.effort ?? "effort unknown"}: ${usageLine(p)}`),
+      ...t.unknownParts.map(p => `    ${p.part}, ${p.provider}: unknown`),
       `  Tokens per 100 changed lines: ${t.tokensPer100Lines === null ? "unknown" : number(t.tokensPer100Lines)} (changed lines: ${t.changedLines === null ? "unknown" : number(t.changedLines)})`,
       `  Escaped bugs: ${t.escapedBugs.length}`, ...t.escapedBugs.map(bugLine),
       `  False alarms: ${alarms(t.falseAlarms)}`,
       `  Corrections: ${t.corrections ?? "unknown"}`,
     ])]),
     "", "Total",
-    `  Tokens: ${total.tokens ? usageLine(total.tokens) : "unknown"}${leavesOut(total.tokensLeaveOut)}`,
-    `  Tokens per 100 changed lines: ${total.tokensPer100Lines === null ? "unknown" : number(total.tokensPer100Lines)}${leavesOut(total.tokensPer100LinesLeaveOut)}`,
+    `  Tokens: ${total.tokens ? usageLine(total.tokens) + leavesOut(total.tokensLeaveOut) : unknownTotal}`,
+    `  Tokens per 100 changed lines: ${total.tokensPer100Lines === null ? unknownTotal : number(total.tokensPer100Lines) + leavesOut(total.tokensPer100LinesLeaveOut)}`,
     `  Escaped bugs: ${total.escapedBugs}`, ...(s.ticketUnknown.length ? ["  Ticket unknown:", ...s.ticketUnknown.map(bugLine)] : []),
     `  False alarms: ${alarms(total.falseAlarms)}${leavesOut(total.falseAlarmsLeaveOut)}`,
     `  Corrections: ${total.corrections ?? "unknown"}${leavesOut(total.correctionsLeaveOut)}`,

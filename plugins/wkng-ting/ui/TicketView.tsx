@@ -230,6 +230,7 @@ function Evidence({ input, open }: { input: Key; open(): void }) {
 /** A view from before this page, until its own ticket replaces it. */
 function TodaysView({ spec, projects, alert, t, input, view, toTicket }: Props & { t: Ticket; input: Key; view: OtherView; toTicket(): void }) {
   const { data } = useRun(input);
+  const settings = experimental_useRpcQuery({ contract: rpcContract, method: "modelSettings", input: { project: null } });
   const { status, note } = ticketView(spec, t, projects);
   return (
     <div className="flex h-full min-h-0 flex-col">
@@ -237,11 +238,11 @@ function TodaysView({ spec, projects, alert, t, input, view, toTicket }: Props &
         <Back label={t.title} onClick={toTicket} />
         <h1 className="text-xl leading-7 font-semibold tracking-[-0.01em]">{viewNames[view]}</h1>
         {alert}
-        {view === "run" && data && <p className={cn("text-[13px] leading-4.5", secondary)}>
-          Effort: {effortText(t.effort, data.implementerReasoning, data.record)}{t.specialists.length > 0 && ` · Specialists: ${t.specialists.join(", ")}`}
+        {view === "run" && data && settings.data && <p className={cn("text-[13px] leading-4.5", secondary)}>
+          Effort: {effortText(t, spec.builder, settings.data.builder, data.record)}{t.specialists.length > 0 && ` · Specialists: ${t.specialists.join(", ")}`}
         </p>}
       </header>
-      {view === "run" ? <RunTab input={input} canImplement={false} tracker="ting" effort={t.effort} />
+      {view === "run" ? <RunTab input={input} canImplement={false} tracker="ting" effort={t.effort ?? spec.builder?.reasoningLevel ?? null} reviewEffort={spec.reviewer?.reasoningLevel ?? null} />
         : <ReviewTab input={input} reviewable={t.run?.reviewable} synced={status === "review" || status === "done" || note === "Awaiting re-review" ? note : null}
             done={status === "done" && !t.unmerged} pr={null} canRetry={false} canResolve={false} onClose={toTicket} />}
     </div>

@@ -1,6 +1,8 @@
 // How a ticket's run reads on the Ting page (designs B5 "Changes requested", B6 "Running ticket").
+import { builderEffort } from "../effort.ts";
 import { requestedChanges } from "../run-record.ts";
 import type { PluginRpcResult } from "@get-bb/plugin-sdk/app";
+import { roleNames, type ModelChoice, type ModelSettings, type SpecRole } from "../model-choice.ts";
 import type { rpcContract } from "../rpc";
 
 export type Run = PluginRpcResult<(typeof rpcContract)["runs"]>[number];
@@ -44,17 +46,62 @@ export function runNote(r: Run, now = Date.now()): string | null {
 }
 
 /**
- * The effort of a run's implementer. `planned`: what the ticket names now, else null. A run without a recorded
+ * The effort of a run's implementer. `planned`: what the ticket or else its spec names now, or null. A run without a recorded
  * effort is waiting for its implementer, or is from before Ting kept it, when every ticket followed the setting.
  */
 export function usedEffort(r: Run, planned: string | null, setting: string) {
   return r.effort ?? (r.implementer ? setting : planned ?? setting);
 }
 
+const effortFrom = { ticket: "", spec: ", from the spec", setting: ", from the setting", builder: ", kept from the last run" };
+
 /** The ticket page's line on effort: what its next work uses, and what the last run used if that was something else. */
-export function effortText(planned: string | null, setting: string, r: Run | null) {
-  const used = r && usedEffort(r, planned, setting);
-  return (planned ?? `${setting}, from the setting`) + (used && used !== (planned ?? setting) ? ` · last run used ${used}` : "");
+export function effortText(t: { effort: string | null; oldRun?: string | null }, chosen: ModelChoice | null, setting: ModelChoice, r: Run | null) {
+  // A ticket that was sent back after this run starts with a new builder.
+  const goesOn = r?.implementer && r.queuedAt !== t.oldRun ? r : undefined;
+  const next = builderEffort(t.effort, chosen, setting, goesOn);
+  const used = r && usedEffort(r, next.effort, setting.reasoningLevel);
+  return next.effort + effortFrom[next.from] + (used && used !== next.effort ? ` · last run used ${used}` : "");
+}
+
+/** "claude-opus-5-6, high". A service tier only when it is not the usual one. */
+export const modelText = ({ model, reasoningLevel, serviceTier }: ModelChoice) =>
+  [model, reasoningLevel, ...(serviceTier && serviceTier !== "default" ? [serviceTier] : [])].join(", ");
+
+/** A provider as bb has it now. `needsFullAccess`: it has no sandbox, so it can only work without limits. */
+export type Provider = { id: string; name: string; needsFullAccess: boolean };
+
+/** The choice that the picker returned. What the user confirmed counts only for the provider they confirmed it for. */
+export const picked = (before: ModelChoice, { providerId, model, reasoningLevel, serviceTier }: Omit<ModelChoice, "fullAccess">): ModelChoice =>
+  ({ providerId, model, reasoningLevel, ...(serviceTier && { serviceTier }), ...(before.fullAccess && before.providerId === providerId && { fullAccess: true as const }) });
+
+/** The provider's name while the user still has to confirm that this role gets full access. */
+export function unconfirmed(choice: ModelChoice | null, providers: Provider[]) {
+  const provider = providers.find(p => p.id === choice?.providerId);
+  return provider?.needsFullAccess && !choice!.fullAccess ? provider.name : null;
+}
+
+type Boss = PluginRpcResult<(typeof rpcContract)["boss"]>;
+
+/** Who leads, builds and reviews a spec now. `boss`: what its thread works with. Without it, a spec that has a thread says nothing about its boss. */
+export function modelsInUse(spec: Record<SpecRole, ModelChoice | null> & { thread: string | null }, settings: ModelSettings & { providers: Provider[] }, boss?: Boss) {
+  const provider = (id: string) => settings.providers.find(p => p.id === id);
+  const line = (role: SpecRole, id: string, choice: ModelChoice | null, full: boolean) =>
+    `${roleNames[role]}: ${[provider(id)?.name ?? id, ...(choice ? [modelText(choice)] : []), ...(full ? ["Full access"] : [])].join(", ")}`;
+  const chosen = (role: SpecRole, choice: ModelChoice) =>
+    // A provider that has a sandbox by now uses it.
+    line(role, choice.providerId, choice, !!choice.fullAccess && provider(choice.providerId)?.needsFullAccess !== false);
+  const leads = spec.thread ? boss && [line("boss", boss.providerId, boss.choice, !!boss.choice?.fullAccess)]
+    : [spec.boss ? chosen("boss", spec.boss) : `${roleNames.boss}: Claude Code, default model`];
+  return [...leads ?? [], chosen("builder", spec.builder ?? settings.builder), chosen("reviewer", spec.reviewer ?? settings.reviewer)];
+}
+
+/** The model of each review, when they were not all the same. A review from before Ting kept it is left out. */
+export function reviewModels(r: Run) {
+  const started = r.rounds.flatMap(x => x.startedWith ? [{ round: x.round, choice: x.startedWith }] : []);
+  const mixed = new Set(started.map(x => x.choice.providerId)).size > 1;
+  const known = started.map(({ round, choice }) => ({ round, text: (mixed ? `${choice.providerId}, ` : "") + modelText(choice) }));
+  return new Set(known.map(x => x.text)).size > 1 ? known.map(x => `Review ${x.round}: ${x.text}`) : [];
 }
 
 export type StepState = "done" | "active" | "todo" | "failed" | "findings";
@@ -83,8 +130,8 @@ export function runSteps(
   const reviewAside = last && last.round > maxRounds ? `round ${last.round}` : last && r.rounds.some(x => x.pass && x !== last) ? `integration review · round ${last.round}` : last ? `round ${last.round} of ${maxRounds}` : `up to ${maxRounds} rounds`;
   return [
     { label: "Worktree base", state: worktree, aside: r.baseCommit?.slice(0, 7) ?? null },
-    { label: `Implementer · ${reasoning.implementer}`, state: implementer, aside: implAside },
-    { label: `Reviewer · ${reasoning.reviewer} · read only`, state: reviewer, aside: reviewAside },
+    { label: ["Implementer", r.implementer?.startedWith?.model, reasoning.implementer].filter(Boolean).join(" · "), state: implementer, aside: implAside },
+    { label: ["Reviewer", last?.startedWith?.model, last?.startedWith?.reasoningLevel ?? reasoning.reviewer, "read only"].filter(Boolean).join(" · "), state: reviewer, aside: reviewAside },
     { label: "Push branch and open PR", state: push, aside: r.phase === "publishing-wait" ? "waiting to publish" : r.outcome?.kind === "pass" ? `PR #${r.outcome.pr}` : null },
   ];
 }

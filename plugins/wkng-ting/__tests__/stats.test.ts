@@ -17,7 +17,7 @@ type Tokens = [input: number, cacheWrite: number, cacheRead: number, output: num
 /** One line of Claude's log. A message has one per block, all with the same ID. */
 const line = (id: string, minute: number, [input, cacheWrite, cacheRead, output]: Tokens, model = "claude-opus-5-6") => JSON.stringify({
   type: "assistant", timestamp: at(minute), effort: "ignored",
-  message: { id, model, role: "assistant", content: [{ type: "text", text: SECRET }], usage: { input_tokens: input, cache_creation_input_tokens: cacheWrite, cache_read_input_tokens: cacheRead, output_tokens: output, service_tier: SECRET } },
+  message: { id, model, role: "assistant", content: [{ type: "text", text: `${SECRET}\u2028\u2029` }], usage: { input_tokens: input, cache_creation_input_tokens: cacheWrite, cache_read_input_tokens: cacheRead, output_tokens: output, service_tier: SECRET } },
 }) + "\n";
 const round = (n: number, thread: string, minute: number, more: Partial<RunRecord["rounds"][number]> = {}): RunRecord["rounds"][number] =>
   ({ round: n, threadId: thread, startedAt: at(minute), finishedAt: at(minute + 5), files: 1, pass: false, findings: "", look: [], summary: null, confirmed: null, bugs: 1, ...more });
@@ -25,7 +25,7 @@ const round = (n: number, thread: string, minute: number, more: Partial<RunRecor
 function setup(t: TestContext) {
   const root = mkdtempSync(join(tmpdir(), "ting-stats-"));
   t.after(() => rmSync(root, { recursive: true }));
-  const logs = join(root, "projects"), checkout = join(root, "checkout");
+  const logs = join(root, "projects"), codex = join(root, "codex"), checkout = join(root, "checkout");
   mkdirSync(logs);
   const git = (...args: string[]) => execFileSync("git", ["-C", checkout, "-c", "user.name=Test", "-c", "user.email=test@example.com", "-c", "commit.gpgsign=false", ...args], { encoding: "utf8" }).trim();
   execFileSync("git", ["init", "-q", checkout]);
@@ -38,6 +38,8 @@ function setup(t: TestContext) {
   const db = new DatabaseSync(":memory:");
   type Event = { seq: number; type: string; createdAt: number; data: object };
   const threads = new Map<string, { title: string; parentThreadId: string | null; archived: boolean; createdAt: number; status: string; events: Event[] }>();
+  /** The provider of each thread that is not on Claude Code. */
+  const providers = new Map<string, string>();
   const records = new Map<string, RunRecord>();
   const logged: string[] = [];
   let migrated = 0, busy: string | null = null;
@@ -50,7 +52,7 @@ function setup(t: TestContext) {
     sdk: {
       projects: { get: async () => ({ sources: [{ isDefault: true, hostId: "host", path: checkout }] }) },
       threads: {
-        get: async ({ threadId }: { threadId: string }) => ({ status: threads.get(threadId)!.status }),
+        get: async ({ threadId }: { threadId: string }) => ({ status: threads.get(threadId)!.status, providerId: providers.get(threadId) ?? "claude-code" }),
         list: async (o: { archived: boolean; limit: number; offset: number }) => [...threads].filter(([, x]) => x.archived === o.archived).map(([id, x]) => ({ id, ...x })).slice(o.offset, o.offset + o.limit),
         events: { list: async (o: { threadId: string; afterSeq: string; limit: string; types: string[] }) =>
           threads.get(o.threadId)!.events.filter(e => e.seq > Number(o.afterSeq) && o.types.includes(e.type)).slice(0, Number(o.limit)) },
@@ -58,9 +60,9 @@ function setup(t: TestContext) {
     },
   };
   const start = () => backlogService(bb as unknown as BbPluginApi, {
-    specialists: async () => ({ mode: "suggest", skills: [] }), implementerEffort: async () => "medium", evidence: { unpublished: async () => false, inspect: async () => { throw Error("unused"); }, publish: async () => {} }, capacity: () => true,
-    stopManaged: unexpected, stopJob: unexpected, enqueue: unexpected, requireTracker: unexpected, fetchBase: unexpected, logs, tokens: { known: () => null, read: async () => null },
-    finalReviewer: { settings: unexpected, fetch: unexpected, untouched: unexpected },
+    specialists: async () => ({ mode: "suggest", skills: [] }), planningCommands: async () => [], workerSkills: async () => ({ skill: "implement", specialists: [], interfaceSkill: "better-interface" }), modelSettings: async () => ({ builder: { providerId: "claude-code", model: "model", reasoningLevel: "medium" }, reviewer: { providerId: "claude-code", model: "model", reasoningLevel: "high" } }), evidence: { unpublished: async () => false, inspect: async () => { throw Error("unused"); }, publish: async () => {} }, capacity: () => true,
+    stopManaged: unexpected, stopJob: unexpected, enqueue: unexpected, requireTracker: unexpected, fetchBase: unexpected, logs: { claude: logs, codex }, tokens: { known: () => [], read: async () => [] },
+    finalReviewer: { fetch: unexpected, untouched: unexpected },
     isBusy: (_, x) => x.ticket === busy, inLine: () => false, async startWaiting() {}, readRecord: async (_, x) => records.get(x.ticket) ?? null,
   });
   let service = start();
@@ -68,13 +70,22 @@ function setup(t: TestContext) {
   const run = async (command: "stats" | "escaped-bug", options: object) =>
     (await (service.commands[command].run as (input: object, ctx: never) => Promise<{ stdout?: string }>)({ options, args: [], positionals: {} }, context)).stdout!;
   return {
-    db, logs, logged, commit, threads, records,
+    db, logs, codex, providers, logged, commit, threads, records,
     get handlers() { return service.handlers; },
     /** A thread's own log, or that of one of its sub-agents. */
     log(thread: string, text: string, agent?: string) {
       const folder = agent ? join(logs, `-worktrees-${thread}`, `session-${thread}`, "subagents") : join(logs, `-worktrees-${thread}`);
       mkdirSync(folder, { recursive: true });
       appendFileSync(join(folder, `${agent ?? `session-${thread}`}.jsonl`), text);
+    },
+    /** The log of a Codex session. One of a sub-agent names the session that started it. */
+    codexLog(thread: string, agent: string | null, model: string | null, usage: { input: number; cached: number; output: number }[], more: object[] = []) {
+      const own = agent ?? `session-${thread}`, session = `session-${thread}`, folder = join(codex, "sessions", "2026", "12", "30");
+      mkdirSync(folder, { recursive: true });
+      const lines = [{ type: "session_meta", payload: { id: own, session_id: session } }, ...(model ? [{ type: "turn_context", payload: { model, turn_id: "turn 1" } }] : []),
+        { type: "response_item", payload: { text: `${SECRET}\u2028\u2029` } }, ...more,
+        ...usage.map((u, i) => ({ type: "token_usage_record", timestamp: at(12), payload: { session_id: session, response_id: `${own}-${i}`, usage: { input_tokens: u.input, cached_input_tokens: u.cached, output_tokens: u.output } } }))];
+      writeFileSync(join(folder, `rollout-2026-12-30T12-1${agent ? 1 : 0}-00-${own}.jsonl`), lines.map(x => JSON.stringify(x) + "\n").join(""));
     },
     loseLogs(thread: string) { rmSync(join(logs, `-worktrees-${thread}`), { recursive: true }); },
     /** bb's own record of one turn. */
@@ -117,6 +128,10 @@ function setup(t: TestContext) {
     text: () => run("stats", { spec: 1 }),
   };
 }
+/** How Codex ends a turn that the usage limit refused. `used`: whether it had answered something in it before. */
+const refusedTurn = (turn: number, used = false) => [{ type: "turn_context", payload: { model: "gpt-big", turn_id: `turn ${turn}` } },
+  { type: "event_msg", payload: { type: "token_count", info: used ? { total_token_usage: {} } : null } },
+  { type: "event_msg", payload: { type: "task_complete", turn_id: `turn ${turn}`, error: { message: SECRET, codex_error_info: "usage_limit_exceeded" } } }];
 const implementer = (threadId: string, minute = 0) => ({ threadId, startedAt: at(minute) });
 
 /** A ticket that was built in two turns, failed a review with two sub-agents, was fixed and passed. */
@@ -223,6 +238,68 @@ test("older tickets are filled in from their threads, and the total says which o
   assert.equal(total.tokens!.weighted, 107);
   assert.deepEqual(total.tokensLeaveOut, [`T-${lost}`, `T-${gone}`]);
   assert.match(await f.text(), new RegExp(`107 weighted.*leaves out 2 tickets \\(T-${lost}, T-${gone}\\)`));
+});
+
+/** A ticket that Claude Code built and `provider` reviewed. */
+async function reviewedBy(t: TestContext, provider: string) {
+  const f = setup(t);
+  const [id] = await f.spec("Mixed") as [number];
+  f.providers.set("thr_r", provider);
+  f.save(id, { implementer: implementer("thr_i"), rounds: [round(1, "thr_r", 10, { pass: true, bugs: 0 })] });
+  f.turn("thr_i", 0, 5);
+  f.log("thr_i", line("m1", 1, [10, 0, 0, 0]));
+  f.turn("thr_r", 10, 15);
+  return { ...f, id };
+}
+
+test("a Codex review counts with its sub-agents", async t => {
+  const f = await reviewedBy(t, "codex");
+  f.codexLog("thr_r", null, "gpt-big", [{ input: 100, cached: 60, output: 5 }, { input: 200, cached: 200, output: 1 }]);
+  f.codexLog("thr_r", "agent", "gpt-small", [{ input: 30, cached: 0, output: 2 }]);
+  f.codexLog("thr_r", "idle", null, []); // it never got a turn, so it used nothing
+  f.codexLog("thr_r", "refused", "gpt-big", [], [...refusedTurn(1), ...refusedTurn(2)]);
+  await f.done(f.id);
+  await f.sync();
+  const { tickets: [ticket], total } = await f.stats();
+  assert.deepEqual(ticket!.parts.map(p => [p.part, p.model, p.input, p.cacheRead, p.output]), [["build", "claude-opus-5-6", 10, 0, 0], ["review 1", "gpt-big", 40, 260, 6], ["review 1", "gpt-small", 30, 0, 2]]);
+  assert.deepEqual(total.tokens, { input: 80, cacheWrite: 0, cacheRead: 260, output: 8, weighted: 146 });
+  assert.ok(!JSON.stringify(f.db.prepare("SELECT * FROM thread_usage").all()).includes(SECRET));
+});
+
+test("a Codex log without token counts is unknown, not 0, and so is the total with it", async t => {
+  for (const [model, agent, more] of [["gpt-big", null, []], [null, null, []], ["gpt-big", "agent", []],
+    ["gpt-big", "agent", refusedTurn(2)], ["gpt-big", "agent", refusedTurn(1, true)]] as const) {
+    const f = await reviewedBy(t, "codex");
+    if (agent) f.codexLog("thr_r", null, "gpt-big", [{ input: 5, cached: 0, output: 1 }]);
+    f.codexLog("thr_r", agent, model, [], [...more]);
+    const other = (await f.handlers.saveTicket({ spec: 1, title: "On Claude Code", body: "", project: "proj_web", status: "ready" })).id;
+    f.save(other, { implementer: implementer("thr_o") });
+    f.turn("thr_o", 20, 25);
+    f.log("thr_o", line("o1", 21, [7, 0, 0, 0]));
+    for (const id of [f.id, other]) await f.done(id);
+    await f.sync();
+    const { tickets, total } = await f.stats();
+    assert.deepEqual(tickets.map(x => x.tokens?.weighted ?? null), [null, 7]);
+    assert.deepEqual([total.tokens, total.tokensUnknown], [null, [`T-${f.id}`]]);
+  }
+});
+
+test("a Codex thread that the usage limit refused from the start used nothing", async t => {
+  const f = await reviewedBy(t, "codex");
+  f.codexLog("thr_r", null, "gpt-big", [], refusedTurn(1));
+  await f.done(f.id);
+  await f.sync();
+  assert.equal((await f.stats()).total.tokens?.weighted, 10);
+});
+
+test("a provider that keeps no numbers for a whole thread makes its part and every total unknown", async t => {
+  const f = await reviewedBy(t, "acp-opencode");
+  await f.done(f.id);
+  await f.sync();
+  const { tickets: [ticket], total } = await f.stats();
+  assert.deepEqual(ticket!.parts.map(p => [p.part, p.input]), [["build", 10]]);
+  assert.deepEqual(ticket!.unknownParts, [{ part: "review 1", provider: "acp-opencode" }]);
+  assert.deepEqual([ticket!.tokens, total.tokens, total.tokensPer100Lines, total.tokensUnknown], [null, null, null, [ticket!.ticket]]);
 });
 
 test("a running ticket and one with a deleted review have no total yet", async t => {

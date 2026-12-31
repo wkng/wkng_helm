@@ -1,12 +1,13 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
-import { createTokenReader } from "../tokens.ts";
+import { createTokenReader, lowest } from "../tokens.ts";
 
 const later = new Date(Date.now() + 3_600_000).toISOString();
 const muchLater = new Date(Date.now() + 90_000_000).toISOString();
 const earlier = new Date(Date.now() - 60_000).toISOString();
 const window = (usedPercent: number, resetsAt: string | null = later, model: string | null = null) => ({ id: "w", label: "Limit", usedPercent, resetsAt, model });
+const claude = (model: string) => ({ providerId: "claude-code", model });
 const own = { id: "claude", providerId: "claude-code", scope: { kind: "host", hostId: "host_a" } };
 
 /** `usage`: what bb answers for the account on host_a, or an error to throw. */
@@ -16,7 +17,7 @@ function setup(usage: unknown, { resources = [own] as unknown[], brokenSource = 
   const bb = {
     log: { warn() {} },
     storage: { kv: { get: async (k: string) => kv.get(k), set: async (k: string, v: unknown) => void kv.set(k, v), delete: async (k: string) => void kv.delete(k) } },
-    sdk: { plugins: {
+    sdk: { providers: { list: async () => [{ id: "claude-code", displayName: "Claude Code" }, { id: "codex", displayName: "Codex" }, { id: "acp-opencode", displayName: "opencode" }] }, plugins: {
       experimental_discoverRpc: async () => [{ pluginId: "usage" }, ...(brokenSource ? [{ pluginId: "broken" }] : [])],
       async callRpc({ pluginId, method, outputSchema }: { pluginId: string; method: string; outputSchema: { parse(v: unknown): unknown } }) {
         if (pluginId === "broken") throw Error("offline");
@@ -26,8 +27,8 @@ function setup(usage: unknown, { resources = [own] as unknown[], brokenSource = 
       },
     } },
   } as unknown as BbPluginApi;
-  const reader = () => createTokenReader(bb, { host: async () => "host_a", models: async () => ["claude-opus-5-6"], changed() {} });
-  return { world, reader, read: () => reader().read("proj") };
+  const reader = () => createTokenReader(bb, { host: async () => "host_a", models: async () => ({ builder: claude("claude-opus-5-6"), reviewer: claude("claude-opus-5-6") }), changed() {} });
+  return { kv, world, reader, read: async () => lowest(await reader().read("proj")) };
 }
 const ok = (...windows: unknown[]) => ({ status: "ok", windows });
 
@@ -66,4 +67,36 @@ test("a failed read keeps a low reading until its reset, also after a restart", 
   assert.equal((await f.read())?.left, 95);
   f.world.usage = Error("offline");
   assert.equal(await f.read(), null);
+});
+
+test("the limits of the models a spec chose count for it, and not those of the settings", async () => {
+  const f = setup(ok(window(10), window(95, later, "opus"), window(60, later, "haiku")));
+  const reader = f.reader(), haiku = { builder: claude("claude-haiku-5-5"), reviewer: claude("claude-haiku-5-5") };
+  assert.equal(lowest(await reader.read("proj", haiku))?.left, 40);
+  assert.equal(lowest(reader.known("proj"))?.left, 5);
+  assert.equal(lowest(reader.known("proj", { builder: haiku.builder }))?.left, 5);
+});
+
+test("a low reading that an older version kept still counts", async () => {
+  const f = setup(Error("offline"));
+  f.kv.set("low-tokens:host_a", { left: 3, resetsAt: later });
+  assert.deepEqual(await f.read(), { left: 3, resetsAt: later });
+});
+
+test("what is kept can't stop an older version after a rollback, and a good reading clears what that version kept", async () => {
+  const f = setup(ok(window(97)));
+  f.kv.set("low-tokens:host_a", { left: 3, resetsAt: later });
+  await f.read();
+  assert.equal(f.kv.get("low-tokens:host_a"), undefined);
+  f.world.usage = Error("offline");
+  assert.equal((await f.read())?.left, 3);
+});
+
+test("each provider that does the work is read by itself, and one that bb knows nothing about is unknown and holds nothing back", async () => {
+  const f = setup(ok(window(60)), { resources: [own, { ...own, id: "codex", providerId: "codex" }] });
+  const reader = f.reader(), codex = { providerId: "codex", model: "gpt" }, opencode = { providerId: "acp-opencode", model: "big" };
+  assert.deepEqual(await reader.read("proj", { builder: codex }), [{ provider: "Codex", left: 40, resetsAt: later }, { provider: "Claude Code", left: 40, resetsAt: later }]);
+  assert.deepEqual(await reader.read("proj", { builder: opencode, reviewer: opencode }), [{ provider: "opencode", left: null, resetsAt: null }]);
+  assert.equal(lowest(reader.known("proj", { builder: opencode, reviewer: opencode })), null);
+  assert.equal(lowest(reader.known("proj", { builder: opencode, reviewer: codex }))?.left, 40);
 });

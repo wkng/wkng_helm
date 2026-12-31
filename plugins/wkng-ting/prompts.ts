@@ -54,7 +54,7 @@ const infrastructureRules = "Infrastructure code, Terraform configuration and en
 const checkRules = shellGuidance + " Run checks directly using the repository’s documented commands. Never source temporary shell scripts with dot or source, or use eval to set up tests. Use inherited settings, the project’s documented environment loader, or inline assignments for non-secret local test settings only. Keep secrets out of commands and logs. If a check needs approval, do not repeat the blocked command or bypass Safety Net. Report any check you could not run.";
 
 /** Ting refuses to review a branch that changes these, see `isAgentConfig`. */
-const agentConfigRules = "Do not change agent configuration (`.claude`, `.agents`, `.bb`, `.mcp.json`, `CLAUDE.md`, `AGENTS.md`, or files they import) unless the ticket asks for it: Ting cannot review a branch that does. Put any edit you would suggest there in your summary instead.";
+const agentConfigRules = "Do not change agent configuration (`.claude`, `.agents`, `.bb`, `.mcp.json`, `CLAUDE.md`, `AGENTS.md`, the same for other agents such as `.codex`, `.opencode` and `opencode.json`, or files they import) unless the ticket asks for it: Ting cannot review a branch that does. Put any edit you would suggest there in your summary instead.";
 
 const commitRules = "Check your Git instructions before committing, including any restrictions on Co-Authored-By trailers. Verify the commit message with git log -1 --format=%B.";
 
@@ -109,7 +109,7 @@ Do this:
 1. Read \`AGENTS.md\` and the docs it points to for the area you touch.
 2. Use the supplied ticket as the source of truth. Keep the existing UI unless a change is requested.
    ${verification}
-${specialists.length ? `   Before editing, load these specialist skills with the Skill tool: ${listSkills(specialists)}.
+${specialists.length ? `   Before editing, load these specialist skills with your skill tool, or by reading their SKILL.md if you have none: ${listSkills(specialists)}.
    Apply them only within the ticket's scope. The ticket, repository rules and Ting's workflow win over their
    advice. If one cannot be loaded, stop without committing. Explain why, then end with exactly this line, using
    the name above: SPECIALIST UNAVAILABLE: <name>
@@ -147,6 +147,8 @@ type ReviewContext = {
   principles?: string | null;
   /** What this review does about the changed interface: the ticket's one check, or a note that the ticket names none. */
   interfaceStep?: InterfaceCheck;
+  /** INTERFACE_SKILL, as the reviewer's provider calls it. */
+  interfaceSkill?: string;
   /** The ticket's checklist items, in order. */
   checklist?: string[];
   /** What the implementer was told besides the ticket. */
@@ -156,7 +158,7 @@ type ReviewContext = {
 };
 
 /** `base`: the commit the implementer started from; the change is `base..HEAD`. */
-export function reviewerPrompt(ticket: Ticket, branch: string, base: string, round: number, maxRounds: number, skill = defaultSkills.reviewSkill, specialists = noSpecialists.review, { earlier = [], since, principles, interfaceStep, checklist = [], notes, claims = [] }: ReviewContext = {}): string {
+export function reviewerPrompt(ticket: Ticket, branch: string, base: string, round: number, maxRounds: number, skill = defaultSkills.reviewSkill, specialists = noSpecialists.review, { earlier = [], since, principles, interfaceStep, interfaceSkill = INTERFACE_SKILL, checklist = [], notes, claims = [] }: ReviewContext = {}): string {
   const from = since ?? base;
   return invokeSkill(skill, `Review against \`${from}\` using the supplied ticket as the spec. You must NOT change, create, delete, stage or commit
 any file, and must not push or call \`gh\`. Read and run checks only.
@@ -211,14 +213,14 @@ ${principles ? `- Tell the Standards reviewer to also read the user's shared pri
   not run. A problem you could not prove is a NOTE.
 - If required checks, or a review you started, cannot be completed, explain why and end with VERDICT: INTERRUPTED.
 - Request changes for broken checks, Terraform state or secret values.
-${specialists.length ? `- If you got to the Standards and Spec reviews, also review the scope with these specialist skills, loaded with the Skill tool: ${listSkills(specialists)}.
+${specialists.length ? `- If you got to the Standards and Spec reviews, also review the scope with these specialist skills, loaded with your skill tool or from their SKILL.md: ${listSkills(specialists)}.
   Report only problems this change introduced or made worse. Use Ting's output and verdict format in place of
   theirs. Their severities do not count: the rules above decide what is a BUG and what is a NOTE.
   Start each of their findings with the skill name. If one cannot be loaded or completed, end with
   VERDICT: INTERRUPTED.
 ` : ""}${interfaceStep === "run" ? `- If you got to the Standards and Spec reviews, also check the interface, once for the whole ticket. Work out which screens
-  \`${base}...HEAD\` changes and open them in the running app, as described above. Then load \`${INTERFACE_SKILL}\`
-  with the Skill tool and give it those screens as its scope: name each screen, its URL and its states. It refuses a diff, branch or commit
+  \`${base}...HEAD\` changes and open them in the running app, as described above. Then load \`${interfaceSkill}\`
+  with your skill tool, or from its SKILL.md, and give it those screens as its scope: name each screen, its URL and its states. It refuses a diff, branch or commit
   range, so never give it one. Report only problems this change introduced or made worse. Its severities and
   verdict do not count: the rules above decide what is a BUG and what is a NOTE. Start each of its findings with
   \`better-interface\`. If the skill is not installed or cannot be completed, or the app cannot be opened, go on without it. That is

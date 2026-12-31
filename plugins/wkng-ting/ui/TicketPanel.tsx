@@ -118,7 +118,7 @@ export function TicketPanel({
         ) : tab === "evidence" ? (
           <EvidenceTab key={JSON.stringify(input)} input={input} />
         ) : tab === "run" ? (
-          <RunTab input={input} canImplement={canImplement && data.status === "ready"} tracker={data.location.kind} effort={null} />
+          <RunTab input={input} canImplement={canImplement && data.status === "ready"} tracker={data.location.kind} effort={null} reviewEffort={null} />
         ) : (
           <Details data={data} input={input} canImplement={canImplement && data.status === "ready" && !isActive(run)} onOpen={onOpen} onOpenSpec={onOpenSpec} />
         ))}

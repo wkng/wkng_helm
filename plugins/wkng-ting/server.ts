@@ -17,7 +17,7 @@ import { createGit, fetchBranch, fetchPull, requirePlanningDocs } from "./git.ts
 import { FinalReviewRefused } from "./final-review.ts";
 import { createGitHub } from "./github.ts";
 import { afterDispatch, afterIdle, draft, draftForSpec, grillingLog, makeTickets, openDrafts, specLinks, startDraft, withPublishedSpec, withTickets, writeSpec, type Draft } from "./drafts.ts";
-import { boardTag, draftTag, draftsTag, ghAccountsTag, rpcContract, slotsTag, trackersTag, viewedTag } from "./rpc.ts";
+import { boardTag, draftTag, draftsTag, ghAccountsTag, modelSettingsTag, rpcContract, slotsTag, trackersTag, viewedTag } from "./rpc.ts";
 import { IMPLEMENTER_EVENT_TYPES, applyEvent, interfaceReview, markResolved, passedChange, publishedCommits, queuedRecord, readImplementerEvents, runLabel, type RunRecord, type RunTicket } from "./run-record.ts";
 import { readWorker, waitIdle } from "./worker-status.ts";
 import { evidenceService } from "./evidence.ts";
@@ -32,10 +32,11 @@ import { createTokenReader } from "./tokens.ts";
 import { backlogService } from "./backlog-service.ts";
 import { createSpecThreads } from "./spec-threads.ts";
 import { PROVIDER, workerParent, command, shellGuidance, DEFAULT_GRILL, skillThread, type GrillSkill, type Skill } from "./skill-thread.ts";
-import { executionSchema, resolveSkills, resolveSpecialists, defaultSpecialists, interfaceCheck, noSpecialists, type Role, defaultSkills, skillName } from "./execution-skills.ts";
+import { executionSchema, defaultSpecialists, interfaceCheck, skillInput, defaultSkills, skillName } from "./execution-skills.ts";
 import { skillsService } from "./skills-service.ts";
 import { efforts } from "./effort.ts";
 import { PRINCIPLES_LABEL, principlesFile } from "./principles.ts";
+import { execution, type ModelChoice, type ModelSettings } from "./model-choice.ts";
 import { versionLine } from "./version.ts";
 
 const LOG_LIMIT = 500;
@@ -66,6 +67,16 @@ export default async function plugin(bb: BbPluginApi) {
       default: "high",
     },
   });
+
+  async function modelSettings(): Promise<ModelSettings> {
+    const s = await settings.get();
+    return {
+      builder: { providerId: PROVIDER, model: s.implementerModel, reasoningLevel: s.implementerReasoning },
+      reviewer: { providerId: PROVIDER, model: s.reviewerModel, reasoningLevel: s.reviewerReasoning },
+    };
+  }
+
+  settings.onChange(() => bb.rpc.experimental_invalidate([modelSettingsTag]));
 
   const readViewed = async (key: TicketKey) => (await bb.storage.kv.get<Record<string, string>>(viewedTag(key))) ?? {};
 
@@ -99,16 +110,13 @@ export default async function plugin(bb: BbPluginApi) {
       }
       log(`Spec thread ${id} unavailable. Starting a standalone implementation thread.`);
     }
-    async function spawn(title: string, prompt: string, model: string, reasoning: string, baseBranch: string, parentThreadId?: string) {
+    async function spawn(title: string, prompt: string, startedWith: ModelChoice, baseBranch: string, parentThreadId?: string) {
       const { hostId } = await defaultSource();
       const thread = await threads.spawn({
         projectId: target.project,
-        providerId: PROVIDER,
-        model,
-        reasoningLevel: reasoning,
-        permissionMode: "auto", // never inherit `full`: workers stay in the workspace sandbox
+        ...execution(startedWith), // never bb's default mode: without the user's yes a worker stays in the workspace sandbox
         title,
-        prompt,
+        input: skillInput(prompt),
         ...workerParent(parentThreadId),
         environment: {
           type: "host",
@@ -119,7 +127,7 @@ export default async function plugin(bb: BbPluginApi) {
           },
         },
       });
-      return String(thread.id);
+      return { threadId: String(thread.id), startedWith };
     }
     return {
       publication: target.specPr?.stack ? undefined
@@ -135,7 +143,6 @@ export default async function plugin(bb: BbPluginApi) {
       record,
       agents: {
         spawnImplementer: async (ticket, prompt, effort, from, expectedTip, anchor) => {
-          const s = await settings.get();
           // A default base is local main when it is ahead of origin, and a pass would push those commits.
           // The full ref skips bb's host fetch, which the host's git login may not be allowed to make,
           // so Ting fetches with its own token first.
@@ -145,20 +152,23 @@ export default async function plugin(bb: BbPluginApi) {
           if (required) await requirePlanningDocs(checkout, required, base);
           const expected = target.specPr?.managed?.expected ?? expectedTip;
           if (expected && base !== expected) throw new Error(`Remote ${from} moved. Expected ${expected}, fetched ${base}.`);
+          const { startedWith, skills } = target.tracker.kind === "ting" ? await shared.newBuilder(target.tracker.id, effort, target.project)
+            : { startedWith: { ...(await modelSettings()).builder, reasoningLevel: effort }, skills: await settingsSkills(target.project, "implement") };
           record(ticketRun(ticket), { type: "base", commit: base });
-          const specThread = target.tracker.kind === "ting" ? target.tracker.specThread : target.specPr?.managed?.threadId;
+          const specThread = target.tracker.kind === "ting" ? shared.specThread(target.tracker.id) : target.specPr?.managed?.threadId;
           const parent = await availableSpecThread(specThread);
-          const threadId = await spawn(`Ting ${runLabel(ticketRun(ticket))}: ${ticket.title}`.slice(0, 80),
-            prompt, s.implementerModel, effort, `refs/remotes/origin/${from}`, parent);
-          return { threadId, base };
+          const spawned = await spawn(`Ting ${runLabel(ticketRun(ticket))}: ${ticket.title}`.slice(0, 80),
+            prompt(skills), startedWith, `refs/remotes/origin/${from}`, parent);
+          return { ...spawned, skills, base };
         },
         spawnReviewer: async (ticket, implementerId, branch, round, prompt) => {
-          const s = await settings.get();
-          return spawn(`Ting ${runLabel(ticketRun(ticket))} review ${round}`.slice(0, 80), prompt, s.reviewerModel, s.reviewerReasoning, branch, implementerId);
+          const { startedWith, skills } = target.tracker.kind === "ting" ? await shared.newReviewer(target.tracker.id, target.project)
+            : { startedWith: (await modelSettings()).reviewer, skills: await settingsSkills(target.project, "review") };
+          return { ...await spawn(`Ting ${runLabel(ticketRun(ticket))} review ${round}`.slice(0, 80), prompt(skills), startedWith, branch, implementerId), skills };
         },
         waitIdle: (threadId, timeoutMs) => waitIdle(threads, threadId, timeoutMs, signal),
         async send(threadId, text, effort) {
-          await threads.send({ threadId, ...(effort && { reasoningLevel: effort }), mode: "auto", input: [{ type: "text", text, mentions: [] }] });
+          await threads.send({ threadId, ...(effort && { reasoningLevel: effort }), mode: "auto", input: skillInput(text) });
         },
         async output(threadId) {
           return (await readWorker(() => threads.output({ threadId, signal }), signal)).output ?? "";
@@ -241,7 +251,7 @@ export default async function plugin(bb: BbPluginApi) {
       }
       else shared.manager.refresh();
     },
-    readTokens: projects => Promise.all(projects.map(tokens.read)),
+    readTokens: waiting => Promise.all(waiting.map(({ tracker }) => tracker.kind === "ting" ? shared.readTokens(tracker.id) : null)),
     async notifyStopped(threadId, ticket) {
       await bb.sdk.threads.send({ threadId, mode: "auto", input: [{ type: "text", text: `${ticket} stopped`, mentions: [] }] });
     },
@@ -268,21 +278,12 @@ export default async function plugin(bb: BbPluginApi) {
     runContext, pageRun, ticketRunId, githubProjects, projectTarget,
   } = createTrackers(bb, projectRuns, isBusy, readDraft);
 
-  const { handlers: skillHandlers, skillCatalog, requireSpecialists } = skillsService(bb, {
+  const { handlers: skillHandlers, skillCatalog, workerSkills, planningCommands } = skillsService(bb, {
     defaults: async () => executionSchema.parse(await settings.get()), trackerKey, savedTracker, now: () => new Date(),
   });
 
-  async function skillsFor(project: string, roles: Role[]) {
-    const { defaults, skills } = await skillCatalog({ project });
-    return resolveSkills(defaults, (await savedTracker(project))?.skills, skills, roles, PROVIDER);
-  }
-
-  async function specialistsFor(project: string, names: string[]) {
-    if (!names.length) return noSpecialists;
-    const chosen = resolveSpecialists((await savedTracker(project))?.specialists, names);
-    await requireSpecialists(project, [...chosen.implement, ...chosen.review]);
-    return chosen;
-  }
+  /** For GitHub issues and markdown tickets, which follow the settings and name no specialists. */
+  const settingsSkills = (project: string, stage: "implement" | "review") => workerSkills(project, stage, { id: PROVIDER, name: PROVIDER }, []);
 
   const tokens = createTokenReader(bb, {
     async host(project) {
@@ -290,10 +291,7 @@ export default async function plugin(bb: BbPluginApi) {
       if (!source) throw new Error(`Project ${project} has no default source`);
       return source.hostId;
     },
-    async models() {
-      const { implementerModel, reviewerModel } = await settings.get();
-      return [implementerModel, reviewerModel];
-    },
+    models: modelSettings,
     changed: () => bb.rpc.experimental_invalidate(["backlog"]),
   });
 
@@ -304,8 +302,8 @@ export default async function plugin(bb: BbPluginApi) {
       const { skills } = await skillCatalog({ project });
       return { ...config, skills: config.skills.map(s => ({ ...s, description: skills.find(i => i.name === s.name)?.description ?? null })) };
     },
-    implementerEffort: async () => (await settings.get()).implementerReasoning,
-    logs: join(process.env.CLAUDE_CONFIG_DIR ?? join(homedir(), ".claude"), "projects"),
+    modelSettings, workerSkills, planningCommands,
+    logs: { claude: join(process.env.CLAUDE_CONFIG_DIR ?? join(homedir(), ".claude"), "projects"), codex: process.env.CODEX_HOME ?? join(homedir(), ".codex") },
     evidence: {
       unpublished: key => evidence.unpublished(key),
       inspect: key => evidence.inspect(key),
@@ -318,10 +316,6 @@ export default async function plugin(bb: BbPluginApi) {
       return fetchBranch(source.path, `https://github.com/${repository}.git`, githubToken, base);
     },
     finalReviewer: {
-      async settings() {
-        const { reviewerModel, reviewerReasoning } = await settings.get();
-        return { model: reviewerModel, reasoningLevel: reviewerReasoning };
-      },
       async fetch(c, signal) {
         const source = (await bb.sdk.projects.get({ projectId: c.project, signal })).sources.find(src => src.isDefault);
         if (!source) throw new Error(`Project ${c.project} has no default source`);
@@ -418,15 +412,22 @@ export default async function plugin(bb: BbPluginApi) {
           throw new Error("The implementation thread is no longer available for review.");
       }
       const specialists = job.tracker.kind === "ting" ? shared.specialists(job.tracker.id) : null;
+      const before = cutOff ?? prior;
+      // Checked when it was queued, but it can have waited in line since. Finishing a publication needs no workers.
+      const onlyVerdict = prior && !job.specPr;
+      if (onlyVerdict) await (job.tracker.kind === "ting" ? shared.newReviewer(job.tracker.id, job.project) : settingsSkills(job.project, "review"));
+      else if (job.tracker.kind !== "ting") for (const stage of ["implement", "review"] as const) await settingsSkills(job.project, stage);
+      else if (!job.resume) await shared.requireWorkers(job.tracker.id, job.project, before);
+      const skills = before && !onlyVerdict ? await (job.tracker.kind === "ting" ? shared.builderSkills(job.tracker.id, job.project, before) : settingsSkills(job.project, "implement")) : undefined;
       const result = await runIssue(
         deps,
-        { effort: (job.tracker.kind === "ting" ? job.tracker.effort : null) ?? (await settings.get()).implementerReasoning, interfaceCheck: interfaceCheck((await savedTracker(job.project))?.specialists, specialists), skills: await skillsFor(job.project, prior && !job.specPr ? ["reviewSkill"] : ["ticketSkill", "reviewSkill"]), captureRules: (await requireTracker(job.project)).evidence === "automatic" ? evidenceRules : undefined, specialists: await specialistsFor(job.project, specialists ?? []), maxIssues: MAX_ISSUES_CAP, baseBranch: job.trunk ?? (job.tracker.kind === "markdown" ? job.tracker.baseBranch : BASE_BRANCH), implementerTimeoutMs: 2 * 60 * 60_000, fixTimeoutMs: 60 * 60_000, reviewerTimeoutMs: 45 * 60_000 },
+        { effort: job.tracker.kind === "ting" ? await shared.builderEffort(job.tracker, before) : (await settings.get()).implementerReasoning, interfaceCheck: interfaceCheck((await savedTracker(job.project))?.specialists, specialists), captureRules: (await requireTracker(job.project)).evidence === "automatic" ? evidenceRules : undefined, maxIssues: MAX_ISSUES_CAP, baseBranch: job.trunk ?? (job.tracker.kind === "markdown" ? job.tracker.baseBranch : BASE_BRANCH), implementerTimeoutMs: 2 * 60 * 60_000, fixTimeoutMs: 60 * 60_000, reviewerTimeoutMs: 45 * 60_000 },
         { ticket: job.ticket, spec: job.spec },
         signal,
         { notes: job.notes ?? undefined, resume: !!job.resume, specPr: job.specPr, carryOn: cutOff && {
-          threadId: cutOff.implementer!.threadId, base: cutOff.baseCommit!, rounds: cutOff.rounds, after: cutOff.after,
+          threadId: cutOff.implementer!.threadId, base: cutOff.baseCommit!, rounds: cutOff.rounds, after: cutOff.after, skills,
         }, reviewOnly: prior && {
-          threadId: prior.implementer!.threadId, branch: prior.branch!, base: prior.baseCommit!, previousRounds: prior.rounds.length, rounds: prior.rounds, interfaceReview: interfaceReview(prior.rounds),
+          threadId: prior.implementer!.threadId, branch: prior.branch!, base: prior.baseCommit!, previousRounds: prior.rounds.length, rounds: prior.rounds, interfaceReview: interfaceReview(prior.rounds), skills,
         } },
       );
       if (job.tracker.kind === "ting" && result.outcome === "pass") {
@@ -855,7 +856,7 @@ export default async function plugin(bb: BbPluginApi) {
   bb.cli.register(
     defineCli({
       name: "wkng-ting",
-      summary: "Turn afk GitHub issues into reviewed PRs with Claude Code threads",
+      summary: "Turn afk GitHub issues into reviewed PRs with agent threads",
       commands: {
         ...shared.commands,
         run: cliCommand({
@@ -913,7 +914,8 @@ export default async function plugin(bb: BbPluginApi) {
         }),
         stop: cliCommand({
           summary: "Stop every run and clear the queue: stops their threads and removes GitHub issues' in-progress labels",
-          async run() {
+          async run(_, ctx) {
+            shared.requireNoOtherBoss(ctx.threadId);
             shared.stopRuns();
             if (!active.size && !queued().length) return { exitCode: 0, stdout: "No run in progress." };
             await stopAll();

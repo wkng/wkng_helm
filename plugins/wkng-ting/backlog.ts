@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { effort } from "./effort.ts";
 import { specialistNames } from "./execution-skills.ts";
+import { forStorage, fromStorage, modelChoice, type ModelChoice, type SpecRole } from "./model-choice.ts";
 import { passedChangeShape, type PassedChange } from "./run-record.ts";
 
 const id = z.number().int().positive();
@@ -37,7 +38,11 @@ const savedCommits = z.object({ ticket: z.number(), repository: z.string(), base
 export type Commits = Pick<z.infer<typeof savedCommits>, "base" | "tip">;
 export const storedSpec = z.object({ ...fields, ...saved, strategy: z.enum(["single", "stacked"]), docsCommit: z.string().nullable(), docsPr: z.string().nullable(), thread: z.string().nullable(), planningProject: z.string().nullable(), branch: z.string(),
   /** When the user dropped the spec. */
-  droppedAt: z.string().nullish() });
+  droppedAt: z.string().nullish(),
+  /** What the user chose for new builders and new reviewers. Null follows the settings. Only `chooseModels` changes them. */
+  builder: modelChoice.nullable(), reviewer: modelChoice.nullable(),
+  /** What the user last chose for the spec's thread. Once there is one, bb knows what it works with. */
+  boss: modelChoice.nullable() });
 export type StoredTicket = z.infer<typeof storedTicket>;
 /** A ticket's last run when the ticket is sent back: when it was queued, and the passed change that is on the PR. */
 export type OldRun = { queuedAt: string; change: PassedChange | null };
@@ -183,6 +188,15 @@ export const migrations = [
   "UPDATE tickets SET corrections=NULL WHERE status='done' OR oldRun IS NOT NULL",
   // What was on the PR when the ticket was last sent back, as JSON. The run that made it is overwritten by the next one.
   "ALTER TABLE tickets ADD COLUMN passedChange TEXT",
+  // The provider, model and effort the user chose for each role, as JSON. NULL follows the settings.
+  "ALTER TABLE specs ADD COLUMN builder TEXT",
+  "ALTER TABLE specs ADD COLUMN reviewer TEXT",
+  // The provider that did the work. NULL until Ting has read the thread, and for threads that were read before other providers could be chosen.
+  "ALTER TABLE ticket_threads ADD COLUMN provider TEXT",
+  // The provider, model and effort the user chose for the spec's own thread, as JSON. NULL is Claude Code with its default model.
+  "ALTER TABLE specs ADD COLUMN boss TEXT",
+  // The threads that led a spec before another one took over.
+  "CREATE TABLE former_bosses (thread TEXT PRIMARY KEY, spec INTEGER NOT NULL REFERENCES specs(id) ON DELETE CASCADE)",
 ];
 
 /** Holds only for this commit and base branch. */
@@ -295,6 +309,10 @@ const pullRow = z.object({ state: z.enum(["open", "merged", "closed"]), head: z.
 const storedRow = z.object({ specialists: z.string() }).loose()
   .transform(row => ({ ...row, specialists: JSON.parse(row.specialists) as unknown })).pipe(storedTicket);
 
+const json = (text: string | null) => text === null ? null : JSON.parse(text) as unknown;
+const specRow = z.object({ boss: z.string().nullable(), builder: z.string().nullable(), reviewer: z.string().nullable() }).loose()
+  .transform(row => ({ ...row, boss: fromStorage(json(row.boss)), builder: fromStorage(json(row.builder)), reviewer: fromStorage(json(row.reviewer)) })).pipe(storedSpec);
+
 export type Database = { exec(sql: string): unknown; prepare(sql: string): {
   run(...args: (string | number | null)[]): unknown;
   get(...args: (string | number | null)[]): unknown;
@@ -369,7 +387,7 @@ export const notApproved = (what: string, spec: number) =>
 
 export function createBacklog(db: Database, busy: (ticket: StoredTicket) => boolean = () => false) {
   function spec(id: number) {
-    return storedSpec.parse(db.prepare("SELECT * FROM specs WHERE id=?").get(id));
+    return specRow.parse(db.prepare("SELECT * FROM specs WHERE id=?").get(id));
   }
   function ticket(id: number) {
     return storedRow.parse(db.prepare("SELECT * FROM tickets WHERE id=?").get(id));
@@ -384,7 +402,7 @@ export function createBacklog(db: Database, busy: (ticket: StoredTicket) => bool
     }
     const pulls = db.prepare("SELECT * FROM spec_pulls").all().map(row => specPull.parse(row));
     return db.prepare("SELECT * FROM specs ORDER BY id DESC").all().map(row => {
-      const s = storedSpec.parse(row);
+      const s = specRow.parse(row);
       return { ...s, pulls: pulls.filter(p => p.spec === s.id), tickets: tickets.get(s.id) ?? [] };
     });
   }
@@ -393,7 +411,7 @@ export function createBacklog(db: Database, busy: (ticket: StoredTicket) => bool
     const row = db.prepare("INSERT INTO specs(id,title,body,thread,planningProject,strategy) VALUES((SELECT nextSpec FROM backlog_ids),?,?,?,?,?) ON CONFLICT(thread) DO NOTHING RETURNING *")
       .get(title, body, thread, project, strategy);
     if (!row) throw new Error("This thread already has a plan. Use show-plan before editing it.");
-    return storedSpec.parse(row);
+    return specRow.parse(row);
   }
   function saveSpec(input: z.input<typeof specInput>, mode: "edit" | "idea" | "publish" = "edit") {
     const { id, revision, title, body, planningProject, strategy = "single" } = specInput.parse(input);
@@ -405,7 +423,13 @@ export function createBacklog(db: Database, busy: (ticket: StoredTicket) => bool
     if (!row) throw new Error("Spec changed. Reload before editing.");
     // Approval is about the text, which a new default project leaves as it was.
     if (id) db.prepare("UPDATE spec_approvals SET revision=revision+1 WHERE spec=? AND revision=? AND title=? AND body=?").run(id, revision!, title, body);
-    return storedSpec.parse(row);
+    return specRow.parse(row);
+  }
+  /** Leaves the revision alone, because the models are not part of what the user approves. A role that is left out keeps its choice. */
+  function chooseModels(id: number, choice: Partial<Record<SpecRole, ModelChoice | null>>) {
+    const current = spec(id);
+    const text = (role: SpecRole) => { const chosen = choice[role] === undefined ? current[role] : choice[role]; return chosen && JSON.stringify(forStorage(chosen)); };
+    db.prepare("UPDATE specs SET boss=?,builder=?,reviewer=? WHERE id=?").run(text("boss"), text("builder"), text("reviewer"), id);
   }
   function saveTicket(input: z.input<typeof ticketInput>) {
     const { id, revision, title, body, project, status, after, spec: parent, specialists, effort } = ticketInput.parse(input);
@@ -488,6 +512,7 @@ export function createBacklog(db: Database, busy: (ticket: StoredTicket) => bool
         db.prepare("DELETE FROM spec_runs WHERE spec=?").run(target.id);
         db.prepare("DELETE FROM final_reviews WHERE spec=?").run(target.id);
         db.prepare("DELETE FROM final_review_threads WHERE spec=?").run(target.id);
+        db.prepare("DELETE FROM former_bosses WHERE spec=?").run(target.id);
         db.prepare("DELETE FROM spec_suggestions WHERE spec=?").run(target.id);
         db.prepare("DELETE FROM stack_layers WHERE spec=?").run(target.id);
         db.prepare("DELETE FROM spec_pulls WHERE spec=?").run(target.id);
@@ -579,7 +604,7 @@ export function createBacklog(db: Database, busy: (ticket: StoredTicket) => bool
     const row = db.prepare("UPDATE specs SET docsCommit=?,docsPr=?,revision=revision+1 WHERE id=? AND revision=? AND docsPr IS NULL RETURNING *")
       .get(commit, pr, id, revision);
     if (!row) throw new Error("Spec changed. Check show-plan before publishing docs.");
-    return storedSpec.parse(row);
+    return specRow.parse(row);
   }
   function prepareRun(id: number, repository: string | null = null) {
     const run = runInput(id);
@@ -767,7 +792,30 @@ export function createBacklog(db: Database, busy: (ticket: StoredTicket) => bool
     }
   }
   function attach(id: number, thread: string, project: string) {
-    return storedSpec.parse(db.prepare("UPDATE specs SET thread=?,planningProject=? WHERE id=? RETURNING *").get(thread, project, id));
+    return specRow.parse(db.prepare("UPDATE specs SET thread=?,planningProject=? WHERE id=? RETURNING *").get(thread, project, id));
+  }
+  /** Another thread leads the spec from here on. Everything else about it stays as it is. */
+  function handOver(id: number, from: string, to: string, boss: ModelChoice) {
+    db.exec("BEGIN IMMEDIATE");
+    try {
+      if (!db.prepare("UPDATE specs SET thread=? WHERE id=? AND thread=? RETURNING id").get(to, id, from)) throw new Error(`The thread of S-${id} changed meanwhile.`);
+      chooseModels(id, { boss });
+      db.prepare("INSERT INTO former_bosses(thread,spec) VALUES(?,?)").run(from, id);
+      db.exec("COMMIT");
+    } catch (error) {
+      db.exec("ROLLBACK");
+      throw error;
+    }
+  }
+  /** The spec that this thread led before another one took over. */
+  function ledBefore(thread: string) {
+    const row = z.object({ spec: z.number() }).nullish().parse(db.prepare("SELECT spec FROM former_bosses WHERE thread=?").get(thread));
+    return row ? spec(row.spec) : null;
+  }
+  /** Refuses a thread that led this spec before, or any spec when none is named. */
+  function requireNoOtherBoss(thread: string | undefined, id?: number) {
+    const led = thread ? ledBefore(thread) : null;
+    if (led && (id === undefined || led.id === id)) throw new Error(`Another thread, ${led.thread}, leads S-${led.id} now. This one can't change it any more, so stop here and tell the user.`);
   }
   // The thread header needs only the link and progress, never the entire shared backlog.
   function linkedPlan(thread: string) {
@@ -779,8 +827,11 @@ export function createBacklog(db: Database, busy: (ticket: StoredTicket) => bool
   }
   function forThread(thread: string) {
     const row = db.prepare("SELECT * FROM specs WHERE thread=?").get(thread);
-    if (!row) throw new Error("Use this command in a Ting planning thread.");
-    return storedSpec.parse(row);
+    if (!row) {
+      requireNoOtherBoss(thread);
+      throw new Error("Use this command in a Ting planning thread.");
+    }
+    return specRow.parse(row);
   }
   /** The PRs that ship a spec, with what GitHub last said about them. */
   function pullsOf(plan: ReturnType<typeof list>[number]) {
@@ -1113,7 +1164,7 @@ export function createBacklog(db: Database, busy: (ticket: StoredTicket) => bool
   function bringBack(id: number) {
     if (!db.prepare("UPDATE specs SET droppedAt=NULL WHERE id=? AND droppedAt IS NOT NULL RETURNING id").get(id)) throw new Error("This spec is not dropped.");
   }
-  return { suggestionOf, saveSuggestion, closeSuggestion, acceptSuggestion, drop, bringBack, requireNotDropped, saveEscapedBug, escapedBugs, closedFindings, acceptFindings, finalReviewOf, saveFinalReview, saveFinalReviewer, reviewedSpec, finishFinalReview, approve, approvedSpec, oldText, isApproved, requireApproved, saveRun, savedRuns, launched, pullsOf, unmerged, savePullState, savePullChecks, saveFollowUp, requestsOf, saveRequests, requestOf, correctionsOf, requestChanges, changeBefore, startFix, endFix, fixNotes, needsSpecPull, recordSpecPull, syncLayer, sync, codePull, stackPlan, pending, remember, forget, linkPull, runBranch, remove, recordDocs, linkedPlan, list, spec, ticket, createPlan, saveSpec, saveTicket, markReady, prepareRun, prepareTarget, passed, commitsOf, saveCommits, attach, forThread };
+  return { suggestionOf, saveSuggestion, closeSuggestion, acceptSuggestion, drop, bringBack, requireNotDropped, saveEscapedBug, escapedBugs, closedFindings, acceptFindings, finalReviewOf, saveFinalReview, saveFinalReviewer, reviewedSpec, finishFinalReview, approve, approvedSpec, oldText, isApproved, requireApproved, saveRun, savedRuns, launched, pullsOf, unmerged, savePullState, savePullChecks, saveFollowUp, requestsOf, saveRequests, requestOf, correctionsOf, requestChanges, changeBefore, startFix, endFix, fixNotes, needsSpecPull, recordSpecPull, syncLayer, sync, codePull, stackPlan, pending, remember, forget, linkPull, runBranch, remove, recordDocs, linkedPlan, list, spec, ticket, createPlan, saveSpec, chooseModels, saveTicket, markReady, prepareRun, prepareTarget, passed, commitsOf, saveCommits, attach, handOver, ledBefore, requireNoOtherBoss, forThread };
 }
 
 export function exportPlan(spec: StoredSpec & { tickets: StoredTicket[] }) {
