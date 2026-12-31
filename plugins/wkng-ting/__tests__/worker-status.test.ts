@@ -1,6 +1,6 @@
 import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
-import { waitIdle, WorkerEnded } from "../worker-status.ts";
+import { waitIdle, waitStarted, WorkerEnded } from "../worker-status.ts";
 
 const queuedMessages = { list: async () => [] };
 
@@ -71,4 +71,21 @@ test("terminal errors, cancellation and the worker deadline never count as idle"
   await assert.rejects(waitIdle(active, "rev", 30000, AbortSignal.abort()), /abort/i);
   await assert.rejects(waitIdle({ queuedMessages, get: async () => ({ status: "error" }) }, "rev", 30000, signal),
     (error) => error instanceof WorkerEnded && /status error/.test(error.message));
+});
+
+test("a new thread has its time to answer after its worktree is set up, however long that takes", async (t) => {
+  let polls = 0;
+  const status = async () => ({ status: ++polls <= 20 ? "pending" : polls <= 400 ? "starting" : "active" });
+  assert.equal(await slept(t, () => waitStarted({ get: status, answered: async () => polls >= 480 }, 90000)), 480000);
+});
+
+test("a new thread that never answers fails when its time is up, and one whose setup fails does so at once", async (t) => {
+  let polls = 0;
+  const start = (then: string) => waitStarted({ get: async () => ({ status: ++polls <= 200 ? "starting" : then }), answered: async () => false }, 90000);
+  await slept(t, () => assert.rejects(start("active"), /did not answer within 90 seconds/));
+  assert.equal(polls, 291);
+  t.mock.timers.reset();
+  polls = 0;
+  await slept(t, () => assert.rejects(start("error"), WorkerEnded));
+  assert.equal(polls, 201);
 });

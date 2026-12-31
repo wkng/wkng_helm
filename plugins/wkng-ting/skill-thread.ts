@@ -26,7 +26,7 @@ export function planningGrill(skill: GrillSkill = DEFAULT_GRILL, invoke = comman
   return `${invoke} ${loaded} Refine the idea below. Wait for me to request spec or ticket publication. ${docs} ${shellGuidance}`;
 }
 
-/** For a thread that takes a spec over from another one. Its environment is the other thread's, if that still exists. */
+/** For a thread that takes a spec over from another one. */
 export function takeOverPrompt(id: number) {
   return `You lead Ting S-${id} from now on. Another thread led it until now, and its conversation did not come along. You lead the spec and do not build it: Ting starts the builders and reviewers.
 

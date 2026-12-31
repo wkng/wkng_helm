@@ -28,14 +28,16 @@ const START_POLL_MS = 1000;
 /** What only a provider that answers causes. A provider that can't sign in or has no network also starts a turn, and stays active for minutes while it retries. */
 export const ANSWER_EVENTS = ["item/started", "item/agentMessage/delta"] as const;
 
-/** Until the first turn of a new thread gets an answer from its provider. */
+/** Until the first turn of a new thread gets an answer from its provider. The time counts from when the turn can run: bb itself limits the setup of a worktree, which can take many minutes. */
 export async function waitStarted(thread: { get(): Promise<{ status: string }>; answered(): Promise<boolean> }, timeoutMs: number) {
-  for (let left = timeoutMs; ; left -= START_POLL_MS) {
+  for (let left = timeoutMs; ;) {
     if (await thread.answered()) return;
     const { status } = await thread.get();
-    if (status === "error" || status === "stopping") throw new WorkerEnded("Its first turn failed.");
-    if (left <= 0) throw new Error(`Its provider did not answer within ${timeoutMs / 1000} seconds.`);
+    if (status === "error" || status === "stopping") throw new WorkerEnded("It failed before its provider answered.");
+    const settingUp = status === "pending" || status === "starting";
+    if (!settingUp && left <= 0) throw new Error(`Its provider did not answer within ${timeoutMs / 1000} seconds.`);
     await timers.setTimeout(START_POLL_MS);
+    if (!settingUp) left -= START_POLL_MS;
   }
 }
 

@@ -53,7 +53,7 @@ const fromUser = z.object({ initiator: z.literal("user"), senderThreadId: z.null
 /** Checks show up one by one after a push, so what passes sooner than this may not be all of them. */
 // shortcut: a check that first shows up later than this is missed until then; ask GitHub for the required checks if that happens.
 const SETTLE_MS = 2 * 60_000;
-/** How long a new boss can take to start before the old one keeps the spec. */
+/** How long a new boss's provider can take to answer, once its worktree is set up, before the old one keeps the spec. */
 const BOSS_START_MS = 90_000;
 
 export function reportStatus(t: StoredTicket, busy: boolean, run: Pick<RunRecord, "outcome" | "phase"> | null) {
