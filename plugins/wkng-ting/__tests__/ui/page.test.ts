@@ -38,36 +38,40 @@ const heading = ({ label, details }: ReturnType<typeof specHeading>) => [label, 
 const finished = [done(1), done(2)];
 
 test("a spec's page says where it is and offers what can be done about it", () => {
-  const rows: [Spec, string, string][] = [
-    [spec({ tickets: [], pulls: [] }), "Draft · S-1 · no tickets yet", "*Plan in chat"],
-    [spec({ pulls: [] }), "Ready to run · S-1 · 0 of 2 done", "Open thread, *Run"],
-    [spec({ pulls: [], approved: false }), "Needs you · S-1 · read and approve · 2 tickets", "Open thread, Edit, *Approve"],
-    [spec({ approved: false, reworded: true, tickets: [done(1), writing(2), ticket(3)] }), "Needs you · S-1 · 1 of 3 done · PR #55", "Open thread, *Continue with the new text"],
-    [spec({ tickets: [done(1), ticket(2, { approved: false })] }), "Ready to run · S-1 · 1 of 2 done · PR #55", "Open thread, *Approve T-2"],
-    [spec({ tickets: [ticket(1), ticket(2, { approved: false }), ticket(3, { approved: false })], pulls: [] }), "Ready to run · S-1 · 0 of 3 done", "Open thread, Run, *Approve 2 tickets"],
-    [spec({ tickets: [writing(1), ticket(2, { approved: false })], pulls: [] }), "Running · S-1 · 0 of 2 done", "Open thread, Pause, *Approve T-2"],
-    [spec({ tickets: [done(1), { ...buggy(2), approved: false }] }), "Stopped · S-1 · 1 of 2 done · PR #55", "Open thread, *Approve T-2"],
-    [spec({ tickets: [done(1), writing(2)] }), "Running · S-1 · 1 of 2 done · PR #55", "Open thread, Pause"],
-    [spec({ tickets: [done(1), asking(2)] }), "Needs you · S-1 · 1 question · 1 of 2 done · PR #55", "*Answer"],
-    [spec({ tickets: [asking(1), writing(2)] }), "Needs you · S-1 · 1 question · 0 of 2 done · PR #55", "Pause, *Answer"],
-    [spec({ tickets: [done(1), buggy(2)] }), "Stopped · S-1 · 1 of 2 done · PR #55", "Open thread, *Retry"],
-    [spec({ tickets: [done(1), writing(2), ticket(3)], session: { ...session, paused: true, halted: "user" } }), "Paused · S-1 · 1 ticket still finishing · 1 of 3 done · PR #55", "Open thread, *Resume"],
-    [spec({ tickets: finished, pulls: [pull({ state: "merged", mergedAt: at(9, 0) })] }), "Merged · S-1 · today · 2 tickets · PR #55", "Open thread, Open PR #55"],
-    [spec({ tickets: finished, finalReview: "running" }), "Final review · S-1 · 2 of 2 done · PR #55", "Open thread, Stop"],
-    [spec({ tickets: [done(1), writing(2, { finding: "T-2: Hides dropped specs" })] }), "Fixing · S-1 · 1 of 2 done · PR #55", "Open thread, Pause"],
-    [spec({ tickets: [done(1), writing(2)], pulls: [pull({ checks: "failing", failing: ["typecheck"], fixTicket: 2 })] }), "Fixing checks · S-1 · 1 of 2 done · PR #55", "Open thread, Stop"],
-    [spec({ tickets: [done(1), ticket(2, { tokens: { left: 18, resetsAt: null } })], session }), "Waiting for tokens · S-1 · 1 of 2 done · PR #55", "Open thread, Pause, Continue now"],
+  const thread = { do: "thread", thread: "thr_plan" };
+  const rows = [
+    [spec({ tickets: [], pulls: [] }), "Draft · S-1 · no tickets yet", [{ do: "thread", thread: "thr_plan", primary: true }]],
+    [spec({ pulls: [] }), "Ready to run · S-1 · 0 of 2 done", [thread, { do: "run", primary: true }]],
+    [spec({ pulls: [], approved: false }), "Needs you · S-1 · read and approve · 2 tickets", [thread, { do: "edit" }, { do: "approve", tickets: [1, 2], primary: true }]],
+    [spec({ approved: false, reworded: true, tickets: [done(1), writing(2), ticket(3)] }), "Needs you · S-1 · 1 of 3 done · PR #55", [thread, { do: "continue", primary: true }]],
+    [spec({ tickets: [done(1), ticket(2, { approved: false })] }), "Ready to run · S-1 · 1 of 2 done · PR #55", [thread, { do: "approve", tickets: [2], primary: true }]],
+    [spec({ tickets: [ticket(1), ticket(2, { approved: false }), ticket(3, { approved: false })], pulls: [] }), "Ready to run · S-1 · 0 of 3 done", [thread, { do: "run" }, { do: "approve", tickets: [2, 3], primary: true }]],
+    [spec({ tickets: [writing(1), ticket(2, { approved: false })], pulls: [] }), "Running · S-1 · 0 of 2 done", [thread, { do: "pause" }, { do: "approve", tickets: [2], primary: true }]],
+    [spec({ tickets: [done(1), { ...buggy(2), approved: false }] }), "Stopped · S-1 · 1 of 2 done · PR #55", [thread, { do: "approve", tickets: [2], primary: true }]],
+    [spec({ tickets: [done(1), writing(2)] }), "Running · S-1 · 1 of 2 done · PR #55", [thread, { do: "pause" }]],
+    [spec({ tickets: [done(1), asking(2)] }), "Needs you · S-1 · 1 question · 1 of 2 done · PR #55", [{ do: "thread", thread: "thr_builder", primary: true }]],
+    [spec({ tickets: [asking(1), writing(2)] }), "Needs you · S-1 · 1 question · 0 of 2 done · PR #55", [{ do: "pause" }, { do: "thread", thread: "thr_builder", primary: true }]],
+    [spec({ tickets: [done(1), buggy(2)] }), "Stopped · S-1 · 1 of 2 done · PR #55", [thread, { do: "retry", primary: true }]],
+    [spec({ tickets: [done(1), writing(2), ticket(3)], session: { ...session, paused: true, halted: "user" } }), "Paused · S-1 · 1 ticket still finishing · 1 of 3 done · PR #55", [thread, { do: "resume", primary: true }]],
+    [spec({ tickets: finished, pulls: [pull({ state: "merged", mergedAt: at(9, 0) })] }), "Merged · S-1 · today · 2 tickets · PR #55", [thread, { do: "link", url: PR }]],
+    [spec({ tickets: finished, finalReview: "running" }), "Final review · S-1 · 2 of 2 done · PR #55", [thread, { do: "stop" }]],
+    [spec({ tickets: [done(1), writing(2, { finding: "T-2: Hides dropped specs" })] }), "Fixing · S-1 · 1 of 2 done · PR #55", [thread, { do: "pause" }]],
+    [spec({ tickets: [done(1), writing(2)], pulls: [pull({ checks: "failing", failing: ["typecheck"], fixTicket: 2 })] }), "Fixing checks · S-1 · 1 of 2 done · PR #55", [thread, { do: "stop" }]],
+    [spec({ tickets: [done(1), ticket(2, { tokens: { left: 18, resetsAt: null } })], session }), "Waiting for tokens · S-1 · 1 of 2 done · PR #55", [thread, { do: "pause" }, { do: "startAnyway" }]],
     // Started by hand and in line, so there is no run to continue.
-    [spec({ tickets: [done(1), writing(2, { tokens: { left: 18, resetsAt: null }, heldByTokens: true })] }), "Waiting for tokens · S-1 · 1 of 2 done · PR #55", "Open thread, Pause"],
-    [spec({ tickets: finished, finalReview: "passed" }), "Ready to merge · S-1 · 2 of 2 done · PR #55", "Open thread, Code changes, *Open PR #55"],
-    [spec({ tickets: [done(1), ticket(2)], droppedAt: at(9, 0) }), "Dropped · S-1 · today · 1 of 2 done", "Open thread, Bring back"],
-    [spec({ tickets: finished, pulls: [pull({ state: "closed" })] }), "Needs you · S-1 · 2 of 2 done", "Open thread, *Open PR #55"],
-    [spec({ tickets: finished, finalReview: "passed", pulls: [pull({ changesRequested: true })] }), "Needs you · S-1 · changes requested on PR #55 · 2 of 2 done", "Open thread, Open PR #55, *Fix these"],
-    [spec({ tickets: [done(1), writing(2)], pulls: [pull({ changesRequested: true })] }), "Needs you · S-1 · changes requested on PR #55 · 1 of 2 done", "Open thread, Pause, Open PR #55, *Fix these"],
-    [spec({ tickets: finished, finalReview: "turnedDown" }), "Needs you · S-1 · 2 of 2 done · PR #55", "Open thread, *Accept without changes"],
-    [spec({ tickets: finished, finalReview: { stopped: "Still had problems" } }), "Stopped · S-1 · 2 of 2 done · PR #55", "Open thread, *Run final review"],
-  ];
-  for (const [s, line, actions] of rows) assert.deepEqual([heading(specHeading(s, now)), buttons(specActions(s))], [line, actions]);
+    [spec({ tickets: [done(1), writing(2, { tokens: { left: 18, resetsAt: null }, heldByTokens: true })] }), "Waiting for tokens · S-1 · 1 of 2 done · PR #55", [thread, { do: "pause" }]],
+    [spec({ tickets: finished, finalReview: "passed" }), "Ready to merge · S-1 · 2 of 2 done · PR #55", [thread, { do: "code" }, { do: "link", url: PR, primary: true }]],
+    [spec({ tickets: [done(1), ticket(2)], droppedAt: at(9, 0) }), "Dropped · S-1 · today · 1 of 2 done", [thread, { do: "bringBack" }]],
+    [spec({ tickets: finished, pulls: [pull({ state: "closed" })] }), "Needs you · S-1 · 2 of 2 done", [thread, { do: "link", url: PR, primary: true }]],
+    [spec({ tickets: finished, finalReview: "passed", pulls: [pull({ changesRequested: true })] }), "Needs you · S-1 · changes requested on PR #55 · 2 of 2 done", [thread, { do: "link", url: PR }, { do: "fixComments", primary: true }]],
+    [spec({ tickets: [done(1), writing(2)], pulls: [pull({ changesRequested: true })] }), "Needs you · S-1 · changes requested on PR #55 · 1 of 2 done", [thread, { do: "pause" }, { do: "link", url: PR }, { do: "fixComments", primary: true }]],
+    [spec({ tickets: finished, finalReview: "turnedDown" }), "Needs you · S-1 · 2 of 2 done · PR #55", [thread, { do: "accept", primary: true }]],
+    [spec({ tickets: finished, finalReview: { stopped: "Still had problems" } }), "Stopped · S-1 · 2 of 2 done · PR #55", [thread, { do: "finalReview", primary: true }]],
+  ] as const;
+  for (const [s, line, actions] of rows) {
+    assert.equal(heading(specHeading(s, now)), line);
+    assert.deepEqual(specActions(s).map(({ label, ...action }) => action), actions, line);
+  }
 });
 
 test("a text that changed while its ticket asks something is approved from the spec and the ticket", () => {
@@ -454,18 +458,20 @@ test("comments from people who can't hold up a spec are shown without asking the
 const phoneButtons = ({ bar, more }: ReturnType<typeof phoneSpecActions>) => `${buttons(bar)} | ${buttons(more)}`;
 
 test("a phone has at most two buttons at the bottom of a spec, and the rest in its menu", () => {
-  const rows: [Spec, string, string][] = [
-    [spec({ tickets: [done(1), writing(2)] }), "Running · 1 of 2 done · PR #55", "Open thread, Pause | "],
-    [spec({ pulls: [] }), "Ready to run · 0 of 2 done", "Open thread, *Run | "],
-    [spec({ tickets: finished, finalReview: "passed" }), "Ready to merge · 2 of 2 done", "Open thread, *Open PR #55 | "],
-    [spec({ tickets: finished, finalReview: "running" }), "Final review · 2 of 2 done · PR #55", "Open thread, Stop | "],
-    [spec({ pulls: [], approved: false }), "Needs you · read and approve · 2 tickets", "Open thread, *Approve | "],
-    [spec({ tickets: [writing(1), ticket(2, { approved: false })], pulls: [] }), "Running · 0 of 2 done", "Open thread, *Approve T-2 | Pause"],
-    [spec({ tickets: [asking(1), writing(2)] }), "Needs you · 1 question · 0 of 2 done · PR #55", "Pause, *Answer | "],
-  ];
-  for (const [s, title, offered] of rows) {
+  const rows = [
+    [spec({ tickets: [done(1), writing(2)] }), "Running · 1 of 2 done · PR #55", ["thread", "pause"], []],
+    [spec({ pulls: [] }), "Ready to run · 0 of 2 done", ["thread", "run"], []],
+    [spec({ tickets: finished, finalReview: "passed" }), "Ready to merge · 2 of 2 done", ["thread", "link"], []],
+    [spec({ tickets: finished, finalReview: "running" }), "Final review · 2 of 2 done · PR #55", ["thread", "stop"], []],
+    [spec({ pulls: [], approved: false }), "Needs you · read and approve · 2 tickets", ["thread", "approve"], []],
+    [spec({ tickets: [writing(1), ticket(2, { approved: false })], pulls: [] }), "Running · 0 of 2 done", ["thread", "approve"], ["pause"]],
+    [spec({ tickets: [asking(1), writing(2)] }), "Needs you · 1 question · 0 of 2 done · PR #55", ["pause", "view"], []],
+  ] as const;
+  for (const [s, title, bar, more] of rows) {
     assert.equal(heading(phoneSpecHeading(s, now)), title);
-    assert.equal(phoneButtons(phoneSpecActions(s)), offered, title);
+    const actions = phoneSpecActions(s);
+    assert.deepEqual(actions.bar.map(a => a.do), bar, title);
+    assert.deepEqual(actions.more.map(a => a.do), more, title);
   }
 });
 

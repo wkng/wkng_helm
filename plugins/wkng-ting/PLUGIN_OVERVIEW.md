@@ -450,7 +450,7 @@ Keep the PR open until the spec is complete. A human marks it ready and merges i
 
 - `bb wkng-ting plan | run | status | stop | version`.
 - For each eligible issue (at most 3 at once, the rest queued): a fresh Claude Code thread implements
-  it test-first in its own worktree (from a remote branch, which Ting fetches with its
+  and verifies it in its own worktree (from a remote branch, which Ting fetches with its
   own token first, so local unpushed commits never reach a PR), a fresh Claude Code thread reviews it (up to 5
   rounds, bugs go back to the implementer), then a PR that closes the issue, or a
   `needs-human` label with a comment explaining why.
