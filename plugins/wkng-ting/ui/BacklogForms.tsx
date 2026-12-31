@@ -209,7 +209,7 @@ function LeaderField({ now, value, places, agreed, onAgree, onChange }: {
       <Picker value={value} places={places} onChange={onChange} />
       {moves && <FullAccess role="boss" value={value} places={places} onChange={onChange} />}
       {moves && <Confirm checked={agreed} onChange={onAgree}>
-        Start a new thread with {name} as {roleNames.boss}. The conversation doesn’t come along: the new Boss starts by reading the spec, its tickets and what has happened so far. Running tickets go on, and the old thread stays open for reading.
+        Start a new thread with {name} as {roleNames.boss}. The conversation doesn’t come along: the new Boss starts by reading the spec, its tickets and what has happened so far. Glossary and ADR changes that aren’t published stay in the old worktree. Running tickets go on, and the old thread stays open for reading.
       </Confirm>}
     </div>
   );

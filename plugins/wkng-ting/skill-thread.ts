@@ -32,7 +32,7 @@ export function takeOverPrompt(id: number) {
 
 First read bb wkng-ting show-plan: the spec, its tickets and what has happened so far. If it says that this is not a planning thread, wait ten seconds and run it again. Then tell me in a few sentences where the spec stands, and wait for me. Do not start, pause or change anything before I ask. Running tickets go on by themselves, and Ting reports their results here.
 
-This worktree can hold glossary or ADR changes that were agreed before and are not published yet. Leave them as they are, and mention them. Keep specs and tickets in Ting even if this repository uses another tracker. Never push or create issues directly. ${shellGuidance}`;
+This worktree is new. Glossary or ADR changes that were agreed before and are not published yet are only in the old thread's worktree. Mention that if the spec refers to them and show-plan has no docsPr. Keep specs and tickets in Ting even if this repository uses another tracker. Never push or create issues directly. ${shellGuidance}`;
 }
 
 /** Only tracker bindings belong here. The selected skill owns the conversation and approval steps. */

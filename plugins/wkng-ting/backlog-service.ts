@@ -1633,7 +1633,7 @@ ${spec.body}`),
       const old = await bb.sdk.threads.get({ threadId: thread });
       if (old.providerId === boss.providerId) return await changeModel(id, thread, boss);
       if (!newThread) throw Error("Another provider for the Boss needs a new thread, and the conversation does not come along. Confirm that first.");
-      await takeOver(id, thread, old, (await confirmed({ boss })).boss!);
+      await takeOver(id, thread, old.projectId, (await confirmed({ boss })).boss!);
     } finally {
       changing.delete(id);
     }
@@ -1648,20 +1648,16 @@ ${spec.body}`),
     bb.rpc.experimental_invalidate(draftTag({ threadId: thread }));
   }
   /** The old boss keeps the spec until the new thread is at work. */
-  async function takeOver(id: number, from: string, old: { projectId: string; environmentId: string | null }, boss: ModelChoice) {
-    const project = old.projectId;
-    const env = old.environmentId ? await bb.sdk.environments.get({ environmentId: old.environmentId }) : null;
-    // Agreed glossary and ADR changes can be only there. A boss with full access does not go there: the old one,
-    // which ran in a sandbox, could have left agent settings that the new provider would load.
-    const kept = env?.status === "ready" && !boss.fullAccess ? env : null;
-    const hostId = kept?.hostId ?? await hostOf(project);
+  async function takeOver(id: number, from: string, project: string, boss: ModelChoice) {
+    const hostId = await hostOf(project);
     const { works } = await chosenBoss(id, boss, { hostId, projectId: project }, DEFAULT_GRILL);
     const refuse = (error: unknown): never => {
       throw Error(`The new Boss did not start, so S-${id} keeps the one it has. ${error instanceof Error ? error.message : String(error)}`);
     };
     const { id: made } = await bb.sdk.threads.spawn({
       projectId: project, ...works, title: `Lead S-${id} · ${store.spec(id).title.slice(0, 60)}`, prompt: takeOverPrompt(id),
-      environment: kept ? { type: "reuse", environmentId: kept.id } : { type: "host", hostId, workspace: { type: "managed-worktree", baseBranch: { kind: "default" } } },
+      // Never the old worktree: hooks or plugins that the old boss left there would run outside its sandbox.
+      environment: { type: "host", hostId, workspace: { type: "managed-worktree", baseBranch: { kind: "default" } } },
     }).catch(refuse);
     const to = String(made);
     try {
