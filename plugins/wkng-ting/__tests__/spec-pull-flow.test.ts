@@ -3963,6 +3963,13 @@ test("a refusal ends when what it is about ends, also when the ticket itself sta
   assert.deepEqual([dropped.kind === "refused" && dropped.reason, await stillHolds(f, dropped, f.b)], ["This spec is dropped. Bring it back first", true]);
   await f.handlers.bringBack({ id: 1 });
   assert.equal(await stillHolds(f, dropped, f.b), false);
+
+  await f.editTicket(f.b, "New text");
+  const unapproved = await move(f, f.b, "Running");
+  assert.deepEqual([unapproved.kind === "refused" && unapproved.reason, await stillHolds(f, unapproved, f.b)], ["Approve it first", true]);
+  await f.approvePlan([f.b]);
+  assert.equal((await f.ticket(f.b)).state.line, line);
+  assert.equal(await stillHolds(f, unapproved, f.b), false);
 });
 
 test("a refusal holds for the ticket as it is now, until the ticket moves on", async t => {

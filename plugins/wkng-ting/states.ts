@@ -150,7 +150,7 @@ export function waitingLine(plan: Tickets, t: TicketFacts) {
 
 /** All that can keep a ticket from moving. Another value means that what Ting said about a move of it is out of date. */
 export function standing(plan: Omit<Tickets, "tickets"> & { approved: boolean; droppedAt?: string | null; pullRequests: Parameters<typeof canRequestChanges>[1]; tickets: (TicketFacts & { state: StateOfTicket })[] }, t: TicketFacts & { state: StateOfTicket }) {
-  return JSON.stringify([plan.approved, plan.droppedAt, t.revision, t.state.line, waitingLine(plan, t), canRequestChanges(plan, plan.pullRequests, t),
+  return JSON.stringify([plan.approved, plan.droppedAt, t.approved, t.running, t.revision, t.state.line, waitingLine(plan, t), canRequestChanges(plan, plan.pullRequests, t),
     plan.tickets.map(other => [other.id, other.state.column])]);
 }
 
