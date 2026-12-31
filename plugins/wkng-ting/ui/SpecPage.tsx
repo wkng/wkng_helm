@@ -5,6 +5,8 @@ import { rpcContract } from "../rpc";
 import { BoardLoading, ReadStatus } from "./Loading";
 import { useProject } from "./useProject";
 import { Overview } from "./Overview";
+import { Back, ForDesktop } from "./PageParts";
+import { usePhone } from "./phone";
 import { SharedBoard } from "./SharedBoard";
 import { SkillsPage } from "./SkillsPage";
 import { sharedView, PANEL_PATH, routePath, type Route } from "./route";
@@ -78,6 +80,7 @@ function SettingsPage({ project, onDone }: { project: Project; onDone?: () => vo
 
 function ProjectPage({ project, route }: { project: Project; route: Route & { project: string } }) {
   const navigate = useBbNavigate();
+  const phone = usePhone();
   // Share the sidebar read across spec changes, including when the sidebar is collapsed.
   const list = experimental_useRpcQuery({
     contract: rpcContract,
@@ -90,6 +93,7 @@ function ProjectPage({ project, route }: { project: Project; route: Route & { pr
 
   // With no tracker yet there are no specs to go back to: settings is the page until one is saved.
   if (!project.tracker || route.settings) {
+    if (phone) return <ForDesktop title="Project settings" back={<Back label="Specs" onClick={() => navigate.toPluginPanel(PANEL_PATH, { subPath: "" })} />} />;
     const skills = !!project.tracker && !!route.skills;
     return <>
       {/* Stays behind the skills page, so what is not saved yet is still there on the way back. */}

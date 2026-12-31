@@ -21,6 +21,7 @@ import { boardTag, draftTag, draftsTag, ghAccountsTag, rpcContract, slotsTag, tr
 import { IMPLEMENTER_EVENT_TYPES, applyEvent, interfaceReview, markResolved, publishedCommits, queuedRecord, readImplementerEvents, runLabel, type RunRecord, type RunTicket } from "./run-record.ts";
 import { readWorker, waitIdle } from "./worker-status.ts";
 import { evidenceService } from "./evidence.ts";
+import { sendable } from "./evidence-model.ts";
 import { publicationQueue } from "./publication.ts";
 import { createRunQueue, jobKey, type Job, type Target } from "./run-queue.ts";
 import { createRunStore } from "./run-store.ts";
@@ -635,7 +636,7 @@ export default async function plugin(bb: BbPluginApi) {
   bb.rpc.register(rpcContract, {
     ...shared.handlers,
     ...skillHandlers,
-    async evidence(key) { return evidence.inspect(await evidenceKey(key)); },
+    async evidence(key) { return sendable(await evidence.inspect(await evidenceKey(key))); },
     async captureEvidence(key) { return evidence.capture(await evidenceKey(key)); },
     async stopSpec({ threadId }) {
       if (!(await readDraft(threadId))?.markdown) throw new Error("No markdown spec for this thread");

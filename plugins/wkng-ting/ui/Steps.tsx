@@ -1,12 +1,12 @@
 // The five columns of a spec, with a card per ticket that can be dragged to another column.
 // Follows boards 2 and 7 of the Paper page "Ting board · all states".
 import { useBbNavigate } from "@get-bb/plugin-sdk/app";
-import { useEffect, useRef, useState, type PointerEvent } from "react";
+import { useEffect, useId, useRef, useState, type PointerEvent, type ReactNode } from "react";
 import { cn } from "@/lib/utils";
 import { columns, type Column } from "../states";
-import { focus, secondary, StateIcon } from "./Overview";
-import { cardLine, dropOf, type Drop, type Spec, type Ticket } from "./page";
-import { toneText } from "./PageParts";
+import { focus, focusInside, Glyph, secondary, StateIcon } from "./Overview";
+import { cardLine, dropOf, phoneSteps, withoutNumbers, type Drop, type Spec, type Ticket } from "./page";
+import { chevronRight, toneText } from "./PageParts";
 import { accentText } from "./ui";
 
 /** Why a ticket went back to where it was. `thread`: where the user can do something about it. `seen`: the `standing` it is about. */
@@ -115,5 +115,48 @@ function Card({ spec, t, now, drag, refusal, press, open }: { spec: Spec; t: Tic
       </button>
       {refusal?.thread && <button type="button" onClick={() => navigate.toThread(refusal.thread!)} className={cn("self-start rounded-sm px-4 text-[13px] leading-4.5 font-medium hover:underline", focus)}>Open thread</button>}
     </li>
+  );
+}
+
+/** The steps below each other, as on board 9. Moving a ticket is a button on its own page. */
+export function PhoneSteps({ spec, now, open }: { spec: Spec; now: Date; open(id: string): void }) {
+  return phoneSteps(spec).map(({ name, tickets, folded }) => (
+    <PhoneStep key={name} name={name} count={tickets.length} folded={folded}>
+      {tickets.map(t => {
+        const line = cardLine(spec, t, now);
+        return (
+          <li key={t.id}>
+            <button type="button" onClick={() => open(`T-${t.id}`)} className={cn("flex w-full items-center gap-3 border-t border-border-hairline py-[11px] text-left hover:bg-accent/50", focusInside)}>
+              <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+                <span className="text-[15px] leading-5.5 font-medium wrap-anywhere">{t.title}</span>
+                {line && <span className={cn("line-clamp-4 text-[13px] leading-4.5 wrap-anywhere", toneText[line.tone])}>
+                  {t.state.mark === "needs you" && <span className="sr-only">Needs you: </span>}{withoutNumbers(line.text)}
+                </span>}
+              </span>
+              <Glyph d={chevronRight} />
+            </button>
+          </li>
+        );
+      })}
+    </PhoneStep>
+  ));
+}
+
+function PhoneStep({ name, count, folded, children }: { name: Column; count: number; folded: boolean; children: ReactNode }) {
+  const [unfolded, setUnfolded] = useState(!folded);
+  const id = useId();
+  const title = <><StateIcon name={name} /><span className="font-semibold">{name}</span> <span className={secondary}>{count}</span></>;
+  const line = "flex items-center gap-2 text-[15px] leading-5.5";
+  return (
+    <section aria-labelledby={id}>
+      <h2 id={id} className="pb-2">
+        {folded ? (
+          <button type="button" aria-expanded={unfolded} onClick={() => setUnfolded(!unfolded)} className={cn(line, "rounded-sm", focus)}>
+            {title}<Glyph d={unfolded ? "M3.5 5.5L7 9l3.5-3.5" : chevronRight} />
+          </button>
+        ) : <span className={line}>{title}</span>}
+      </h2>
+      {unfolded && <ul>{children}</ul>}
+    </section>
   );
 }

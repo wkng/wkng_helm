@@ -1,7 +1,7 @@
 import { experimental_useRpcMutation, experimental_useRpcQuery, UrlLink, useBbNavigate } from "@get-bb/plugin-sdk/app";
 import { useEffect, useState } from "react";
 import { rpcContract } from "../rpc";
-import { publishEvidence } from "./approve";
+import { publishConfirmed } from "./approve";
 import { Button, SectionLabel } from "./ui";
 
 type Key = { project: string; spec: string; ticket: string };
@@ -29,7 +29,7 @@ export function EvidenceTab({ input }: { input: Key }) {
     setUnpublished(undefined);
     setPublishing(true);
     try {
-      const { failed } = await publishEvidence([{ ...input, digest }]);
+      const { failed } = await publishConfirmed([{ ...input, digest }]);
       setUnpublished(failed[0]?.reason);
     } catch (e) {
       setUnpublished(e instanceof Error ? e.message : String(e));

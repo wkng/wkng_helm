@@ -1,4 +1,5 @@
 // The code changes of a ticket and of a whole spec. Follows board 4 of the Paper page "Ting board · all states".
+// On a phone they can only be read.
 import { experimental_useRpcMutation, experimental_useRpcQuery, useBbNavigate } from "@get-bb/plugin-sdk/app";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { toast } from "sonner";
@@ -19,7 +20,8 @@ import { gitContract } from "./git-contract";
 import { Delayed } from "./Loading";
 import { focus, focusInside, Glyph, secondary } from "./Overview";
 import { specCodeActions, threadToAsk, ticketCodeActions, type Action, type Spec, type Ticket } from "./page";
-import { ActionButton, Back, buttonLook, PageHeader } from "./PageParts";
+import { ActionButton, Back, buttonLook, PageHeader, PhoneFrame, PhoneHeader } from "./PageParts";
+import { usePhone } from "./phone";
 import { PANEL_PATH } from "./route";
 import { sharedPath } from "./shared";
 
@@ -180,6 +182,12 @@ function TextButton({ onClick, children }: { onClick(): void; children: ReactNod
 const frame = "flex flex-col px-4 pt-6 pb-12 @min-[1000px]:px-10 @min-[1000px]:pt-7";
 
 function Plain({ back, actions, alert, sub, children }: Page & { sub?: string; children?: ReactNode }) {
+  if (usePhone()) return (
+    <PhoneFrame bar={actions.length > 0 && <Buttons actions={actions} />}>
+      <PhoneHeader back={back} title="Code changes" sub={sub} alert={alert} />
+      {children}
+    </PhoneFrame>
+  );
   return (
     <div className="@container h-full overflow-y-auto">
       <div className={cn(frame, "gap-8")}>
@@ -259,49 +267,62 @@ function CodeReview<F extends ReviewFile>({ back, actions, alert, compare, optio
   const roots = useMemo(() => changesTree(groups), [groups]);
   const ordered = useMemo(() => filesInTreeOrder(roots), [roots]);
   const review = useDiffReview({ ordered, viewedIds, setViewed, headerPx: HEADER_PX });
-  const wide = useWide(review.root);
+  const roomy = useWide(review.root);
+  const phone = usePhone();
+  const wide = roomy && !phone;
   const noted = useMemo(() => new Set(notes?.keys()), [notes]);
   const view: View = wide ? options.view : "unified";
   const viewed = <p className={cn("text-[13px] leading-4.5", secondary)}>{review.viewedCount} of {ordered.length} viewed</p>;
   const textButton = cn("shrink-0 rounded-sm text-[13px] leading-4.5 hover:text-foreground disabled:opacity-50", focus);
+  const code = <>
+      <div role="toolbar" aria-label="Diff" className="flex min-h-8.5 shrink-0 flex-wrap items-center gap-x-5 gap-y-2">
+        {compare ?? viewed}
+        <span className="flex-1" />
+        {compare && viewed}
+        <button type="button" onClick={() => review.goToUnviewed(1)} disabled={review.viewedCount === ordered.length} title="Next file you haven’t viewed (N, Shift+N for the previous one)" className={cn(textButton, "text-foreground")}>Next unviewed</button>
+        <button type="button" onClick={() => setOptions({ ignoreWhitespace: !options.ignoreWhitespace })} className={cn(textButton, secondary)}>{options.ignoreWhitespace ? "Show whitespace" : "Hide whitespace"}</button>
+        {wide && (
+          <div role="group" aria-label="Layout" className="flex h-8.5 shrink-0 rounded-sm bg-popover p-[3px]">
+            {(["unified", "split"] as const).map(id => (
+              <button key={id} type="button" aria-pressed={options.view === id} onClick={() => setOptions({ view: id })}
+                className={cn("h-7 rounded-[6px] px-3 text-[13px] leading-4.5", focus, options.view === id ? "bg-[var(--ting-control-active,var(--background))] font-medium text-foreground" : cn(secondary, "hover:text-foreground"))}>
+                {id === "unified" ? "Unified" : "Split"}
+              </button>
+            ))}
+          </div>
+        )}
+      </div>
+      <div className="flex flex-col gap-5 @min-[1000px]:min-h-0 @min-[1000px]:flex-1 @min-[1000px]:flex-row @min-[1000px]:gap-8">
+        <ChangesTree groups={groups} roots={roots} activeId={review.activeId} viewedIds={viewedIds} noted={noted} onNavigate={review.navigateToFile} onToggleViewed={review.onToggleViewed} />
+        <div ref={wide ? review.setScroller : undefined} tabIndex={-1} data-testid="code-scroller" className={cn("min-w-0 outline-none", wide && "relative flex-1 overflow-y-auto")}>
+          <div className="flex flex-col gap-4 @min-[1000px]:pb-10">
+            {ordered.map(file => {
+              const id = fileId(file);
+              return (
+                <FileCard key={id} file={file} near={review.nearIds.has(id)} collapsed={review.isCollapsed(id)} viewed={viewedIds.has(id)}
+                  onToggleCollapsed={review.onToggleCollapsed} onToggleViewed={review.onToggleViewed}>
+                  {() => body(file, patches => <Body file={file} patches={patches} notes={notes?.get(id) ?? NO_NOTES} view={view} askAt={wide ? askAt : undefined} />, review.onBodySettled)}
+                </FileCard>
+              );
+            })}
+          </div>
+        </div>
+      </div>
+  </>;
+  if (phone) return (
+    <div ref={review.setRoot} data-testid="code-changes" className="h-full">
+      <PhoneFrame scroller={review.setScroller} bar={actions.length > 0 && <Buttons actions={actions} />}>
+        <PhoneHeader back={back} title="Code changes" sub={line(ordered)} alert={alert} />
+        {code}
+      </PhoneFrame>
+    </div>
+  );
   return (
     <div ref={review.setRoot} onKeyDown={review.onKeyDown} data-testid="code-changes" className="@container h-full">
       <div ref={wide ? undefined : review.setScroller} className={cn("relative h-full", wide ? "overflow-hidden" : "overflow-y-auto")}>
         <div className={cn(frame, "gap-5 @min-[1000px]:h-full @min-[1000px]:pb-0")}>
           <PageHeader back={back} title="Code changes" sub={line(ordered)} alert={alert} actions={actions.length > 0 && <Buttons actions={actions} />} />
-          <div role="toolbar" aria-label="Diff" className="flex min-h-8.5 shrink-0 flex-wrap items-center gap-x-5 gap-y-2">
-            {compare ?? viewed}
-            <span className="flex-1" />
-            {compare && viewed}
-            <button type="button" onClick={() => review.goToUnviewed(1)} disabled={review.viewedCount === ordered.length} title="Next file you haven’t viewed (N, Shift+N for the previous one)" className={cn(textButton, "text-foreground")}>Next unviewed</button>
-            <button type="button" onClick={() => setOptions({ ignoreWhitespace: !options.ignoreWhitespace })} className={cn(textButton, secondary)}>{options.ignoreWhitespace ? "Show whitespace" : "Hide whitespace"}</button>
-            {wide && (
-              <div role="group" aria-label="Layout" className="flex h-8.5 shrink-0 rounded-sm bg-popover p-[3px]">
-                {(["unified", "split"] as const).map(id => (
-                  <button key={id} type="button" aria-pressed={options.view === id} onClick={() => setOptions({ view: id })}
-                    className={cn("h-7 rounded-[6px] px-3 text-[13px] leading-4.5", focus, options.view === id ? "bg-[var(--ting-control-active,var(--background))] font-medium text-foreground" : cn(secondary, "hover:text-foreground"))}>
-                    {id === "unified" ? "Unified" : "Split"}
-                  </button>
-                ))}
-              </div>
-            )}
-          </div>
-          <div className="flex flex-col gap-5 @min-[1000px]:min-h-0 @min-[1000px]:flex-1 @min-[1000px]:flex-row @min-[1000px]:gap-8">
-            <ChangesTree groups={groups} roots={roots} activeId={review.activeId} viewedIds={viewedIds} noted={noted} onNavigate={review.navigateToFile} onToggleViewed={review.onToggleViewed} />
-            <div ref={wide ? review.setScroller : undefined} tabIndex={-1} data-testid="code-scroller" className={cn("min-w-0 outline-none", wide && "relative flex-1 overflow-y-auto")}>
-              <div className="flex flex-col gap-4 @min-[1000px]:pb-10">
-                {ordered.map(file => {
-                  const id = fileId(file);
-                  return (
-                    <FileCard key={id} file={file} near={review.nearIds.has(id)} collapsed={review.isCollapsed(id)} viewed={viewedIds.has(id)}
-                      onToggleCollapsed={review.onToggleCollapsed} onToggleViewed={review.onToggleViewed}>
-                      {() => body(file, patches => <Body file={file} patches={patches} notes={notes?.get(id) ?? NO_NOTES} view={view} askAt={wide ? askAt : undefined} />, review.onBodySettled)}
-                    </FileCard>
-                  );
-                })}
-              </div>
-            </div>
-          </div>
+          {code}
         </div>
       </div>
     </div>

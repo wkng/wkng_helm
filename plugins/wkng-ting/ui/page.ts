@@ -21,7 +21,7 @@ export type Action = { label: string; primary?: true } & (
   | { do: "plan" | "run" | "resume" | "retry" | "pause" | "stop" | "accept" | "finalReview" | "bringBack" | "acceptSuggestion" | "declineSuggestion" | "readReview" | "edit" | "continue" | "startAnyway" | "changes" | "fixComments" }
   | { do: "approve"; tickets: number[] }
   | { do: "reReview"; ticket: number }
-  | { do: "markReady" }
+  | { do: "markReady" | "answer" | "requestChanges" }
   | { do: "thread"; thread: string }
   | { do: "link"; url: string }
   | { do: "code" | "evidence" }
@@ -111,6 +111,15 @@ export function tokensLeft(starting: Ticket[]): { text: string; tone: Tone } | n
   if (!known.length) return null;
   const least = known.reduce((a, b) => b.left < a.left ? b : a);
   return { text: `${least.left}% tokens left`, tone: isLow(least) ? "warning" : "secondary" };
+}
+
+/** The same with when that is over, for where there is room for it. */
+export function tokensLeftUntil(starting: Ticket[], now: Date) {
+  const left = tokensLeft(starting);
+  if (!left) return null;
+  const { resetsAt } = starting.flatMap(t => t.tokens ?? []).reduce((a, b) => b.left < a.left ? b : a);
+  const reset = resetsAt && resetTime(resetsAt, now);
+  return reset ? { ...left, text: `${left.text} until ${reset.time}` } : left;
 }
 
 export type LowQuestion = { title: string; text: string; wait: string };
@@ -220,10 +229,11 @@ export function specActions(spec: Spec): Action[] {
   }
 }
 
-/** What Ting has checked about pull requests that can be merged. */
-function verified(spec: Spec, pulls: Pull[]) {
+/** What Ting has checked about a spec that can be merged. */
+export function verified(spec: Spec) {
+  const pulls = openPulls(spec);
   const total = pulls.every(p => p.total !== null) ? pulls.reduce((sum, p) => sum + p.total!, 0) : 0;
-  return [spec.finalReview?.passed && "Final review passed.", total > 0 && (total === 1 ? "The check passes." : `All ${total} checks pass.`), "No conflicts."].filter(Boolean).join(" ");
+  return [spec.finalReview?.passed && "Final review passed", total > 0 && (total === 1 ? "The check passes" : `All ${total} checks pass`), "No conflicts"].filter((s): s is string => !!s);
 }
 
 function pullBanner(p: Pull, fixing: boolean): Banner {
@@ -276,7 +286,7 @@ export function specBanner(spec: Spec, now: Date): Banner | null {
     case "Waiting for tokens": return { title: line, text: "Running tickets finish. No new ones start until your limit resets." };
     case "Ready to merge": {
       const n = spec.unpublishedEvidence.length;
-      return { title: verified(spec, openPulls(spec)), tone: "success",
+      return { title: verified(spec).map(line => `${line}.`).join(" "), tone: "success",
         ...(n > 0 && { text: `Evidence for ${count(n, "ticket")} isn’t published yet.`, action: { do: "evidence", label: "Look through and publish" } }) };
     }
     case "Merged": return spec.suggestion && { title: `Reviews found the same bug ${spec.suggestion.times} times`, text: spec.suggestion.what,
@@ -502,6 +512,15 @@ export function evidenceRows(spec: Spec, { tickets }: SpecEvidence, failed: Read
 /** The rows that Publish takes: all that can be published, except those the user left out. */
 export const chosenEvidence = (rows: EvidenceRow[], leftOut: ReadonlySet<number>) => rows.filter(r => r.ready && !leftOut.has(r.ticket));
 
+/** What the user is asked about before all of it is published. Other choices, or newer files, are another question. */
+export const evidenceAsked = (chosen: EvidenceRow[]) => JSON.stringify(chosen.map(r => [r.ticket, r.digest]));
+
+/** Where the evidence of these tickets goes when the user publishes it. */
+export function chosenGoesTo(chosen: EvidenceRow[]) {
+  const pulls = [...new Set(chosen.map(r => `PR #${r.pr} in ${r.repo}`))];
+  return `Everything in the evidence of ${count(chosen.length, "ticket")} goes to ${inWords(pulls)}. Ting can’t spot private data for you.`;
+}
+
 export function specEvidenceHeading(rows: EvidenceRow[], chosen: number): Heading {
   const pulls = [...new Set(rows.flatMap(r => r.pr ? [`#${r.pr}`] : []))];
   const pull = pulls.length ? [`${pulls.length > 1 ? "PRs" : "PR"} ${inWords(pulls)}`] : [];
@@ -518,3 +537,59 @@ export function evidenceFooter(nothing: number, listed: number) {
 
 /** The state of a ticket's evidence on the ticket's own page. */
 export const evidenceLabel = (e: Evidence) => e.status === "empty" ? { label: "Nothing to show", tone: "secondary" as const } : evidenceState[e.status];
+
+// On a phone. Follows board 9.
+
+/** A line without the number of a ticket whose title it has too. */
+export const withoutNumbers = (line: string) => line.replace(/T-\d+ (?=“)/g, "");
+
+/** The buttons at the bottom of the page, and those that are in the "⋯" menu for lack of room. */
+export type PhoneActions = { bar: Action[]; more: Action[] };
+function forPhone(actions: Action[]): PhoneActions {
+  const main = [...actions].reverse().find(a => a.primary) ?? actions.at(-1);
+  const bar = [...new Set([actions[0], main])].filter(a => !!a);
+  return { bar, more: actions.filter(a => !bar.includes(a)) };
+}
+
+/** Editing is for desktop, code changes have a row of their own, and a question is answered on its ticket's page. */
+export function phoneSpecActions(spec: Spec): PhoneActions {
+  const asking = spec.tickets.find(t => asks(t) && t.run?.thread);
+  return forPhone(specActions(spec).filter(a => a.do !== "edit" && a.do !== "code").map(a =>
+    asking && a.do === "thread" && a.thread === asking.run!.thread ? { do: "view", label: a.label, ticket: asking.id, view: null, ...(a.primary && { primary: true }) } : a));
+}
+
+/** `canRequest`: the ticket can be sent back. */
+export function phoneTicketActions(spec: Spec, t: Ticket, canRequest: boolean): PhoneActions {
+  const thread = openThread(t.run?.thread);
+  if (canRequest) return { bar: [...thread, { do: "requestChanges", label: "Request changes" }], more: ticketActions(spec, t).filter(a => a.do !== "thread") };
+  if (canAnswer(spec, t)) return { bar: [...thread, { do: "answer", label: "Answer", primary: true }], more: [] };
+  return forPhone(ticketActions(spec, t).filter(a => a.do !== "edit"));
+}
+
+/** Whether an answer from the ticket's page lets it go on. A text that changed has to be approved first. */
+export const canAnswer = (spec: Spec, t: Ticket) => !!asks(t) && !!t.run?.thread && !reworded(spec, t) && spec.state.state !== "Dropped";
+
+/** A spec's line in the list: the question itself, and what was checked before it could be merged. */
+export function phoneSpecLine(spec: Spec, line: string) {
+  const asked = spec.tickets.flatMap(t => asks(t) ?? []);
+  const [pull, ...others] = openPulls(spec);
+  if (spec.state.state === "Needs you" && asked.length === 1) return asked[0]!.text;
+  if (spec.state.state === "Ready to merge" && pull && !others.length) return `All checks pass · PR #${pull.number}`;
+  return withoutNumbers(line);
+}
+
+export function phoneSpecHeading(spec: Spec, now: Date): Heading {
+  const { details: [, ...details], ...heading } = specHeading(spec, now);
+  return { ...heading, details: spec.state.state === "Ready to merge" ? details.filter(d => !d.startsWith("PR")) : details };
+}
+export function phoneTicketHeading(spec: Spec, t: Ticket, now: Date): Heading {
+  const heading = ticketHeading(spec, t, now);
+  return asks(t) ? { ...heading, details: [`T-${t.id}`] } : heading;
+}
+
+const phoneOrder: Column[] = ["Running", "Review", "Ready", "To do", "Done"];
+/** The steps that have tickets, with what goes on now first. */
+export const phoneSteps = (spec: Spec) => phoneOrder.flatMap(name => {
+  const tickets = spec.tickets.filter(t => t.state.column === name);
+  return tickets.length ? [{ name, tickets, folded: name === "Done" }] : [];
+});

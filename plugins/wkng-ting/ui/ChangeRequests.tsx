@@ -1,6 +1,6 @@
 // Sending finished work back: with a note on a ticket, or with comments from GitHub on a spec.
 // Follows board 7 of the Paper page "Ting board · all states".
-import { useEffect, useState } from "react";
+import { useEffect, useState, type ChangeEvent } from "react";
 import { cn } from "@/lib/utils";
 import type { Comments } from "../backlog-service";
 import { isPaused } from "../states";
@@ -8,20 +8,43 @@ import { githubComments } from "./approve";
 import { focus, secondary } from "./Overview";
 import { chosenComments, commentedPull, fixText, requestedPull, type Spec } from "./page";
 import { buttonLook } from "./PageParts";
+import { usePhone } from "./phone";
+
+/** What the user types in on a phone. Below 16px, iOS zooms the page in. */
+const phoneBox = "min-h-30 w-full resize-none rounded-lg border border-input bg-popover p-3.5 text-[16px] leading-5.5 outline-none [field-sizing:content] focus-visible:border-ring";
+
+/** Its button is at the bottom of the page, with `form="answer"`. */
+export function AnswerBox({ send }: { send(answer: string): void }) {
+  const [answer, setAnswer] = useState("");
+  return (
+    <form id="answer" onSubmit={e => { e.preventDefault(); if (answer.trim()) send(answer.trim()); }}>
+      <textarea aria-label="Your answer" required maxLength={10_000} value={answer} onChange={e => setAnswer(e.target.value)} className={phoneBox} />
+    </form>
+  );
+}
 
 export function RequestChanges({ spec, busy, cancel, send }: { spec: Spec; busy: boolean; cancel(): void; send(note: string): void }) {
   const [note, setNote] = useState("");
+  const next = isPaused({ tickets: spec.tickets, session: spec.manager }) ? "Goes back to Ready. It starts when you resume the spec." : "Goes back to Running, then gets reviewed again.";
+  const field = { autoFocus: true, required: true, maxLength: 10_000, value: note, onChange: (e: ChangeEvent<HTMLTextAreaElement>) => setNote(e.target.value) };
+  // The buttons are at the bottom of the page.
+  if (usePhone()) return (
+    <form id="request-changes" onSubmit={e => { e.preventDefault(); if (note.trim()) send(note); }} className="flex flex-col gap-2.5">
+      <label className="flex flex-col gap-2.5 text-[15px] leading-5.5 font-semibold">What should change?<textarea {...field} className={cn(phoneBox, "font-normal")} /></label>
+      <p className={cn("text-[13px] leading-4.5", secondary)}>{next}</p>
+    </form>
+  );
   return (
     <form onSubmit={e => { e.preventDefault(); send(note); }}
       className="flex flex-col gap-4 rounded-[14px] border border-input bg-popover p-4.5 has-[textarea:focus-visible]:border-ring">
       <label className="flex flex-col gap-4 text-[14px] leading-5 font-semibold">
         What should change?
-        <textarea autoFocus required maxLength={10_000} value={note} onChange={e => setNote(e.target.value)}
+        <textarea {...field}
           className="min-h-16.5 w-full resize-none bg-transparent text-[14px] leading-5.5 font-normal outline-none [field-sizing:content]" />
       </label>
       <div className="flex flex-wrap items-center justify-between gap-2.5">
         <p className={cn("text-[13px] leading-4.5", secondary)}>
-          {isPaused({ tickets: spec.tickets, session: spec.manager }) ? "Goes back to Ready. It starts when you resume the spec." : "Goes back to Running, then gets reviewed again."}
+          {next}
         </p>
         <div className="flex items-center gap-2.5">
           <button type="button" onClick={cancel} className={buttonLook()}>Cancel</button>

@@ -5,11 +5,13 @@ import { rpcContract } from "../rpc";
 import { datedLine, dayOf, groupSpecs, progressOf, specGroups, type Column, type Mark, type SpecGroup, type SpecState } from "../states";
 import { lastProject } from "./last-project";
 import { Delayed } from "./Loading";
+import { phoneSpecLine } from "./page";
+import { usePhone } from "./phone";
 import { PANEL_PATH } from "./route";
 import { homeProject, projectPlans, searchBacklog, sharedPath } from "./shared";
 import { accentText } from "./ui";
 
-// The page follows the Paper boards "1", "1b" and "8" of "Ting board · all states".
+// The page follows the Paper boards "1", "1b" and "8", and "9" on a phone, of "Ting board · all states".
 
 type Projects = PluginRpcResult<typeof rpcContract.projects>;
 type Spec = PluginRpcResult<typeof rpcContract.backlog>[number];
@@ -22,17 +24,19 @@ export const control = "bg-[var(--ting-control,var(--secondary))]";
 export const focus = "outline-none focus-visible:ring-2 focus-visible:ring-ring";
 export const focusInside = "outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring";
 const row = "flex w-full items-center border-t border-border-hairline text-left";
-const specRow = cn(row, "min-h-12 gap-3 py-[11px] @min-[1000px]:gap-6 @min-[1000px]:py-1 @min-[1000px]:pl-6");
+const specRow = cn(row, "min-h-12 max-md:min-h-0 gap-3 py-[11px] @min-[1000px]:gap-6 @min-[1000px]:py-1 @min-[1000px]:pl-6");
 /** How many finished specs show before "Show more". */
 const SHOWN = { list: 5, board: 2 };
 
 export function Overview() {
   const navigate = useBbNavigate();
+  const phone = usePhone();
   const backlog = experimental_useRpcQuery({ contract: rpcContract, method: "backlog", input: null });
   const { data: projects, error: projectsError, refetch: refetchProjects } = experimental_useRpcQuery({ contract: rpcContract, method: "projects", input: null });
-  const [view, setView] = useState<View>(() => (localStorage.getItem(VIEW_KEY) === "board" ? "board" : "list"));
+  const [chosenView, setView] = useState<View>(() => (localStorage.getItem(VIEW_KEY) === "board" ? "board" : "list"));
   const [filter, setFilter] = useState("");
   const [query, setQuery] = useState("");
+  const view = phone ? "list" : chosenView;
   const error = backlog.error ?? projectsError;
   const specs = backlog.data;
 
@@ -80,7 +84,7 @@ export function Overview() {
     </div>
   );
   if (!specs || !projects) return (
-    <Page header={<>{toggle}{newSpec}</>}>
+    <Page header={!phone && <>{toggle}{newSpec}</>}>
       <Delayed>{view === "list" ? <ListLoading /> : <BoardLoading />}</Delayed>
     </Page>
   );
@@ -88,7 +92,8 @@ export function Overview() {
   const visible = projectPlans(specs, filter, !filter) as Spec[];
   const shared = { projects, open };
   return (
-    <Page header={
+    // On a phone, search and a new spec are in bb's sidebar.
+    <Page header={!phone &&
       <>
         <label className={cn("flex w-full items-center gap-2 rounded-md px-3 py-[9px] focus-within:ring-2 focus-within:ring-ring @min-[1000px]:w-65", control)}>
           <Glyph d="M6.2 10.2a4 4 0 1 0 0-8 4 4 0 0 0 0 8M9.2 9.2L12 12" />
@@ -121,9 +126,9 @@ export function Overview() {
 function Page({ header, children }: { header?: ReactNode; children: ReactNode }) {
   return (
     <div className="@container h-full overflow-y-auto">
-      <div className="flex min-h-full flex-col gap-8 px-4 pt-6 pb-12 @min-[1000px]:px-10 @min-[1000px]:pt-12">
+      <div className="flex min-h-full flex-col gap-8 px-4 pt-6 pb-12 max-md:gap-5.5 max-md:px-5 max-md:pt-2 @min-[1000px]:px-10 @min-[1000px]:pt-12">
         <header className="flex flex-wrap items-center gap-2.5 @min-[1000px]:h-9.5 @min-[1000px]:flex-nowrap">
-          <h1 className="grow basis-full text-[32px] leading-9.5 font-semibold tracking-[-0.028em] text-[var(--ting-text-strong,var(--foreground))] @min-[1000px]:basis-auto">Specs</h1>
+          <h1 className="grow basis-full text-[32px] leading-9.5 font-semibold tracking-[-0.028em] text-[var(--ting-text-strong,var(--foreground))] max-md:text-[26px] max-md:leading-8 max-md:tracking-[-0.024em] @min-[1000px]:basis-auto">Specs</h1>
           {header}
         </header>
         {children}
@@ -145,22 +150,24 @@ function Message({ title, text, alert, children }: { title: string; text: string
 }
 
 function List({ specs, projects, open }: { specs: Spec[]; projects: Projects; open: Open }) {
+  const phone = usePhone();
   return (
-    <div className="flex flex-col gap-7">
-      {groupSpecs(specs).map(g => <ListGroup key={g.group} {...g} projects={projects} open={open} />)}
+    <div className="flex flex-col gap-7 max-md:gap-5.5">
+      {groupSpecs(specs).map(g => <ListGroup key={g.group} {...g} closed={g.folded || (phone && g.group === "To do")} projects={projects} open={open} />)}
     </div>
   );
 }
 
-function ListGroup({ group, folded, specs, projects, open }: ReturnType<typeof groupSpecs<Spec>>[number] & { projects: Projects; open: Open }) {
-  const [unfolded, setUnfolded] = useState(!folded);
+/** `closed`: the user has to open the group. */
+function ListGroup({ group, folded, closed, specs, projects, open }: ReturnType<typeof groupSpecs<Spec>>[number] & { closed: boolean; projects: Projects; open: Open }) {
+  const [unfolded, setUnfolded] = useState(!closed);
   const id = useId();
   const title = <><StateIcon name={group} /><span className="font-semibold">{group}</span> <span className={secondary}>{specs.length}</span></>;
-  const line = "flex items-center gap-2 text-sm leading-5";
+  const line = "flex items-center gap-2 text-sm leading-5 max-md:text-[15px] max-md:leading-5.5";
   return (
     <section aria-labelledby={id}>
-      <h2 id={id} className="pb-2.5">
-        {folded ? (
+      <h2 id={id} className={cn("pb-2.5", unfolded ? "max-md:pb-2" : "max-md:pb-0")}>
+        {closed ? (
           <button type="button" aria-expanded={unfolded} onClick={() => setUnfolded(!unfolded)} className={cn(line, "rounded-sm", focus)}>
             {title}
             <Glyph d={unfolded ? "M3.5 5.5L7 9l3.5-3.5" : "M5.5 3.5L9 7l-3.5 3.5"} />
@@ -222,11 +229,14 @@ const lineTone: Record<SpecState, string> = {
 };
 
 /** The number comes first, in the quiet color of the rest of the row. */
-function StateLine({ spec: { id, state: s, pullRequests }, className }: { spec: Spec; className?: string }) {
+function StateLine({ spec, className }: { spec: Spec; className?: string }) {
+  const { id, state: s, pullRequests } = spec;
+  const phone = usePhone();
+  const line = datedLine(s, new Date());
   const leftOpen = s.state === "Dropped" && pullRequests.some(p => p.state === "open");
   return (
     <span className={cn("line-clamp-2 min-w-0 flex-1 text-[13px] leading-4.5 break-words", secondary, className)}>
-      <span className="whitespace-nowrap">S-{id}</span>{" · "}<span className={leftOpen ? "text-warning" : lineTone[s.state]}><span className="sr-only">{s.state}: </span>{datedLine(s, new Date())}</span>
+      {!phone && <><span className="whitespace-nowrap">S-{id}</span>{" · "}</>}<span className={leftOpen ? "text-warning" : lineTone[s.state]}><span className="sr-only">{s.state}: </span>{phone ? phoneSpecLine(spec, line) : line}</span>
     </span>
   );
 }

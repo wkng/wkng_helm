@@ -5,7 +5,7 @@ import { approvedSpecialists, resolveSpecialists, selectionGuidance, specialistN
 import { changedSince, specManager, type Headline, type Plan as ManagedPlan } from "./spec-manager.ts";
 import { approval, bugSources, canSync, createBacklog, inRepository, isMerged, migrations, runId, severities, type ChangeRequest, type PullChecks, type StoredTicket, type TicketRequest } from "./backlog.ts";
 import { readChecks } from "./checks.ts";
-import { evidenceChoice, type Evidence, type EvidenceResult, type SpecEvidence } from "./evidence-model.ts";
+import { evidenceChoice, evidenceConfirmed, sendable, type Evidence, type EvidenceResult, type SpecEvidence } from "./evidence-model.ts";
 import { asks, canRequestChanges, isFix, isMergedSpec, isPaused, mergeHeldBy, pullForUser, pullNeedsUser, pullsToFix, specState, standing, ticketForUser, ticketState, finalReviewerLine, waitingLine, workerLine, type Column, type PullFact, type SpecFacts } from "./states.ts";
 import { createFinalReviews, type FinalReviewer } from "./final-review.ts";
 import { openSpecPull, readSpecPull, openPlanningDraft } from "./shared-pr.ts";
@@ -1217,10 +1217,12 @@ export function backlogService(bb: BbPluginApi, ops: {
   /** Publishes what the user chose, one ticket at a time. What fails is left as it was, so it can be tried again. */
   bb.http.route("POST", "/publish-evidence", async c => {
     if (!c.req.header("origin")) return Response.json({ error: "Only the Ting page can publish evidence." }, { status: 403 });
-    const input = evidenceChoice.safeParse(await c.req.json().catch(() => null));
+    const body: unknown = await c.req.json().catch(() => null);
+    if (!evidenceConfirmed.safeParse(body).success) return Response.json({ error: "Confirm first that the evidence only shows made-up data." }, { status: 400 });
+    const input = z.object({ evidence: evidenceChoice }).safeParse(body);
     if (!input.success) return Response.json({ error: "Name the evidence to publish." }, { status: 400 });
     const result: EvidenceResult = { failed: [] };
-    for (const { digest, ...ticket } of input.data) {
+    for (const { digest, ...ticket } of input.data.evidence) {
       try {
         await ops.evidence.publish(ticket, digest);
       } catch (error) {
@@ -1238,7 +1240,7 @@ export function backlogService(bb: BbPluginApi, ops: {
       if (!project) return [];
       const { status, message, preview, pr, repo, url } = await ops.evidence.inspect({ project, ...runId(t) })
         .catch((error: unknown): Evidence => ({ mode: "automatic", status: "error", message: error instanceof Error ? error.message : String(error) }));
-      return status === "off" || status === "empty" ? [] : [{ ticket: t.id, project, status, message, pr, repo, url, digest: preview?.digest ?? null }];
+      return status === "off" || status === "empty" ? [] : [sendable({ ticket: t.id, project, status, message, pr, repo, url, digest: preview?.digest ?? null })];
     }));
     return { tickets: tickets.flat(), nothing: tickets.filter(t => !t.length).length };
   }

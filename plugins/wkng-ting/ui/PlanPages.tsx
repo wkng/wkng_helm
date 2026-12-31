@@ -66,16 +66,16 @@ function Lines({ title, lines }: { title: string; lines: string[] }) {
 }
 
 /** The tickets that wait until the user continues with the changed text. */
-export function TicketsLeft({ spec, openTicket, add }: { spec: Spec; openTicket(id: string): void; add(): void }) {
+export function TicketsLeft({ spec, openTicket, add }: { spec: Spec; openTicket(id: string): void; /** Null where tickets can't be written. */ add: (() => void) | null }) {
   const note = (t: Ticket) => t.state.mark === "needs you" ? "Needs you" : t.state.mark === "stopped" ? "Stopped" : t.state.column;
   return (
     <section className="flex max-w-215 flex-col">
       <h2 className={cn("pb-3.5", heading)}>Tickets that still have to run</h2>
       <ul>
         {spec.tickets.filter(t => !t.running && t.status !== "done").map(t => <TicketRow key={t.id} spec={spec} t={t} note={note(t)} open={openTicket} />)}
-        <li>
+        {add && <li>
           <button type="button" onClick={add} className={cn("flex min-h-12 w-full items-center border-t border-border-hairline text-left text-[14px] leading-5 font-medium hover:text-foreground", secondary, focusInside)}>Add a ticket</button>
-        </li>
+        </li>}
       </ul>
     </section>
   );

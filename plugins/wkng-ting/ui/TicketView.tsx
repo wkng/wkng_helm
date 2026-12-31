@@ -1,17 +1,18 @@
-// The page of a ticket. Follows board 3 of the Paper page "Ting board · all states".
-import { experimental_useRpcQuery, Markdown, useBbNavigate } from "@get-bb/plugin-sdk/app";
+// The page of a ticket. Follows boards 3 and 9 of the Paper page "Ting board · all states".
+import { experimental_useRpcQuery, Markdown, useBbNavigate, useSdk } from "@get-bb/plugin-sdk/app";
 import { useRef, useState, type ReactNode } from "react";
 import { cn } from "@/lib/utils";
 import { ticketSections } from "../board";
 import { rpcContract } from "../rpc";
-import { canRequestChanges, startable, type Column } from "../states";
+import { asks, canRequestChanges, startable, type Column } from "../states";
 import { DeleteDialog, TicketForm, type Projects } from "./BacklogForms";
-import { RequestChanges } from "./ChangeRequests";
+import { AnswerBox, RequestChanges } from "./ChangeRequests";
 import { TicketCode } from "./CodeChanges";
 import { TicketEvidence } from "./EvidencePages";
-import { focus, focusInside, Glyph, secondary } from "./Overview";
-import { evidenceLabel, lowQuestion, ticketCanWait, ticked, ticketActions, ticketEvents, ticketFiles, ticketHeading, ticketReason, type Action, type Spec, type Ticket } from "./page";
-import { ActionButton, AskLow, Back, buttonLook, chevronRight, MoreMenu, PageFrame, toneText, useReturnFocus, type MenuItem } from "./PageParts";
+import { focus, Glyph, secondary } from "./Overview";
+import { canAnswer, evidenceLabel, lowQuestion, phoneTicketActions, phoneTicketHeading, ticketCanWait, ticked, ticketActions, ticketEvents, ticketFiles, ticketHeading, ticketReason, type Action, type Spec, type Ticket } from "./page";
+import { ActionButton, AskLow, Back, buttonLook, CheckMark, chevronRight, LinkRow, menuItems, MoreMenu, onDesktop, PageFrame, toneText, useReturnFocus, type MenuItem } from "./PageParts";
+import { usePhone } from "./phone";
 import { PANEL_PATH, type TicketView as View } from "./route";
 import { effortText } from "./run";
 import { ReviewTab, RunTab, useRun } from "./RunTabs";
@@ -48,11 +49,16 @@ export function TicketView({ id, view, ...page }: Props & { id: string; view: Vi
 function TicketPage({ spec, project, projects, alert, t, requesting, toSpec, toView }: Props & { t: Ticket; requesting: boolean; toSpec(): void; toView(view: View | null): void }) {
   const navigate = useBbNavigate();
   const now = useNow();
+  const phone = usePhone();
   const work = useWork(spec);
   const [open, setOpen] = useState<"edit" | "delete" | null>(null);
   const [asking, setAsking] = useState(false);
   const [refusal, setRefusal] = useRefusal(spec);
   const more = useRef<HTMLButtonElement>(null);
+  const sdk = useSdk();
+  /** The question that the user answered here. It shows until the ticket goes on. */
+  const [answered, setAnswered] = useState<string | null>(null);
+  const question = `${t.run?.since} ${asks(t)?.text}`;
   const canRequest = canRequestChanges(spec, spec.pullRequests, t);
   useReturnFocus(open !== null, more);
   useReturnFocus(requesting && canRequest, more);
@@ -82,17 +88,19 @@ function TicketPage({ spec, project, projects, alert, t, requesting, toSpec, toV
       case "approve": return void work.approve(action.tickets);
       case "edit": return setOpen("edit");
       case "view": return action.view && toView(action.view);
+      case "requestChanges": return move("Running");
     }
   }
   if (open === "edit") return <TicketForm spec={spec} ticket={t} projects={projects} onClose={() => setOpen(null)} />;
 
   const actions = ticketActions(spec, t);
+  const { bar, more: below } = phoneTicketActions(spec, t, canRequest);
   const request = { label: "Request changes", text: "Sends it back with a note", choose: () => move("Running") };
   const items: MenuItem[] = [
-    ...(canRequest && !requesting ? [request] : []),
+    ...(phone ? menuItems(below, act, navigate) : canRequest && !requesting ? [request] : []),
     ...(actions.some(a => a.do === "reReview") && startable(spec, t)
       ? [{ label: "Retry", text: "Sends the ticket back to its implementer first", choose: start }] : []),
-    { label: "Edit ticket", text: "Text, project, order and effort", disabled: t.running && "Stop the ticket first", choose: () => setOpen("edit") },
+    { label: "Edit ticket", text: "Text, project, order and effort", disabled: phone ? onDesktop : t.running && "Stop the ticket first", choose: () => setOpen("edit") },
     ...(t.project ? [
       { label: "Reviews", text: "Every round in full", choose: () => toView("review") },
       { label: "Run details", text: "Steps, effort and what the agent says", choose: () => toView("run") },
@@ -108,8 +116,48 @@ function TicketPage({ spec, project, projects, alert, t, requesting, toSpec, toV
   const events = ticketEvents(t, run, now);
   const files = ticketFiles(t, run, runData?.live?.files.length ?? null);
 
+  const why = reason && (
+    <section aria-label="Why it waits" className="flex flex-col gap-2 border-b border-border-hairline pb-7 max-md:border-0 max-md:pb-0">
+      <h2 className="text-xl leading-7 font-semibold tracking-[-0.01em] text-[var(--ting-text-strong,var(--foreground))] wrap-anywhere max-md:text-[18px] max-md:leading-6.5">{reason.title}</h2>
+      {reason.text && <Markdown content={reason.text} className={cn("text-[14px] leading-5.5 max-md:text-[15px]", secondary)} />}
+    </section>
+  );
+  const what = text ? <Markdown content={text} className={prose} /> : !criteria.length && <p className={cn("text-[14px] leading-5", secondary)}>No description</p>;
+  const checklist = criteria.length > 0 && (
+    <ul aria-label="Checklist" className="flex flex-col gap-3 max-md:gap-2">
+      {criteria.map((item, i) => (
+        <li key={i} className="flex gap-3 max-md:gap-2.5">
+          <CheckMark confirmed={confirmed[i] ? "Confirmed by a review" : null} />
+          <div className="min-w-0 wrap-anywhere"><Markdown content={item} className={cn("text-[14px] leading-5 max-md:text-[15px] max-md:leading-5.5", bodyText)} /></div>
+        </li>
+      ))}
+    </ul>
+  );
+  const rest = sections?.rest && <Markdown content={sections.rest} className={cn(prose, "text-[14px] leading-5.5")} />;
+  const evidence = t.project && t.pr && <Evidence input={input} open={() => toView("evidence")} />;
+  const happened = (
+    <section className="flex flex-col gap-3.5">
+      <h2 className="text-[14px] leading-5 font-semibold max-md:text-[15px] max-md:leading-5.5">What happened</h2>
+      <ol className="flex flex-col gap-3.5">
+        {events.map((e, i) => (
+          <li key={i} className="flex gap-4">
+            <span className={cn("w-11 shrink-0 text-[13px] leading-5 max-md:w-12 max-md:whitespace-nowrap", secondary)}>{e.at}</span>
+            <span className={cn("min-w-0 flex-1 text-[14px] leading-5 wrap-anywhere", e.tone ? toneText[e.tone] : bodyText)}>{e.text}</span>
+          </li>
+        ))}
+      </ol>
+    </section>
+  );
+  const code = files && <LinkRow label={files.label} note={`${files.files} ${files.files === 1 ? "file" : "files"}`} open={() => toView("code")} />;
+  const form = requesting && canRequest && <RequestChanges spec={spec} busy={work.busy} cancel={() => toView(null)} send={note => void work.requestChanges(t, note, () => toView(null))} />;
+  const menu = <MoreMenu items={items} trigger={more} />;
+  /** Fields and their buttons are apart on a phone, so that the buttons stay above the keyboard. */
+  const submit = (form: string, label: string) => <button key={label} type="submit" form={form} disabled={work.busy} className={buttonLook(true)}>{label}</button>;
+  const phoneBar = form ? <><button type="button" onClick={() => toView(null)} className={buttonLook()}>Cancel</button>{submit("request-changes", "Request changes")}</>
+    : bar.length > 0 && bar.filter(a => a.do !== "answer" || answered !== question).map(a => a.do === "answer" ? submit("answer", a.label) : <ActionButton key={a.label} action={a} busy={work.busy} act={act} />);
+
   return (
-    <PageFrame gap={requesting && canRequest ? "@min-[1000px]:gap-7" : "@min-[1000px]:gap-11"} title={t.title} heading={ticketHeading(spec, t, now)}
+    <PageFrame phone={{ bar: phoneBar, menu }} gap={requesting && canRequest ? "@min-[1000px]:gap-7" : "@min-[1000px]:gap-11"} title={t.title} heading={phone ? phoneTicketHeading(spec, t, now) : ticketHeading(spec, t, now)}
       back={<Back label={spec.title} onClick={toSpec} />}
       alert={<>{alert}{(work.error ?? runError?.message) && <p role="alert" className="text-[14px] leading-5 text-destructive">{work.error ?? runError?.message}</p>}
         {refusal && <div className="flex flex-wrap items-center gap-2.5">
@@ -119,66 +167,28 @@ function TicketPage({ spec, project, projects, alert, t, requesting, toSpec, toV
       actions={<>
         {actions.map(action => <ActionButton key={action.label} action={action} busy={work.busy} act={act} />)}
         {canRequest && !requesting && <button type="button" onClick={request.choose} className={cn(buttonLook(), "@min-[1000px]:hidden")}>{request.label}</button>}
-        <MoreMenu items={items} trigger={more} />
+        {menu}
       </>}>
       {asking && low && <AskLow question={low} busy={work.busy}
         wait={() => { setAsking(false); if (canWait) void work.runNext([t]); }} start={() => { setAsking(false); void work.startTicketAnyway(t); }} />}
-      <div className="flex flex-col gap-10 @min-[1000px]:flex-row @min-[1000px]:items-start @min-[1000px]:gap-[clamp(40px,8.7cqw,120px)]">
-        <div className="flex min-w-0 flex-col gap-7 @min-[1000px]:w-155 @min-[1000px]:shrink">
-          {requesting && canRequest && <RequestChanges spec={spec} busy={work.busy} cancel={() => toView(null)} send={note => void work.requestChanges(t, note, () => toView(null))} />}
-          {reason && (
-            <section aria-label="Why it waits" className="flex flex-col gap-2 border-b border-border-hairline pb-7">
-              <h2 className="text-xl leading-7 font-semibold tracking-[-0.01em] text-[var(--ting-text-strong,var(--foreground))] wrap-anywhere">{reason.title}</h2>
-              {reason.text && <Markdown content={reason.text} className={cn("text-[14px] leading-5.5", secondary)} />}
-            </section>
-          )}
-          {text ? <Markdown content={text} className={prose} /> : !criteria.length && <p className={cn("text-[14px] leading-5", secondary)}>No description</p>}
-          {criteria.length > 0 && (
-            <ul aria-label="Checklist" className="flex flex-col gap-3">
-              {criteria.map((item, i) => (
-                <li key={i} className="flex gap-3">
-                  <CheckMark confirmed={confirmed[i]!} />
-                  <div className="min-w-0 wrap-anywhere"><Markdown content={item} className={cn("text-[14px] leading-5", bodyText)} /></div>
-                </li>
-              ))}
-            </ul>
-          )}
-          {sections?.rest && <Markdown content={sections.rest} className={cn(prose, "text-[14px] leading-5.5")} />}
-          {t.project && t.pr && <Evidence input={input} open={() => toView("evidence")} />}
+      {phone ? <>
+        {form}{why}
+        {canAnswer(spec, t) && (answered === question ? <p role="status" className={cn("text-[15px] leading-5.5", secondary)}>Answer sent. The ticket goes on by itself.</p>
+          : <AnswerBox send={text => void work.attempt(async () => {
+            await sdk.threads.send({ threadId: t.run!.thread!, mode: "auto", input: [{ type: "text", text, mentions: [] }] });
+            setAnswered(question);
+          })} />)}
+        {checklist}{evidence}{code}
+        {what && <section className="flex flex-col gap-2.5"><h2 className="text-[15px] leading-5.5 font-semibold">What to build</h2>{what}</section>}
+        {rest}{happened}
+      </> : (
+        <div className="flex flex-col gap-10 @min-[1000px]:flex-row @min-[1000px]:items-start @min-[1000px]:gap-[clamp(40px,8.7cqw,120px)]">
+          <div className="flex min-w-0 flex-col gap-7 @min-[1000px]:w-155 @min-[1000px]:shrink">{form}{why}{what}{checklist}{rest}{evidence}</div>
+          <div className="flex min-w-0 flex-col gap-7 @min-[1000px]:min-w-70 @min-[1000px]:flex-1">{happened}{code}</div>
         </div>
-        <div className="flex min-w-0 flex-col gap-7 @min-[1000px]:min-w-70 @min-[1000px]:flex-1">
-          <section className="flex flex-col gap-3.5">
-            <h2 className="text-[14px] leading-5 font-semibold">What happened</h2>
-            <ol className="flex flex-col gap-3.5">
-              {events.map((e, i) => (
-                <li key={i} className="flex gap-4">
-                  <span className={cn("w-11 shrink-0 text-[13px] leading-5", secondary)}>{e.at}</span>
-                  <span className={cn("min-w-0 flex-1 text-[14px] leading-5 wrap-anywhere", e.tone ? toneText[e.tone] : bodyText)}>{e.text}</span>
-                </li>
-              ))}
-            </ol>
-          </section>
-          {files && (
-            <button type="button" onClick={() => toView("code")} className={cn("flex h-12 w-full items-center gap-2.5 border-t border-border-hairline text-left hover:bg-accent/50", focusInside)}>
-              <span className="flex-1 text-[14px] leading-5">{files.label}</span>
-              <span className={cn("shrink-0 text-[13px] leading-4", secondary)}>{files.files} {files.files === 1 ? "file" : "files"}</span>
-              <Glyph d={chevronRight} />
-            </button>
-          )}
-        </div>
-      </div>
+      )}
       {open === "delete" && <DeleteDialog project={project} spec={spec} ticket={t} onClose={() => setOpen(null)} />}
     </PageFrame>
-  );
-}
-
-/** A tick only when a review confirmed the item. Otherwise a plain dot, which says nothing. */
-function CheckMark({ confirmed }: { confirmed: boolean }) {
-  return (
-    <svg width="16" height="16" viewBox="0 0 16 16" {...(confirmed ? { role: "img", "aria-label": "Confirmed by a review" } : { "aria-hidden": true })}
-      className={cn("mt-0.5 shrink-0", confirmed ? "text-success" : "text-muted-foreground")}>
-      {confirmed ? <path d="M3.5 8.3l3 3 6-6.4" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" /> : <circle cx="8" cy="8" r="2" fill="currentColor" />}
-    </svg>
   );
 }
 
@@ -191,19 +201,19 @@ function Evidence({ input, open }: { input: Key; open(): void }) {
     return file ? [{ side, src: `data:image/png;base64,${file.content}` }] : [];
   });
   return (
-    <section className="flex flex-col gap-3.5 border-t border-border-hairline pt-5">
+    <section className="flex flex-col gap-3.5 border-t border-border-hairline pt-5 max-md:gap-2.5 max-md:border-0 max-md:pt-0">
       <h2>
-        <button type="button" onClick={open} className={cn("flex w-full items-center gap-2.5 rounded-sm text-left hover:underline", focus)}>
-          <span className="flex-1 text-[14px] leading-5 font-semibold">Evidence</span>
+        <button type="button" onClick={open} className={cn("flex w-full items-center gap-2.5 rounded-sm text-left hover:underline max-md:gap-2", focus)}>
+          <span className="flex-1 text-[14px] leading-5 font-semibold max-md:text-[15px] max-md:leading-5.5">Evidence</span>
           <span className={cn("text-[13px] leading-4", tone === "warning" ? toneText.warning : secondary)}>{label}</span>
           <Glyph d={chevronRight} />
         </button>
       </h2>
       {images.length > 0 && (
-        <div className="flex gap-4">
+        <div className="flex gap-4 max-md:gap-2.5">
           {images.map(({ side, src }) => (
-            <figure key={side} className="flex min-w-0 flex-1 flex-col gap-2">
-              <img src={src} alt={`The screen ${side} the change`} className="h-42.5 w-full rounded-md border border-border bg-card object-cover object-top" />
+            <figure key={side} className="flex min-w-0 flex-1 flex-col gap-2 max-md:gap-1.5">
+              <img src={src} alt={`The screen ${side} the change`} className="h-42.5 w-full rounded-md border border-border bg-card max-md:h-27.5 max-md:border-input max-md:bg-popover object-cover object-top" />
               <figcaption className={cn("text-[13px] leading-4", secondary)}>{side === "before" ? "Before" : "After"}</figcaption>
             </figure>
           ))}

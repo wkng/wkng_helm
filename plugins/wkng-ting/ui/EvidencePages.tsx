@@ -3,10 +3,10 @@ import { experimental_useRpcMutation, experimental_useRpcQuery, UrlLink, useBbNa
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { cn } from "@/lib/utils";
 import { rpcContract } from "../rpc";
-import { publishEvidence } from "./approve";
+import { publishConfirmed } from "./approve";
 import { Delayed } from "./Loading";
 import { focus, focusInside, Glyph, secondary } from "./Overview";
-import { chosenEvidence, evidenceFooter, evidenceGoesTo, evidenceHeading, evidenceMissing, evidenceRows, specEvidenceHeading, type Evidence, type EvidenceRow, type Spec, type Ticket } from "./page";
+import { chosenEvidence, chosenGoesTo, evidenceAsked, evidenceFooter, evidenceGoesTo, evidenceHeading, evidenceMissing, evidenceRows, specEvidenceHeading, type Evidence, type EvidenceRow, type Spec, type Ticket } from "./page";
 import { Back, buttonLook, chevronRight, PageFrame, toneText } from "./PageParts";
 import { PANEL_PATH } from "./route";
 import { sharedPath } from "./shared";
@@ -64,7 +64,7 @@ export function TicketEvidence({ t, input, alert, toTicket }: { t: Ticket; input
     setFailed(null);
     setPublishing(true);
     try {
-      const result = await publishEvidence([{ ...input, digest }]);
+      const result = await publishConfirmed([{ ...input, digest }]);
       setFailed(result.failed[0]?.reason ?? null);
     } catch (e) {
       setFailed(reasonOf(e));
@@ -170,6 +170,7 @@ export function SpecEvidence({ spec, project, alert }: { spec: Spec; project: st
   const navigate = useBbNavigate();
   const path = sharedPath(project, String(spec.id));
   const { data, error, refetch } = experimental_useRpcQuery({ contract: rpcContract, method: "specEvidence", input: { id: spec.id } });
+  const [asked, setAsked] = useState<string | null>(null);
   const [leftOut, setLeftOut] = useState<ReadonlySet<number>>(new Set());
   const [failed, setFailed] = useState<ReadonlyMap<number, string>>(new Map());
   const [problem, setProblem] = useState<string | null>(null);
@@ -178,36 +179,45 @@ export function SpecEvidence({ spec, project, alert }: { spec: Spec; project: st
 
   const rows = data ? evidenceRows(spec, data, failed) : [];
   const chosen = chosenEvidence(rows, leftOut);
+  const asking = chosen.length > 0 && asked === evidenceAsked(chosen);
   const pulls = [...new Set(rows.flatMap(r => r.pr && r.repo ? [`https://github.com/${r.repo}/pull/${r.pr}`] : []))];
 
   async function publish() {
     setProblem(null);
     setPublishing(true);
     try {
-      const result = await publishEvidence(chosen.map(r => ({ project: r.project, spec: `S-${spec.id}`, ticket: `T-${r.ticket}`, digest: r.digest! })));
+      const result = await publishConfirmed(chosen.map(r => ({ project: r.project, spec: `S-${spec.id}`, ticket: `T-${r.ticket}`, digest: r.digest! })));
       setFailed(new Map(result.failed.map(f => [Number(f.ticket.slice(2)), f.reason])));
     } catch (e) {
       setProblem(reasonOf(e));
     }
     await refetch();
+    setAsked(null);
     setPublishing(false);
   }
-  const toggle = (ticket: number) => setLeftOut(now => {
-    const next = new Set(now);
-    if (!next.delete(ticket)) next.add(ticket);
-    return next;
-  });
+  function toggle(ticket: number) {
+    setAsked(null);
+    setLeftOut(now => {
+      const next = new Set(now);
+      if (!next.delete(ticket)) next.add(ticket);
+      return next;
+    });
+  }
 
   return (
     <PageFrame gap="@min-[1000px]:gap-7" title="Evidence" heading={data && specEvidenceHeading(rows, chosen.length)}
       back={<Back label={spec.title} onClick={() => navigate.toPluginPanel(PANEL_PATH, { subPath: path })} />}
       alert={<>{alert}{(problem ?? error?.message) && <Problem>{problem ?? error?.message}</Problem>}</>}
-      actions={rows.length > 0 && <>
+      actions={asking ? <>
+        <button type="button" disabled={publishing} onClick={() => setAsked(null)} className={buttonLook()}>Cancel</button>
+        <button type="button" disabled={publishing} onClick={() => void publish()} className={buttonLook(true)}>{publishing ? "Publishing…" : "Yes, publish"}</button>
+      </> : rows.length > 0 && <>
         {pulls.map(url => <UrlLink key={url} href={url} className={buttonLook()}>Open PR #{url.split("/").pop()}</UrlLink>)}
-        {rows.some(r => r.ready) && <button type="button" disabled={publishing || !chosen.length} onClick={() => void publish()} className={buttonLook(true)}>
-          {publishing ? "Publishing…" : `Publish ${chosen.length}`}
+        {rows.some(r => r.ready) && <button type="button" disabled={!chosen.length} onClick={() => setAsked(evidenceAsked(chosen))} className={buttonLook(true)}>
+          Publish {chosen.length}
         </button>}
       </>}>
+      {asking && <LastLook text={chosenGoesTo(chosen)} />}
       {!data ? !error && <Loading /> : <>
         {rows.length > 0 && <ul aria-label="Evidence by ticket" className="flex flex-col">
           {rows.map(row => <Row key={row.ticket} row={row} input={{ project: row.project, spec: `S-${spec.id}`, ticket: `T-${row.ticket}` }} chosen={chosen.includes(row)} busy={publishing}

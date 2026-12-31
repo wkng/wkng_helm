@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { pullForUser, specState, ticketForUser, ticketState, type PullFact, type SpecFacts, type TicketFacts } from "../../states.ts";
-import { cardLine, commentedPull, dropOf, chosenComments, choosesAmount, chosenEvidence, clash, evidenceFooter, evidenceGoesTo, evidenceHeading, evidenceLabel, evidenceMissing, evidenceRows, fixText, goesOnWith, lowQuestion, selection, specActions, specBanner, specEvidenceHeading, specHeading, ticked, ticketActions, ticketEvents, ticketFiles, ticketHeading, ticketCanWait, ticketReason, tokensLeft, type Evidence, type Spec, type SpecEvidence, type Ticket } from "../../ui/page.ts";
+import { canAnswer, cardLine, commentedPull, dropOf, chosenComments, choosesAmount, chosenEvidence, clash, evidenceAsked, evidenceFooter, evidenceGoesTo, evidenceHeading, evidenceLabel, evidenceMissing, evidenceRows, fixText, goesOnWith, lowQuestion, phoneSpecActions, phoneSpecHeading, phoneSpecLine, phoneSteps, phoneTicketActions, phoneTicketHeading, selection, specActions, specBanner, specEvidenceHeading, specHeading, ticked, ticketActions, ticketEvents, ticketFiles, ticketHeading, ticketCanWait, ticketReason, tokensLeft, tokensLeftUntil, type Evidence, type Spec, type SpecEvidence, type Ticket } from "../../ui/page.ts";
 import type { Run } from "../../ui/run.ts";
 
 const now = new Date(2026, 11, 30, 18, 45);
@@ -442,4 +442,70 @@ test("comments from people who can't hold up a spec are shown without asking the
   assert.equal(commentedPull(commented)?.number, 55);
   assert.equal(commentedPull({ ...commented, state: { state: "Dropped", line: "Dropped" } }), undefined);
   assert.equal(buttons(specActions(commented)), buttons(specActions(s)));
+});
+
+const phoneButtons = ({ bar, more }: ReturnType<typeof phoneSpecActions>) => `${buttons(bar)} | ${buttons(more)}`;
+
+test("a phone has at most two buttons at the bottom of a spec, and the rest in its menu", () => {
+  const rows: [Spec, string, string][] = [
+    [spec({ tickets: [done(1), writing(2)] }), "Running · 1 of 2 done · PR #55", "Open thread, Pause | "],
+    [spec({ pulls: [] }), "Ready to run · 0 of 2 done", "Open thread, *Run | "],
+    [spec({ tickets: finished, finalReview: "passed" }), "Ready to merge · 2 of 2 done", "Open thread, *Open PR #55 | "],
+    [spec({ tickets: finished, finalReview: "running" }), "Final review · 2 of 2 done · PR #55", "Open thread, Stop | "],
+    [spec({ pulls: [], approved: false }), "Needs you · read and approve · 2 tickets", "Open thread, *Approve | "],
+    [spec({ tickets: [writing(1), ticket(2, { approved: false })], pulls: [] }), "Running · 0 of 2 done", "Open thread, *Approve T-2 | Pause"],
+    [spec({ tickets: [asking(1), writing(2)] }), "Needs you · 1 question · 0 of 2 done · PR #55", "Pause, *Answer | "],
+  ];
+  for (const [s, title, offered] of rows) {
+    assert.equal(heading(phoneSpecHeading(s, now)), title);
+    assert.equal(phoneButtons(phoneSpecActions(s)), offered, title);
+  }
+});
+
+test("a question is answered on its ticket's page on a phone, unless the text changed since it was asked", () => {
+  const s = spec({ tickets: [done(1), asking(2)] });
+  const answer = phoneSpecActions(s).bar.at(-1)!;
+  assert.ok(answer.do === "view" && answer.ticket === 2);
+  assert.equal(canAnswer(s, s.tickets[1]), true);
+  assert.equal(phoneButtons(phoneTicketActions(s, s.tickets[1], false)), "Open thread, *Answer | ");
+  assert.equal(heading(phoneTicketHeading(s, s.tickets[1], now)), "Needs you · T-2");
+
+  const changed = spec({ tickets: [{ ...asking(1), approved: false }] });
+  assert.equal(canAnswer(changed, changed.tickets[0]), false);
+  const dropped = spec({ tickets: [asking(1)], droppedAt: at(9, 0) });
+  assert.equal(canAnswer(dropped, dropped.tickets[0]), false);
+  assert.equal(canAnswer(s, s.tickets[0]), false);
+});
+
+test("a finished ticket can be sent back from the bottom of a phone", () => {
+  const s = spec({ tickets: finished, finalReview: "passed" });
+  assert.equal(buttons(phoneTicketActions(s, s.tickets[0], true).bar), "Open thread, Request changes");
+});
+
+test("a spec's line on a phone is its question, or that it can be merged", () => {
+  assert.equal(phoneSpecLine(spec({ tickets: [done(1), asking(2)] }), "T-2 asks a question"), "Which date?");
+  assert.equal(phoneSpecLine(spec({ tickets: [asking(1), asking(2)] }), "2 questions"), "2 questions");
+  assert.equal(phoneSpecLine(spec({ tickets: finished, finalReview: "passed" }), "Ready"), "All checks pass · PR #55");
+  assert.equal(phoneSpecLine(spec({ tickets: [writing(1)] }), "Building T-1 “Ticket 1”"), "Building “Ticket 1”");
+});
+
+test("a phone lists the steps with what runs first and what is done folded", () => {
+  const steps = phoneSteps(spec({ tickets: [done(1), ticket(2), writing(3), ticket(4, { status: "todo" })] }));
+  assert.deepEqual(steps.map(s => [s.name, s.tickets.map(t => t.id), s.folded]),
+    [["Running", [3], false], ["Ready", [2], false], ["To do", [4], false], ["Done", [1], true]]);
+});
+
+test("tokens left on a phone say until when, for the ticket with the least left", () => {
+  const { tickets } = spec({ tickets: [ticket(1, { tokens: { left: 62, resetsAt: at(21, 0) } }), ticket(2, { tokens: { left: 80, resetsAt: at(23, 0) } })] });
+  assert.equal(tokensLeftUntil(tickets, now)?.text, "62% tokens left until 21:00");
+  assert.equal(tokensLeftUntil(spec({ tickets: [ticket(1, { tokens: { left: 62, resetsAt: null } })] }).tickets, now)?.text, "62% tokens left");
+  assert.equal(tokensLeftUntil(spec().tickets, now), null);
+});
+
+test("a confirmation that evidence shows made-up data counts only for what was chosen then", () => {
+  const row = (ticket: number, digest: string) => ({ ticket, digest }) as Parameters<typeof evidenceAsked>[0][number];
+  const confirmed = evidenceAsked([row(1, "a"), row(2, "b")]);
+  assert.equal(evidenceAsked([row(1, "a"), row(2, "b")]), confirmed);
+  assert.notEqual(evidenceAsked([row(1, "a")]), confirmed);
+  assert.notEqual(evidenceAsked([row(1, "a"), row(2, "newer")]), confirmed);
 });

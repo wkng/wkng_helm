@@ -219,6 +219,11 @@ its plan and tickets before uninstalling Ting, which removes plugin data.
 - Projects previously using markdown open the shared backlog by default. **Legacy markdown board**
   still reads existing files. Existing plans are not imported, deleted or modified by this change.
 
+### On a phone
+
+On a phone a spec shows its steps under each other, with the main buttons at the bottom and the rest under **⋯**. You can run, pause,
+stop, answer, request changes and publish evidence. Code changes can only be read. Editing and settings are for desktop, and say so.
+
 ### Parallel tickets
 
 Three slots are shared across projects. **Whole spec** runs up to three independent tickets at once. You can also choose **Run** on each. When all slots are in use, or the spec has reached its own limit, a ticket
@@ -253,7 +258,7 @@ Any other move goes back and says why. So does a ticket that waits for another o
 ### Questions, pause and stop
 
 An agent that needs a decision ends its work with one question. The ticket then shows as Needs you, and only the tickets that depend on
-it wait. Choose **Answer** and reply in the builder’s thread. That ticket continues with your answer, without another click. If you changed the ticket or its spec meanwhile, choose **Approve changes** first.
+it wait. Choose **Answer** and reply in the builder’s thread, or on the ticket’s page on a phone. That ticket continues with your answer, without another click. If you changed the ticket or its spec meanwhile, choose **Approve changes** first.
 Until you answer, neither you nor an agent can move the ticket or change its status.
 
 **Pause** lets running tickets finish and starts no new ones. **Stop** ends running work at once and keeps its code. **Retry** goes on from
@@ -531,7 +536,8 @@ older than the review that its last code answers. Nothing can be published to a 
 
 **Look through and publish** on a spec that is ready to merge lists the evidence of all its tickets.
 What is ready is chosen, and what is out of date can't be. If one can't be published, the others still
-are, and Publish tries it again. Publishing the same evidence twice changes nothing on the PR.
+are, and Publish tries it again. Ting asks once whether everything chosen is made-up data, and asks again when
+you choose something else. The server refuses to publish without that confirmation. Publishing the same evidence twice changes nothing on the PR.
 Only the user's click on the page publishes: there is no RPC method or command for it.
 
 Review the text, media and any HTML source for private data. The worker's mock-data declaration

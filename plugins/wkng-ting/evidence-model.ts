@@ -25,6 +25,8 @@ export const evidenceView = z.object({
   })) }).optional(),
 });
 export type Evidence = z.infer<typeof evidenceView>;
+/** Without what is undefined, which bb refuses to send to the page. */
+export const sendable = <T extends object>(value: T) => Object.fromEntries(Object.entries(value).filter(([, v]) => v !== undefined)) as T;
 
 /** `nothing`: how many of the spec's tickets have nothing to show. The files themselves are only in each ticket's own view. */
 export const specEvidence = z.object({ nothing: z.number(), tickets: z.array(
@@ -34,4 +36,6 @@ export type SpecEvidence = z.infer<typeof specEvidence>;
 /** What the user chose to publish. `digest` pins it to exactly what they were shown. */
 export const evidenceChoice = z.array(z.object({ project: z.string(), spec: z.string(), ticket: z.string(), digest: z.string().regex(/^[a-f0-9]{64}$/) }).strict()).min(1).max(200);
 export type EvidenceChoice = z.infer<typeof evidenceChoice>;
+/** `madeUp`: the user looked at all of it and said that it only shows made-up data. */
+export const evidenceConfirmed = z.object({ madeUp: z.literal(true) });
 export type EvidenceResult = { failed: { ticket: string; reason: string }[] };

@@ -1,5 +1,5 @@
-// The page of a spec. Follows boards 2 and 2b of the Paper page "Ting board · all states".
-import { experimental_useRpcMutation, Markdown, useBbNavigate } from "@get-bb/plugin-sdk/app";
+// The page of a spec. Follows boards 2, 2b and 9 of the Paper page "Ting board · all states".
+import { experimental_useRpcMutation, experimental_useRpcQuery, Markdown, useBbNavigate } from "@get-bb/plugin-sdk/app";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { cn } from "@/lib/utils";
 import { exportPlan } from "../backlog";
@@ -9,13 +9,14 @@ import { named, startable, type Column } from "../states";
 import { DeleteDialog, EditSpec, field, TicketForm, type Projects } from "./BacklogForms";
 import { GithubComments, useGithubComments } from "./ChangeRequests";
 import { focus, secondary } from "./Overview";
-import { choosesAmount, hasCode, lowQuestion, requestedPull, rewordedSpec, selection, specActions, specBanner, specHeading, ticketCanWait, tokensLeft, type Action, type Spec, type Ticket } from "./page";
-import { ActionButton, AskLow, Back, MoreMenu, notice, PageFrame, Segmented, toneText, useReturnFocus, type MenuItem } from "./PageParts";
+import { choosesAmount, hasCode, lowQuestion, phoneSpecActions, phoneSpecHeading, requestedPull, rewordedSpec, selection, specActions, specBanner, specHeading, ticketCanWait, tokensLeft, tokensLeftUntil, verified, type Action, type Spec, type Ticket } from "./page";
+import { ActionButton, AskLow, Back, CheckMark, LinkRow, menuItems, MoreMenu, notice, onDesktop, PageFrame, Segmented, toneText, useReturnFocus, type MenuItem } from "./PageParts";
+import { usePhone } from "./phone";
 import { ApprovalPage, SpecChanges, TicketsLeft } from "./PlanPages";
 import { PANEL_PATH } from "./route";
 import { sharedPath, specView } from "./shared";
 import { SpecTab } from "./SpecDetails";
-import { Steps } from "./Steps";
+import { PhoneSteps, Steps } from "./Steps";
 import { Button, keepEscape } from "./ui";
 import { useNow, useRefusal, useWork } from "./work";
 
@@ -26,6 +27,7 @@ type Dialog = "review" | "delete" | "export" | "link" | null;
 export function SpecView({ spec, project, projects, alert }: { spec: Spec; project: string; projects: Projects; alert: ReactNode }) {
   const navigate = useBbNavigate();
   const now = useNow();
+  const phone = usePhone();
   const work = useWork(spec);
   const plan = experimental_useRpcMutation({ contract: rpcContract, method: "planSpec" });
   const [amount, setAmount] = useState<"one" | "whole">("one");
@@ -97,18 +99,21 @@ export function SpecView({ spec, project, projects, alert }: { spec: Spec; proje
   if (open === "changes" && spec.oldText) return <SpecChanges spec={spec} old={spec.oldText} onBack={toSpec}
     actions={actions.filter(a => a.do === "continue").map(a => <ActionButton key={a.label} action={a} busy={work.busy} act={act} />)} />;
 
-  const heading = specHeading(spec, now);
-  const banner = specBanner(spec, now);
+  const heading = phone ? phoneSpecHeading(spec, now) : specHeading(spec, now);
+  const ready = phone && spec.state.state === "Ready to merge";
+  const banner = ready ? null : specBanner(spec, now);
+  const { bar, more: below } = phoneSpecActions(spec);
   const running = spec.tickets.some(t => t.running);
   const over = spec.state.state === "Merged" || spec.state.state === "Dropped";
   const linked = new Set(actions.flatMap(a => a.do === "link" ? [a.url] : []));
   const pulls = [...new Set([...spec.pullRequests.map(p => p.url), ...spec.pulls.map(p => `https://github.com/${p.repository}/pull/${p.number}`), ...(spec.docsPr ? [spec.docsPr] : [])])];
   const otherGrill = DEFAULT_GRILL === "grill-me" ? "grill-with-docs" : "grill-me";
   const items: MenuItem[] = [
-    ...(actions.some(a => a.do === "edit") ? [] : [{ label: "Edit spec", text: "Name and text", choose: () => setOpen("edit") }]),
-    ...(over ? [] : [{ label: "Add a ticket", text: spec.pullRequests.some(p => p.state === "open") ? "Joins this pull request" : "Becomes part of this spec", choose: () => setOpen("addTicket") }]),
-    ...(hasCode(spec) && !actions.some(a => a.do === "code") ? [{ label: "Code changes", text: "What all tickets changed together", choose: toCode }] : []),
-    ...(hasCode(spec) ? [{ label: "Evidence", text: "Look through and publish", choose: toEvidence }] : []),
+    ...(phone ? menuItems(below, act, navigate) : []),
+    ...(!phone && actions.some(a => a.do === "edit") ? [] : [{ label: "Edit spec", text: "Name and text", disabled: phone && onDesktop, choose: () => setOpen("edit") }]),
+    ...(over ? [] : [{ label: "Add a ticket", text: spec.pullRequests.some(p => p.state === "open") ? "Joins this pull request" : "Becomes part of this spec", disabled: phone && onDesktop, choose: () => setOpen("addTicket") }]),
+    ...(ready || !hasCode(spec) || (!phone && actions.some(a => a.do === "code")) ? [] : [{ label: "Code changes", text: "What all tickets changed together", choose: toCode }]),
+    ...(hasCode(spec) && !ready ? [{ label: "Evidence", text: "Look through and publish", choose: toEvidence }] : []),
     { label: "Read spec", text: "The whole text, with its stories", choose: () => setOpen("text") },
     ...((running || (spec.manager && !spec.manager.paused)) && !actions.some(a => a.do === "stop")
       ? [{ label: "Stop now", text: "Ends running work, keeps the code", choose: () => void work.stop() }] : []),
@@ -117,7 +122,7 @@ export function SpecView({ spec, project, projects, alert }: { spec: Spec; proje
       { label: otherGrill === "grill-with-docs" ? "Plan with docs" : "Plan without docs", text: otherGrill === "grill-with-docs" ? "Also updates the glossary and decisions" : "Leaves the glossary and decisions alone", choose: () => void planWith(otherGrill) },
     ]),
     ...pulls.filter(url => !linked.has(url)).map(url => ({ label: `Open PR #${url.split("/").pop()}`, text: url.split("/").slice(3, 5).join("/"), choose: () => navigate.openUrl(url) })),
-    ...(spec.pulls.some(p => p.project === project) ? [] : [{ label: "Link a pull request", text: "Tickets are published to it", choose: () => setDialog("link") }]),
+    ...(spec.pulls.some(p => p.project === project) ? [] : [{ label: "Link a pull request", text: "Tickets are published to it", disabled: phone && onDesktop, choose: () => setDialog("link") }]),
     { label: "Export Markdown", text: "The spec and its tickets as text", choose: () => setDialog("export") },
     ...(over ? [] : [{ label: "Drop", text: "Not doing it. You can bring it back", choose: () => void work.drop() }]),
     { label: "Delete", danger: true, disabled: running && "Stop the running tickets first", choose: () => setDialog("delete"),
@@ -126,7 +131,7 @@ export function SpecView({ spec, project, projects, alert }: { spec: Spec; proje
   // The choice of how much to start sits before the button that starts it.
   const starts = actions.findIndex(a => a.do === "run" || a.do === "resume");
   const starter = actions.map(a => a.do).find(isStart);
-  const left = starter && tokensLeft(starting(starter));
+  const left = starter && (phone ? tokensLeftUntil(starting(starter), now) : tokensLeft(starting(starter)));
   // Gone once the tokens are back, or when the button it belongs to is.
   const question = asking && asking === starter ? lowQuestion(starting(asking), !!spec.thread, now) : null;
   const moved = spec.tickets.find(t => t.id === moving && startable(spec, t));
@@ -134,8 +139,13 @@ export function SpecView({ spec, project, projects, alert }: { spec: Spec; proje
   const canWait = !!moved && ticketCanWait(spec, moved);
   const moveQuestion = moved && !question ? lowQuestion([moved], canWait, now) : null;
 
+  const howMuch = chooses && !question && <Segmented<"one" | "whole"> label="How much to run" value={amount} onChange={setAmount} options={[["one", "One ticket"], ["whole", "Whole spec"]]} />;
+  const button = (action: Action) => <ActionButton key={action.label} action={action} busy={work.busy || (action.do === "fixComments" && !github.fix)} act={act} />;
+  const menu = <MoreMenu items={items} trigger={more} />;
+
   return (
     <PageFrame
+      phone={{ bar: bar.length > 0 && bar.map(button), menu }}
       back={<Back label="Specs" onClick={() => navigate.toPluginPanel(PANEL_PATH, { subPath: "" })} />}
       title={spec.title} heading={heading} gap={banner || question || moveQuestion || github.pull ? "@min-[1000px]:gap-7" : "@min-[1000px]:gap-8"}
       alert={<>{alert}{work.error && <p role="alert" className="text-[14px] leading-5 text-destructive">{work.error}</p>}
@@ -144,12 +154,15 @@ export function SpecView({ spec, project, projects, alert }: { spec: Spec; proje
         {left && <p className={cn("pr-1.5 text-[13px] leading-4.5", toneText[left.tone])}>{left.text}</p>}
         {actions.map((action, i) => (
           <div key={action.label} className="contents">
-            {i === starts && chooses && !question && <Segmented<"one" | "whole"> label="How much to run" value={amount} onChange={setAmount} options={[["one", "One ticket"], ["whole", "Whole spec"]]} />}
-            <ActionButton action={action} busy={work.busy || (action.do === "fixComments" && !github.fix)} act={act} />
+            {i === starts && howMuch}
+            {button(action)}
           </div>
         ))}
-        <MoreMenu items={items} trigger={more} />
+        {menu}
       </>}>
+      {phone && starts >= 0 && howMuch}
+      {phone && left && <p className={cn("text-[13px] leading-4.5", toneText[left.tone])}>{left.text}</p>}
+      {ready && <Ready spec={spec} toEvidence={toEvidence} toCode={toCode} />}
       {question && asking && <AskLow question={question} busy={work.busy}
         wait={() => { setAsking(null); if (spec.thread) start(asking); }} start={() => { setAsking(null); startAnyway(asking); }} />}
       {moveQuestion && moved && <AskLow question={moveQuestion} busy={work.busy}
@@ -170,7 +183,8 @@ export function SpecView({ spec, project, projects, alert }: { spec: Spec; proje
       )}
       {github.pull && <GithubComments spec={spec} github={github} />}
       {requestedPull(spec) && spec.tickets.every(t => t.status === "done") ? null : spec.state.state === "Waiting for approval" ? <ApprovalPage spec={spec} openTicket={toTicket} openText={() => setOpen("text")} />
-        : rewordedSpec(spec) && !over ? <TicketsLeft spec={spec} openTicket={toTicket} add={() => setOpen("addTicket")} />
+        : rewordedSpec(spec) && !over ? <TicketsLeft spec={spec} openTicket={toTicket} add={phone ? null : () => setOpen("addTicket")} />
+        : spec.tickets.length > 0 && phone ? <PhoneSteps spec={spec} now={now} open={toTicket} />
         : spec.tickets.length > 0 ? <Steps spec={spec} now={now} refusal={refusal} open={toTicket} pickUp={() => setRefusal(null)} move={move} /> : !over && (
         <div className="flex max-w-115 flex-col gap-2 pt-2">
           <h2 className="text-xl leading-7 font-semibold tracking-[-0.01em]">No tickets yet</h2>
@@ -189,6 +203,22 @@ export function SpecView({ spec, project, projects, alert }: { spec: Spec; proje
       </Sheet>}
     </PageFrame>
   );
+}
+
+/** What was checked before a spec could be merged, and what there is to look at. */
+function Ready({ spec, toEvidence, toCode }: { spec: Spec; toEvidence(): void; toCode(): void }) {
+  const { data } = experimental_useRpcQuery({ contract: rpcContract, method: "specChanges", input: { spec: spec.id, ignoreWhitespace: false } });
+  const files = data && new Set(data.groups.flatMap(g => g.files.map(f => `${g.repository}/${f.path}`))).size;
+  const evidence = spec.unpublishedEvidence.length;
+  return <>
+    <ul aria-label="Checks" className="flex flex-col gap-2">
+      {verified(spec).map(line => <li key={line} className="flex gap-2.5 text-[15px] leading-5.5 text-[var(--ting-text-body,var(--foreground))]"><CheckMark confirmed="Checked" />{line}</li>)}
+    </ul>
+    <div>
+      <LinkRow label="Evidence" note={evidence ? `${evidence} ready to publish` : ""} tone="warning" open={toEvidence} />
+      <LinkRow label="Code changes" note={files ? `${files} ${files === 1 ? "file" : "files"}` : ""} open={toCode} />
+    </div>
+  </>;
 }
 
 function Sheet({ title, onClose, children }: { title: string; onClose(): void; children: ReactNode }) {

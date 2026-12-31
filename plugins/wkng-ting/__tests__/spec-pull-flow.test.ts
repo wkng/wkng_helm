@@ -2812,9 +2812,10 @@ async function withEvidence(t: TestContext, count: number) {
     states: async () => (await read()).tickets.map(x => [x.ticket, x.status]),
     body: () => f.hub.pulls[0]!.body,
     /** The user clicks Publish with these tickets chosen. */
-    publish: async (chosen: number[], shown?: Awaited<ReturnType<typeof read>>, origin?: string) => {
+    publish: async (chosen: number[], shown?: Awaited<ReturnType<typeof read>>, origin?: string, confirmed: object = { madeUp: true }) => {
       const { tickets } = shown ?? await read();
-      return f.post("/publish-evidence", tickets.filter(x => chosen.includes(x.ticket)).map(x => ({ project: x.project, spec: `S-${spec}`, ticket: `T-${x.ticket}`, digest: x.digest })), origin) as Promise<{ failed: { ticket: string; reason: string }[] }>;
+      const evidence = tickets.filter(x => chosen.includes(x.ticket)).map(x => ({ project: x.project, spec: `S-${spec}`, ticket: `T-${x.ticket}`, digest: x.digest }));
+      return f.post("/publish-evidence", { ...confirmed, evidence }, origin) as Promise<{ failed: { ticket: string; reason: string }[] }>;
     } };
 }
 
@@ -2824,6 +2825,9 @@ test("a spec lists the evidence of its tickets, and only a click on the page pub
   rmSync(join(f.root, `thr_e${c}`), { recursive: true });
   assert.deepEqual(await f.states(), [[a, "ready"], [b, "ready"]]);
   assert.equal((await f.read()).nothing, 1);
+  // bb refuses an answer with undefined in it.
+  const answer = await f.read();
+  assert.deepEqual(answer, JSON.parse(JSON.stringify(answer)));
   assert.deepEqual([f.uploads, f.body()], [[], ""]);
   await assert.rejects(f.publish([a], undefined, ""), /Only the Ting page/);
   assert.deepEqual(f.uploads, []);
@@ -2832,6 +2836,13 @@ test("a spec lists the evidence of its tickets, and only a click on the page pub
   assert.deepEqual(await f.states(), [[a, "ready"], [b, "published"]]);
   assert.match(f.body(), /What T-2 did/);
   assert.doesNotMatch(f.body(), /What T-1 did/);
+});
+
+test("evidence is refused until the user confirmed that it only shows made-up data", async t => {
+  const f = await withEvidence(t, 2);
+  for (const confirmed of [{}, { madeUp: false }]) await assert.rejects(f.publish(f.ids, undefined, undefined, confirmed), /made-up data/);
+  assert.deepEqual([f.uploads, f.body()], [[], ""]);
+  assert.deepEqual(await f.publish(f.ids), { failed: [] });
 });
 
 test("evidence from before the ticket's latest code is out of date and can't be published", async t => {
