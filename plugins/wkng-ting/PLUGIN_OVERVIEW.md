@@ -153,12 +153,25 @@ and get no note.
 
 **Implementer reasoning** in the plugin settings decides how hard implementers think. A Ting ticket can name its own effort:
 `low`, `medium`, `high`, `xhigh` or `max`. It covers building the ticket and fixing its review bugs, also after a retry or a
-restart. Reviews and the final review always use **Reviewer reasoning**.
+restart. Reviews and the final review never use a ticket's effort.
 
 The spec thread suggests an effort only for tickets that need more or less than the setting, and shows it with the ticket breakdown
 for your approval. `add-ticket` and `triage-ticket` accept `--effort level`, or `none` to follow the setting again. You can also
 choose it when editing a ticket. Like any change to a ticket, it needs your approval before the ticket runs.
 The ticket shows its effort, and the Run tab shows the one the run used.
+
+### Models per spec
+
+Ting builds and reviews with the models in the plugin settings. **Edit spec** can choose another **Builder** and **Reviewer** for one
+spec, each with its own effort. The builder starts every ticket of the spec, and the reviewer does its ticket reviews and final
+review. A ticket's own effort still wins for its builder. Planning, evidence and suggestions don't use the choice.
+
+A change counts from the next thread that Ting starts. A builder that already works keeps its model for fixes, answers and **Retry**
+in the same thread. Changing the models keeps every approval, and only you can do it: agents see the choice in `show-plan` but
+can't change it. The spec shows its models when they differ from the settings, and the Run tab shows what each thread started with.
+
+If a chosen model is no longer available or doesn't support the effort, Ting starts nothing and says what to change. It never
+picks another model.
 
 ### Changes to agent configuration
 
@@ -187,7 +200,7 @@ line numbers to ask the agent about those lines.
 
 Specs and tickets live in the plugin’s SQLite database on this bb server. Inside a spec, the sidebar and its search show specs planned in the
 selected project or with tickets targeting it. Choose **All projects** to see the shared backlog.
-**Edit spec** changes its name, its text and the project for new tickets. If someone else changes the same spec or ticket while you edit, Ting shows
+**Edit spec** changes its name, its text, its models and the project for new tickets. If someone else changes the same spec or ticket while you edit, Ting shows
 their change and keeps your text until you choose. A running ticket can't be edited. Existing assignments stay intact. Use **Export Markdown** on a spec to copy
 its plan and tickets before uninstalling Ting, which removes plugin data.
 

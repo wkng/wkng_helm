@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { applyEvent, applyImplementerEvents, queuedRecord, type RunEvent } from "../../run-record.ts";
-import { effortText, elapsed, liveCommand, reviewSummary, runNote, runSteps, runsOnSpec, usedEffort, type Run } from "../../ui/run.ts";
+import { effortText, ownModels, reviewModels, elapsed, liveCommand, reviewSummary, runNote, runSteps, runsOnSpec, usedEffort, type Run } from "../../ui/run.ts";
 
 const T0 = Date.parse("2026-12-10T10:00:00Z");
 const at = (min: number) => new Date(T0 + min * 60_000).toISOString();
@@ -172,9 +172,29 @@ test("a run shows the effort it used, and before that the one it will use", () =
 
 test("a ticket shows the effort it will use, and the last run's when that differs", () => {
   const built = run([[0, { type: "effort", effort: "low" }], [0, { type: "implementer", threadId: "impl" }]]);
-  assert.equal(effortText(null, "medium", null), "medium, from the setting");
-  assert.equal(effortText("max", "medium", null), "max");
-  assert.equal(effortText("low", "medium", built), "low");
-  assert.equal(effortText("max", "medium", built), "max · last run used low");
-  assert.equal(effortText(null, "medium", built), "medium, from the setting · last run used low");
+  assert.equal(effortText(null, null, "medium", null), "medium, from the setting");
+  assert.equal(effortText(null, "high", "medium", null), "high, from the spec");
+  assert.equal(effortText("max", "high", "medium", null), "max");
+  assert.equal(effortText("low", null, "medium", built), "low");
+  assert.equal(effortText("max", null, "medium", built), "max · last run used low");
+  assert.equal(effortText(null, null, "medium", built), "medium, from the setting · last run used low");
+});
+
+const choice = (model: string, reasoningLevel: string, serviceTier?: string) => ({ providerId: "claude-code" as const, model, reasoningLevel, ...(serviceTier && { serviceTier }) });
+
+test("a spec shows only the models that differ from the settings", () => {
+  const settings = { builder: choice("big", "medium"), reviewer: choice("big", "high") };
+  assert.deepEqual(ownModels({ builder: null, reviewer: null }, settings), []);
+  assert.deepEqual(ownModels({ builder: choice("big", "medium", "default"), reviewer: choice("big", "low") }, settings), ["Reviewer: big, low"]);
+  assert.deepEqual(ownModels({ builder: choice("small", "medium", "fast"), reviewer: null }, settings), ["Builder: small, medium, fast"]);
+});
+
+test("run details name the models that did the work, and nothing for a run from before Ting kept them", () => {
+  const review = (round: number, startedWith?: ReturnType<typeof choice>) => ({ type: "review-started" as const, round, threadId: `rev${round}`, files: 1, ...(startedWith && { startedWith }) });
+  const labels = (r: Run) => runSteps(r, { implementer: "low", reviewer: "high" }, 5).slice(1, 3).map(s => s.label);
+  const old = run([[0, { type: "implementer", threadId: "impl" }], [1, review(1)]]);
+  assert.deepEqual([labels(old), reviewModels(old)], [["Implementer · low", "Reviewer · high · read only"], []]);
+  const changed = run([[0, { type: "implementer", threadId: "impl", startedWith: choice("small", "low") }], [1, review(1, choice("big", "high"))], [2, review(2, choice("tiny", "medium"))]]);
+  assert.deepEqual(labels(changed), ["Implementer · small · low", "Reviewer · tiny · medium · read only"]);
+  assert.deepEqual(reviewModels(changed), ["Review 1: big, high", "Review 2: tiny, medium"]);
 });

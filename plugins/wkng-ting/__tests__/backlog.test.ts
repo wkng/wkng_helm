@@ -519,3 +519,17 @@ test("upgrading leaves the corrections of tickets that were finished before Ting
   const added = store.saveTicket({ spec: 1, title: "Later", body: "", project: null, status: "todo" });
   assert.deepEqual([1, 2, 3, added.id].map(store.correctionsOf), [null, null, 0, 0]);
 });
+
+test("a spec from before models could be chosen keeps everything and follows the settings", () => {
+  const db = new DatabaseSync(":memory:");
+  const old = migrations.slice(0, migrations.findIndex(sql => sql.includes("specs ADD COLUMN builder")));
+  for (const sql of old) db.exec(sql);
+  db.exec("INSERT INTO specs(id,title,body,revision) VALUES(4,'Checkout','Text',3)");
+  db.exec("INSERT INTO tickets(id,spec,title,body,status,effort) VALUES(9,4,'Form','','ready','high')");
+  db.exec("INSERT INTO spec_approvals(spec,revision,title,body) VALUES(4,3,'Checkout','Text')");
+  for (const sql of migrations.slice(old.length)) db.exec(sql);
+  const store = createBacklog(db);
+  const [spec] = store.list();
+  assert.deepEqual([spec!.title, spec!.body, spec!.revision, spec!.builder, spec!.reviewer, spec!.tickets[0]!.effort], ["Checkout", "Text", 3, null, null, "high"]);
+  assert.ok(store.isApproved.spec(spec!));
+});

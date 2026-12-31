@@ -9,6 +9,7 @@ import { searchHit, specDetail, specSummary, ticketDetail } from "./board.ts";
 import { evidenceMode, evidenceView, specEvidence } from "./evidence-model.ts";
 import { ticketCode } from "./code.ts";
 import { ghAccount } from "./gh-accounts.ts";
+import { modelChoice } from "./model-choice.ts";
 import { lookLine, runRecordShape } from "./run-record.ts";
 import { fileChange } from "./file-change.ts";
 import { columns, marks, specStates } from "./states.ts";
@@ -61,6 +62,7 @@ export const draftTag = (input: { threadId: string }) => [`draft:${input.threadI
 export const draftsTag = (input: { project: string }) => [`drafts:${input.project}`];
 export const runsTag = (input: { project: string }) => [`runs:${input.project}`];
 export const slotsTag = "slots";
+export const modelSettingsTag = "model-settings";
 export const evidenceTag = "evidence";
 
 /**
@@ -146,6 +148,12 @@ export const rpcContract = defineRpcContract({
   linkSpecPr: { input: z.object({ id: z.number().int().positive(), revision: z.number().int().positive(),
     project: projectId, url: z.string().max(512) }).strict(), output: specPull },
   deleteBacklogItem: { input: deletion, output: z.null() },
+  /** What a role without a choice of its own works with now, and the machine that builds the project's tickets. */
+  modelSettings: {
+    input: z.object({ project: projectId.nullable() }).strict(),
+    output: z.object({ builder: modelChoice, reviewer: modelChoice, hostId: z.string().nullable() }),
+    tags: () => [modelSettingsTag],
+  },
   saveSpec: { input: specInput, output: storedSpec },
   saveTicket: { input: sharedTicketInput, output: storedTicket },
   planSpec: { input: z.object({ id: z.number().int().positive(), project: projectId, skill: grillSkill.optional() }), output: z.string() },

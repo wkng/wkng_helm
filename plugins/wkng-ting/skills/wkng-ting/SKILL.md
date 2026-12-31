@@ -52,6 +52,9 @@ requesting a spec workflow, because the change updates the ticket revision.
 show-plan also returns `effort`: the Implementer reasoning setting, the allowed levels and guidance. Follow it before you show
 the ticket breakdown. Pass an approved choice to `add-ticket` or `triage-ticket` with `--effort level`, or `none` to follow the setting again.
 
+The spec in show-plan has `builder` and `reviewer`: the model and effort the user chose for it. `null` follows the settings. Only the
+user can change them, with **Edit spec** on the Ting page.
+
 ### Planning documents
 
 When the glossary or ADRs change, include the diff and draft PR in spec approval. In the linked

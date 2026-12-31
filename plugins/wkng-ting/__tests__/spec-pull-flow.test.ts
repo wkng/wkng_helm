@@ -12,6 +12,7 @@ import { evidenceService } from "../evidence.ts";
 import { createGitHub } from "../github.ts";
 import { publicationQueue } from "../publication.ts";
 import { createRunQueue, type Job } from "../run-queue.ts";
+import type { ModelChoice } from "../model-choice.ts";
 import type { RunRecord } from "../run-record.ts";
 import { rpcContract, type TrackerConfig } from "../rpc.ts";
 import type { SpecStats } from "../stats.ts";
@@ -129,6 +130,8 @@ function fakeGitHub(repository = "team/web", first = 100) {
   };
 }
 
+const claude = (model: string, reasoningLevel: string): ModelChoice => ({ providerId: "claude-code", model, reasoningLevel });
+
 function setup(t: TestContext) {
   const root = mkdtempSync(join(tmpdir(), "ting-flow-"));
   t.after(() => rmSync(root, { recursive: true }));
@@ -150,7 +153,7 @@ function setup(t: TestContext) {
   const sent: string[] = [];
   const pushes: { title: string; body: string }[] = [];
   /** The final reviewers Ting started. `end` lets one finish with its report, or with a thread that died. */
-  const finals: { id: string; prompt: string; parentThreadId?: string; parentNotifications?: string; end(output: string | null): void; output: string; ended: Promise<string> }[] = [];
+  const finals: { id: string; prompt: string; model?: string; reasoningLevel?: string; parentThreadId?: string; parentNotifications?: string; end(output: string | null): void; output: string; ended: Promise<string> }[] = [];
   const stopped: string[] = [];
   /** Threads that Ting or the user archived. */
   const archived = new Set<string>();
@@ -171,6 +174,10 @@ function setup(t: TestContext) {
   const uploads: string[] = [], refused = new Set<string>();
   /** Turns asked for in the builder's thread, as bb records them. */
   const turns: { createdAt: number; data: object }[] = [];
+  /** The models that bb offers on the machine, with the efforts each one can work with. */
+  const catalog = new Map([["claude-big", ["low", "medium", "high", "max"]], ["claude-small", ["low", "medium"]], ["claude-tiny", ["low"]]]);
+  let catalogError: { code: string } | null = null;
+  const modelSettings = { builder: claude("claude-big", "medium"), reviewer: claude("claude-big", "high") };
   const kv = new Map<string, unknown>();
   const pages = new Map<string, (c: unknown) => Promise<Response>>();
   const bb = {
@@ -178,7 +185,10 @@ function setup(t: TestContext) {
     http: { route(method: string, path: string, handler: (c: unknown) => Promise<Response>) { assert.equal(method, "POST"); pages.set(path, handler); } },
     storage: { kv: { get: async (k: string) => kv.get(k), set: async (k: string, v: unknown) => void kv.set(k, structuredClone(v)) }, database: () => db, migrate(_: unknown, sql: string[]) { sql.slice(migrated).forEach(s => db.exec(s)); migrated = sql.length; } },
     rpc: { experimental_invalidate(tags: string[]) { stale.push(...tags); } },
-    sdk: { plugins: { callRpc: async (o: { input: typeof pushes[number] }) => { pushes.push(o.input); throw Error("offline"); } }, threads: { send: async (o: { input: { text: string }[] }) => void sent.push(o.input[0]!.text), 
+    sdk: { providers: { models: async (o: { hostId: string }) => {
+      assert.equal(o.hostId, "host");
+      return { models: catalogError ? [] : [...catalog].map(([model, efforts]) => ({ model, reasoningDiscovery: "known", supportedReasoningEfforts: efforts.map(reasoningEffort => ({ reasoningEffort })) })), selectedOnlyModels: [], modelLoadError: catalogError };
+    } }, plugins: { callRpc: async (o: { input: typeof pushes[number] }) => { pushes.push(o.input); throw Error("offline"); } }, threads: { send: async (o: { input: { text: string }[] }) => void sent.push(o.input[0]!.text),
       get: async (o: { threadId: string; signal?: AbortSignal }) => {
         const final = finals.find(x => x.id === o.threadId);
         const status = dead.has(o.threadId) ? "error" : !final ? "idle" : !o.signal ? "active" : await Promise.race([final.ended, new Promise<string>((_, no) => o.signal?.addEventListener("abort", () => no(o.signal!.reason)))]);
@@ -210,7 +220,7 @@ function setup(t: TestContext) {
   });
   const start = () => backlogService(bb as unknown as BbPluginApi, {
     evidence,
-    specialists: async () => ({ mode: "suggest", skills: [] }), implementerEffort: async () => "medium", stopManaged: async () => stopWorker(),
+    specialists: async () => ({ mode: "suggest", skills: [] }), modelSettings: async () => modelSettings, stopManaged: async () => stopWorker(),
     capacity: () => queue?.hasRoom() ?? true, stopJob: async (project, t) => queue ? queue.stopJob(project, t) : stopWorker(),
     isBusy: (project, t) => queue?.isBusy(project, t) ?? t.ticket === busy, inLine: (project, t) => queue?.inLine(project, t) ?? false, startWaiting: async () => queue?.startWaiting(),
     token: async () => "token", logs: join(root, "logs"),
@@ -222,7 +232,6 @@ function setup(t: TestContext) {
       return tip;
     },
     finalReviewer: {
-      settings: async () => ({ model: "model", reasoningLevel: "high" }),
       fetch: async c => { fetched.push(c); return { path: "/checkout", base: "base", since: c.since }; },
       untouched: async () => !edits,
     },
@@ -325,7 +334,8 @@ function setup(t: TestContext) {
     assert.equal(finals.length, count);
     return finals.at(-1)!;
   }
-  return { root, uploads, refused, tokens(left: number | null, resetsAt: string | null = null) { tokens = left === null ? null : { left, resetsAt }; }, wake: () => service.wakeForTokens(),
+  return { catalog, modelSettings, stopWorker, catalogFails(code: string | null) { catalogError = code ? { code } : null; }, get service() { return service; },
+    root, uploads, refused, tokens(left: number | null, resetsAt: string | null = null) { tokens = left === null ? null : { left, resetsAt }; }, wake: () => service.wakeForTokens(),
     paths, reviewers, finals, settle, queued, logged, stopped, fetched, reviewerEdits() { edits = true; }, hub, api, db, records, pass, manyWorkers, ends, sent, pushes, jobs, work, board, ticket, approve, approvePlan, post,
     get handlers() { return service.handlers; }, get commands() { return service.commands; },
     changes: async (ticket: number) => {
@@ -4395,3 +4405,154 @@ test("two failed tickets that the user started by hand stop the run, and the use
   assert.equal((await f.board()).state.state, "Stopped");
   assert.deepEqual(f.pushes.map(p => p.body), ["T-3: Failed T-4: Failed"]);
 });
+
+const small = claude("claude-small", "low"), tiny = claude("claude-tiny", "low");
+type Flow = ReturnType<typeof setup>;
+/** The user chooses in Edit spec. */
+const chooseModels = (f: Flow, id: number, choice: { builder?: ModelChoice | null; reviewer?: ModelChoice | null }, origin?: string) => f.post("/models", { id, ...choice }, origin);
+/** What the job's next new builder, or its next reviewer, starts with. */
+async function builderOf(f: Flow, job: Job) {
+  assert.ok(job.tracker.kind === "ting");
+  return f.service.newBuilder(job.tracker.id, await f.service.builderEffort(job.tracker), "host");
+}
+const reviewerOf = (f: Flow, job: Job) => f.service.newReviewer(Number(job.ticket.slice(2)), "host");
+
+test("two specs with different models each start their builder and reviewers with their own", async t => {
+  const f = setup(t);
+  const a = await (await f.shared())("First", "proj_web"), b = await (await f.shared())("Second", "proj_web");
+  await chooseModels(f, a.spec, { builder: small, reviewer: tiny });
+  await chooseModels(f, b.spec, { builder: { ...tiny, serviceTier: "fast" }, reviewer: small });
+  for (const s of await f.handlers.backlog()) await f.approve({ id: s.id, revision: s.revision, tickets: s.tickets.map(x => ({ id: x.id, revision: x.revision })) });
+  await f.handlers.runTicket({ id: a.id, revision: a.revision });
+  f.idle();
+  await f.handlers.runTicket({ id: b.id, revision: b.revision });
+  const [first, second] = f.jobs;
+  assert.deepEqual([await builderOf(f, first!), await reviewerOf(f, first!)], [small, tiny]);
+  assert.deepEqual([await builderOf(f, second!), await reviewerOf(f, second!)], [{ ...tiny, serviceTier: "fast" }, small]);
+});
+
+test("a ticket's effort wins over the spec's, and the spec's over the settings", async t => {
+  const f = setup(t);
+  const add = await f.shared();
+  const a = await add("First", "proj_web"), b = await add("Second", "proj_web");
+  await f.handlers.saveTicket({ ...a, effort: "medium" });
+  await chooseModels(f, a.spec, { builder: small });
+  await f.run(a.id);
+  assert.deepEqual(await builderOf(f, f.jobs[0]!), claude("claude-small", "medium"));
+  f.idle();
+  await f.run(b.id);
+  assert.deepEqual(await builderOf(f, f.jobs[1]!), small);
+  assert.deepEqual(await reviewerOf(f, f.jobs[1]!), claude("claude-big", "high"));
+});
+
+test("a role without a choice follows the settings, also when they change or the user goes back to them", async t => {
+  const f = setup(t);
+  const a = await (await f.shared())("First", "proj_web");
+  await f.run(a.id);
+  const job = f.jobs[0]!;
+  assert.deepEqual(await builderOf(f, job), claude("claude-big", "medium"));
+  Object.assign(f.modelSettings, { builder: claude("claude-next", "high") });
+  // bb decides about a model from the settings, as it always did.
+  assert.deepEqual(await builderOf(f, job), claude("claude-next", "high"));
+  await chooseModels(f, a.spec, { builder: small, reviewer: tiny });
+  await chooseModels(f, a.spec, { builder: null });
+  assert.deepEqual([await builderOf(f, job), await reviewerOf(f, job)], [claude("claude-next", "high"), tiny]);
+});
+
+test("a change during a run leaves the builder alone, and the next reviewer uses it", async t => {
+  const f = setup(t);
+  const a = await (await f.shared())("First", "proj_web");
+  await chooseModels(f, a.spec, { builder: small, reviewer: small });
+  await f.run(a.id);
+  const job = f.jobs[0]!;
+  assert.ok(job.tracker.kind === "ting");
+  const { tracker } = job;
+  const run = { effort: "low", implementer: { threadId: "thr_w", startedAt: "", startedWith: small } } as unknown as RunRecord;
+  await chooseModels(f, a.spec, { builder: claude("claude-big", "max"), reviewer: tiny });
+  assert.deepEqual(await reviewerOf(f, job), tiny);
+  // Its model can't work with the effort that was chosen for the other one.
+  assert.equal(await f.service.builderEffort(tracker, run), "low");
+  assert.equal(await f.service.builderEffort({ ...tracker, effort: "medium" }, run), "medium");
+  await chooseModels(f, a.spec, { builder: claude("claude-small", "medium") });
+  assert.equal(await f.service.builderEffort(tracker, run), "medium");
+});
+
+test("changing the models keeps every approval, and nothing but the user's click on the page does it", async t => {
+  const f = setup(t);
+  const args = { positionals: {}, passthrough: [], help: "" }, ctx = { threadId: "thr_spec", projectId: "proj_web" };
+  await f.commands["create-plan"].run({ ...args, options: { title: "Checkout", body: "" } }, ctx);
+  await f.commands["add-ticket"].run({ ...args, options: { title: "First", body: "", status: "ready" } }, ctx);
+  await f.approvePlan();
+  const before = await f.board();
+  await chooseModels(f, before.id, { builder: small });
+  const after = await f.board();
+  assert.deepEqual([after.revision, after.approved, after.tickets[0]!.approved], [before.revision, true, true]);
+
+  await assert.rejects(chooseModels(f, before.id, { builder: tiny }, ""), /Only the Ting page/);
+  const { data } = rpcContract.saveSpec.input.safeParse({ id: after.id, revision: after.revision, title: "Other", body: "", builder: tiny, reviewer: tiny });
+  await f.handlers.saveSpec(data!);
+  await f.commands["save-plan"].run({ ...args, options: { revision: after.revision + 1, body: "New text" } }, ctx);
+  const shown = JSON.parse((await f.commands["show-plan"].run({ ...args, options: {} }, ctx)).stdout!);
+  assert.deepEqual([shown.builder, shown.reviewer, shown.effort.setting], [small, null, "low"]);
+  assert.doesNotThrow(() => rpcContract.backlog.output.element.shape.builder.parse(shown.builder));
+});
+
+test("a model or effort that can't be used stops the start with a reason, before anything is made", async t => {
+  const f = setup(t);
+  const add = await f.shared();
+  const a = await add("First", "proj_web");
+  const refused = async (choice: Parameters<typeof chooseModels>[2], reason: RegExp) => {
+    await chooseModels(f, a.spec, { builder: null, reviewer: null, ...choice });
+    await assert.rejects(f.run(a.id), reason);
+    assert.deepEqual([f.jobs, f.hub.pulls, f.finals], [[], [], []]);
+  };
+  await refused({ builder: claude("claude-gone", "low") }, /^Error: claude-gone is not available.*Choose another Builder.*S-1/);
+  await refused({ reviewer: claude("claude-gone", "low") }, /claude-gone is not available.*Choose another Reviewer/);
+  await refused({ reviewer: claude("claude-tiny", "high") }, /claude-tiny does not support effort high.*Reviewer/);
+  await f.handlers.saveTicket({ ...a, effort: "max" });
+  await refused({ builder: small }, /claude-small does not support effort max.*T-1/);
+  f.catalogFails("auth_required");
+  await refused({ reviewer: small }, /could not check.*auth_required/);
+  f.catalogFails(null);
+  await chooseModels(f, a.spec, { builder: claude("claude-big", "low"), reviewer: small });
+  await f.run(a.id);
+  assert.equal(f.jobs.length, 1);
+  // It can also go away between the start and the review.
+  f.catalog.delete("claude-small");
+  await assert.rejects(reviewerOf(f, f.jobs[0]!), /claude-small is not available/);
+});
+
+test("a Retry on the builder's own thread asks nothing of the model chosen since", async t => {
+  const f = setup(t);
+  const a = await (await f.shared())("First", "proj_web");
+  await chooseModels(f, a.spec, { builder: small });
+  await f.run(a.id);
+  f.stopWorker({ implementer: { threadId: "thr_w", startedAt: "", startedWith: small } });
+  await chooseModels(f, a.spec, { builder: claude("claude-gone", "low") });
+  await f.handlers.runTicket({ id: a.id, revision: a.revision });
+  assert.ok(f.jobs.at(-1)!.carryOn);
+});
+
+test("the final review uses the spec's reviewer, and stops with a reason when it can't", async t => {
+  const f = setup(t);
+  await bothDone(f);
+  const first = await f.reviewers(1);
+  assert.deepEqual([first.model, first.reasoningLevel], ["claude-small", "medium"]);
+  f.catalog.delete("claude-small");
+  first.end(null);
+  await f.settle();
+  await f.reviewers(1);
+  assert.match((await f.board()).state.line, /claude-small is not available/);
+});
+
+/** Both tickets of a spec that names its reviewer become Done. */
+async function bothDone(f: Flow) {
+  const add = await f.shared();
+  const a = await add("First", "proj_web"), b = await add("Second", "proj_web");
+  await chooseModels(f, a.spec, { reviewer: claude("claude-small", "medium") });
+  for (const x of [a, b]) {
+    await f.run(x.id);
+    f.pass();
+  }
+  await f.reconcile();
+}

@@ -2,9 +2,10 @@
 // nobody built. Tickets get their own reviews in ting.ts.
 import { experimental_BbHttpError, type BbPluginApi } from "@get-bb/plugin-sdk";
 import type { createBacklog, FinalFindings, FinalReview, OldRun, StoredTicket } from "./backlog.ts";
+import { ModelRefused, type ModelChoice } from "./model-choice.ts";
 import { finalReviewPrompt } from "./prompts.ts";
 import { MAX_REVIEW_ROUNDS } from "./run-record.ts";
-import { liveParent, PROVIDER, workerParent } from "./skill-thread.ts";
+import { liveParent, workerParent } from "./skill-thread.ts";
 import { pullState } from "./ticket-sync.ts";
 import { draftTag } from "./rpc.ts";
 import { readWorker, waitIdle, WorkerEnded } from "./worker-status.ts";
@@ -24,7 +25,6 @@ export type Change = {
 export type FetchedChange = { path: string; base: string; since: string | null };
 
 export type FinalReviewer = {
-  settings(): Promise<{ model: string; reasoningLevel: string }>;
   /** Bring the change into its project's checkout. Throws `FinalReviewRefused` when no review of it can be trusted. */
   fetch(change: Change, signal: AbortSignal): Promise<FetchedChange>;
   /** Whether the reviewer's worktree is still exactly at `commit`. */
@@ -78,6 +78,8 @@ export function parseFinalReview(output: string, tickets: number[]): FinalFindin
 
 export function createFinalReviews(bb: BbPluginApi, store: ReturnType<typeof createBacklog>, ops: FinalReviewer & {
   busy(t: StoredTicket): boolean;
+  /** What a new reviewer of this spec works with. Throws `ModelRefused` when it can't. */
+  reviewer(spec: number, project: string): Promise<ModelChoice>;
   /** The project a PR belongs to, with a token for its repository and the base branch from its settings. */
   destination(pull: { project: string | null; repository: string }, planningThread: number): Promise<{ project: string; githubToken: string; base: string }>;
   oldRuns(tickets: StoredTicket[]): Promise<Map<number, OldRun>>;
@@ -175,7 +177,7 @@ export function createFinalReviews(bb: BbPluginApi, store: ReturnType<typeof cre
       const reason = error instanceof Error ? error.message.split("\n")[0]! : String(error);
       const row = store.finalReviewOf(id) ?? none;
       bb.log.warn(`S-${id} final review: ${error instanceof ReviewerGaveUp ? "the reviewer gave up" : reason}`);
-      if (!signal.aborted && !started && !(error instanceof FinalReviewRefused)) {
+      if (!signal.aborted && !started && !(error instanceof FinalReviewRefused || error instanceof ModelRefused)) {
         // Nothing was started yet, so the next check can safely try again.
         tries.set(id, (tries.get(id) ?? 0) + 1);
         if (tries.get(id)! < MAX_TRIES) return;
@@ -212,6 +214,7 @@ export function createFinalReviews(bb: BbPluginApi, store: ReturnType<typeof cre
     const last = before ?? none;
     // The reviewer's own worktree starts from an open PR, so that one comes first.
     const changes = read.map(({ key, expected: _, ...c }) => ({ ...c, since: last.reviewed[key] ?? null })).sort((a, b) => Number(a.merged) - Number(b.merged));
+    await ops.reviewer(id, changes[0]!.project);
     const fetched: FetchedChange[] = [];
     for (const c of changes) fetched.push(await ops.fetch(c, signal));
     signal.throwIfAborted();
@@ -237,10 +240,10 @@ export function createFinalReviews(bb: BbPluginApi, store: ReturnType<typeof cre
     const source = (await bb.sdk.projects.get({ projectId: at.project })).sources.find(x => x.isDefault);
     if (!source) throw new Error(`Project ${at.project} has no default source`);
     const parent = await liveParent(bb, s.thread);
-    const { model, reasoningLevel } = await ops.settings();
+    const choice = await ops.reviewer(s.id, at.project);
     signal.throwIfAborted();
     const thread = await threads.spawn({
-      projectId: at.project, providerId: PROVIDER, model, reasoningLevel, permissionMode: "auto",
+      projectId: at.project, ...choice, permissionMode: "auto",
       title: `Ting S-${s.id} final review ${row.failed + 1}`, prompt, ...workerParent(parent),
       environment: { type: "host", hostId: source.hostId, workspace: { type: "managed-worktree", baseBranch: { kind: "named", name: pullRef(at.number) } } },
     });

@@ -1,6 +1,7 @@
 // How a ticket's run reads on the Ting page (designs B5 "Changes requested", B6 "Running ticket").
 import { requestedChanges } from "../run-record.ts";
 import type { PluginRpcResult } from "@get-bb/plugin-sdk/app";
+import type { ModelChoice, ModelSettings, Role } from "../model-choice.ts";
 import type { rpcContract } from "../rpc";
 
 export type Run = PluginRpcResult<(typeof rpcContract)["runs"]>[number];
@@ -44,17 +45,38 @@ export function runNote(r: Run, now = Date.now()): string | null {
 }
 
 /**
- * The effort of a run's implementer. `planned`: what the ticket names now, else null. A run without a recorded
+ * The effort of a run's implementer. `planned`: what the ticket or else its spec names now, or null. A run without a recorded
  * effort is waiting for its implementer, or is from before Ting kept it, when every ticket followed the setting.
  */
 export function usedEffort(r: Run, planned: string | null, setting: string) {
   return r.effort ?? (r.implementer ? setting : planned ?? setting);
 }
 
-/** The ticket page's line on effort: what its next work uses, and what the last run used if that was something else. */
-export function effortText(planned: string | null, setting: string, r: Run | null) {
-  const used = r && usedEffort(r, planned, setting);
-  return (planned ?? `${setting}, from the setting`) + (used && used !== (planned ?? setting) ? ` · last run used ${used}` : "");
+/** The ticket page's line on effort: what its next work uses, and what the last run used if that was something else. `own`: the ticket's. `spec`: that of the spec's builder. */
+export function effortText(own: string | null, spec: string | null, setting: string, r: Run | null) {
+  const next = own ?? spec ?? setting;
+  const used = r && usedEffort(r, own ?? spec, setting);
+  return (own ?? (spec ? `${spec}, from the spec` : `${setting}, from the setting`)) + (used && used !== next ? ` · last run used ${used}` : "");
+}
+
+/** "claude-opus-5-6, high". A service tier only when it is not the usual one. */
+export const modelText = ({ model, reasoningLevel, serviceTier }: ModelChoice) =>
+  [model, reasoningLevel, ...(serviceTier && serviceTier !== "default" ? [serviceTier] : [])].join(", ");
+
+const roleNames: Record<Role, string> = { builder: "Builder", reviewer: "Reviewer" };
+
+/** The models of a spec that are not what the settings say now. */
+export function ownModels(spec: Record<Role, ModelChoice | null>, settings: ModelSettings) {
+  return (["builder", "reviewer"] as const).flatMap(role => {
+    const chosen = spec[role] && modelText(spec[role]);
+    return chosen && chosen !== modelText(settings[role]) ? [`${roleNames[role]}: ${chosen}`] : [];
+  });
+}
+
+/** The model of each review, when they were not all the same. A review from before Ting kept it is left out. */
+export function reviewModels(r: Run) {
+  const known = r.rounds.flatMap(x => x.startedWith ? [{ round: x.round, text: modelText(x.startedWith) }] : []);
+  return new Set(known.map(x => x.text)).size > 1 ? known.map(x => `Review ${x.round}: ${x.text}`) : [];
 }
 
 export type StepState = "done" | "active" | "todo" | "failed" | "findings";
@@ -83,8 +105,8 @@ export function runSteps(
   const reviewAside = last && last.round > maxRounds ? `round ${last.round}` : last && r.rounds.some(x => x.pass && x !== last) ? `integration review · round ${last.round}` : last ? `round ${last.round} of ${maxRounds}` : `up to ${maxRounds} rounds`;
   return [
     { label: "Worktree base", state: worktree, aside: r.baseCommit?.slice(0, 7) ?? null },
-    { label: `Implementer · ${reasoning.implementer}`, state: implementer, aside: implAside },
-    { label: `Reviewer · ${reasoning.reviewer} · read only`, state: reviewer, aside: reviewAside },
+    { label: ["Implementer", r.implementer?.startedWith?.model, reasoning.implementer].filter(Boolean).join(" · "), state: implementer, aside: implAside },
+    { label: ["Reviewer", last?.startedWith?.model, last?.startedWith?.reasoningLevel ?? reasoning.reviewer, "read only"].filter(Boolean).join(" · "), state: reviewer, aside: reviewAside },
     { label: "Push branch and open PR", state: push, aside: r.phase === "publishing-wait" ? "waiting to publish" : r.outcome?.kind === "pass" ? `PR #${r.outcome.pr}` : null },
   ];
 }

@@ -11,6 +11,7 @@ import { createFinalReviews, type FinalReviewer } from "./final-review.ts";
 import { openSpecPull, readSpecPull, openPlanningDraft } from "./shared-pr.ts";
 import { ticketStack } from "./stack.ts";
 import { changeRequests, inspectPull, pullState, type Review } from "./ticket-sync.ts";
+import { modelChoice, requireModel, type ModelSettings, type Role } from "./model-choice.ts";
 import { isLow, resetTime, type TokenReader } from "./tokens.ts";
 import { createGitHub, githubAnswers } from "./github.ts";
 import { createGit, requireSpecBranch, fetchBranch, fetchPull, githubRepository, originUrl } from "./git.ts";
@@ -32,6 +33,9 @@ const commentChoices = z.object({ id: z.number(), url: z.string(), choices: z.ar
 export type CommentChoices = z.infer<typeof commentChoices>;
 const changesWanted = z.object({ id: z.number(), revision: z.number(), note: z.string().max(10_000) });
 export type ChangesWanted = z.infer<typeof changesWanted>;
+/** A role that is left out keeps its choice. Null follows the settings again. */
+const modelsWanted = z.object({ id: z.number(), builder: modelChoice.nullable().optional(), reviewer: modelChoice.nullable().optional() });
+export type ModelsWanted = z.infer<typeof modelsWanted>;
 /** `tickets`: those that can take a comment. `waitsFor`: the ticket a comment belongs to, while that one is not Done. */
 export type Comments = { url: string; tickets: number[]; comments: { key: string; author: string; text: string; trusted: boolean; ticket: number | null; waitsFor: number | null }[] };
 
@@ -58,8 +62,8 @@ export function reportStatus(t: StoredTicket, busy: boolean, run: Pick<RunRecord
 export function backlogService(bb: BbPluginApi, ops: {
   /** The project's specialist settings, with the description of each approved skill. */
   specialists(project: string): Promise<Omit<SpecialistConfig, "skills"> & { skills: (SpecialistConfig["skills"][number] & { description: string | null })[] }>;
-  /** The Implementer reasoning setting. */
-  implementerEffort(): Promise<string>;
+  /** The models and efforts in the plugin settings, as they are now. */
+  modelSettings(): Promise<ModelSettings>;
   capacity(): boolean;
   tokens: TokenReader;
   stopManaged(id: number, session: object): Promise<void>;
@@ -95,7 +99,7 @@ export function backlogService(bb: BbPluginApi, ops: {
     return run && t.oldRun === run.queuedAt ? null : run;
   }
   const stats = createStats(bb, db, store, { logs: ops.logs, busy, readRecord: async t => t.project ? ops.readRecord(t.project, runId(t)) : null });
-  const suggestions = createSuggestions(bb, store, { bugs: stats.bugsOf, settings: ops.finalReviewer.settings, planningProject, changed: () => changed() });
+  const suggestions = createSuggestions(bb, store, { bugs: stats.bugsOf, settings: async () => (await ops.modelSettings()).reviewer, planningProject, changed: () => changed() });
   const changed = () => bb.rpc.experimental_invalidate(["backlog"]);
   function saveSpec(input: Parameters<typeof store.saveSpec>[0], mode?: Parameters<typeof store.saveSpec>[1]) {
     const saved = store.saveSpec(input, mode);
@@ -114,6 +118,45 @@ export function backlogService(bb: BbPluginApi, ops: {
     manager.refresh();
     changed();
     return saved;
+  }
+
+  const hostOf = async (project: string) => {
+    const source = (await bb.sdk.projects.get({ projectId: project })).sources.find(s => s.isDefault);
+    if (!source) throw Error(`Project ${project} has no default source`);
+    return source.hostId;
+  };
+  /** The model for a new thread. One the user chose is checked first, on the machine that will do the work. */
+  async function modelFor(role: Role, specId: number, hostId: string, own?: { ticket: number; effort: string }) {
+    const chosen = store.spec(specId)[role];
+    const choice = { ...chosen ?? (await ops.modelSettings())[role], ...(own && { reasoningLevel: own.effort }) };
+    if (!chosen) return choice;
+    const model = `Choose another ${role === "builder" ? "Builder" : "Reviewer"} in Edit spec on S-${specId}.`;
+    await requireModel(bb, hostId, choice, { model, effort: own && store.ticket(own.ticket).effort ? `Change the effort of T-${own.ticket}, or: ${model}` : model });
+    return choice;
+  }
+  const newReviewer = (ticket: number, hostId: string) => modelFor("reviewer", store.ticket(ticket).spec, hostId);
+  const newBuilder = (ticket: number, effort: string, hostId: string) => modelFor("builder", store.ticket(ticket).spec, hostId, { ticket, effort });
+  /** How hard a ticket's builder thinks. `run`: the work of a builder that already exists. It keeps its model, so an effort chosen for another model is not for it. */
+  async function builderEffort(t: Pick<StoredTicket, "id" | "effort">, run?: RunRecord) {
+    if (t.effort) return t.effort;
+    const chosen = store.spec(store.ticket(t.id).spec).builder;
+    const { builder: setting } = await ops.modelSettings();
+    const now = chosen ?? setting, before = run?.implementer?.startedWith;
+    const sameModel = before ? before.model === now.model : !run || !chosen;
+    return sameModel ? now.reasoningLevel : run?.effort ?? before?.reasoningLevel ?? setting.reasoningLevel;
+  }
+  /** Before a run costs anything. `run`: the work of the builder that goes on with it. */
+  async function requireModels(t: StoredTicket, project: string, run?: RunRecord) {
+    const { builder, reviewer } = store.spec(t.spec);
+    if (!builder && !reviewer) return;
+    const hostId = await hostOf(project);
+    if (!run || run.implementer?.startedWith?.model === builder?.model) await newBuilder(t.id, await builderEffort(t, run), hostId);
+    await newReviewer(t.id, hostId);
+  }
+  /** The models of the ticket's spec, whose limits decide whether it has to wait for tokens. */
+  function chosenModels(t: Pick<StoredTicket, "spec">) {
+    const { builder, reviewer } = store.spec(t.spec);
+    return { builder: builder?.model, reviewer: reviewer?.model };
   }
 
   /** Only the user's answer moves a ticket on that waits for one. Anything else would lose the question. */
@@ -156,7 +199,7 @@ export function backlogService(bb: BbPluginApi, ops: {
 
   type Plan = ReturnType<typeof store.list>[number];
   const manager = specManager({
-    changed, capacity: ops.capacity, tokens: t => ops.tokens.read(t.project!), saved: store.savedRuns, save: store.saveRun,
+    changed, capacity: ops.capacity, tokens: t => ops.tokens.read(t.project!, chosenModels(store.ticket(t.id))), saved: store.savedRuns, save: store.saveRun,
     async stop(id, session) {
       store.launched.remove(id);
       await ops.stopManaged(id, session);
@@ -179,6 +222,7 @@ export function backlogService(bb: BbPluginApi, ops: {
 
   const finals = createFinalReviews(bb, store, {
     ...ops.finalReviewer, busy, changed, needsUser,
+    reviewer: async (id, project) => modelFor("reviewer", id, await hostOf(project)),
     async destination(pull, id) {
       const project = pull.project ?? await planningProject(store.spec(id));
       if (!project) throw Error(`Choose a project for ${pull.repository}.`);
@@ -325,7 +369,7 @@ export function backlogService(bb: BbPluginApi, ops: {
           : requestedChanges(run.outcome) ? "Changes requested" : run.outcome?.kind === "approved" ? "Approved"
           : run.outcome?.kind === "fail" ? run.outcome.reason
           : run.outcome?.kind === "pass" ? null : run.outcome?.kind ?? "Interrupted";
-        return { ...t, approved: store.isApproved.ticket(t), tokens: t.project && t.status !== "done" ? ops.tokens.known(t.project) : null, heldByTokens: running && ops.inLine(t.project!, runId(t)) && heldByTokens(t, run?.anyway), running, result, repository: t.project && (repositories.get(t.project) ?? null), unmerged: store.unmerged(s, t), run: run ? { phase: run.phase, rounds: run.rounds.length, outcome: run.outcome, thread: run.implementer?.threadId ?? null, since: phaseSince(run), bugs: bugsIn(run.rounds.filter(r => r.finishedAt).at(-1)?.findings ?? null), reviewable: !running && t.status !== "done" && await canReview(t.project, run) } : null };
+        return { ...t, approved: store.isApproved.ticket(t), tokens: t.project && t.status !== "done" ? ops.tokens.known(t.project, chosenModels(t)) : null, heldByTokens: running && ops.inLine(t.project!, runId(t)) && heldByTokens(t, run?.anyway), running, result, repository: t.project && (repositories.get(t.project) ?? null), unmerged: store.unmerged(s, t), run: run ? { phase: run.phase, rounds: run.rounds.length, outcome: run.outcome, thread: run.implementer?.threadId ?? null, since: phaseSince(run), bugs: bugsIn(run.rounds.filter(r => r.finishedAt).at(-1)?.findings ?? null), reviewable: !running && t.status !== "done" && await canReview(t.project, run) } : null };
       })),
     })).map(async read => {
       const s = await read;
@@ -906,11 +950,11 @@ export function backlogService(bb: BbPluginApi, ops: {
   /** Whether a ticket in line has to stay there until the tokens are back. `anyway`: the user chose not to wait for that. */
   function heldByTokens(t: StoredTicket, anyway = false) {
     const run = manager.state(t.spec);
-    return !anyway && !(run?.anyway && !run.paused) && takesTokens(t) && isLow(ops.tokens.known(t.project!));
+    return !anyway && !(run?.anyway && !run.paused) && takesTokens(t) && isLow(ops.tokens.known(t.project!, chosenModels(t)));
   }
   /** What is left, when that is too little to start this ticket without asking. */
   async function fewTokens(t: StoredTicket) {
-    const tokens = t.project && takesTokens(t) ? await ops.tokens.read(t.project) : null;
+    const tokens = t.project && takesTokens(t) ? await ops.tokens.read(t.project, chosenModels(t)) : null;
     return isLow(tokens) ? tokens : null;
   }
   const reReview = (key: Parameters<typeof launchReview>[0]) => startOne(Number(key.ticket.slice(2)), () => launchReview(key));
@@ -936,7 +980,7 @@ export function backlogService(bb: BbPluginApi, ops: {
     }
     const { code, githubToken, base } = await destination(project);
     const parent = store.ticket(id).spec;
-    await ops.tokens.read(project); // the line looks at what was read last
+    await ops.tokens.read(project, chosenModels(store.ticket(id))); // the line looks at what was read last
     await syncReviewed(store.ticket(id), project, code.repository);
     const initial = store.runBranch(parent, project, code.repository, base);
     if (!initial.planningPr && planner) {
@@ -956,9 +1000,15 @@ export function backlogService(bb: BbPluginApi, ops: {
     if (current.pr && !current.pr.toLowerCase().startsWith(`https://github.com/${code.repository.toLowerCase()}/pull/`)) {
       throw new Error("This ticket already has a PR in a different repository.");
     }
+    const interrupted = store.pending(id);
+    const last = await recordOf(current);
+    const carryOn = interrupted ? undefined
+      : answered ? answered
+      : cutOff ? cutOff.run?.implementer ? { ...cutOff.run, after: "restart" as const } : undefined
+      : retry ? undefined : await unfinished(project, last);
+    if (!interrupted) await requireModels(current, project, carryOn);
     if (managed && !managed.allowed()) throw Error("Automatic run paused.");
     await ensureSpecPull(parent, project, code.repository, base, githubToken);
-    const interrupted = store.pending(id);
     const resolveTarget = () => {
       const target = runTarget(id, code.repository, githubToken, base);
       if (retry && !target.stack && !target.planningPr && !interrupted) throw new Error("Link the spec PR before retrying.");
@@ -966,13 +1016,8 @@ export function backlogService(bb: BbPluginApi, ops: {
     };
     const specPr = resolveTarget();
     const resume = interrupted ? await ops.readRecord(project, runId(current)) ?? undefined : undefined;
-    const last = await recordOf(current);
     if (managed && (!managed.allowed() || !specThread || (!cutOff && last && !canGoOn(last.outcome))))
       throw Error("Ticket already attempted or automatic run paused.");
-    const carryOn = interrupted ? undefined
-      : answered ? answered
-      : cutOff ? cutOff.run?.implementer ? { ...cutOff.run, after: "restart" as const } : undefined
-      : retry ? undefined : await unfinished(project, last);
     if (managed && (!managed.allowed() || store.ticket(id).revision !== revision)) throw Error("Run changed before launch.");
     store.requireApproved(id);
     store.launched.add(id);
@@ -1200,6 +1245,18 @@ export function backlogService(bb: BbPluginApi, ops: {
     return Response.json({});
   });
 
+  // What work costs, and who does it, is the user's choice. Not a part of `saveSpec`, which agents can call.
+  bb.http.route("POST", "/models", async c => {
+    if (!c.req.header("origin")) return Response.json({ error: "Only the Ting page can choose models." }, { status: 403 });
+    const input = modelsWanted.safeParse(await c.req.json().catch(() => null));
+    if (!input.success) return Response.json({ error: "Name the spec and a model for each role." }, { status: 400 });
+    const { id, ...choice } = input.data;
+    if (!store.list().some(s => s.id === id)) return Response.json({ error: `S-${id} no longer exists.` }, { status: 409 });
+    store.chooseModels(id, choice);
+    changed();
+    return Response.json({});
+  });
+
   // Like approval, only the user's own click on the page counts: until then no agent may get what someone wrote on GitHub.
   bb.http.route("POST", "/fix-comments", async c => {
     if (!c.req.header("origin")) return Response.json({ error: "Only the Ting page can choose comments to fix." }, { status: 403 });
@@ -1343,6 +1400,7 @@ export function backlogService(bb: BbPluginApi, ops: {
       throw new Error("Re-review needs an idle implementation thread with its worktree.");
     if (store.pending(t.id)) throw new Error("This ticket passed review, but publishing it was interrupted. Use Retry to finish it.");
     const { code, githubToken, base } = await destination(t.project);
+    await requireModels(t, t.project, previous);
     // A ticket with a PR only needs a verdict on its commit. Otherwise a pass publishes it.
     let resolveTarget: (() => SpecPr) | undefined;
     if (!t.pr) {
@@ -1654,7 +1712,7 @@ ${spec.body}`,
           const guidance = selectionGuidance(config);
           if (guidance) specialists[project] = { guidance, approved: approvedSpecialists(config.skills) };
         }
-        return { exitCode: 0, stdout: JSON.stringify({ ...plan, planningProject, effort: effortGuidance(await ops.implementerEffort()), ...(Object.keys(specialists).length && { specialists }) }) };
+        return { exitCode: 0, stdout: JSON.stringify({ ...plan, planningProject, effort: effortGuidance((spec.builder ?? (await ops.modelSettings()).builder).reasoningLevel), ...(Object.keys(specialists).length && { specialists }) }) };
       },
     }),
     "save-plan": cliCommand({
@@ -1787,6 +1845,9 @@ ${spec.body}`,
     },
     handlers: {
       manageSpec, dropBacklogSpec, bringBack, specEvidence,
+      async modelSettings({ project }: { project: string | null }) {
+        return { ...await ops.modelSettings(), hostId: project && await hostOf(project) };
+      },
       /** Returns the new spec, which waits for the user's approval. */
       async acceptSuggestion({ id }: { id: number }) {
         const made = store.acceptSuggestion(id);
@@ -1826,6 +1887,7 @@ ${spec.body}`,
         return saveTicket({ ...input, revision });
       },
     },
+    newBuilder, newReviewer, builderEffort,
     specialists(id: number) { return store.ticket(id).specialists; },
     evidenceTitle(id: number) { return store.ticket(id).title; },
     passedChange: async (key: RunTicket) => changeOf(store.ticket(Number(key.ticket.slice(2)))),

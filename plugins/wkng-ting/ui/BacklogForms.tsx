@@ -1,19 +1,22 @@
 // The forms that write a spec or a ticket, and the question before one is deleted.
 // The new spec and edit pages follow board 6 of the Paper page "Ting board · all states".
-import { experimental_Diff as Diff, experimental_useRpcMutation, useBbNavigate, type PluginRpcResult } from "@get-bb/plugin-sdk/app";
+import { experimental_Diff as Diff, experimental_ProviderModelPicker as ProviderModelPicker, experimental_useRpcMutation, experimental_useRpcQuery, useBbNavigate, type PluginRpcResult } from "@get-bb/plugin-sdk/app";
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { cn } from "@/lib/utils";
 import type { deletion } from "../backlog";
 import { ticketFields, withTicketFields, type TicketFields } from "../board";
 import { efforts } from "../effort";
 import { approvedSpecialists, defaultSpecialists, INTERFACE_SKILL } from "../execution-skills";
+import type { ModelChoice } from "../model-choice";
 import { rpcContract } from "../rpc";
 import { asks } from "../states";
 import { textPatch } from "../text-patch";
+import { chooseModels } from "./approve";
 import { Glyph, secondary } from "./Overview";
 import { clash, specHeading, ticketHeading, type Spec, type Ticket } from "./page";
 import { Back, buttonLook, PageFrame } from "./PageParts";
 import { PANEL_PATH } from "./route";
+import { modelText } from "./run";
 import { sharedPath } from "./shared";
 import { Button, keepEscape } from "./ui";
 import { useGrillMode } from "./useGrillMode";
@@ -107,6 +110,20 @@ function Clash({ what, patch, keep, take }: { what: "spec" | "ticket"; patch: st
   );
 }
 
+/** What new builders or reviewers of a spec work with. Null follows the settings. */
+function ModelField({ label, value, setting, hostId, onChange }: {
+  label: string; value: ModelChoice | null; setting: ModelChoice; hostId: string | null; onChange(value: ModelChoice | null): void;
+}) {
+  return (
+    <div role="group" aria-label={label} className="flex min-w-0 flex-wrap items-center gap-x-4 gap-y-2">
+      <Choice label={label} value={value ? "own" : ""} onChange={own => onChange(own ? value ?? setting : null)}
+        options={[["", `From settings (${modelText(setting)})`], ["own", "Only for this spec"]]} />
+      {value && <ProviderModelPicker value={value} allowProviderChange={false} routing={hostId ? { kind: "host", hostId } : undefined}
+        onChange={({ model, reasoningLevel, serviceTier }) => onChange({ providerId: setting.providerId, model, reasoningLevel, ...(serviceTier && { serviceTier }) })} />}
+    </div>
+  );
+}
+
 const specAsText = (s: Pick<Spec, "title" | "body">) => `${s.title}\n\n${s.body}`;
 
 export function EditSpec({ spec, projects, onClose }: { spec: Spec; projects: Projects; onClose(): void }) {
@@ -116,8 +133,32 @@ export function EditSpec({ spec, projects, onClose }: { spec: Spec; projects: Pr
   const [title, setTitle] = useState(spec.title);
   const [text, setText] = useState(spec.body);
   const [target, setTarget] = useState(spec.planningProject ?? "");
-  const save = experimental_useRpcMutation({ contract: rpcContract, method: "saveSpec" });
-  const clashes = !save.isPending && clash(opened, spec);
+  const [builder, setBuilder] = useState(spec.builder);
+  const [reviewer, setReviewer] = useState(spec.reviewer);
+  /** The models this form started from, so that it only saves what the user changed here. */
+  const [before] = useState({ builder: spec.builder, reviewer: spec.reviewer });
+  // Tickets are built on the machine of their own project.
+  const settings = experimental_useRpcQuery({ contract: rpcContract, method: "modelSettings", input: { project: spec.tickets.find(t => t.project)?.project ?? spec.planningProject } });
+  const saveText = experimental_useRpcMutation({ contract: rpcContract, method: "saveSpec" });
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<Error | null>(null);
+  const clashes = !saving && clash(opened, spec);
+  async function save() {
+    setSaving(true);
+    setError(null);
+    try {
+      const changed = (from: ModelChoice | null, to: ModelChoice | null) => JSON.stringify(from) !== JSON.stringify(to);
+      const models = { ...(changed(before.builder, builder) && { builder }), ...(changed(before.reviewer, reviewer) && { reviewer }) };
+      if (Object.keys(models).length) await chooseModels({ id: spec.id, ...models });
+      // Saving the same text again would only disturb a run.
+      if (clash(opened, { ...opened, title, body: text, planningProject: target || null }))
+        await saveText.mutate({ id: spec.id, revision: spec.revision, title, body: text, ...(target && { planningProject: target }) });
+      onClose();
+    } catch (reason) {
+      setError(reason instanceof Error ? reason : Error(String(reason)));
+      setSaving(false);
+    }
+  }
   function take() {
     setOpened(spec);
     setTitle(spec.title);
@@ -126,15 +167,20 @@ export function EditSpec({ spec, projects, onClose }: { spec: Spec; projects: Pr
   }
   return (
     <PageFrame gap="@min-[1000px]:gap-7" title="Edit spec" heading={specHeading(spec, new Date())} back={<Back label={spec.title} onClick={onClose} />}
-      alert={clashes ? <Clash what="spec" patch={textPatch(specAsText(opened), specAsText(spec))} keep={() => setOpened(spec)} take={take} /> : <Problem error={save.error} />}
-      actions={<FormActions form={form} cancel={onClose} disabled={!title.trim() || save.isPending || clashes} />}>
+      alert={clashes ? <Clash what="spec" patch={textPatch(specAsText(opened), specAsText(spec))} keep={() => setOpened(spec)} take={take} /> : <Problem error={error ?? settings.error ?? null} />}
+      actions={<FormActions form={form} cancel={onClose} disabled={!title.trim() || saving || clashes} />}>
       <form id={form} className="flex max-w-215 flex-col gap-5" onSubmit={e => {
         e.preventDefault();
-        save.mutate({ id: spec.id, revision: spec.revision, title, body: text, ...(target && { planningProject: target }) }).then(onClose).catch(() => undefined);
+        void save();
       }}>
         <Field label="Name"><input autoFocus required maxLength={200} value={title} onChange={e => setTitle(e.target.value)} className={box} /></Field>
         <Field label="Spec"><textarea maxLength={60000} value={text} onChange={e => setText(e.target.value)} className={cn(box, body, "min-h-75 [field-sizing:content]")} /></Field>
         <Choice label="Project for new tickets" value={target} onChange={setTarget} options={[...(spec.planningProject ? [] : [["", "None"] as const]), ...projectChoices(projects)]} />
+        {settings.data && <div className="flex flex-col gap-3">
+          <ModelField label="Builder" value={builder} setting={settings.data.builder} hostId={settings.data.hostId} onChange={setBuilder} />
+          <ModelField label="Reviewer" value={reviewer} setting={settings.data.reviewer} hostId={settings.data.hostId} onChange={setReviewer} />
+          <p className={cn("text-[14px] leading-5", secondary)}>Counts from the next builder or reviewer that starts. A ticket that already has a builder keeps its model, also for fixes and Retry.</p>
+        </div>}
         {(spec.approved || spec.oldText) && <p className={cn("text-[14px] leading-5", secondary)}>Running tickets finish with the old text. Nothing new starts until you say so.</p>}
       </form>
     </PageFrame>
@@ -180,7 +226,7 @@ export function TicketForm({ spec, ticket, projects, onClose }: { spec: Spec; ti
           <Choice label="Project" disabled={!!ticket?.pr} value={draft.project ?? ""} onChange={project => set({ project: project || null })} options={[["", "None"], ...projectChoices(projects)]} />
           <Choice label="Waits for" value={String(draft.after ?? "")} onChange={after => set({ after: Number(after) || null })} options={[["", "Nothing"], ...others.map(t => [String(t.id), t.title] as const)]} />
           <Choice label="Status" value={draft.status} onChange={status => set({ status: status as Ticket["status"] })} options={Object.entries(statusNames)} />
-          <Choice label="Effort" value={draft.effort ?? ""} onChange={level => set({ effort: efforts.find(e => e === level) ?? null })} options={[["", "From settings"], ...efforts.map(level => [level, level] as const)]} />
+          <Choice label="Effort" value={draft.effort ?? ""} onChange={level => set({ effort: efforts.find(e => e === level) ?? null })} options={[["", spec.builder ? "From the spec" : "From settings"], ...efforts.map(level => [level, level] as const)]} />
         </div>
         <Specialists config={projects.find(p => p.id === draft.project)?.tracker?.specialists ?? defaultSpecialists} chosen={draft.specialists} onChange={specialists => set({ specialists })} />
       </form>

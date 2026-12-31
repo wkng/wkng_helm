@@ -58,9 +58,9 @@ function setup(t: TestContext) {
     },
   };
   const start = () => backlogService(bb as unknown as BbPluginApi, {
-    specialists: async () => ({ mode: "suggest", skills: [] }), implementerEffort: async () => "medium", evidence: { unpublished: async () => false, inspect: async () => { throw Error("unused"); }, publish: async () => {} }, capacity: () => true,
+    specialists: async () => ({ mode: "suggest", skills: [] }), modelSettings: async () => ({ builder: { providerId: "claude-code", model: "model", reasoningLevel: "medium" }, reviewer: { providerId: "claude-code", model: "model", reasoningLevel: "high" } }), evidence: { unpublished: async () => false, inspect: async () => { throw Error("unused"); }, publish: async () => {} }, capacity: () => true,
     stopManaged: unexpected, stopJob: unexpected, enqueue: unexpected, requireTracker: unexpected, fetchBase: unexpected, logs, tokens: { known: () => null, read: async () => null },
-    finalReviewer: { settings: unexpected, fetch: unexpected, untouched: unexpected },
+    finalReviewer: { fetch: unexpected, untouched: unexpected },
     isBusy: (_, x) => x.ticket === busy, inLine: () => false, async startWaiting() {}, readRecord: async (_, x) => records.get(x.ticket) ?? null,
   });
   let service = start();

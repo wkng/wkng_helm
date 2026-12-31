@@ -26,8 +26,8 @@ function setup(usage: unknown, { resources = [own] as unknown[], brokenSource = 
       },
     } },
   } as unknown as BbPluginApi;
-  const reader = () => createTokenReader(bb, { host: async () => "host_a", models: async () => ["claude-opus-5-6"], changed() {} });
-  return { world, reader, read: () => reader().read("proj") };
+  const reader = () => createTokenReader(bb, { host: async () => "host_a", models: async () => ({ builder: "claude-opus-5-6", reviewer: "claude-opus-5-6" }), changed() {} });
+  return { kv, world, reader, read: () => reader().read("proj") };
 }
 const ok = (...windows: unknown[]) => ({ status: "ok", windows });
 
@@ -66,4 +66,18 @@ test("a failed read keeps a low reading until its reset, also after a restart", 
   assert.equal((await f.read())?.left, 95);
   f.world.usage = Error("offline");
   assert.equal(await f.read(), null);
+});
+
+test("the limits of the models a spec chose count for it, and not those of the settings", async () => {
+  const f = setup(ok(window(10), window(95, later, "opus"), window(60, later, "haiku")));
+  const reader = f.reader(), haiku = { builder: "claude-haiku-5-5", reviewer: "claude-haiku-5-5" };
+  assert.equal((await reader.read("proj", haiku))?.left, 40);
+  assert.equal(reader.known("proj")?.left, 5);
+  assert.equal(reader.known("proj", { builder: haiku.builder })?.left, 5);
+});
+
+test("a low reading that an older version kept still counts", async () => {
+  const f = setup(Error("offline"));
+  f.kv.set("low-tokens:host_a", { left: 3, resetsAt: later });
+  assert.deepEqual(await f.read(), { left: 3, resetsAt: later });
 });

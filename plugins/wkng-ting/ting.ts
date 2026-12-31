@@ -3,6 +3,7 @@
 import { ticketSections } from "./board.ts";
 import { INTERFACE_SKILL, noSpecialists, type ExecutionSkills, type InterfaceCheck, type Specialists } from "./execution-skills.ts";
 import type { ticketStack } from "./stack.ts";
+import type { ModelChoice } from "./model-choice.ts";
 import { claimId, judge, openFindings, parseAnswers, type Claim } from "./findings.ts";
 import { answerRules, carryOnPrompt, decisionPrompt, reconcilePrompt, retryPrompt, commitNudgePrompt, fixPrompt, implementerPrompt, reviewerPrompt, screenshotNudgePrompt, type EarlierReview } from "./prompts.ts";
 import { canMerge, isTerraformState } from "./spec-rules.ts";
@@ -149,8 +150,8 @@ export type TingDeps = {
   pulls: PullRequests;
   agents: {
     /** Starts from `origin/<from>`, fetched fresh; `base` is the commit it starts at. */
-    spawnImplementer(ticket: Ticket, prompt: string, effort: string, from: string, expectedTip?: string, anchor?: string): Promise<{ threadId: string; base: string }>;
-    spawnReviewer(ticket: Ticket, implementerId: string, baseBranch: string, round: number, prompt: string): Promise<string>;
+    spawnImplementer(ticket: Ticket, prompt: string, effort: string, from: string, expectedTip?: string, anchor?: string): Promise<{ threadId: string; base: string; startedWith: ModelChoice }>;
+    spawnReviewer(ticket: Ticket, implementerId: string, baseBranch: string, round: number, prompt: string): Promise<{ threadId: string; startedWith: ModelChoice }>;
     /** Resolves when the thread is idle; throws on timeout, error, or abort. */
     waitIdle(threadId: string, timeoutMs: number): Promise<void>;
     /** Without `effort` the thread keeps the one it has. */
@@ -418,8 +419,9 @@ async function runIssueSteps(
 
   /** One fresh reviewer's verdict on `commit`, or null when it was cut off before giving one. */
   async function review(ticket: Ticket, commit: string, files: number, branch: string, round: number, prompt: string, items: number): Promise<Verdict | null> {
-    const id = revId = await agents.spawnReviewer(ticket, implId!, branch, round, prompt);
-    deps.record(n, { type: "review-started", round, threadId: id, commit, files });
+    const { threadId: id, startedWith } = await agents.spawnReviewer(ticket, implId!, branch, round, prompt);
+    revId = id;
+    deps.record(n, { type: "review-started", round, threadId: id, commit, files, startedWith });
     deps.log(`${label} reviewer ${id} round ${round}`);
     try {
       await settled(id, cfg.reviewerTimeoutMs);
@@ -494,7 +496,7 @@ async function runIssueSteps(
     implId = impl.threadId;
     let base = impl.base;
     if (!reviewOnly && !carryOn) deps.record(n, { type: "effort", effort: cfg.effort });
-    deps.record(n, { type: "implementer", threadId: implId });
+    deps.record(n, { type: "implementer", threadId: implId, ...("startedWith" in impl && { startedWith: impl.startedWith }) });
     deps.log(`${label} implementer ${implId} ${carryOn ? "continues" : "started"}`);
     if (carryOn?.after === "restart") await tell(implId, carryOnPrompt());
     if (carryOn?.after === "retry") await tell(implId, retryPrompt(ticket));

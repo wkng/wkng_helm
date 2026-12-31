@@ -12,6 +12,7 @@ import { focus, secondary } from "./Overview";
 import { choosesAmount, hasCode, lowQuestion, phoneSpecActions, phoneSpecHeading, requestedPull, rewordedSpec, selection, specActions, specBanner, specHeading, ticketCanWait, tokensLeft, tokensLeftUntil, verified, type Action, type Spec, type Ticket } from "./page";
 import { ActionButton, AskLow, Back, CheckMark, LinkRow, menuItems, MoreMenu, notice, onDesktop, PageFrame, Segmented, toneText, useReturnFocus, type MenuItem } from "./PageParts";
 import { usePhone } from "./phone";
+import { ownModels } from "./run";
 import { ApprovalPage, SpecChanges, TicketsLeft } from "./PlanPages";
 import { PANEL_PATH } from "./route";
 import { sharedPath, specView } from "./shared";
@@ -110,7 +111,7 @@ export function SpecView({ spec, project, projects, alert }: { spec: Spec; proje
   const otherGrill = DEFAULT_GRILL === "grill-me" ? "grill-with-docs" : "grill-me";
   const items: MenuItem[] = [
     ...(phone ? menuItems(below, act, navigate) : []),
-    ...(!phone && actions.some(a => a.do === "edit") ? [] : [{ label: "Edit spec", text: "Name and text", disabled: phone && onDesktop, choose: () => setOpen("edit") }]),
+    ...(!phone && actions.some(a => a.do === "edit") ? [] : [{ label: "Edit spec", text: "Name, text and models", disabled: phone && onDesktop, choose: () => setOpen("edit") }]),
     ...(over ? [] : [{ label: "Add a ticket", text: spec.pullRequests.some(p => p.state === "open") ? "Joins this pull request" : "Becomes part of this spec", disabled: phone && onDesktop, choose: () => setOpen("addTicket") }]),
     ...(ready || !hasCode(spec) || (!phone && actions.some(a => a.do === "code")) ? [] : [{ label: "Code changes", text: "What all tickets changed together", choose: toCode }]),
     ...(hasCode(spec) && !ready ? [{ label: "Evidence", text: "Look through and publish", choose: toEvidence }] : []),
@@ -160,6 +161,7 @@ export function SpecView({ spec, project, projects, alert }: { spec: Spec; proje
         ))}
         {menu}
       </>}>
+      {(spec.builder || spec.reviewer) && <Models spec={spec} />}
       {phone && starts >= 0 && howMuch}
       {phone && left && <p className={cn("text-[13px] leading-4.5", toneText[left.tone])}>{left.text}</p>}
       {ready && <Ready spec={spec} toEvidence={toEvidence} toCode={toCode} />}
@@ -203,6 +205,13 @@ export function SpecView({ spec, project, projects, alert }: { spec: Spec; proje
       </Sheet>}
     </PageFrame>
   );
+}
+
+/** Who does the work, where that is not what the settings say. */
+function Models({ spec }: { spec: Spec }) {
+  const { data } = experimental_useRpcQuery({ contract: rpcContract, method: "modelSettings", input: { project: null } });
+  const models = data ? ownModels(spec, data) : [];
+  return models.length > 0 && <p className={cn("text-[13px] leading-4.5 wrap-anywhere", secondary)}>{models.join(" · ")}</p>;
 }
 
 /** What was checked before a spec could be merged, and what there is to look at. */

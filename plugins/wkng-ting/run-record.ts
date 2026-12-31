@@ -1,6 +1,7 @@
 // One ticket's Ting run as the Ting page shows it (Run and Review tabs): built
 // from the events ting.ts reports, saved per ticket so it outlives the run.
 import { z } from "zod";
+import { modelChoice, type ModelChoice } from "./model-choice.ts";
 
 /** Ting stops a ticket that still has bugs after this many reviews. */
 export const MAX_REVIEW_ROUNDS = 5;
@@ -16,6 +17,8 @@ export const runRound = z.object({
   /** Files the change touched when this review started. */
   files: z.number(),
   commit: z.string().optional(),
+  /** Missing in a review from before Ting kept it. */
+  startedWith: modelChoice.optional(),
   finishedAt: z.string().nullable(),
   pass: z.boolean().nullable(),
   findings: z.string().nullable(),
@@ -88,7 +91,8 @@ export const runRecordShape = z.object({
   phase: z.enum(["queued", "implementing", "reviewing", "fixing", "publishing-wait", "reconciling", "pushing", "done"]),
   /** What the human asked the retry to do differently. */
   notes: z.string().nullable(),
-  implementer: z.object({ threadId: z.string(), startedAt: z.string() }).nullable(),
+  /** `startedWith`: missing in a run from before Ting kept it. */
+  implementer: z.object({ threadId: z.string(), startedAt: z.string(), startedWith: modelChoice.optional() }).nullable(),
   branch: z.string().nullable(),
   /** When the current fix (after a failed round) started. */
   fixingSince: z.string().nullable(),
@@ -167,10 +171,10 @@ export type RunEvent =
   | { type: "started" }
   | { type: "specialists"; names: string[] }
   | { type: "effort"; effort: string }
-  | { type: "implementer"; threadId: string }
+  | { type: "implementer"; threadId: string; /** Only for one that is new. */ startedWith?: ModelChoice }
   | { type: "base"; commit: string }
   | { type: "worktree"; branch: string }
-  | { type: "review-started"; round: number; threadId: string; files: number; commit?: string }
+  | { type: "review-started"; round: number; threadId: string; files: number; commit?: string; startedWith?: ModelChoice }
   | { type: "review"; round: number; pass: boolean; findings: string; look: LookLine[]; summary?: string | null; confirmed?: number[] | null; checklist?: string[]; interfaceChecked?: boolean; bugs?: number | null }
   | { type: "answers"; round: number; answers: BugAnswer[] }
   | { type: "judged"; judgements: Judgement[] }
@@ -216,8 +220,10 @@ export function applyEvent(r: RunRecord, e: RunEvent, now: string): RunRecord {
       return { ...r, specialists: [...new Set([...r.specialists, ...e.names])] };
     case "effort":
       return { ...r, effort: e.effort };
-    case "implementer":
-      return { ...r, implementer: { threadId: e.threadId, startedAt: now } };
+    case "implementer": {
+      const startedWith = e.startedWith ?? (r.implementer?.threadId === e.threadId ? r.implementer.startedWith : undefined);
+      return { ...r, implementer: { threadId: e.threadId, startedAt: now, ...(startedWith && { startedWith }) } };
+    }
     case "base":
       return { ...r, baseCommit: e.commit };
     case "worktree":
@@ -227,7 +233,7 @@ export function applyEvent(r: RunRecord, e: RunEvent, now: string): RunRecord {
         ...r,
         phase: "reviewing",
         fixingSince: null,
-        rounds: [...r.rounds.filter((x) => x.round !== e.round), { round: e.round, threadId: e.threadId, startedAt: now, files: e.files, ...(e.commit && { commit: e.commit }), finishedAt: null, pass: null, findings: null, look: [], summary: null, confirmed: null, bugs: null }],
+        rounds: [...r.rounds.filter((x) => x.round !== e.round), { round: e.round, threadId: e.threadId, startedAt: now, files: e.files, ...(e.commit && { commit: e.commit }), ...(e.startedWith && { startedWith: e.startedWith }), finishedAt: null, pass: null, findings: null, look: [], summary: null, confirmed: null, bugs: null }],
       };
     case "review":
       return {

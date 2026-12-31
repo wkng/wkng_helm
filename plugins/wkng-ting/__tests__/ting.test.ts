@@ -100,14 +100,14 @@ function fake(opts: FakeOpts = {}) {
         efforts.push(effort);
         prompts.push(prompt);
         calls.push(`spawn impl ${ticket.title} from ${from}`);
-        return { threadId: `impl-${++spawned}`, base: `base-of-${from}` };
+        return { threadId: `impl-${++spawned}`, base: `base-of-${from}`, startedWith: { providerId: "claude-code", model: "builder-model", reasoningLevel: effort } };
       },
       spawnReviewer: async (ticket, implementerId, base, round, prompt) => {
         prompts.push(prompt);
         calls.push(`spawn review r${round} from ${base} under ${implementerId}`);
         const id = `rev-${++spawned}`;
         reviewerIds.add(id);
-        return id;
+        return { threadId: id, startedWith: { providerId: "claude-code", model: `reviewer-model-${round}`, reasoningLevel: "high" } };
       },
       waitIdle: async (id) => opts.onWait?.(id),
       send: async (id, text, effort) => {
@@ -1511,4 +1511,21 @@ test("findings that look like the summary or checklist lines stay in the finding
   assert.deepEqual(reported, [["No file is saved.", [1]], ["No file is saved.", null], ["Half works.", [1]], ["Works.", [1, 2]]]);
   assert.deepEqual(rounds.map(r => r.findings), [bug, bug, quoted, note]);
   assert.match(prs[0]!.body, /Confirmed: the round 1 bug is fixed/);
+});
+
+test("a run keeps the model that each builder and reviewer started with", async () => {
+  const ticket = { spec: null, ticket: "1" };
+  const run = async (before = queuedRecord("proj", ticket, null, ""), extra: Parameters<typeof runIssue>[4] = {}) => {
+    const f = fake({ verdicts: ["VERDICT: FAIL", "VERDICT: PASS"] });
+    let record = before;
+    f.deps.record = (_, e) => { record = applyEvent(record, e, "now"); };
+    await runIssue(f.deps, cfg, ticket, live(), extra);
+    return { record, models: [record.implementer!.startedWith?.model, ...record.rounds.map(r => r.startedWith?.model)] };
+  };
+  const { record, models } = await run();
+  assert.deepEqual(models, ["builder-model", "reviewer-model-1", "reviewer-model-2"]);
+  const carryOn = { threadId: record.implementer!.threadId, base: "before", rounds: [], after: "restart" as const };
+  assert.equal((await run(record, { carryOn })).models[0], "builder-model");
+  const { startedWith: _, ...old } = record.implementer!;
+  assert.equal((await run({ ...record, implementer: old }, { carryOn })).models[0], undefined);
 });
