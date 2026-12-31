@@ -2722,6 +2722,54 @@ test("a kind of bug that reviews found more than once gives one suggestion after
   assert.equal(f.jobs.length, jobs);
 });
 
+/** A spec made from a suggestion, with its only ticket running. It has no planning thread. */
+async function suggested(t: TestContext) {
+  const f = await mergedWith(t, ["1. Wrong when empty", "1. Other"], ["1. Also wrong when empty"]);
+  await f.reconcile();
+  (await f.reviewers(1)).end(EMPTY_LISTS);
+  await f.settle();
+  const id = await f.handlers.acceptSuggestion({ id: (await f.board()).id });
+  const { revision, thread, tickets: [ticket] } = (await f.handlers.backlog()).find(s => s.id === id)!;
+  assert.equal(thread, null);
+  await f.approve({ id, revision, tickets: [{ id: ticket!.id, revision: ticket!.revision }] });
+  await f.handlers.runTicket({ id: ticket!.id, revision: ticket!.revision });
+  return { ...f, made: ticket!.id, told: () => f.pushes.map(p => `${p.title}: ${p.body}`) };
+}
+
+test("a spec made from a suggestion tells the user once that it is ready to merge, or that a person asked for changes", async t => {
+  const f = await suggested(t);
+  const pr = f.pass();
+  await f.ended(f.made);
+  await f.reconcileLater();
+  await f.reconcile();
+  assert.deepEqual(f.told(), [`Ting · S-2 is ready to merge: PR #${pr} is ready to merge`]);
+  f.hub.requestChanges(pr);
+  await f.reconcile();
+  await f.reconcile();
+  assert.equal(f.pushes.length, 2);
+  assert.equal(f.pushes[1]!.title, "Ting · S-2 needs you");
+  assert.deepEqual(f.sent, []);
+});
+
+test("a spec made from a suggestion tells the user about a question and about work that stopped, not about their own stop", async t => {
+  const f = await suggested(t);
+  f.asks();
+  await f.ended(f.made);
+  assert.deepEqual(f.told(), ["Ting · S-2 needs you: T-3: Asks: Which date counts?"]);
+
+  for (const [how, body] of [["failed", "T-3: Failed"], ["changesRequested", "T-3: Changes requested"]] as const) {
+    const g = await suggested(t);
+    g[how]();
+    await g.ended(g.made);
+    assert.deepEqual(g.told(), [`Ting · S-2 needs you: ${body}`]);
+  }
+
+  const h = await suggested(t);
+  await h.handlers.stopTicket({ id: h.made });
+  await h.ended(h.made);
+  assert.deepEqual(h.told(), []);
+});
+
 test("a suggestion the user turned down does not come back", async t => {
   const f = await mergedWith(t, ["1. Wrong when empty", "1. Other"], ["1. Also wrong when empty"]);
   await f.reconcile();
