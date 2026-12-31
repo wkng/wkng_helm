@@ -812,9 +812,18 @@ export function backlogService(bb: BbPluginApi, ops: {
       if (!busy(current)) store.launched.remove(id);
       throw error;
     });
-    if (!managed && !cutOff) manager.unblock(parent);
+    if (!managed && !cutOff) {
+      if (answered) manager.unblock(parent);
+      else startedByHand(parent);
+    }
     changed();
     return null;
+  }
+
+  /** The user goes on with a spec. Without a planning thread no run replaces its session, so a pause has to end here. */
+  function startedByHand(spec: number) {
+    if (!store.spec(spec).thread && manager.state(spec)?.halted === "user") manager.forget(spec);
+    else manager.unblock(spec);
   }
 
   /** What a stopped or failed run left to go on with. Without its thread the work starts again. */
@@ -1090,7 +1099,7 @@ export function backlogService(bb: BbPluginApi, ops: {
         ...id, kind: "ting", title: t.title, text: t.body, specText: plan.body,
       } },
       pullRequests: "spec", specPr, resolveTarget, trunk: base, notes: findingNotes(t), reviewOnly: previous });
-    manager.unblock(t.spec);
+    startedByHand(t.spec);
     changed();
     return null;
   }

@@ -2443,6 +2443,32 @@ async function mergedWith(t: TestContext, ...found: string[][]) {
   return f;
 }
 
+test("resuming a brought back spec without a planning thread ends its pause, so its pull request is fixed again", async t => {
+  for (const how of ["run", "re-review"] as const) {
+    const f = setup(t);
+    const add = await f.shared();
+    const a = await add("First", "proj_web"), b = await add("Second", "proj_web");
+    await f.run(a.id);
+    const pr = f.pass();
+    if (how === "re-review") {
+      await f.run(b.id);
+      f.changesRequested();
+    }
+    await f.approvePlan();
+    await f.handlers.dropBacklogSpec({ id: 1 });
+    await f.handlers.bringBack({ id: 1 });
+    const before = f.jobs.length;
+    if (how === "run") await f.handlers.runTicket({ id: b.id, revision: (await f.ticket(b.id)).revision });
+    else await f.reReview(b.id, 1);
+    assert.deepEqual([f.jobs.length, (await f.board()).state.state], [before + 1, "Running"], how);
+    f.pass();
+    f.hub.conflicts(pr, true);
+    await f.reconcile();
+    await f.settle();
+    assert.deepEqual([f.jobs.length, (await f.board()).state.state], [before + 2, "Running"], how);
+  }
+});
+
 test("a kind of bug that reviews found more than once gives one suggestion after the merge", async t => {
   const f = await mergedWith(t, ["1. The list counts wrong when empty", "1. The label is missing"], ["1. The total counts wrong when empty"]);
   await f.reconcile();
