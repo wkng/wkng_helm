@@ -5,7 +5,7 @@ import { approvedSpecialists, resolveSpecialists, selectionGuidance, specialistN
 import { changedSince, specManager, type Headline, type Plan as ManagedPlan } from "./spec-manager.ts";
 import { approval, bugSources, canSync, createBacklog, inRepository, isMerged, migrations, runId, severities, type ChangeRequest, type PullChecks, type StoredTicket, type TicketRequest } from "./backlog.ts";
 import { readChecks } from "./checks.ts";
-import { canRequestChanges, isFix, isMergedSpec, isPaused, mergeHeldBy, pullForUser, pullNeedsUser, pullsToFix, specState, ticketForUser, ticketState, type PullFact, type SpecFacts } from "./states.ts";
+import { canRequestChanges, isFix, isMergedSpec, isPaused, mergeHeldBy, pullForUser, pullNeedsUser, pullsToFix, specState, ticketForUser, ticketState, finalReviewerLine, workerLine, type PullFact, type SpecFacts } from "./states.ts";
 import { createFinalReviews, type FinalReviewer } from "./final-review.ts";
 import { openSpecPull, readSpecPull, openPlanningDraft } from "./shared-pr.ts";
 import { ticketStack } from "./stack.ts";
@@ -15,7 +15,7 @@ import { createGitHub, githubAnswers } from "./github.ts";
 import { createGit, requireSpecBranch, fetchBranch, fetchPull, githubRepository, originUrl } from "./git.ts";
 import { combine, heldBy, isInAny, missingCommits, pullChanges, ticketChanges, trunkHolds, worktreeBase } from "./ticket-changes.ts";
 import { defaultBranch } from "./remote-files.ts";
-import type { ChangesOfSpec, ChangesOfTicket, TrackerConfig } from "./rpc.ts";
+import { draftTag, type ChangesOfSpec, type ChangesOfTicket, type TrackerConfig, type WorkerRow } from "./rpc.ts";
 import type { Job } from "./run-queue.ts";
 import type { CarryOn, PublicationStore, SpecPr } from "./ting.ts";
 import { bugsIn, canGoOn, phaseSince, questionOf, requestedChanges, type RunRecord, type RunTicket } from "./run-record.ts";
@@ -271,11 +271,14 @@ export function backlogService(bb: BbPluginApi, ops: {
     return thread?.projectId === project && thread.archivedAt == null && thread.status !== "error";
   }
 
-  async function backlog() {
-    const projects = new Set(store.list().flatMap(s => s.tickets.flatMap(t => t.project ?? [])));
+  const backlog = () => shown(store.list);
+
+  /** Specs as every screen shows them. */
+  async function shown(list: typeof store.list) {
+    const projects = new Set(list().flatMap(s => s.tickets.flatMap(t => t.project ?? [])));
     const repositories = new Map(await Promise.all([...projects].map(async p => [p, await repositoryOf(p)] as const)));
     // Read together, so a ticket that passes meanwhile never looks stopped without a result.
-    const plans = store.list();
+    const plans = list();
     const active = new Set(plans.flatMap(s => s.tickets.filter(busy).map(t => t.id)));
     return Promise.all(plans.map(async s => ({
       ...s, approved: store.isApproved.spec(s), oldText: store.oldText(s), manager: manager.state(s.id), planningProject: await planningProject(s), tickets: await Promise.all(s.tickets.map(async t => {
@@ -302,6 +305,19 @@ export function backlogService(bb: BbPluginApi, ops: {
         finalReview: review && { passed: facts.finalReview === "passed", startedAt: review.startedAt ?? null, report: unsolved ? review.reports.at(-1) ?? null : null }, mergeHeldBy: mergeHeldBy(facts), toFix: pullsToFix(facts).map(p => p.url), reviewTurnedDown: facts.finalReview === "turnedDown", state,
         tickets: s.tickets.map(t => ({ ...t, sentBackBy: store.requestOf(t.id)?.from ?? null, state: ticketState(s, t) })) };
     }));
+  }
+
+  /** What the row at the top of a builder's or reviewer's thread says; null for any other thread. */
+  async function workerRow(thread: string): Promise<WorkerRow | null> {
+    const reviewed = store.reviewedSpec(thread);
+    if (reviewed !== null) return { spec: reviewed, ticket: null, line: finalReviewerLine, review: false };
+    const work = stats.workOf(thread);
+    if (!work) return null;
+    const t = store.ticket(work.ticket);
+    const run = await recordOf(t);
+    const last = run && (work.round ? run.rounds.at(-1)?.threadId : run.implementer?.threadId);
+    const now = last !== thread ? null : (await shown(() => store.list().filter(s => s.id === t.spec)))[0]?.tickets.find(x => x.id === t.id)?.state ?? null;
+    return { spec: t.spec, ticket: t.id, line: workerLine(now, work.round), review: !!run?.rounds.some(r => r.threadId === thread) };
   }
 
   /** What Ting does not know yet is said as unknown. */
@@ -1291,7 +1307,7 @@ ${spec.body}`,
     });
     const threadId = String(thread.id);
     store.attach(id, threadId, project);
-    changed();
+    bb.rpc.experimental_invalidate([...draftTag({ threadId }), "backlog"]);
     return threadId;
   }
   function planSpec({ id, project, skill }: { id: number; project: string; skill?: GrillSkill }) {
@@ -1470,7 +1486,7 @@ ${spec.body}`,
         if (!ctx.threadId) throw new Error("Run create-plan in a bb thread.");
         const warning = await uncommittedWarning(ctx.threadId);
         const spec = store.createPlan(ctx.threadId, { ...input.options, strategy: input.options.stacked ? "stacked" : "single" }, ctx.projectId ?? null);
-        changed();
+        bb.rpc.experimental_invalidate([...draftTag({ threadId: ctx.threadId }), "backlog"]);
         return { exitCode: 0, stdout: [`Created S-${spec.id}`, ...(warning ? [warning] : [])].join("\n") };
       },
     }),
@@ -1661,7 +1677,7 @@ ${spec.body}`,
         throw Error("The ticket assignment changed.");
       return store.codePull(t, repository);
     },
-    commands, stats, passed: store.passed, changesOfTicket, changesOfSpec, publication, linkedPlan: store.linkedPlan,
+    commands, stats, passed: store.passed, changesOfTicket, changesOfSpec, publication, linkedPlan: store.linkedPlan, workerRow,
     async newIdea(project: string, idea: string, skill: GrillSkill, stacked = false) {
       const spec = saveSpec({ strategy: stacked ? "stacked" : "single", title: idea.trim().split("\n")[0].slice(0, 200), body: idea, planningProject: project }, "idea");
       try {

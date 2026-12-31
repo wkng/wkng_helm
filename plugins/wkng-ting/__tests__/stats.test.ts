@@ -97,6 +97,7 @@ function setup(t: TestContext) {
     },
     async finished(id: number) { service.stats.finished(id); await service.stats.drained(); },
     sync: () => service.stats.sync(),
+    row: (thread: string) => service.workerRow(thread),
     busy(id: number) { busy = `T-${id}`; },
     restart() { service.dispose(); service = start(); },
     async spec(...titles: string[]) {
@@ -293,4 +294,16 @@ test("a finding is a false alarm only when the next review agrees that it is wro
   const { bugs: _, ...old } = round(1, "thr_old", 1);
   f.save(id, { implementer: implementer("thr_i2"), rounds: [old] });
   assert.equal((await f.stats()).tickets[0]!.falseAlarms, null);
+});
+
+test("threads from before Ting kept track of them are found by their titles, final reviewers too", async t => {
+  const f = setup(t);
+  const [id] = await f.spec("Total") as [number];
+  f.turn("thr_old", 0, 5, "high", `Ting S-1/T-${id}: Total`);
+  f.turn("thr_final", 6, 9, "high", "Ting S-1 final review 2");
+  f.turn("thr_gone", 6, 9, "high", "Ting S-9 final review 1");
+  await f.sync();
+  assert.deepEqual(await f.row("thr_old"), { spec: 1, ticket: id, line: "Earlier build", review: false });
+  assert.deepEqual(await f.row("thr_final"), { spec: 1, ticket: null, line: "Final review", review: false });
+  assert.equal(await f.row("thr_gone"), null);
 });

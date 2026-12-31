@@ -656,7 +656,10 @@ export default async function plugin(bb: BbPluginApi) {
     },
     async draft({ threadId }) {
       const link = shared.linkedPlan(threadId);
-      if (!link) return readDraft(threadId);
+      if (!link) {
+        const worker = await shared.workerRow(threadId);
+        return worker ? { worker } : readDraft(threadId);
+      }
       const idle = !link.total && (await bb.sdk.threads.get({ threadId })).status === "idle";
       return { shared: { ...link, idle } };
     },

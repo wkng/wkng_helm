@@ -90,6 +90,10 @@ export type ChangesOfTicket = z.infer<typeof changesOfTicket>;
 const changesOfSpec = z.object({ groups: z.array(z.object({ ticket: z.number().nullable(), repository: z.string(), files: z.array(fileChange), look: z.array(lookLine) })) });
 export type ChangesOfSpec = z.infer<typeof changesOfSpec>;
 
+/** `ticket`: null for a final reviewer. `review`: this thread's review is on the ticket's review page. */
+const workerRow = z.object({ spec: z.number(), ticket: z.number().nullable(), line: z.string(), review: z.boolean() });
+export type WorkerRow = z.infer<typeof workerRow>;
+
 export const rpcContract = defineRpcContract({
   /** The gh accounts logged in on this Mac; the active one is what gh and git over HTTPS use. */
   backlog: {
@@ -345,11 +349,12 @@ export const rpcContract = defineRpcContract({
     input: ticketInput,
     output: z.object({ threadId: z.string() }),
   },
-  /** The idea a thread is grilling, or null for any other thread. */
+  /** What the row at the top of a thread shows: the idea it is grilling, the spec it plans or what it built or reviewed. Null for any other thread. */
   draft: {
     input: z.object({ threadId: z.string().min(1).max(100) }).strict(),
-    output: z.union([draft, z.object({ shared: linkedPlanShape.extend({ idle: z.boolean() }) })]).nullable(),
-    tags: input => [...draftTag(input), "backlog"],
+    output: z.union([draft, z.object({ shared: linkedPlanShape.extend({ idle: z.boolean() }) }), z.object({ worker: workerRow })]).nullable(),
+    // Most threads have nothing to do with Ting, and they must not ask again each time a ticket changes.
+    tags: (input, row) => [...draftTag(input), ...(row && ("shared" in row || "worker" in row) ? ["backlog"] : [])],
   },
   /** Managed markdown specs and unfinished GitHub ideas, newest first. */
   drafts: {

@@ -173,6 +173,8 @@ export const migrations = [
   "CREATE TABLE ticket_requests (ticket INTEGER PRIMARY KEY REFERENCES tickets(id) ON DELETE CASCADE, request TEXT NOT NULL)",
   // The open reviews on GitHub that request changes, as JSON.
   "ALTER TABLE pull_states ADD COLUMN requests TEXT",
+  // Every thread that did a final review.
+  "CREATE TABLE final_review_threads (thread TEXT PRIMARY KEY, spec INTEGER NOT NULL REFERENCES specs(id) ON DELETE CASCADE)",
 ];
 
 /** Holds only for this commit and base branch. */
@@ -475,6 +477,7 @@ export function createBacklog(db: Database, busy: (ticket: StoredTicket) => bool
         db.prepare("DELETE FROM spec_approvals WHERE spec=?").run(target.id);
         db.prepare("DELETE FROM spec_runs WHERE spec=?").run(target.id);
         db.prepare("DELETE FROM final_reviews WHERE spec=?").run(target.id);
+        db.prepare("DELETE FROM final_review_threads WHERE spec=?").run(target.id);
         db.prepare("DELETE FROM spec_suggestions WHERE spec=?").run(target.id);
         db.prepare("DELETE FROM stack_layers WHERE spec=?").run(target.id);
         db.prepare("DELETE FROM spec_pulls WHERE spec=?").run(target.id);
@@ -860,6 +863,13 @@ export function createBacklog(db: Database, busy: (ticket: StoredTicket) => bool
   function saveFinalReview(id: number, review: FinalReview) {
     db.prepare("INSERT INTO final_reviews(spec,review) VALUES(?,?) ON CONFLICT DO UPDATE SET review=excluded.review").run(id, JSON.stringify(review));
   }
+  function saveFinalReviewer(thread: string, spec: number) {
+    db.prepare("INSERT INTO final_review_threads(thread,spec) VALUES(?,?) ON CONFLICT DO NOTHING").run(thread, spec);
+  }
+  /** The spec whose final review this thread did. */
+  function reviewedSpec(thread: string) {
+    return z.object({ spec: z.number() }).nullish().parse(db.prepare("SELECT spec FROM final_review_threads WHERE thread=?").get(thread))?.spec ?? null;
+  }
   /** Findings whose ticket was deleted or marked Done before it solved them. */
   function closedFindings(plan: ReturnType<typeof list>[number]) {
     return [...finalReviewOf(plan.id)?.deleted ?? [], ...plan.tickets.flatMap(t => t.status === "done" && t.finding ? [t.finding] : [])];
@@ -1060,7 +1070,7 @@ export function createBacklog(db: Database, busy: (ticket: StoredTicket) => bool
   function bringBack(id: number) {
     if (!db.prepare("UPDATE specs SET droppedAt=NULL WHERE id=? AND droppedAt IS NOT NULL RETURNING id").get(id)) throw new Error("This spec is not dropped.");
   }
-  return { suggestionOf, saveSuggestion, closeSuggestion, acceptSuggestion, drop, bringBack, requireNotDropped, saveEscapedBug, escapedBugs, closedFindings, acceptFindings, finalReviewOf, saveFinalReview, finishFinalReview, approve, approvedSpec, oldText, isApproved, requireApproved, saveRun, savedRuns, launched, pullsOf, unmerged, savePullState, savePullChecks, saveFollowUp, requestsOf, saveRequests, requestOf, requestChanges, startFix, endFix, fixNotes, needsSpecPull, recordSpecPull, syncLayer, sync, codePull, stackPlan, pending, remember, forget, linkPull, runBranch, remove, recordDocs, linkedPlan, list, spec, ticket, createPlan, saveSpec, saveTicket, prepareRun, prepareTarget, passed, commitsOf, saveCommits, attach, forThread };
+  return { suggestionOf, saveSuggestion, closeSuggestion, acceptSuggestion, drop, bringBack, requireNotDropped, saveEscapedBug, escapedBugs, closedFindings, acceptFindings, finalReviewOf, saveFinalReview, saveFinalReviewer, reviewedSpec, finishFinalReview, approve, approvedSpec, oldText, isApproved, requireApproved, saveRun, savedRuns, launched, pullsOf, unmerged, savePullState, savePullChecks, saveFollowUp, requestsOf, saveRequests, requestOf, requestChanges, startFix, endFix, fixNotes, needsSpecPull, recordSpecPull, syncLayer, sync, codePull, stackPlan, pending, remember, forget, linkPull, runBranch, remove, recordDocs, linkedPlan, list, spec, ticket, createPlan, saveSpec, saveTicket, prepareRun, prepareTarget, passed, commitsOf, saveCommits, attach, forThread };
 }
 
 export function exportPlan(spec: StoredSpec & { tickets: StoredTicket[] }) {

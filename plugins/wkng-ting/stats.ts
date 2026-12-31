@@ -4,6 +4,7 @@ import { experimental_BbHttpError, type BbPluginApi } from "@get-bb/plugin-sdk";
 import { runId, type createBacklog, type Database, type EscapedBug, type StoredTicket } from "./backlog.ts";
 import { ownCommits } from "./git.ts";
 import { bugList, bugSection, type RunRecord } from "./run-record.ts";
+import { draftTag } from "./rpc.ts";
 import { serial } from "./serial.ts";
 import type { FoundBug } from "./suggestion.ts";
 import { readUsage, UnreadableLog, type Usage } from "./usage-log.ts";
@@ -90,6 +91,7 @@ export function createStats(bb: BbPluginApi, db: Database, store: ReturnType<typ
   function track(ticket: number, run: RunRecord) {
     const { implementer } = run;
     if (!implementer) return;
+    const known = new Set(threadsOf(ticket).map(t => t.thread));
     atomic(() => {
       addThread({ thread: implementer.threadId, ticket, implementer: null, round: null, startedAt: implementer.startedAt, found: 0, review: null, bugs: null });
       for (const r of run.rounds) {
@@ -100,6 +102,9 @@ export function createStats(bb: BbPluginApi, db: Database, store: ReturnType<typ
             .run(r.threadId, a.bug, Number(a.wrong), a.reason, a.agreed === null ? null : Number(a.agreed));
       }
     });
+    // Someone can have opened a thread before Ting knew what it is for.
+    for (const threadId of [implementer.threadId, ...run.rounds.map(r => r.threadId)])
+      if (!known.has(threadId)) bb.rpc.experimental_invalidate(draftTag({ threadId }));
   }
 
   /** What reviews found in a spec, oldest first. A bug that a later review found wrong too was none. */
@@ -180,10 +185,13 @@ export function createStats(bb: BbPluginApi, db: Database, store: ReturnType<typ
   /** The threads that worked on tickets before Ting kept track of them, by the titles Ting gives them. */
   async function findThreads() {
     const tickets = new Map(store.list().flatMap(s => s.tickets).map(t => [`${runId(t).spec}/${runId(t).ticket}`, t.id]));
+    const specs = new Set(store.list().map(s => s.id));
     const LIMIT = 200;
     for (const archived of [false, true]) for (let offset = 0; ; offset += LIMIT) {
       const page = await bb.sdk.threads.list({ originPluginId: "wkng-ting", includeHidden: true, archived, limit: LIMIT, offset });
       for (const t of page) {
+        const reviewed = Number(/^Ting S-(\d+) final review \d+$/.exec(t.title ?? "")?.[1]);
+        if (specs.has(reviewed)) store.saveFinalReviewer(String(t.id), reviewed);
         const [, label, round] = /^Ting (S-\d+\/T-\d+)(?: review (\d+)$|:)/.exec(t.title ?? "") ?? [];
         const ticket = label && tickets.get(label);
         if (!ticket || (round && !t.parentThreadId)) continue;
@@ -301,8 +309,13 @@ export function createStats(bb: BbPluginApi, db: Database, store: ReturnType<typ
   }
   const onlyUsage = ({ input, cacheWrite, cacheRead, output }: Usage): Usage => ({ input, cacheWrite, cacheRead, output });
 
+  /** The ticket that this thread built or reviewed. `round`: null for a builder. */
+  function workOf(thread: string) {
+    return threadRow.pick({ ticket: true, round: true }).nullish().parse(db.prepare("SELECT ticket, round FROM ticket_threads WHERE thread=?").get(thread)) ?? null;
+  }
+
   return {
-    bugsOf,
+    bugsOf, workOf,
     track, of,
     /** A turn of any thread ended. Reads its usage if it worked on a ticket. */
     turnEnded(thread: string) {

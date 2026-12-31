@@ -1,10 +1,11 @@
 // The row under the header of a thread that ran /to-spec: spec → tickets → build, and the one next step.
+// A thread that plans, builds or reviews for Ting gets its number, its state and the way back.
 // Layout follows the Paper design "B9 · Stage row · Buildable".
 import { UrlLink, experimental_useRpcMutation, experimental_useRpcQuery, useBbNavigate, type ExperimentalThreadHeaderRowProps } from "@get-bb/plugin-sdk/app";
 import { Fragment, useEffect, useState, type ReactNode } from "react";
 import { cn } from "@/lib/utils";
 import { buildSummary, type Draft } from "../drafts";
-import { rpcContract } from "../rpc";
+import { rpcContract, type WorkerRow } from "../rpc";
 import { sharedPath } from "./shared";
 import type { linkedPlanShape } from "../backlog";
 import { PANEL_PATH, routePath } from "./route";
@@ -60,20 +61,38 @@ const labelTone: Record<Mark, string> = {
 export function DraftRow({ threadId, projectId }: ExperimentalThreadHeaderRowProps) {
   const { data } = experimental_useRpcQuery({ contract: rpcContract, method: "draft", input: { threadId } });
   if (!data) return null;
+  if ("worker" in data) return <WorkerLink project={projectId} row={data.worker} />;
   return "shared" in data
     ? <SharedSteps key={threadId} threadId={threadId} project={projectId} plan={data.shared} />
     : <TrackerSteps threadId={threadId} d={data} />;
 }
 
+const linkRow = "flex h-11 items-center gap-2 border-b border-border bg-[var(--ting-stage-row,color-mix(in_oklab,var(--muted)_40%,transparent))] pr-3.5 pl-4";
+
+function OpenInTing({ path }: { path: string }) {
+  const navigate = useBbNavigate();
+  return <Button size="sm" variant="secondary" onClick={() => navigate.toPluginPanel(PANEL_PATH, { subPath: path })}>Open in Ting</Button>;
+}
+
+/** A builder's or reviewer's thread. */
+function WorkerLink({ project, row }: { project: string; row: WorkerRow }) {
+  const ticket = row.ticket === null ? null : `T-${row.ticket}`;
+  return (
+    <TingRoot className={linkRow}>
+      <span className="min-w-0 flex-1 truncate text-xs text-muted-foreground" title={row.line}>{ticket ?? `S-${row.spec}`} · {row.line}</span>
+      <OpenInTing path={[sharedPath(project, String(row.spec), ticket), ...(row.review ? ["review"] : [])].join("/")} />
+    </TingRoot>
+  );
+}
+
 function SharedSteps({ threadId, project, plan }: {
   threadId: string; project: string; plan: ReturnType<typeof linkedPlanShape.parse> & { idle: boolean };
 }) {
-  const navigate = useBbNavigate();
   const action = experimental_useRpcMutation({ contract: rpcContract, method: "planStep" });
   const send = (step: "to-spec" | "to-tickets") =>
     action.mutate({ threadId, step, id: plan.id, revision: plan.revision }).catch(() => undefined);
   return (
-    <TingRoot className="flex h-11 items-center gap-2 border-b border-border bg-[var(--ting-stage-row,color-mix(in_oklab,var(--muted)_40%,transparent))] pr-3.5 pl-4">
+    <TingRoot className={linkRow}>
       <span className="text-xs text-muted-foreground">S-{plan.id}</span>
       {plan.total > 0 && <span className="text-xs text-muted-foreground">{plan.completed} of {plan.total} done</span>}
       <span className="flex-1" />
@@ -83,9 +102,7 @@ function SharedSteps({ threadId, project, plan }: {
           {plan.next === "to-spec" ? "Write spec" : "Make tickets"}
         </Button>
       </>}
-      <Button size="sm" variant="secondary" onClick={() => navigate.toPluginPanel(PANEL_PATH, { subPath: sharedPath(project, String(plan.id)) })}>
-        Open in Ting
-      </Button>
+      <OpenInTing path={sharedPath(project, String(plan.id))} />
     </TingRoot>
   );
 }
@@ -116,7 +133,7 @@ function TrackerSteps({ threadId, d }: { threadId: string; d: Draft }) {
   const openInTing = () => navigate.toPluginPanel(PANEL_PATH, { subPath: routePath({ ...specInput, ticket: null }) });
 
   return (
-    <TingRoot className="flex h-11 items-center gap-2 border-b border-border bg-[var(--ting-stage-row,color-mix(in_oklab,var(--muted)_40%,transparent))] pr-3.5 pl-4">
+    <TingRoot className={linkRow}>
       {STAGES.map((label, i) => (
         <Fragment key={label}>
           {i > 0 && <span aria-hidden className="h-px w-3.5 shrink-0 bg-[var(--ting-control-border,var(--border))]" />}
