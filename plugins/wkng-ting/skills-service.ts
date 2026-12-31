@@ -141,7 +141,11 @@ export function skillsService(bb: BbPluginApi, ops: {
     };
     const result = { skill: called(main), specialists: own.map(called), interfaceSkill: known(INTERFACE_SKILL) ?? INTERFACE_SKILL };
     if (own.length) {
-      const [reserved] = await reservedIn(project, (await listed(project)).filter(s => s.providers.includes(provider.id) && result.specialists.includes(s.name)));
+      // bb lists no providers for its own skills, which every provider gets.
+      const installed = (await bb.sdk.skills.list({ projectId: project, environmentId: null })).skills.filter(s => !s.providers.length || s.providers.includes(provider.id));
+      const unlisted = result.specialists.find(name => !installed.some(s => s.name === name));
+      if (unlisted) throw Error(`Ting could not check whether ${provider.name} may start the skill /${unlisted} itself, so nothing was started. Remove it from the ticket, or choose another ${stage === "implement" ? "Builder" : "Reviewer"} in Edit spec.`);
+      const [reserved] = await reservedIn(project, installed.filter(s => result.specialists.includes(s.name)));
       if (reserved) throw Error(`/${reserved} can only be started by a person, so Ting cannot use it as a specialist.`);
     }
     return result;

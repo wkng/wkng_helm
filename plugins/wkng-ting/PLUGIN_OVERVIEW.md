@@ -2,7 +2,7 @@ Ting keeps a shared backlog in bb and also supports GitHub Issues.
 
 ## Skill routing
 
-Ting uses the installed Matt Pocock skills, in Claude Code unless a spec chooses [another provider](#models-and-providers). Enable the `mattpocock-skills` plugin for
+Ting uses the installed Matt Pocock skills, in Claude Code unless a spec chooses [another provider](#models-per-spec). Enable the `mattpocock-skills` plugin for
 the worker account. Ting uses qualified command names to avoid collisions with other commands.
 The skills own the interview, spec format, ticket breakdown, test strategy and review criteria.
 
@@ -86,20 +86,6 @@ browser, headless and in their own thread. A UI they could not open is reported,
 implementer saves `before.png` and `after.png` in its thread storage. Ting asks once if its summary doesn't mention them. For
 useful checks, document how to start the app with test data and a test sign-in in `AGENTS.md`.
 
-### Models and providers
-
-**Edit** on a spec sets who builds its tickets and who reviews them, each with bb's own picker: any provider, model and effort that bb
-has on the machine. A role you leave alone follows the settings, which use Claude Code. Only you can choose, on the Ting page.
-
-- **Access.** A provider with bb's `auto` mode, such as Claude Code or Codex, always runs in it. A provider without it runs in `full`
-  and can read and change anything on the machine without asking. You confirm that once for each spec and role, and again after
-  choosing another provider. The spec then shows **Full access**. bb's permission limit for the machine has to allow `full`.
-- **Before the start.** Ting checks the provider, the model, the access and every skill the ticket needs. If something is missing it says
-  what, and starts nothing. It never switches provider or model by itself.
-- **Threads that exist** keep their provider, also for fixes, answers and **Retry**.
-
-GitHub issues, markdown tickets, planning and evidence capture use Claude Code.
-
 ### Specialists
 
 A Ting ticket can add specialist skills, such as one for interface polish while building or an
@@ -176,22 +162,27 @@ The ticket shows its effort, and the Run tab shows the one the run used.
 
 ### Models per spec
 
-Ting builds and reviews with the models in the plugin settings. **Edit spec** can choose another **Builder** and **Reviewer** for one
-spec, each with its own effort. The builder starts every ticket of the spec, and the reviewer does its ticket reviews and final
-review. A ticket's own effort still wins for its builder. Planning, evidence and suggestions don't use the choice.
+Ting builds and reviews with the models in the plugin settings, which are Claude Code's. **Edit spec** can choose another **Builder** and
+**Reviewer** for one spec: any provider and model that bb has on the machine, each with its own effort. The builder starts every ticket of the spec, and the reviewer does its ticket reviews and final
+review. A ticket's own effort still wins for its builder. Planning, evidence and suggestions don't use the choice,
+and neither do GitHub issues and markdown tickets.
 
-A change counts from the next thread that Ting starts. A builder that already works keeps its model for fixes, answers and **Retry**
+A change counts from the next thread that Ting starts. A builder that already works keeps its provider and model for fixes, answers and **Retry**
 in the same thread. Changing the models keeps every approval, and only you can do it: agents see the choice in `show-plan` but
 can't change it. The spec shows its models when they differ from the settings, and the Run tab shows what each thread started with.
 
-If a chosen model is no longer available or doesn't support the effort, Ting starts nothing and says what to change. It never
-picks another model.
+A provider with bb's `auto` mode, such as Claude Code or Codex, always runs in it. A provider without it runs in `full` and can read
+and change anything on the machine without asking. You confirm that for each spec and role, and again after choosing another
+provider. The spec then shows **Full access**. bb's permission limit for the machine has to allow `full`.
+
+If the provider, the model, its effort, the access or a skill that the ticket needs is missing, Ting starts nothing and says what to
+change. It never picks another provider or model.
 
 ### Changes to agent configuration
 
 Reviewers start in the branch under review and follow its agent settings, skills and instructions. Ting stops
 before every review, with or without specialists, if the branch changes `.claude`, `.agents`, `.bb`, `.mcp.json`,
-`CLAUDE.md` or `AGENTS.md` compared with the base branch, or edits files that they link to or import with `@path`.
+`CLAUDE.md` or `AGENTS.md`, or the same for another agent, such as `.codex`, `.opencode`, `opencode.json` or `.cursor`, compared with the base branch, or edits files that they link to or import with `@path`.
 Review those tickets by hand, or merge the configuration first.
 
 ## Shared backlog

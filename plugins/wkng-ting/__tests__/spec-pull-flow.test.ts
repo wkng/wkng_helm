@@ -192,6 +192,8 @@ function setup(t: TestContext) {
   const machine = { permissionCeiling: "full" };
   let specialists: { name: string; stage: "implement" | "review" }[] = [];
   const modelSettings = { builder: claude("claude-big", "medium"), reviewer: claude("claude-big", "high") };
+  /** Skills that a provider has, as "<provider> <name>": those only a person may start, and those bb does not list. */
+  const personOnly = new Set<string>(), unlisted = new Set<string>();
   const kv = new Map<string, unknown>();
   const pages = new Map<string, (c: unknown) => Promise<Response>>();
   const bb = {
@@ -200,8 +202,8 @@ function setup(t: TestContext) {
     storage: { kv: { get: async (k: string) => kv.get(k), set: async (k: string, v: unknown) => void kv.set(k, structuredClone(v)) }, database: () => db, migrate(_: unknown, sql: string[]) { sql.slice(migrated).forEach(s => db.exec(s)); migrated = sql.length; } },
     rpc: { experimental_invalidate(tags: string[]) { stale.push(...tags); } },
     sdk: { skills: {
-      list: async () => ({ skills: providers.get("claude-code")!.skills.map(name => ({ id: name, name, description: null, scope: "plugin", providers: ["claude-code"] })) }),
-      getContent: async () => ({ content: "" }),
+      list: async () => ({ skills: [...providers].flatMap(([id, p]) => p.skills.filter(name => !unlisted.has(`${id} ${name}`)).map(name => ({ id: `${id} ${name}`, name, description: null, scope: "plugin", providers: [id] }))) }),
+      getContent: async (o: { skillId: string }) => ({ content: personOnly.has(o.skillId) ? "---\ndisable-model-invocation: true\n---\n" : "" }),
     }, providers: { list: async () => listed(), models: async (o: { hostId: string; projectId: string }) => {
       assert.equal(o.hostId, "host");
       assert.ok(o.projectId in paths);
@@ -355,7 +357,7 @@ function setup(t: TestContext) {
     assert.equal(finals.length, count);
     return finals.at(-1)!;
   }
-  return { providers, machine, allowSpecialists(...names: typeof specialists) { specialists = names; }, catalog, modelSettings, stopWorker, catalogFails(code: string | null) { catalogError = code ? { code } : null; }, get service() { return service; },
+  return { personOnly, unlisted, providers, machine, allowSpecialists(...names: typeof specialists) { specialists = names; }, catalog, modelSettings, stopWorker, catalogFails(code: string | null) { catalogError = code ? { code } : null; }, get service() { return service; },
     root, uploads, refused, tokens(left: number | null, resetsAt: string | null = null) { tokens = left === null ? null : { left, resetsAt }; }, wake: () => service.wakeForTokens(),
     paths, reviewers, finals, settle, queued, logged, stopped, fetched, reviewerEdits() { edits = true; }, hub, api, db, records, pass, manyWorkers, ends, sent, pushes, jobs, work, board, ticket, approve, approvePlan, post,
     get handlers() { return service.handlers; }, get commands() { return service.commands; },
@@ -4655,6 +4657,11 @@ test("a provider that is gone, or that lacks a skill, stops the start by name be
   };
   await refused({ builder: { ...opencode, providerId: "bb-harness", ...yes } }, /bb harness does not have the skill \/mattpocock-skills:implement/);
   await refused({ reviewer: { ...opencode, providerId: "bb-harness", ...yes } }, /bb harness does not have the skill \/mattpocock-skills:code-review.*Reviewer/);
+  // Claude Code's skill of that name is fine, but this one is not the same file.
+  f.personOnly.add(`acp-opencode ${f.providers.get("acp-opencode")!.skills.at(-1)}`);
+  await refused({ builder: { ...opencode, ...yes } }, /polish can only be started by a person/);
+  f.unlisted.add(`acp-opencode ${f.providers.get("acp-opencode")!.skills.at(-1)}`);
+  await refused({ builder: { ...opencode, ...yes } }, /could not check.*polish/);
   f.providers.get("acp-opencode")!.skills.pop();
   await refused({ builder: { ...opencode, ...yes } }, /opencode does not have the skill \/team:polish/);
   f.providers.get("codex")!.available = false;
