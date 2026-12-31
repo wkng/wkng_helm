@@ -105,6 +105,8 @@ export const runRecordShape = z.object({
   specialists: z.array(z.string()).default([]),
   /** The effort the implementer last worked with. Null before its first work, and in records from before Ting kept it. */
   effort: z.string().nullable().default(null),
+  /** The user started it however few tokens were left, which still holds when a restart finds it in line. */
+  anyway: z.boolean().optional(),
 });
 export type RunRecord = z.infer<typeof runRecordShape>;
 

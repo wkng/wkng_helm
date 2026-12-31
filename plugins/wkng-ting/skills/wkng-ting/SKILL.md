@@ -168,7 +168,7 @@ Only add `--parallel 2` or `--parallel 3` on request. Exclude attempted, human,
 unassigned or blocked work. Use `--mode pause` to drain current work and
 `--mode stop` to cancel this spec run. After bb restarts, an active run continues by itself if nothing changed since
 the approval. A paused run only finishes its running tickets. A stopped run does nothing.
-With less than 20% of the tokens left, a run waits and continues by itself after the reset, and `retry-ticket` is refused. Starting anyway is the user's choice in Ting.
+With less than 20% of the tokens left, a run and new tickets in line wait and continue by themselves after the reset, and `retry-ticket` is refused. Starting anyway is the user's choice in Ting.
 Ting sends the user a notification when a run stops or needs them, and when a spec is ready to merge. Ping them yourself for a big decision that
 does not stop the run, as the manager report describes.
 On a manager report, summarize PRs and blockers and ask the user before the

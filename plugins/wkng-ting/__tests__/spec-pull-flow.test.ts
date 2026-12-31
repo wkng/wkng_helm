@@ -165,6 +165,8 @@ function setup(t: TestContext) {
   let migrated = 0;
   /** What bb says is left for the account that does the work. Null: unknown. */
   let tokens: { left: number; resetsAt: string | null } | null = null;
+  /** What Ting read last. Like the real reader, asking for it only starts a new read. */
+  let lastRead = tokens as { left: number; resetsAt: string | null } | null;
   /** Evidence that Ting put on GitHub, as "<ticket> on #<PR>". Uploads for a ticket in `refused` fail. */
   const uploads: string[] = [], refused = new Set<string>();
   /** Turns asked for in the builder's thread, as bb records them. */
@@ -210,9 +212,9 @@ function setup(t: TestContext) {
     evidence,
     specialists: async () => ({ mode: "suggest", skills: [] }), implementerEffort: async () => "medium", stopManaged: async () => stopWorker(),
     capacity: () => queue?.hasRoom() ?? true, stopJob: async (project, t) => queue ? queue.stopJob(project, t) : stopWorker(),
-    isBusy: (project, t) => queue?.isBusy(project, t) ?? t.ticket === busy, inLine: (project, t) => queue?.inLine(project, t) ?? false, startWaiting: () => queue?.pump(),
+    isBusy: (project, t) => queue?.isBusy(project, t) ?? t.ticket === busy, inLine: (project, t) => queue?.inLine(project, t) ?? false, startWaiting: async () => queue?.startWaiting(),
     token: async () => "token", logs: join(root, "logs"),
-    tokens: { known: () => tokens, read: async () => tokens },
+    tokens: { known() { const last = lastRead; lastRead = tokens; return last; }, read: async () => lastRead = tokens },
     fetchBase: async (project, repository) => {
       const tip = (repository === "team/api" ? api : hub).refs.get("main")!;
       // The fake GitHub's own commits are only numbers, so no checkout can hold them.
@@ -241,7 +243,8 @@ function setup(t: TestContext) {
         working.set(job.ticket, end);
         signal.addEventListener("abort", () => { records.set(job.ticket, { ...records.get(job.ticket)!, phase: "done", outcome: { kind: "stopped" } }); end(); });
       }),
-      completed: job => void service.reconcile(undefined, Number(job.ticket.slice(2))),
+      completed(job) { const id = Number(job.ticket.slice(2)); void service.reconcile(undefined, id).then(() => service.ended(id, !!job.reviewOnly)); },
+      readTokens: async () => { lastRead = tokens; },
       slotsChanged() {}, onError: assert.fail,
     });
   }
@@ -352,6 +355,12 @@ function setup(t: TestContext) {
     async restart(progress?: Partial<RunRecord>, meanwhile: () => Promise<unknown> = async () => {}) {
       service.dispose();
       stopWorker(progress);
+      if (queue) {
+        await queue.dispose();
+        for (const [ticket, r] of records) if (!r.outcome) records.set(ticket, { ...r, phase: "done", outcome: { kind: "stopped" } });
+        lastRead = null;
+        manyWorkers();
+      }
       service = start();
       await meanwhile();
       await service.resume();
@@ -4233,4 +4242,132 @@ test("a ticket that waits for an answer can't be moved, keeps its approval and g
   f.message();
   await f.answered("thr_T-1");
   assert.deepEqual(await f.queued(2), ["T-1", "T-1"]);
+});
+
+test("a ticket that waits in line does not start with few tokens left, says why, and starts by itself after the reset", async t => {
+  const f = await crowded(t);
+  f.tokens(25);
+  await f.click(f.a, f.b, f.c, f.d);
+  assert.deepEqual(await f.step(f.d), IN_LINE);
+  f.tokens(5);
+  await f.ends(f.b);
+  assert.deepEqual(await f.queued(3), ["T-1", "T-2", "T-3"]);
+  assert.deepEqual(await f.step(f.d), ["Running", "Waiting in line · 5% of tokens left"]);
+  f.wake();
+  assert.deepEqual(await f.queued(3), ["T-1", "T-2", "T-3"]);
+  await f.ends(f.a);
+  await f.ends(f.c);
+  assert.equal((await f.board()).state.state, "Waiting for tokens");
+  f.tokens(100);
+  f.wake();
+  assert.deepEqual(await f.queued(4), ["T-1", "T-2", "T-3", "T-4"]);
+  assert.deepEqual(await f.step(f.d), ["Running", "Writing code"]);
+});
+
+test("a ticket the user started anyway leaves the line with few tokens left", async t => {
+  const f = await crowded(t);
+  await f.click(f.a, f.b, f.c);
+  f.tokens(5);
+  await f.handlers.runTicketAnyway({ id: f.d, revision: (await f.ticket(f.d)).revision });
+  assert.deepEqual(await f.step(f.d), IN_LINE);
+  await f.ends(f.a);
+  assert.deepEqual(await f.queued(4), ["T-1", "T-2", "T-3", "T-4"]);
+});
+
+test("after a restart a ticket in line still waits for tokens, unless the user started it anyway", async t => {
+  for (const anyway of [false, true]) {
+    const f = await crowded(t);
+    await f.click(f.a, f.b, f.c);
+    if (anyway) f.tokens(5);
+    await f.handlers[anyway ? "runTicketAnyway" : "runTicket"]({ id: f.d, revision: (await f.ticket(f.d)).revision });
+    f.tokens(5);
+    await f.restart();
+    // What had started goes on.
+    assert.deepEqual((await f.queued(6)).slice(3), ["T-1", "T-2", "T-3"]);
+    await f.ends(f.a);
+    assert.equal((await f.queued(anyway ? 7 : 6)).slice(6).join(), anyway ? "T-4" : "");
+    f.tokens(100);
+    f.wake();
+    assert.equal((await f.queued(7)).slice(6).join(), "T-4");
+  }
+});
+
+test("a run still starts a fix while a new ticket is held in line for tokens", async t => {
+  const f = await crowded(t);
+  await f.runSpec(f.a);
+  await f.click(f.c);
+  f.tokens(5);
+  await f.ends(f.a);
+  assert.deepEqual(await f.step(f.c), ["Running", "Waiting in line · 5% of tokens left"]);
+  await requestChanges(f, f.a);
+  assert.deepEqual(await f.queued(2), ["T-1", "T-1"]);
+});
+
+test("the user can let a run go on that has a ticket in line for tokens", async t => {
+  const f = await crowded(t);
+  await f.runSpec(f.a, f.b);
+  await f.click(f.c);
+  f.tokens(5);
+  await f.ends(f.a);
+  const { id, revision } = await f.board();
+  await f.handlers.manageSpec({ id, revision, action: "continue", limit: 1, tickets: [] });
+  assert.deepEqual(await f.queued(2), ["T-1", "T-3"]);
+});
+
+const FAILED_RUN = { kind: "fail", reason: "No clean commits" } as const;
+
+test("a ticket that the user started by hand and that fails notifies them once", async t => {
+  for (const paused of [false, true]) {
+    const f = await crowded(t);
+    if (paused) await f.runSpec(f.a, f.b);
+    await move(f, f.d, "Running");
+    if (paused) { await f.ends(f.a); await f.control("pause"); }
+    await f.ends(f.d, FAILED_RUN);
+    await f.reconcile();
+    await f.settle();
+    assert.deepEqual(f.pushes.map(p => p.body), ["T-4: Failed"], `paused ${paused}`);
+    assert.match(f.sent.at(-1)!, /T-4 needs attention/);
+    // It fails again after another try, and that is news.
+    await f.click(f.d);
+    await f.ends(f.d, FAILED_RUN);
+    assert.equal(f.pushes.length, 2);
+  }
+});
+
+test("a run is not done while a ticket that the user started next to it is stopped", async t => {
+  const f = await crowded(t);
+  const { id, revision, tickets } = await f.board();
+  await f.handlers.manageSpec({ id, revision, action: "start", limit: 3, tickets: tickets.map(x => ({ id: x.id, revision: x.revision })) });
+  await f.queued(3);
+  await move(f, f.d, "Running");
+  assert.deepEqual(await f.step(f.d), IN_LINE);
+  await f.ends(f.a);
+  await f.ends(f.d, FAILED_RUN);
+  await f.ends(f.b);
+  await f.ends(f.c);
+  assert.deepEqual(f.titles(), ["needs you"]);
+  assert.equal(f.pushes[0]!.body, "T-4: Failed");
+});
+
+test("a run that leaves out a ticket that failed before does not say that the spec is done", async t => {
+  const f = await crowded(t);
+  await f.click(f.d);
+  await f.ends(f.d, FAILED_RUN);
+  await f.runSpec(f.a);
+  await f.ends(f.a);
+  assert.deepEqual(f.titles(), ["needs you", "needs you"]);
+  assert.match(f.pushes[1]!.body, /T-4 is still stopped/);
+});
+
+test("two failed tickets that the user started by hand stop the run, and the user hears it once", async t => {
+  const f = await crowded(t);
+  await f.runSpec(f.a, f.b);
+  await move(f, f.c, "Running");
+  await move(f, f.d, "Running");
+  await f.ends(f.a);
+  await f.ends(f.c, FAILED_RUN);
+  await f.ends(f.d, FAILED_RUN);
+  assert.deepEqual(await f.queued(3), ["T-1", "T-3", "T-4"]);
+  assert.equal((await f.board()).state.state, "Stopped");
+  assert.deepEqual(f.pushes.map(p => p.body), ["T-3: Failed T-4: Failed"]);
 });

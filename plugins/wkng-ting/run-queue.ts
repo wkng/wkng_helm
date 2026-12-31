@@ -4,7 +4,7 @@ import { applyEvent, queuedRecord, runKey, runLabel, type RunRecord, type RunTic
 import { MAX_ISSUES_CAP, SPEC_STOPPED, type CarryOn, type SpecPr, type TingTicket } from "./ting.ts";
 
 export type Target = { pullRequests: "spec" | "ticket"; project: string; repository: string; githubToken: string; tracker: { kind: "ting"; item: TingTicket; id: number; specThread: string | null; /** The ticket's own, or null to follow the setting. */ effort: Effort | null } | { kind: "github" } | { kind: "markdown"; directory: string; baseBranch: string } };
-export type Job = Target & RunTicket & { manager?: object; notes: string | null; specPr: SpecPr | null; reviewOnly?: RunRecord; /** The run whose saved publication this one finishes. */ resume?: RunRecord; /** The unfinished run to continue in its own thread and worktree. `after`: see `CarryOn`. */ carryOn?: RunRecord & Pick<CarryOn, "after">; resolveTarget?: () => SpecPr; /** The merged branch, for a re-review that has no spec PR target. */ trunk?: string;
+export type Job = Target & RunTicket & { manager?: object; notes: string | null; specPr: SpecPr | null; reviewOnly?: RunRecord; /** The run whose saved publication this one finishes. */ resume?: RunRecord; /** The unfinished run to continue in its own thread and worktree. `after`: see `CarryOn`. */ carryOn?: RunRecord & Pick<CarryOn, "after">; resolveTarget?: () => SpecPr; /** The merged branch, for a re-review that has no spec PR target. */ trunk?: string; /** The user starts it however few tokens are left. */ anyway?: boolean;
   /** Whether it has to stay in line although a slot is free, given what runs now. Only a job that starts new work has it, and pausing the spec takes that out of the line. */ waits?(running: Job[]): boolean };
 export const jobKey = (project: string, t: RunTicket) => `${project}:${runKey(t)}`;
 
@@ -15,6 +15,8 @@ type Operations = {
   stopWorker?(threadId: string): Promise<void>;
   notifyStopped?(threadId: string, ticket: string): Promise<void>;
   completed?(job: Job): void;
+  /** Ask again what is left for the accounts that build these projects. New work in line may have to wait for that. */
+  readTokens?(projects: string[]): Promise<unknown>;
   slotsChanged(): void;
   onError(error: unknown): void;
 };
@@ -46,6 +48,7 @@ export function createRunQueue(ops: Operations) {
     }
     const queuedAt = Date.now();
     const record = queuedRecord(job.project, job, job.notes, new Date(queuedAt).toISOString());
+    if (job.anyway) record.anyway = true;
     const previous = job.reviewOnly ?? job.resume ?? job.carryOn;
     if (previous) {
       const { rounds, baseCommit, implementer, branch, effort } = previous;
@@ -83,7 +86,16 @@ export function createRunQueue(ops: Operations) {
   /** Whether this ticket's new work has yet to get a slot. */
   const inLine = (project: string, t: RunTicket) => !!pending.get(jobKey(project, t))?.job.waits;
 
-  /** Start what can start. Call when something that `waits` looks at has changed. */
+  async function readTokens() {
+    const projects = new Set([...pending.values()].flatMap(({ job }) => job.waits ? [job.project] : []));
+    if (projects.size) await ops.readTokens?.([...projects]);
+  }
+  /** Start what no longer has to wait. Call when something that `waits` looks at can have changed. */
+  async function startWaiting() {
+    await readTokens();
+    pump();
+  }
+
   function pump() {
     // Keep insertion order even if concurrent saves finish out of order.
     for (const [key, { job, queuedAt, ready, stopping }] of pending) {
@@ -95,7 +107,9 @@ export function createRunQueue(ops: Operations) {
         other.repository.toLowerCase() === job.repository.toLowerCase() && other.specPr?.branch === job.specPr?.branch)) continue;
       pending.delete(key);
       const controller = new AbortController();
-      const done = ops.execute(job, controller.signal).catch(ops.onError).finally(() => {
+      const done = ops.execute(job, controller.signal).catch(ops.onError).finally(async () => {
+        // The slot is free once it is known whether the ones in line may have it.
+        if (!disposed) await readTokens().catch(ops.onError);
         active.delete(key);
         if (!disposed) ops.completed?.(job);
         ops.slotsChanged();
@@ -146,5 +160,5 @@ export function createRunQueue(ops: Operations) {
   }
 
   const queued = () => [...pending.values()].map((entry) => entry.job);
-  return { enqueue, pump, hasRoom, inLine, isBusy, active, queued, specRun, stopSpec, stopJob, stopAll, dispose };
+  return { enqueue, startWaiting, hasRoom, inLine, isBusy, active, queued, specRun, stopSpec, stopJob, stopAll, dispose };
 }

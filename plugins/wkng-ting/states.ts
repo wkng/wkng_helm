@@ -37,6 +37,8 @@ export type TicketFacts = StoredTicket & Placement & {
   approved: boolean;
   /** What is left for the account that would build it. Null while Ting does not know. */
   tokens: Tokens | null;
+  /** It waits in line, and too few tokens are left to start it. */
+  heldByTokens?: boolean;
   /** What the last run left to look at; null when nothing keeps the ticket from starting. */
   result: string | null;
   /** `since`: when this phase started or the run ended. `bugs`: how many the last review found, when Ting could count them. */
@@ -92,10 +94,12 @@ export function runnable(plan: Tickets, t: TicketFacts) {
 /** Finished work that was sent back. Fixing it is not a new ticket, so it does not wait for tokens. */
 export const isFix = (t: StoredTicket) => t.oldRun != null;
 
-/** What is left, while that is too little for everything a live run has yet to start. */
-function lowTokens({ tickets, session }: SpecFacts) {
-  if (!session || session.anyway) return null;
-  const queue = tickets.filter(t => session.queue.includes(t.id));
+/** What is left, while that is too little for everything that a live run or the line has yet to start. */
+function lowTokens(facts: SpecFacts) {
+  const { tickets, session } = facts;
+  const live = isLive(facts);
+  if (live && session!.anyway) return null;
+  const queue = tickets.filter(t => t.heldByTokens || (live && session!.queue.includes(t.id)));
   return queue.length && queue.every(t => isLow(t.tokens) && !isFix(t)) ? queue.map(t => t.tokens!).reduce((a, b) => b.left < a.left ? b : a) : null;
 }
 
@@ -211,7 +215,7 @@ function activity(t: TicketFacts): { line: string; spec: string; untimed?: true 
     case "publishing-wait": return { line: "Waiting to publish", spec: `Publishing ${named(t)}` };
     case "reconciling": return { line: "Adding the latest changes", spec: `Publishing ${named(t)}` };
     case "pushing": return { line: "Publishing", spec: `Publishing ${named(t)}` };
-    default: return { line: "Waiting in line", spec: `${named(t)} is waiting in line` };
+    default: return { line: t.heldByTokens && t.tokens ? `Waiting in line · ${t.tokens.left}% of tokens left` : "Waiting in line", spec: `${named(t)} is waiting in line` };
   }
 }
 
@@ -362,7 +366,7 @@ function decide(facts: SpecFacts): StateOfSpec & { pull?: string; ticket?: numbe
   if (isPaused(facts))
     return running.length ? { state: "Paused", line: `${running.length} ${running.length === 1 ? "ticket" : "tickets"} still finishing` }
       : { state: "Paused", line: "You paused it", ...(session!.haltedAt && { at: session!.haltedAt }) };
-  const low = live && lowTokens(facts);
+  const low = lowTokens(facts);
   if (low) {
     const reset = low.resetsAt && resetTime(low.resetsAt, new Date());
     return { state: "Waiting for tokens", line: `${low.left}% left${reset ? `. Starts again ${reset.on}` : ""}` };

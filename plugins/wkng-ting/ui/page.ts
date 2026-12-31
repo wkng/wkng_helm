@@ -198,7 +198,9 @@ export function specActions(spec: Spec): Action[] {
     case "Waiting for approval": return [...thread, { do: "edit", label: "Edit" }, ...approve];
     case "Paused": return [...thread, ...start({ do: "resume", label: "Resume", primary: true })];
     case "Running": return [...thread, ...pause, ...approve];
-    case "Waiting for tokens": return [...thread, ...pause, { do: "startAnyway", label: "Continue now" }, ...approve];
+    case "Waiting for tokens": return [...thread, ...pause,
+      // A ticket in line can wait for tokens without a run, and then there is none to continue.
+      ...(spec.manager && !spec.manager.paused ? [{ do: "startAnyway" as const, label: "Continue now" }] : []), ...approve];
     case "Stopped": {
       if (isDone(spec)) return [...thread, { do: "finalReview", label: "Run final review", primary: true }];
       if (selection(spec, "retry", true).some(t => canBeNext(spec, t))) return [...thread, { do: "retry", label: "Retry", primary: true }];

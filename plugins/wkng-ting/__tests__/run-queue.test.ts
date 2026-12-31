@@ -289,6 +289,6 @@ test("a job that waits for something of its own leaves its slot to the jobs behi
   assert.deepEqual(started, ["2"]);
   full = false;
   assert.equal(queue.hasRoom(), false);
-  queue.pump();
+  await queue.startWaiting();
   assert.deepEqual(started, ["2", "1"]);
 });

@@ -68,7 +68,7 @@ export function backlogService(bb: BbPluginApi, ops: {
   /** Whether this ticket's new work has yet to get a slot. */
   inLine(project: string, ticket: RunTicket): boolean;
   /** Start what waits in line and no longer has to. */
-  startWaiting(): void;
+  startWaiting(): Promise<void>;
   readRecord(project: string, ticket: RunTicket): Promise<RunRecord | null>;
   enqueue(job: Job): Promise<void>;
   stopJob(project: string, ticket: RunTicket): Promise<void>;
@@ -273,15 +273,17 @@ export function backlogService(bb: BbPluginApi, ops: {
     }
   }
 
-  /** What the manager's queue does not announce: a question, which holds up only its own ticket, the result of a re-review, and a ticket that got stuck in a spec without a planning thread, which has no queue. */
+  /** What the spec's run does not announce: a question, which holds up only its own ticket, the result of a re-review, and a failed ticket that no run is going to tell about. */
   async function ended(ticket: number, reviewOnly: boolean) {
     const t = store.ticket(ticket);
-    const { droppedAt, thread } = store.spec(t.spec);
-    if (droppedAt) return;
+    if (store.spec(t.spec).droppedAt) return;
     const outcome = (await recordOf(t))?.outcome ?? null;
     if (!questionOf(outcome)) {
       if (reviewOnly) return reviewed(ticket);
-      if (!thread && (outcome?.kind === "fail" || outcome?.kind === "changes")) await notify(t.spec, [t.id], "needs you", `T-${t.id} needs attention. Check the run and review.`);
+      if ((outcome?.kind !== "fail" && outcome?.kind !== "changes") || manager.tellsOf(t.spec, t.id)) return;
+      const reason = `T-${t.id} needs attention. Check the run and review.`;
+      await report(t.spec, [t.id], reason).catch(error => bb.log.warn(`S-${t.spec} report: ${error}`));
+      await notify(t.spec, [t.id], "needs you", reason);
       return;
     }
     const reason = `T-${t.id} has a question for the user. They answer it in the ticket's implementation thread, and the ticket then continues by itself. Never answer for them.`;
@@ -323,7 +325,7 @@ export function backlogService(bb: BbPluginApi, ops: {
           : requestedChanges(run.outcome) ? "Changes requested" : run.outcome?.kind === "approved" ? "Approved"
           : run.outcome?.kind === "fail" ? run.outcome.reason
           : run.outcome?.kind === "pass" ? null : run.outcome?.kind ?? "Interrupted";
-        return { ...t, approved: store.isApproved.ticket(t), tokens: t.project && t.status !== "done" ? ops.tokens.known(t.project) : null, running, result, repository: t.project && (repositories.get(t.project) ?? null), unmerged: store.unmerged(s, t), run: run ? { phase: run.phase, rounds: run.rounds.length, outcome: run.outcome, thread: run.implementer?.threadId ?? null, since: phaseSince(run), bugs: bugsIn(run.rounds.filter(r => r.finishedAt).at(-1)?.findings ?? null), reviewable: !running && t.status !== "done" && await canReview(t.project, run) } : null };
+        return { ...t, approved: store.isApproved.ticket(t), tokens: t.project && t.status !== "done" ? ops.tokens.known(t.project) : null, heldByTokens: running && ops.inLine(t.project!, runId(t)) && heldByTokens(t, run?.anyway), running, result, repository: t.project && (repositories.get(t.project) ?? null), unmerged: store.unmerged(s, t), run: run ? { phase: run.phase, rounds: run.rounds.length, outcome: run.outcome, thread: run.implementer?.threadId ?? null, since: phaseSince(run), bugs: bugsIn(run.rounds.filter(r => r.finishedAt).at(-1)?.findings ?? null), reviewable: !running && t.status !== "done" && await canReview(t.project, run) } : null };
       })),
     })).map(async read => {
       const s = await read;
@@ -897,12 +899,18 @@ export function backlogService(bb: BbPluginApi, ops: {
   /** The user starts this ticket in Ting, however few tokens are left. */
   async function runTicketAnyway({ id, revision }: { id: number; revision: number }) {
     await requireAnswered(store.ticket(id));
-    return runTicket({ id, revision });
+    return runTicket({ id, revision, anyway: true });
+  }
+  /** Finishing an interrupted publication takes no tokens, and a fix is not held back. */
+  const takesTokens = (t: StoredTicket) => !store.pending(t.id) && !isFix(t);
+  /** Whether a ticket in line has to stay there until the tokens are back. `anyway`: the user chose not to wait for that. */
+  function heldByTokens(t: StoredTicket, anyway = false) {
+    const run = manager.state(t.spec);
+    return !anyway && !(run?.anyway && !run.paused) && takesTokens(t) && isLow(ops.tokens.known(t.project!));
   }
   /** What is left, when that is too little to start this ticket without asking. */
   async function fewTokens(t: StoredTicket) {
-    // Finishing an interrupted publication takes no tokens, and a fix is not held back.
-    const tokens = t.project && !store.pending(t.id) && !isFix(t) ? await ops.tokens.read(t.project) : null;
+    const tokens = t.project && takesTokens(t) ? await ops.tokens.read(t.project) : null;
     return isLow(tokens) ? tokens : null;
   }
   const reReview = (key: Parameters<typeof launchReview>[0]) => startOne(Number(key.ticket.slice(2)), () => launchReview(key));
@@ -911,7 +919,7 @@ export function backlogService(bb: BbPluginApi, ops: {
    * `cutOff`: a restart interrupted this ticket, and `run` is what it had done. `answered`: the run that stopped on a
    * question, whose implementer has the user's answer. Without these or `retry`, unfinished work goes on where it was.
    */
-  async function launchTicket({ id, revision, retry, cutOff, answered }: { id: number; revision: number; retry?: { project: string; spec: number; notes: string }; cutOff?: { run: RunRecord | null }; answered?: Job["carryOn"] },
+  async function launchTicket({ id, revision, retry, cutOff, answered, anyway = cutOff?.run?.anyway }: { id: number; revision: number; /** Few tokens left don't hold it back. */ anyway?: boolean; retry?: { project: string; spec: number; notes: string }; cutOff?: { run: RunRecord | null }; answered?: Job["carryOn"] },
     managed?: { allowed(): boolean; session: object }) {
     store.requireApproved(id);
     const assigned = store.ticket(id).project;
@@ -928,6 +936,7 @@ export function backlogService(bb: BbPluginApi, ops: {
     }
     const { code, githubToken, base } = await destination(project);
     const parent = store.ticket(id).spec;
+    await ops.tokens.read(project); // the line looks at what was read last
     await syncReviewed(store.ticket(id), project, code.repository);
     const initial = store.runBranch(parent, project, code.repository, base);
     if (!initial.planningPr && planner) {
@@ -970,7 +979,8 @@ export function backlogService(bb: BbPluginApi, ops: {
     await ops.enqueue({
       // An answered or cut off ticket was at work already, so it takes no new place in its spec.
       waits: answered || cutOff?.run?.startedAt ? undefined
-        : running => manager.isFull(parent, running.flatMap(j => j.tracker.kind === "ting" && j.spec === ticket.spec ? [j.tracker.id] : [])),
+        : running => heldByTokens(current, anyway) || manager.isFull(parent, running.flatMap(j => j.tracker.kind === "ting" && j.spec === ticket.spec ? [j.tracker.id] : [])),
+      anyway,
       manager: managed?.session, resume, carryOn,
       project, githubToken, repository: code.repository, tracker: { kind: "ting", item: ticket, id, specThread, effort: current.effort },
       pullRequests: "spec", specPr, resolveTarget, notes: carryOn?.notes ?? cutOff?.run?.notes ?? ([findingNotes(current), retry?.notes].filter(Boolean).join("\n\n") || null), spec: ticket.spec, ticket: ticket.ticket,
@@ -978,7 +988,7 @@ export function backlogService(bb: BbPluginApi, ops: {
       if (!busy(current)) store.launched.remove(id);
       throw error;
     });
-    if (!managed && !cutOff) manager.goOn(parent);
+    if (!managed && !cutOff) manager.startedByHand(parent, id);
     changed();
     return null;
   }
@@ -1126,7 +1136,7 @@ export function backlogService(bb: BbPluginApi, ops: {
     else await manager.control(input);
     if (action === "pause" && !known && running().length) manager.pauseAll(id);
     if (action === "pause") await leaveLine(id);
-    if (action !== "stop") ops.startWaiting(); // the limit can be another one now
+    if (action !== "stop") await ops.startWaiting(); // the limit can be another one now
     else {
       // The user can have started some of them one by one.
       for (const t of running()) {
@@ -1771,7 +1781,10 @@ ${spec.body}`,
   };
   return {
     dispose() { finals.dispose(); suggestions.dispose(); manager.dispose(); },
-    reconcile, manager, ended, answered, resume, stopRuns, stopRun, wakeForTokens: () => manager.wakeForTokens(),
+    reconcile, manager, ended, answered, resume, stopRuns, stopRun, async wakeForTokens() {
+      await ops.startWaiting();
+      await manager.wakeForTokens();
+    },
     handlers: {
       manageSpec, dropBacklogSpec, bringBack, specEvidence,
       /** Returns the new spec, which waits for the user's approval. */

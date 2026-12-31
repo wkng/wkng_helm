@@ -55,6 +55,8 @@ test("a spec's page says where it is and offers what can be done about it", () =
     [spec({ tickets: [done(1), writing(2, { finding: "T-2: Hides dropped specs" })] }), "Fixing · S-1 · 1 of 2 done · PR #55", "Open thread, Pause"],
     [spec({ tickets: [done(1), writing(2)], pulls: [pull({ checks: "failing", failing: ["typecheck"], fixTicket: 2 })] }), "Fixing checks · S-1 · 1 of 2 done · PR #55", "Open thread, Stop"],
     [spec({ tickets: [done(1), ticket(2, { tokens: { left: 18, resetsAt: null } })], session }), "Waiting for tokens · S-1 · 1 of 2 done · PR #55", "Open thread, Pause, Continue now"],
+    // Started by hand and in line, so there is no run to continue.
+    [spec({ tickets: [done(1), writing(2, { tokens: { left: 18, resetsAt: null }, heldByTokens: true })] }), "Waiting for tokens · S-1 · 1 of 2 done · PR #55", "Open thread, Pause"],
     [spec({ tickets: finished, finalReview: "passed" }), "Ready to merge · S-1 · 2 of 2 done · PR #55", "Open thread, Code changes, *Open PR #55"],
     [spec({ tickets: [done(1), ticket(2)], droppedAt: at(9, 0) }), "Dropped · S-1 · today · 1 of 2 done", "Open thread, Bring back"],
     [spec({ tickets: finished, pulls: [pull({ state: "closed" })] }), "Needs you · S-1 · 2 of 2 done", "Open thread, *Open PR #55"],

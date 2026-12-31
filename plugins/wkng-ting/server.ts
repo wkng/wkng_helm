@@ -226,7 +226,7 @@ export default async function plugin(bb: BbPluginApi) {
 
   const BASE_BRANCH = "main";
   const { projectRuns, allRuns, readRecord, writeRecord, saveRecord, invalidateRunsSoon, implementer } = createRunStore(bb);
-  const { active, queued, hasRoom, inLine, pump, enqueue, isBusy, specRun, stopSpec, stopJob, stopAll, dispose } = createRunQueue({
+  const { active, queued, hasRoom, inLine, startWaiting, enqueue, isBusy, specRun, stopSpec, stopJob, stopAll, dispose } = createRunQueue({
     async save(r) {
       await saveRecord(r);
       bb.rpc.experimental_invalidate(boardTag(r));
@@ -241,6 +241,7 @@ export default async function plugin(bb: BbPluginApi) {
       }
       else shared.manager.refresh();
     },
+    readTokens: projects => Promise.all(projects.map(tokens.read)),
     async notifyStopped(threadId, ticket) {
       await bb.sdk.threads.send({ threadId, mode: "auto", input: [{ type: "text", text: `${ticket} stopped`, mentions: [] }] });
     },
@@ -283,7 +284,20 @@ export default async function plugin(bb: BbPluginApi) {
     return chosen;
   }
 
-  const shared = backlogService(bb, { requireTracker, isBusy, inLine, startWaiting: pump, readRecord, enqueue, stopJob,
+  const tokens = createTokenReader(bb, {
+    async host(project) {
+      const source = (await bb.sdk.projects.get({ projectId: project })).sources.find(src => src.isDefault);
+      if (!source) throw new Error(`Project ${project} has no default source`);
+      return source.hostId;
+    },
+    async models() {
+      const { implementerModel, reviewerModel } = await settings.get();
+      return [implementerModel, reviewerModel];
+    },
+    changed: () => bb.rpc.experimental_invalidate(["backlog"]),
+  });
+
+  const shared = backlogService(bb, { requireTracker, isBusy, inLine, startWaiting, readRecord, enqueue, stopJob,
     async specialists(project) {
       const config = (await savedTracker(project))?.specialists ?? defaultSpecialists;
       if (!config.skills.length) return { ...config, skills: [] };
@@ -330,18 +344,7 @@ export default async function plugin(bb: BbPluginApi) {
         return await git.isClean(path) && await git.head(path) === commit;
       },
     },
-    tokens: createTokenReader(bb, {
-      async host(project) {
-        const source = (await bb.sdk.projects.get({ projectId: project })).sources.find(src => src.isDefault);
-        if (!source) throw new Error(`Project ${project} has no default source`);
-        return source.hostId;
-      },
-      async models() {
-        const { implementerModel, reviewerModel } = await settings.get();
-        return [implementerModel, reviewerModel];
-      },
-      changed: () => bb.rpc.experimental_invalidate(["backlog"]),
-    }),
+    tokens,
     capacity: hasRoom,
     async stopManaged(id, session) {
       const job = [...queued(), ...[...active.values()].map(a => a.job)].find(j =>

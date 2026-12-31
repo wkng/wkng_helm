@@ -16,6 +16,8 @@ type Session = {
   cut: number[];
   /** The user let it start work with few tokens left. */
   anyway: boolean;
+  /** Tickets that had ended when the run paused itself. That notification was about them too. */
+  told: Set<number>;
   /** Paused because the spec was brought back. It ends as soon as the user goes on with any part of the spec. */
   broughtBack?: boolean;
 };
@@ -49,7 +51,7 @@ export function specManager(ops: {
   changed(): void;
 }) {
   const sessions = new Map<number, Session>([...ops.saved()].map(([id, run]) => [id, { ...run, remaining: new Set(run.remaining), started: new Set(run.started),
-    followUp: false, draining: false, again: false, waking: !run.paused, cut: [] }]));
+    followUp: false, draining: false, again: false, waking: !run.paused, cut: [], told: new Set() }]));
   function changed(id: number, s: Session) {
     if (sessions.get(id) === s) ops.save(id, { limit: s.limit, ask: s.ask, paused: s.paused, halted: s.halted, haltedAt: s.haltedAt, message: s.message, anyway: s.anyway, broughtBack: !!s.broughtBack, remaining: [...s.remaining], started: [...s.started] });
     ops.changed();
@@ -66,6 +68,7 @@ export function specManager(ops: {
     if (s.draining) { s.again = true; return; }
     s.draining = true;
     const live = () => sessions.get(id) === s && !s.paused;
+    let ended: number[] = [];
     async function report(reason: string) {
       try { await ops.report(id, [...s.started], reason); }
       catch { s.message += " Could not reach the spec thread."; changed(id, s); }
@@ -76,6 +79,7 @@ export function specManager(ops: {
       s.halted = halted;
       s.message = reason;
       s.followUp = followUp;
+      s.told = new Set(ended);
       changed(id, s);
       await report(reason);
       await ops.notify(id, [...s.started], reason === COMPLETE ? "is done" : "needs you", notice);
@@ -112,6 +116,7 @@ export function specManager(ops: {
         const plan = await ops.read(id);
         if (!live()) return;
         const active = plan.tickets.filter(t => t.running);
+        ended = plan.tickets.filter(t => s.started.has(t.id) && !t.running).map(t => t.id);
         running = active.some(t => s.started.has(t.id));
         const stale = changedSince(plan, []);
         if (stale) return await block(stale, running);
@@ -141,11 +146,14 @@ export function specManager(ops: {
         if (!s.remaining.size) {
           if (asking) return active.length ? undefined : waitForAnswer();
           const asked = plan.tickets.filter(t => t.finding && t.status !== "done").map(t => `T-${t.id}`).join(" and ");
+          const failed = plan.tickets.filter(t => t.status === "ready" && !t.running && !asks(t) && ["fail", "changes"].includes(t.run?.outcome?.kind ?? "")).map(t => `T-${t.id}`);
           if (!active.length) await pause(stuck.length ? attention : asked ? `The final review still asks for ${asked}. The spec is not done until that is handled.`
-            : plan.reviewTurnedDown ? "What the final review asked for was closed without a fix. Accept that in Ting, or build it." : s.ask ? "Ticket finished. Ask before starting another ticket." : COMPLETE);
+            : plan.reviewTurnedDown ? "What the final review asked for was closed without a fix. Accept that in Ting, or build it." : s.ask ? "Ticket finished. Ask before starting another ticket."
+            : failed.length ? `The run is over, but ${failed.join(" and ")} ${failed.length === 1 ? "is" : "are"} still stopped.` : COMPLETE);
           return;
         }
-        if (active.length >= s.limit || !ops.capacity()) return;
+        // One that waits for tokens takes no place, so a fix can go before it.
+        if (active.filter(t => !t.heldByTokens).length >= s.limit || !ops.capacity()) return;
         const candidates = plan.tickets.filter(t => s.remaining.has(t.id));
         const free = candidates.filter(t => {
           if (!t.approved) return false;
@@ -265,7 +273,7 @@ export function specManager(ops: {
       throw Error("The spec or a chosen ticket changed, or it is already running. Check them and start again.");
     if (action === "next" && (tickets.length !== 1 || !plan.tickets.some(t => t.id === tickets[0]?.id && canBeNext(plan, t))))
       throw Error("Choose one unblocked ticket.");
-    const s: Session = { followUp: false, ask: action === "next", limit, remaining: new Set(tickets.map(t => t.id)), waking: false, cut: [], anyway: false,
+    const s: Session = { followUp: false, ask: action === "next", limit, remaining: new Set(tickets.map(t => t.id)), waking: false, cut: [], anyway: false, told: new Set(),
       // Tickets that are still running, or that wait for an answer, now belong to this run.
       started: new Set(plan.tickets.filter(t => t.running || asks(t)).map(t => t.id)),
       paused: false, halted: null, haltedAt: null, message: "", draining: false, again: false };
@@ -286,6 +294,22 @@ export function specManager(ops: {
     const s = sessions.get(id);
     if (s && !s.paused && !s.ask) takeOn(id, [ticket]);
   }
+  /** The user started this ticket by hand. A run that is going counts it as one of its own. */
+  function startedByHand(id: number, ticket: number) {
+    goOn(id);
+    const s = sessions.get(id);
+    if (!s) return;
+    s.told.delete(ticket);
+    if (s.paused) return;
+    s.remaining.delete(ticket);
+    s.started.add(ticket);
+    changed(id, s);
+  }
+  /** Whether the run tells the user that this ticket failed, now or once it can't go on. */
+  function tellsOf(id: number, ticket: number) {
+    const s = sessions.get(id);
+    return !!s && s.started.has(ticket) && (!s.paused || s.told.has(ticket));
+  }
   /** Whether the spec's run has as many tickets at work as it may, given the ones that are. */
   function isFull(id: number, active: number[]) {
     const s = sessions.get(id);
@@ -294,7 +318,7 @@ export function specManager(ops: {
   /** Pause a spec whose tickets the user started one by one, so that nothing else starts in it. */
   function pauseAll(id: number) {
     const s: Session = { limit: 1, ask: true, remaining: new Set(), started: new Set(), followUp: false, paused: true, halted: "user", haltedAt: new Date().toISOString(),
-      message: "Paused. Active tickets can finish.", draining: false, again: false, waking: false, cut: [], anyway: false };
+      message: "Paused. Active tickets can finish.", draining: false, again: false, waking: false, cut: [], anyway: false, told: new Set() };
     sessions.set(id, s);
     changed(id, s);
   }
@@ -361,7 +385,7 @@ export function specManager(ops: {
     }
     if (current?.message.startsWith(reason)) return;
     const s: Session = current ?? { limit: 1, ask: true, remaining: new Set(), started: new Set(), followUp: false, paused: true, halted: null, haltedAt: null,
-      message: "", draining: false, again: false, waking: false, cut: [], anyway: false };
+      message: "", draining: false, again: false, waking: false, cut: [], anyway: false, told: new Set() };
     s.started.add(ticket);
     s.halted = "blocked";
     s.message = reason;
@@ -386,7 +410,7 @@ export function specManager(ops: {
     s.message = message;
     changed(id, s);
   }
-  return { control, takeOn, pauseAll, pauseBroughtBack, goOn, state, join, isFull, forget, resume, hold, unblock, conclude,
+  return { control, takeOn, startedByHand, tellsOf, pauseAll, pauseBroughtBack, goOn, state, join, isFull, forget, resume, hold, unblock, conclude,
     forgetAll() { for (const id of [...sessions.keys(), ...starting.keys()]) forget(id); },
     refresh() { for (const [id, s] of sessions) if (!s.paused || s.followUp) void advance(id, s); },
     wakeForTokens,

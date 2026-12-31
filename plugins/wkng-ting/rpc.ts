@@ -125,7 +125,7 @@ export const rpcContract = defineRpcContract({
       unpublishedEvidence: z.array(z.number()),
       /** A check that would catch a kind of bug that reviews of this merged spec found more than once. Null once the user has answered. */
       suggestion: z.object({ times: z.number(), what: z.string() }).nullable(),
-      tickets: z.array(storedTicket.extend({ approved: z.boolean(), running: z.boolean(), result: z.string().nullable(), repository: z.string().nullable(), unmerged: z.string().nullable(), /** What is left for the account that would build it. Null while Ting does not know. */ tokens: tokens.nullable(),
+      tickets: z.array(storedTicket.extend({ approved: z.boolean(), running: z.boolean(), result: z.string().nullable(), repository: z.string().nullable(), unmerged: z.string().nullable(), /** What is left for the account that would build it. Null while Ting does not know. */ tokens: tokens.nullable(), /** It waits in line, and too few tokens are left to start it. */ heldByTokens: z.boolean(),
         /** Who asked for changes in it after it was Done, until it passes again. */ sentBackBy: z.enum(["user", "github"]).nullable(),
         run: runRecordShape.pick({ phase: true, outcome: true }).extend({ rounds: z.number(), since: z.string().nullable(), /** The builder. */ thread: z.string().nullable(), bugs: z.number().nullable(), /** The builder's thread can take a new review. */ reviewable: z.boolean() }).nullable(),
         state: z.object({ column: z.enum(columns), line: z.string().nullable(), waitsFor: z.number().nullable(), mark: z.enum(marks).nullable(), since: z.string().optional() }) })) })),
