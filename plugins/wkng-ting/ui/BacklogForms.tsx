@@ -94,13 +94,17 @@ export function PlanSpec({ spec, project, skill, onClose }: { spec: Spec; projec
   const navigate = useBbNavigate();
   const [withDocs, setWithDocs] = useState(skill === "grill-with-docs");
   const [models, setModels] = useState<Models>({ boss: spec.boss, builder: spec.builder, reviewer: spec.reviewer });
-  const [before] = useState(models);
+  /** The models that Ting has, so that going back after a refused start is saved too. */
+  const [before, setBefore] = useState(models);
   const settings = experimental_useRpcQuery({ contract: rpcContract, method: "modelSettings", input: { project } });
   const plan = experimental_useRpcMutation({ contract: rpcContract, method: "planSpec" });
   const { busy, error, attempt, shown } = useAttempt();
   const submit = () => void attempt(async () => {
     const changed = changedModels(before, models);
-    if (changed) await chooseModels({ id: spec.id, ...changed });
+    if (changed) {
+      await chooseModels({ id: spec.id, ...changed });
+      setBefore(models);
+    }
     const thread = await plan.mutate({ id: spec.id, project, skill: withDocs ? "grill-with-docs" : "grill-me" });
     if (shown.current) navigate.toThread(thread);
   });
