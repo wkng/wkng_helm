@@ -170,17 +170,30 @@ test("a run shows the effort it used, and before that the one it will use", () =
   assert.equal(usedEffort(run([[0, { type: "implementer", threadId: "impl" }]]), "max", "medium"), "medium");
 });
 
+const choice = (model: string, reasoningLevel: string, serviceTier?: string) => ({ providerId: "claude-code" as const, model, reasoningLevel, ...(serviceTier && { serviceTier }) });
+
 test("a ticket shows the effort it will use, and the last run's when that differs", () => {
+  const setting = choice("big", "medium"), high = choice("big", "high");
+  const own = (effort: "low" | "max" | null) => ({ effort });
   const built = run([[0, { type: "effort", effort: "low" }], [0, { type: "implementer", threadId: "impl" }]]);
-  assert.equal(effortText(null, null, "medium", null), "medium, from the setting");
-  assert.equal(effortText(null, "high", "medium", null), "high, from the spec");
-  assert.equal(effortText("max", "high", "medium", null), "max");
-  assert.equal(effortText("low", null, "medium", built), "low");
-  assert.equal(effortText("max", null, "medium", built), "max · last run used low");
-  assert.equal(effortText(null, null, "medium", built), "medium, from the setting · last run used low");
+  assert.equal(effortText(own(null), null, setting, null), "medium, from the setting");
+  assert.equal(effortText(own(null), high, setting, null), "high, from the spec");
+  assert.equal(effortText(own("max"), high, setting, null), "max");
+  assert.equal(effortText(own("low"), null, setting, built), "low");
+  assert.equal(effortText(own("max"), null, setting, built), "max · last run used low");
+  assert.equal(effortText(own(null), null, setting, built), "medium, from the setting · last run used low");
 });
 
-const choice = (model: string, reasoningLevel: string, serviceTier?: string) => ({ providerId: "claude-code" as const, model, reasoningLevel, ...(serviceTier && { serviceTier }) });
+test("a builder that goes on keeps its effort when another model is chosen for the spec", () => {
+  const setting = choice("big", "medium"), small = choice("small", "high");
+  const built = run([[0, { type: "effort", effort: "high" }], [0, { type: "implementer", threadId: "impl", startedWith: small }]]);
+  assert.equal(effortText({ effort: null }, choice("tiny", "max"), setting, built), "high, kept from the last run");
+  assert.equal(effortText({ effort: null }, null, setting, built), "high, kept from the last run");
+  assert.equal(effortText({ effort: null }, choice("small", "max"), setting, built), "max, from the spec · last run used high");
+  assert.equal(effortText({ effort: "low" }, choice("tiny", "max"), setting, built), "low · last run used high");
+  // A ticket that was sent back after its run starts with a new builder.
+  assert.equal(effortText({ effort: null, oldRun: built.queuedAt }, choice("tiny", "max"), setting, built), "max, from the spec · last run used high");
+});
 
 test("a spec shows only the models that differ from the settings", () => {
   const settings = { builder: choice("big", "medium"), reviewer: choice("big", "high") };

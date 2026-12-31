@@ -90,16 +90,18 @@ export function createTokenReader(bb: BbPluginApi, ops: {
 
   /** A failed read does not end a wait: what was used up stays used up until the reset, also after a restart. */
   async function measureOrKeep(host: string) {
-    const key = `low-tokens:${host}`;
+    // The older key holds a single limit, and an older version that finds a list there can't start anything.
+    const key = `low-limits:${host}`, oldKey = `low-tokens:${host}`;
     try {
       const now = await measure(host);
+      await bb.storage.kv.delete(oldKey);
       const low = now?.filter(l => l.resetsAt && isLow(l));
       if (low?.length) await bb.storage.kv.set(key, low);
       else await bb.storage.kv.delete(key);
       return now;
     } catch (error) {
       bb.log.warn(`Tokens left could not be read: ${error instanceof Error ? error.message.split("\n")[0] : String(error)}`);
-      return kept.nullish().parse(await bb.storage.kv.get<unknown>(key)) ?? null;
+      return kept.nullish().parse(await bb.storage.kv.get<unknown>(key) ?? await bb.storage.kv.get<unknown>(oldKey)) ?? null;
     }
   }
 

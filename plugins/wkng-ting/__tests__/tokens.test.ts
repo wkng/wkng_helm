@@ -81,3 +81,12 @@ test("a low reading that an older version kept still counts", async () => {
   f.kv.set("low-tokens:host_a", { left: 3, resetsAt: later });
   assert.deepEqual(await f.read(), { left: 3, resetsAt: later });
 });
+
+test("what is kept can't stop an older version after a rollback, and a good reading clears what that version kept", async () => {
+  const f = setup(ok(window(97)));
+  f.kv.set("low-tokens:host_a", { left: 3, resetsAt: later });
+  await f.read();
+  assert.equal(f.kv.get("low-tokens:host_a"), undefined);
+  f.world.usage = Error("offline");
+  assert.equal((await f.read())?.left, 3);
+});

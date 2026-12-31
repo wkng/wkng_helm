@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { cliCommand, experimental_BbHttpError, type BbPluginApi } from "@get-bb/plugin-sdk";
-import { effort, effortGuidance, efforts } from "./effort.ts";
+import { builderEffort as nextEffort, effort, effortGuidance, efforts } from "./effort.ts";
 import { approvedSpecialists, resolveSpecialists, selectionGuidance, specialistNames, type SpecialistConfig } from "./execution-skills.ts";
 import { changedSince, specManager, type Headline, type Plan as ManagedPlan } from "./spec-manager.ts";
 import { approval, bugSources, canSync, createBacklog, inRepository, isMerged, migrations, runId, severities, type ChangeRequest, type OldRun, type PullChecks, type StoredTicket, type TicketRequest } from "./backlog.ts";
@@ -136,14 +136,8 @@ export function backlogService(bb: BbPluginApi, ops: {
   }
   const newReviewer = (ticket: number, hostId: string) => modelFor("reviewer", store.ticket(ticket).spec, hostId);
   const newBuilder = (ticket: number, effort: string, hostId: string) => modelFor("builder", store.ticket(ticket).spec, hostId, { ticket, effort });
-  /** How hard a ticket's builder thinks. `run`: the work of a builder that already exists. It keeps its model, so an effort chosen for another model is not for it. */
   async function builderEffort(t: Pick<StoredTicket, "id" | "effort">, run?: RunRecord) {
-    if (t.effort) return t.effort;
-    const chosen = store.spec(store.ticket(t.id).spec).builder;
-    const { builder: setting } = await ops.modelSettings();
-    const now = chosen ?? setting, before = run?.implementer?.startedWith;
-    const sameModel = before ? before.model === now.model : !run || !chosen;
-    return sameModel ? now.reasoningLevel : run?.effort ?? before?.reasoningLevel ?? setting.reasoningLevel;
+    return nextEffort(t.effort, store.spec(store.ticket(t.id).spec).builder, (await ops.modelSettings()).builder, run).effort;
   }
   /** Before a run costs anything. `run`: the work of the builder that goes on with it. */
   async function requireModels(t: StoredTicket, project: string, run?: RunRecord) {

@@ -1,4 +1,5 @@
 // How a ticket's run reads on the Ting page (designs B5 "Changes requested", B6 "Running ticket").
+import { builderEffort } from "../effort.ts";
 import { requestedChanges } from "../run-record.ts";
 import type { PluginRpcResult } from "@get-bb/plugin-sdk/app";
 import type { ModelChoice, ModelSettings, Role } from "../model-choice.ts";
@@ -52,11 +53,15 @@ export function usedEffort(r: Run, planned: string | null, setting: string) {
   return r.effort ?? (r.implementer ? setting : planned ?? setting);
 }
 
-/** The ticket page's line on effort: what its next work uses, and what the last run used if that was something else. `own`: the ticket's. `spec`: that of the spec's builder. */
-export function effortText(own: string | null, spec: string | null, setting: string, r: Run | null) {
-  const next = own ?? spec ?? setting;
-  const used = r && usedEffort(r, own ?? spec, setting);
-  return (own ?? (spec ? `${spec}, from the spec` : `${setting}, from the setting`)) + (used && used !== next ? ` · last run used ${used}` : "");
+const effortFrom = { ticket: "", spec: ", from the spec", setting: ", from the setting", builder: ", kept from the last run" };
+
+/** The ticket page's line on effort: what its next work uses, and what the last run used if that was something else. */
+export function effortText(t: { effort: string | null; oldRun?: string | null }, chosen: ModelChoice | null, setting: ModelChoice, r: Run | null) {
+  // A ticket that was sent back after this run starts with a new builder.
+  const goesOn = r?.implementer && r.queuedAt !== t.oldRun ? r : undefined;
+  const next = builderEffort(t.effort, chosen, setting, goesOn);
+  const used = r && usedEffort(r, next.effort, setting.reasoningLevel);
+  return next.effort + effortFrom[next.from] + (used && used !== next.effort ? ` · last run used ${used}` : "");
 }
 
 /** "claude-opus-5-6, high". A service tier only when it is not the usual one. */
