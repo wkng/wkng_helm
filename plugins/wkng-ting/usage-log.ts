@@ -4,7 +4,6 @@
 import { createReadStream } from "node:fs";
 import { readdir } from "node:fs/promises";
 import { basename, join } from "node:path";
-import { createInterface } from "node:readline";
 import { z } from "zod";
 
 const count = z.number().int().nonnegative();
@@ -50,8 +49,20 @@ async function sessionFiles(root: string, session: string) {
   return found;
 }
 
+/** `readline` also splits at U+2028 and U+2029, which JSON allows inside a text. */
+async function* linesOf(path: string) {
+  let rest = "";
+  for await (const chunk of createReadStream(path, "utf8")) {
+    const lines = (chunk as string).split("\n");
+    lines[0] = rest + lines[0];
+    rest = lines.pop()!;
+    yield* lines;
+  }
+  yield rest;
+}
+
 async function readFile(path: string, messages: Map<string, Message>) {
-  for await (const line of createInterface({ input: createReadStream(path), crlfDelay: Infinity })) {
+  for await (const line of linesOf(path)) {
     if (!line) continue;
     let row: { type?: unknown };
     try {
@@ -80,14 +91,19 @@ async function readClaude(root: string, sessions: string[]) {
 
 const codexLine = z.discriminatedUnion("type", [
   z.object({ type: z.literal("session_meta"), payload: z.object({ id: name, session_id: name.nullish() }) }),
-  z.object({ type: z.literal("turn_context"), payload: z.object({ model: name }) }),
+  z.object({ type: z.literal("turn_context"), payload: z.object({ model: name, turn_id: z.string().nullish() }) }),
   z.object({ type: z.literal("token_usage_record"), timestamp: z.iso.datetime(), payload: z.object({ session_id: name, response_id: name,
     usage: z.object({ input_tokens: count, cached_input_tokens: count, cache_write_input_tokens: count.nullish(), output_tokens: count }) }) }),
+  z.object({ type: z.literal("event_msg"), payload: z.unknown() }),
 ]);
-const codexTypes = new Set<unknown>(["session_meta", "turn_context", "token_usage_record"]);
+const codexTypes = new Set<unknown>(["session_meta", "turn_context", "token_usage_record", "event_msg"]);
+/** A turn that the usage limit ended. */
+const refused = z.object({ type: z.literal("task_complete"), turn_id: z.string(), error: z.object({ codex_error_info: z.literal("usage_limit_exceeded") }) });
+/** Something was used, also in versions that keep no records. */
+const used = z.object({ type: z.literal("token_count"), info: z.object({}) });
 
 async function* codexLines(path: string) {
-  for await (const line of createInterface({ input: createReadStream(path), crlfDelay: Infinity })) {
+  for await (const line of linesOf(path)) {
     if (!line) continue;
     let row: { type?: unknown };
     try {
@@ -125,9 +141,19 @@ async function readCodex(root: string, sessions: string[]) {
     if (first < 0) throw new UnreadableLog("A session log is missing.");
     for (const file of files.slice(first)) {
       if (await codexSession(file) !== session) continue;
-      let model: string | null = null, records = 0;
+      let model: string | null = null, records = 0, counted = false;
+      /** The turns that can have used something. */
+      const turns = new Set<string>();
       for await (const line of codexLines(file)) {
-        if (line.type === "turn_context") model = line.payload.model;
+        if (line.type === "turn_context") {
+          model = line.payload.model;
+          turns.add(line.payload.turn_id ?? "unknown");
+        }
+        if (line.type === "event_msg") {
+          counted ||= used.safeParse(line.payload).success;
+          const end = refused.safeParse(line.payload);
+          if (end.success) turns.delete(end.data.turn_id);
+        }
         if (line.type !== "token_usage_record") continue;
         records++;
         const { session_id, response_id: id, usage: u } = line.payload;
@@ -136,8 +162,8 @@ async function readCodex(root: string, sessions: string[]) {
         if (!model || input < 0) throw new UnreadableLog("A session log has a format Ting does not know.");
         messages.set(id, { id, at: line.timestamp, model, input, cacheRead, cacheWrite, output: u.output_tokens });
       }
-      // A sub-agent that never got a turn used nothing. Older versions of Codex did not write any, and then 0 would be wrong.
-      if (!records && (model || file === files[first])) throw new UnreadableLog("A session log has no token counts.");
+      // A sub-agent without a turn and turns that were refused used nothing. Older versions of Codex did not write any, and then 0 would be wrong.
+      if (!records && (turns.size || counted || (!model && file === files[first]))) throw new UnreadableLog("A session log has no token counts.");
     }
   }
   return messages;
