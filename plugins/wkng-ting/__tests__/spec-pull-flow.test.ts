@@ -2522,6 +2522,51 @@ test("re-reviewing the last open ticket of a brought back spec ends its pause", 
   assert.equal((await f.queued(4)).length, 4);
 });
 
+test("a brought back spec whose last ticket goes on is no longer paused, so what comes up later is fixed", async t => {
+  for (const how of ["answer while dropped", "answer", "retry"] as const) for (const finds of ["problem", "conflict"] as const) {
+    const f = await planned(t);
+    await f.start();
+    await f.queued(1);
+    f.pass();
+    await f.reconcile();
+    await f.queued(2);
+    if (how !== "retry") f.asks();
+    await f.handlers.dropBacklogSpec({ id: 1 });
+    if (how === "answer while dropped") f.message();
+    await f.handlers.bringBack({ id: 1 });
+    if (how === "answer") {
+      await f.restart();
+      f.message();
+      await f.answered("thr_T-2");
+    }
+    if (how === "retry") await f.handlers.runTicket({ id: f.b, revision: (await f.ticket(f.b)).revision });
+    const what = `${how}, ${finds}`;
+    assert.equal((await f.queued(3)).length, 3, what);
+    assert.equal((await f.board()).state.state, "Running", what);
+    f.pass();
+    await f.reconcile();
+    (await f.reviewers(1)).end(finds === "problem" ? problem(f.a) : PASS);
+    await f.settle();
+    if (finds === "conflict") {
+      f.hub.conflicts(100, true);
+      await f.reconcile();
+    }
+    assert.equal((await f.queued(4)).length, 4, what);
+    assert.equal((await f.board()).state.state, "Running", what);
+  }
+});
+
+test("a pause the user chose stays when they start one ticket by hand", async t => {
+  const f = await planned(t);
+  await f.start();
+  await f.queued(1);
+  await f.control("pause");
+  f.pass();
+  await f.reconcile();
+  await f.handlers.runTicket({ id: f.b, revision: (await f.ticket(f.b)).revision });
+  assert.equal((await f.board()).state.state, "Paused");
+});
+
 test("approving a ticket in a paused spec leaves it paused", async t => {
   const f = await planned(t);
   await f.start();

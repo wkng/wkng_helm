@@ -812,22 +812,9 @@ export function backlogService(bb: BbPluginApi, ops: {
       if (!busy(current)) store.launched.remove(id);
       throw error;
     });
-    if (!managed && !cutOff) {
-      if (answered) manager.unblock(parent);
-      else startedByHand(parent);
-    }
+    if (!managed && !cutOff) manager.goOn(parent);
     changed();
     return null;
-  }
-
-  /** The user goes on with a spec. Without a planning thread no run replaces its session, so a pause has to end here. */
-  function startedByHand(spec: number) {
-    if (store.spec(spec).thread) manager.unblock(spec);
-    else endPause(spec);
-  }
-  function endPause(spec: number) {
-    if (manager.state(spec)?.halted === "user") manager.forget(spec);
-    else manager.unblock(spec);
   }
 
   /** What a stopped or failed run left to go on with. Without its thread the work starts again. */
@@ -989,7 +976,7 @@ export function backlogService(bb: BbPluginApi, ops: {
     const plan = store.list().find(s => s.id === id)!;
     // Without these, Ting would review the finished work or fix its pull request by itself.
     finals.stop(id);
-    if (store.pullsOf(plan).some(p => p.state === "open")) manager.pauseAll(id);
+    if (store.pullsOf(plan).some(p => p.state === "open")) manager.pauseBroughtBack(id);
     changed();
     void waitingForAnswer().then(waiting => missedAnswers(waiting.filter(w => w.t.spec === id)))
       .catch(error => bb.log.error(`Answer after bringing back S-${id}: ${error}`));
@@ -1012,7 +999,7 @@ export function backlogService(bb: BbPluginApi, ops: {
       return Response.json({ error: error instanceof Error ? error.message : String(error) }, { status: 409 });
     }
     // With every ticket Done there is no Resume. The user goes on by running the final review or accepting the spec.
-    if (before?.tickets.length && before.tickets.every(t => t.status === "done")) endPause(id);
+    if (before?.tickets.length && before.tickets.every(t => t.status === "done")) manager.goOn(id);
     // A run that stood still because of the old text no longer has to say so.
     else if (news) manager.unblock(id);
     finals.approved(id);
@@ -1105,9 +1092,7 @@ export function backlogService(bb: BbPluginApi, ops: {
         ...id, kind: "ting", title: t.title, text: t.body, specText: plan.body,
       } },
       pullRequests: "spec", specPr, resolveTarget, trunk: base, notes: findingNotes(t), reviewOnly: previous });
-    // After the last open ticket the page has no Resume, so this is how the user goes on.
-    if (store.list().find(s => s.id === t.spec)!.tickets.every(other => other.id === t.id || other.status === "done")) endPause(t.spec);
-    else startedByHand(t.spec);
+    manager.goOn(t.spec);
     changed();
     return null;
   }

@@ -276,8 +276,8 @@ requests stay, and the spec says when a pull request is still open. Nothing in i
 answer to a ticket's question. A merged spec can't be dropped.
 
 **Bring back** restores the tickets. If you didn't change the text, your approval still counts, but nothing starts until you choose it.
-A spec with an open pull request comes back paused, so Ting doesn't fix that pull request before you resume. A final review waits for
-**Run final review**. The exception is a ticket whose question you have answered: it goes on with your answer.
+A spec with an open pull request comes back paused, so Ting doesn't fix that pull request before you go on. Resuming, starting or
+answering any ticket, or accepting the spec ends the pause. A final review waits for **Run final review**, which ends it too. The exception is a ticket whose question you have answered: it goes on with your answer.
 
 **⋯ → Delete** removes the spec and its tickets for good, and asks first.
 

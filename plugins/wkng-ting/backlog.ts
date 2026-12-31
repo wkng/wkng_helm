@@ -204,6 +204,8 @@ export const savedRun = z.object({
   haltedAt: z.string().nullable().default(null),
   /** The user let it start work with few tokens left. Holds until the limit resets. */
   anyway: z.boolean().default(false),
+  /** Paused because the spec was brought back, and not by the user. */
+  broughtBack: z.boolean().default(false),
 });
 export type SavedRun = z.infer<typeof savedRun>;
 /** Commits by `reviewKey`. */
