@@ -31,8 +31,8 @@ const commentChoices = z.object({ id: z.number(), url: z.string(), choices: z.ar
 export type CommentChoices = z.infer<typeof commentChoices>;
 const changesWanted = z.object({ id: z.number(), revision: z.number(), note: z.string().max(10_000) });
 export type ChangesWanted = z.infer<typeof changesWanted>;
-/** `tickets`: those that can take a comment. */
-export type Comments = { url: string; tickets: number[]; comments: { key: string; author: string; text: string; trusted: boolean; ticket: number | null }[] };
+/** `tickets`: those that can take a comment. `waitsFor`: the ticket a comment belongs to, while that one is not Done. */
+export type Comments = { url: string; tickets: number[]; comments: { key: string; author: string; text: string; trusted: boolean; ticket: number | null; waitsFor: number | null }[] };
 
 /** A message the user wrote. A thread or plugin that sends one can also count as "user", so its sender has to be empty too. */
 const fromUser = z.object({ initiator: z.literal("user"), senderThreadId: z.null(), originPluginId: z.null() });
@@ -511,8 +511,10 @@ export function backlogService(bb: BbPluginApi, ops: {
     const pull = plan && !plan.droppedAt ? store.pullsOf(plan).find(p => p.requests.length) : undefined;
     if (!plan || !pull) return null;
     const tickets = plan.tickets.filter(t => canTakeChanges(t, pull.url)).map(t => t.id).reverse();
-    return { url: pull.url, tickets, comments: pull.requests.flatMap(r => r.comments).map(({ key, author, text, trusted, ticket }) =>
-      ({ key, author, text, trusted, ticket: !trusted ? null : ticket && tickets.includes(ticket) ? ticket : tickets[0] ?? null })) };
+    return { url: pull.url, tickets, comments: pull.requests.flatMap(r => r.comments).map(({ key, author, text, trusted, ticket }) => {
+      const waitsFor = trusted && plan.tickets.some(t => t.id === ticket && (t.status !== "done" || busy(t))) ? ticket : null;
+      return { key, author, text, trusted, waitsFor, ticket: !trusted || waitsFor ? null : ticket && tickets.includes(ticket) ? ticket : tickets[0] ?? null };
+    }) };
   }
 
   /** Finished work goes back for what a person asked. `reviews`: the ones on GitHub that this deals with. */

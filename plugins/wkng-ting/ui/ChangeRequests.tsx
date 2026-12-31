@@ -51,8 +51,8 @@ export function useGithubComments(spec: Spec) {
   return {
     pull, shown, comments, error,
     choose: (key: string, ticket: number | null) => setChoices(new Map(choices).set(key, ticket)),
-    /** What Fix these sends. Null while there is nothing to fix. */
-    fix: shown && comments.some(c => c.ticket !== null) ? { id: spec.id, url: shown.url, choices: comments.map(({ key, ticket }) => ({ key, ticket })) } : null,
+    /** What Fix these sends. Null while there is nothing to fix, or a comment waits for its ticket: sending the others would close its review. */
+    fix: shown && comments.some(c => c.ticket !== null) && !comments.some(c => c.waitsFor) ? { id: spec.id, url: shown.url, choices: comments.map(({ key, ticket }) => ({ key, ticket })) } : null,
   };
 }
 
@@ -67,25 +67,26 @@ export function GithubComments({ spec, github: { pull, shown, comments, error, c
       <section aria-labelledby="github-comments" className="flex w-full max-w-245 flex-col">
         <h2 id="github-comments" className="pb-3.5 text-[14px] leading-5 font-semibold">{comments.length} {comments.length === 1 ? "comment" : "comments"} from GitHub</h2>
         <ul className="flex flex-col">
-          {comments.map(c => (
-            <li key={c.key} className="flex items-center gap-4 border-t border-border-hairline py-4">
+          {comments.map(c => {
+            const own = shown.comments.find(o => o.key === c.key)!, to = c.ticket ?? c.waitsFor;
+            return <li key={c.key} className="flex items-center gap-4 border-t border-border-hairline py-4">
               <div className="flex min-w-0 flex-1 flex-col gap-1">
-                <p className={cn("text-[14px] leading-5 font-medium wrap-anywhere whitespace-pre-wrap", c.ticket === null && secondary)}>{c.text}</p>
+                <p className={cn("text-[14px] leading-5 font-medium wrap-anywhere whitespace-pre-wrap", to === null && secondary)}>{c.text}</p>
                 <p className={cn("flex min-w-0 flex-wrap text-[13px] leading-4.5", secondary)}>
                   <span className="whitespace-pre">{c.author} · </span>
                   {!c.trusted ? <span>not sent, because they can’t write to this repository</span>
-                    : c.ticket !== null ? <><span className="whitespace-pre">goes to </span><Goes to={c.ticket} tickets={shown.tickets} title={title} choose={ticket => choose(c.key, ticket)} /></>
+                    : to !== null ? <><span className="whitespace-pre">{c.waitsFor ? "waits for " : "goes to "}</span><Goes to={to} tickets={own.waitsFor ? [own.waitsFor, ...shown.tickets] : shown.tickets} title={title} choose={ticket => choose(c.key, ticket)} /></>
                     : <span>{shown.tickets.length ? "left out" : "no ticket can take it now"}</span>}
                 </p>
               </div>
               {c.trusted && shown.tickets.length > 0 && (
-                <button type="button" onClick={() => choose(c.key, c.ticket === null ? shown.comments.find(o => o.key === c.key)!.ticket : null)}
+                <button type="button" onClick={() => choose(c.key, to === null ? own.ticket ?? own.waitsFor : null)}
                   className={cn("shrink-0 rounded-sm text-[13px] leading-4.5 font-medium hover:underline", focus)}>
-                  {c.ticket === null ? "Include" : "Leave out"}<span className="sr-only"> “{c.text.slice(0, 60)}”</span>
+                  {to === null ? "Include" : "Leave out"}<span className="sr-only"> “{c.text.slice(0, 60)}”</span>
                 </button>
               )}
-            </li>
-          ))}
+            </li>;
+          })}
         </ul>
       </section>
       <p role="status" className={cn("text-[14px] leading-5", secondary)}>

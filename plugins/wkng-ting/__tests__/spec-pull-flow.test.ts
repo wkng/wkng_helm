@@ -3414,4 +3414,15 @@ test("a comment belongs to the ticket that last changed its file, and any other 
   const { comments, tickets } = await commentsOf(f);
   assert.deepEqual(comments.map(c => c.ticket), [f.b, f.a, f.b, f.b]);
   assert.deepEqual(tickets, [f.b, f.a]);
+
+  // The next comment on a ticket's file comes while that ticket is still being fixed.
+  await fixThese(f, { url: `https://github.com/team/web/pull/100`, tickets, comments }, [null, f.a, null, null]);
+  await f.queued(3);
+  f.hub.requestChanges(100, "MEMBER", "", [{ path: "search.ts", body: "Trim spaces" }]);
+  await f.reconcile();
+  const asked = async () => { const now = await commentsOf(f); return [now.tickets, now.comments.map(c => [c.text, c.ticket, c.waitsFor])]; };
+  assert.deepEqual(await asked(), [[f.b], [["Trim spaces", null, f.a]]]);
+  f.pass({ base: second, tip: save("search.ts", "Third") });
+  await f.reconcile();
+  assert.deepEqual(await asked(), [[f.b, f.a], [["Trim spaces", f.a, null]]]);
 });

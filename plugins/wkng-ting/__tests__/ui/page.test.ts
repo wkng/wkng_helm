@@ -339,7 +339,7 @@ test("a ticket's page offers to wait only when that starts a run and replaces no
 });
 
 test("the user chooses which comments to fix and where, and reads what that does", () => {
-  const comment = (key: string, ticket: number | null, trusted = true) => ({ key, author: "robin", text: "Wrong count", trusted, ticket });
+  const comment = (key: string, ticket: number | null, trusted = true) => ({ key, author: "robin", text: "Wrong count", trusted, ticket, waitsFor: null as number | null });
   const shown = { url: PR, tickets: [2, 1], comments: [comment("a", 1), comment("b", 2), comment("c", null, false)] };
   const to = (choices: [string, number | null][]) => chosenComments(shown, new Map(choices)).map(c => c.ticket);
   assert.deepEqual(to([]), [1, 2, null]);
@@ -354,6 +354,15 @@ test("the user chooses which comments to fix and where, and reads what that does
   assert.doesNotMatch(text([["b", null]], spec({ tickets: [done(1)] })), /whole spec/);
   assert.match(text([], spec({ tickets: [...finished, ticket(3)], session: { ...session, paused: true, halted: "user" } })), /back to Ready.*resume/);
   assert.doesNotMatch(text([["a", null], ["b", null]]), /back to/);
+
+  // Its own ticket is being fixed, so the comment waits for that one unless the user decides otherwise.
+  const busy = { url: PR, tickets: [2], comments: [{ ...comment("a", null), waitsFor: 1 }, comment("b", 2)] };
+  const waits = (choices: [string, number | null][]) => chosenComments(busy, new Map(choices)).map(c => [c.ticket, c.waitsFor]);
+  assert.deepEqual(waits([]), [[null, 1], [2, null]]);
+  assert.deepEqual(waits([["a", 1]]), [[null, 1], [2, null]]);
+  assert.deepEqual(waits([["a", 2]]), [[2, null], [2, null]]);
+  assert.deepEqual(waits([["a", null]]), [[null, null], [2, null]]);
+  assert.doesNotMatch(fixText(s, chosenComments(busy, new Map())), /back to/);
 });
 
 test("a ticket that was sent back says by whom until it starts again", () => {

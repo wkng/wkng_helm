@@ -42,14 +42,16 @@ const solving = (spec: Spec) => spec.tickets.filter(t => t.running && t.finding)
 /** The pull request with requested changes, while the spec needs the user for them. */
 export const requestedPull = (spec: Spec) => openPulls(spec).find(p => p.changesRequested && p.url === spec.pullForUser);
 
-/** Where each comment goes, null for one that is left out. `choices`: what the user changed, by the key of the comment. */
+/** Where each comment goes, null for one that is left out or still `waitsFor` its own ticket. `choices`: what the user changed, by the key of the comment. */
 export const chosenComments = ({ comments, tickets }: Comments, choices: ReadonlyMap<string, number | null>) => comments.map(c => {
   const choice = choices.get(c.key);
-  return { ...c, ticket: !c.trusted || choice === undefined || (choice !== null && !tickets.includes(choice)) ? c.ticket : choice };
+  return !c.trusted || choice === undefined || (choice !== null && !tickets.includes(choice)) ? c : { ...c, ticket: choice, waitsFor: null };
 });
 
 /** What Fix these does with the comments that are not left out. */
 export function fixText(spec: Spec, comments: Comments["comments"]) {
+  const waits = comments.find(c => c.waitsFor);
+  if (waits) return `T-${waits.waitsFor} has to be Done again before it can take its comment. Wait for it, choose another ticket or leave the comment out.`;
   const n = new Set(comments.flatMap(c => c.ticket ?? [])).size;
   if (!n) return "Nothing to fix. To go on without changes, dismiss the review on GitHub.";
   const [they, start, get] = n === 1 ? ["It", "starts", "gets"] : ["They", "start", "get"];
