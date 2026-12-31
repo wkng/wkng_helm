@@ -1651,8 +1651,9 @@ ${spec.body}`),
   async function takeOver(id: number, from: string, old: { projectId: string; environmentId: string | null }, boss: ModelChoice) {
     const project = old.projectId;
     const env = old.environmentId ? await bb.sdk.environments.get({ environmentId: old.environmentId }) : null;
-    // Agreed glossary and ADR changes can be only there.
-    const kept = env?.status === "ready" ? env : null;
+    // Agreed glossary and ADR changes can be only there. A boss with full access does not go there: the old one,
+    // which ran in a sandbox, could have left agent settings that the new provider would load.
+    const kept = env?.status === "ready" && !boss.fullAccess ? env : null;
     const hostId = kept?.hostId ?? await hostOf(project);
     const { works } = await chosenBoss(id, boss, { hostId, projectId: project }, DEFAULT_GRILL);
     const refuse = (error: unknown): never => {

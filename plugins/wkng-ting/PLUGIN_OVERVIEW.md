@@ -181,6 +181,8 @@ Another model or effort for the boss counts from its next turn, in the same thre
 provider starts a new thread, after you confirm it. The conversation doesn't come along: the new boss reads the spec, its tickets and what has
 happened so far, and starts nothing. Running tickets go on and report to the new boss. The old thread stays open for reading but can't change
 the spec any more. If the new thread gets no answer from its provider, the old boss keeps the spec.
+The new boss works in the old thread's worktree, with any glossary or ADR changes that are not published yet. A boss with full access gets a
+new worktree instead, so publish those changes first.
 
 A provider with bb's `auto` mode, such as Claude Code or Codex, always runs in it. A provider without it runs in `full` and can read
 and change anything on the machine without asking. You confirm that for each spec and role, and again after choosing another

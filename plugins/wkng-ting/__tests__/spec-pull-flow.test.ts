@@ -4888,6 +4888,14 @@ test("another provider for the boss starts a new thread that takes over, while t
   assert.ok(!f.sentTo.includes(old));
 });
 
+test("a new boss with full access starts in a worktree of its own", async t => {
+  const { f, id } = await changed(t);
+  await chooseModels(f, id, { boss: { ...opencode, ...yes }, newThread: true });
+  const boss = f.finals.at(-1)!;
+  assert.equal((await f.board()).thread, boss.id);
+  assert.notEqual(boss.environmentId, f.finals[0]!.environmentId);
+});
+
 test("a thread that no longer leads a spec can't change it", async t => {
   const { f, old, id, first, change } = await changed(t);
   await change();
