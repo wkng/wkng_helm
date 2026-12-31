@@ -27,7 +27,7 @@ export const field = "w-full rounded-md border border-border bg-popover px-3 py-
 
 const body = "text-[var(--ting-text-body,var(--foreground))]";
 /** A field of the edit pages, below its name. */
-const box = "w-full rounded-md border border-input bg-popover px-3.5 py-3 text-[14px] leading-5.5 text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring";
+const box = "w-full rounded-md border border-input bg-popover px-3.5 py-3 text-[14px] leading-5.5 text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50";
 
 /** A choice that reads as a line of text: "Project wkng_helm ⌄". */
 function Choice({ label, value, options, onChange, disabled }: {
@@ -288,23 +288,26 @@ export function EditSpec({ spec, projects, onClose }: { spec: Spec; projects: Pr
     <PageFrame gap="@min-[1000px]:gap-7" title="Edit spec" heading={specHeading(spec, new Date())} back={<Back label={spec.title} onClick={onClose} />}
       alert={clashes ? <Clash what="spec" patch={textPatch(specAsText(opened), specAsText(spec))} keep={() => setOpened(spec)} take={take} /> : <Problem error={error ?? settings.error ?? boss.error ?? null} />}
       actions={<FormActions form={form} cancel={onClose} disabled={!title.trim() || saving || clashes || open} />}>
-      <form id={form} className="flex max-w-215 flex-col gap-5" onSubmit={e => {
+      <form id={form} onSubmit={e => {
         e.preventDefault();
         void save();
       }}>
-        <Field label="Name"><input autoFocus required maxLength={200} value={title} onChange={e => setTitle(e.target.value)} className={box} /></Field>
-        <Field label="Spec"><textarea maxLength={60000} value={text} onChange={e => setText(e.target.value)} className={cn(box, body, "min-h-75 [field-sizing:content]")} /></Field>
-        <Choice label="Project for new tickets" value={target} onChange={setTarget} options={[...(spec.planningProject ? [] : [["", "None"] as const]), ...projectChoices(projects)]} />
-        {settings.data && <div className="flex flex-col gap-3">
-          {!spec.thread ? <RoleFields value={models} places={settings.data} onChange={setModels} /> : <>
-            {now && <LeaderField now={now} value={leader ?? now} places={settings.data} agreed={agreed} onAgree={setAgreed}
-              onChange={next => { if (next.providerId !== (leader ?? now).providerId) setAgreed(false); setLeader(next); }} />}
-            {saving && moves && <p role="status" className="text-[14px] leading-5">Starting the new Boss. Setting up its worktree can take minutes. This goes on if you close the form, and the spec page then shows who leads.</p>}
-            <WorkerFields value={models} places={settings.data} onChange={setModels} />
-          </>}
-          <p className={cn("text-[14px] leading-5", secondary)}>Another model for the Boss counts from its next turn. The others count from the next builder or reviewer that starts. A ticket that already has a builder keeps its model, also for fixes and Retry.</p>
-        </div>}
-        {(spec.approved || spec.oldText) && <p className={cn("text-[14px] leading-5", secondary)}>Running tickets finish with the old text. Nothing new starts until you say so.</p>}
+        {/* Off while it saves, because the form then closes with what it was sent. */}
+        <fieldset disabled={saving} className="flex max-w-215 min-w-0 flex-col gap-5">
+          <Field label="Name"><input autoFocus required maxLength={200} value={title} onChange={e => setTitle(e.target.value)} className={box} /></Field>
+          <Field label="Spec"><textarea maxLength={60000} value={text} onChange={e => setText(e.target.value)} className={cn(box, body, "min-h-75 [field-sizing:content]")} /></Field>
+          <Choice label="Project for new tickets" value={target} onChange={setTarget} options={[...(spec.planningProject ? [] : [["", "None"] as const]), ...projectChoices(projects)]} />
+          {settings.data && <div className="flex flex-col gap-3">
+            {!spec.thread ? <RoleFields value={models} places={settings.data} onChange={setModels} /> : <>
+              {now && <LeaderField now={now} value={leader ?? now} places={settings.data} agreed={agreed} onAgree={setAgreed}
+                onChange={next => { if (next.providerId !== (leader ?? now).providerId) setAgreed(false); setLeader(next); }} />}
+              {saving && moves && <p role="status" className="text-[14px] leading-5">Starting the new Boss. Setting up its worktree can take minutes. This goes on if you close the form, and the spec page then shows who leads.</p>}
+              <WorkerFields value={models} places={settings.data} onChange={setModels} />
+            </>}
+            <p className={cn("text-[14px] leading-5", secondary)}>Another model for the Boss counts from its next turn. The others count from the next builder or reviewer that starts. A ticket that already has a builder keeps its model, also for fixes and Retry.</p>
+          </div>}
+          {(spec.approved || spec.oldText) && <p className={cn("text-[14px] leading-5", secondary)}>Running tickets finish with the old text. Nothing new starts until you say so.</p>}
+        </fieldset>
       </form>
     </PageFrame>
   );
