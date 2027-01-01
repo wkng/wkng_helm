@@ -21,6 +21,7 @@ import { boardTag, draftTag, draftsTag, ghAccountsTag, modelSettingsTag, rpcCont
 import { IMPLEMENTER_EVENT_TYPES, applyEvent, interfaceReview, markResolved, passedChange, publishedCommits, queuedRecord, readImplementerEvents, runLabel, type RunRecord, type RunTicket } from "./run-record.ts";
 import { readWorker, waitIdle, waitReport } from "./worker-status.ts";
 import { evidenceService } from "./evidence.ts";
+import { evidenceProblem } from "./evidence-files.ts";
 import { sendable } from "./evidence-model.ts";
 import { publicationQueue } from "./publication.ts";
 import { createRunQueue, jobKey, type Job, type Target } from "./run-queue.ts";
@@ -175,6 +176,9 @@ export default async function plugin(bb: BbPluginApi) {
           return (await readWorker(() => threads.output({ threadId, signal }), signal)).output ?? "";
         },
         workspace: (threadId) => readWorker(() => threadWorkspace(threadId, signal), signal),
+        async evidenceProblem({ threadId }) {
+          return evidenceProblem((await readWorker(() => threads.storageLocation({ threadId, signal }), signal)).storageRootPath);
+        },
         async archive(threadId) {
           await threads.archive({ threadId });
         },

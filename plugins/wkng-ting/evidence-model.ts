@@ -10,7 +10,7 @@ export const report = z.object({
   /** What the program really printed or returned, for a change that has no screenshots. */
   beforeOutput: z.string().trim().min(1).max(2000).optional(),
   afterOutput: z.string().trim().min(1).max(2000).optional(),
-  mockOnly: z.literal(true),
+  mockOnly: z.literal(true, "must be true, which says that all data shown is invented"),
 }).strict();
 export const assets = ["before.png", "after.png", "before.mp4", "after.mp4", "demo.html"] as const;
 export const evidenceView = z.object({

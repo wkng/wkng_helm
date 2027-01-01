@@ -1,5 +1,5 @@
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
-import { capturePrompt, evidenceBody, publishArtifacts, readPreview, type Snapshot } from "./evidence-files.ts";
+import { capturePrompt, evidenceBody, noReport, publishArtifacts, readPreview, type Snapshot } from "./evidence-files.ts";
 import type { Evidence } from "./evidence-model.ts";
 import { createGit, fetchBranch, githubRepository, originUrl } from "./git.ts";
 import { createGitHub, githubRest } from "./github.ts";
@@ -54,13 +54,27 @@ export function evidenceService(bb: BbPluginApi, ops: {
   type Target = { repo: string; pr: number; get(): Promise<Pull>; contains(commit: string, branch: string): Promise<boolean> };
   type Change = PassedChange | null;
 
-  /** The ticket's evidence: a capture of its present commit, else what its implementer left. `older`: a capture that its present commit replaced. */
+  /** Whether a separate capture ended, or was stopped, before it saved a report. */
+  async function leftNothing(c: Capture) {
+    if (c.source === "implementer" || c.published) return false;
+    try {
+      if ((await bb.sdk.threads.get({ threadId: c.thread })).status !== "idle") return false;
+      await readPreview((await bb.sdk.threads.storageLocation({ threadId: c.thread })).storageRootPath, c);
+      return false;
+    } catch (error) {
+      // `inspect` shows any other error about this capture.
+      return noReport(error);
+    }
+  }
+
+  /** The ticket's evidence: a capture of its present commit that saved something, else what its implementer left. `older`: a capture that its present commit replaced. */
   async function find(key: Key, t: { mode: string; repo: string; pr: number }): Promise<{ capture: Capture | null; older: Capture | null; change: Change }> {
     const saved = await bb.storage.kv.get<Capture>(storageKey(key));
-    const capture = saved && saved.repo === t.repo && saved.pr === t.pr ? saved : null;
     const change = await ops.change(key);
+    const own = t.mode === "automatic" && change?.pr === t.pr;
+    const capture = saved && saved.repo === t.repo && saved.pr === t.pr && !(own && await leftNothing(saved)) ? saved : null;
     if (capture && (!capture.ticketHead || !change || capture.ticketHead === change.head)) return { capture, older: null, change };
-    if (t.mode !== "automatic" || change?.pr !== t.pr) return { capture, older: null, change };
+    if (!own) return { capture, older: null, change };
     return { older: capture, change, capture: { repo: t.repo, pr: t.pr, base: change.base, head: change.head, ticketHead: change.head,
       label: runKey(key).replaceAll("/", "-"), thread: change.thread, source: "implementer" } };
   }
@@ -164,7 +178,7 @@ export function evidenceService(bb: BbPluginApi, ops: {
       }
       return { ...info, preview, status: "ready", message: "Ready to publish" };
     } catch (e) {
-      if (c.source === "implementer" && e instanceof Error && "code" in e && e.code === "ENOENT")
+      if (c.source === "implementer" && noReport(e))
         return older ? stale(older) : { ...info, status: "empty", message: "The implementer left no evidence report. Capture it in a separate bb thread." };
       return { ...info, status: "error", message: "Check the capture thread and refresh. " +
         (e instanceof SyntaxError ? "Invalid evidence.json." : e instanceof Error ? e.message.slice(0, 170) : "Capture unavailable.") };

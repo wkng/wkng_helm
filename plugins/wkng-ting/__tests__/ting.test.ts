@@ -129,6 +129,7 @@ function fake(opts: FakeOpts = {}) {
         reviewerIds.has(id)
           ? { path: `/wt/${id}`, branch: `rev-branch-${id}` }
           : { path: `/wt/${id}`, branch: opts.branch ?? "bb/feature" },
+      evidenceProblem: async () => null,
       archive: async (id) => void calls.push(`archive ${id}`),
       stop: async (id) => void calls.push(`stop ${id}`),
     },
@@ -1283,6 +1284,21 @@ test("evidence rules reach the implementer only when set, and a fix keeps the ti
     assert.equal((await runIssue(deps, { ...cfg, captureRules }, one, live())).outcome, "pass");
     assert.equal(prompts[0]!.includes("mockOnly"), !!captureRules);
     assert.match(prompts[2]!, /must still show the whole ticket/);
+  }
+});
+
+test("an implementer whose evidence Ting cannot use is told why once, before the review, and the ticket goes on either way", async () => {
+  for (const [captureRules, problem, asked] of [[evidenceRules, "mockOnly is wrong.", 1], [evidenceRules, null, 0], [undefined, "mockOnly is wrong.", 0]] as const) {
+    const { deps, calls } = fake({ verdicts: ["issue\nVERDICT: FAIL", "VERDICT: PASS"] });
+    const nudges: number[] = [];
+    deps.agents.evidenceProblem = async () => problem;
+    const send = deps.agents.send;
+    deps.agents.send = async (id, text, effort) => {
+      if (problem && text.includes(problem)) nudges.push(calls.filter(c => c.startsWith("spawn review")).length);
+      return send(id, text, effort);
+    };
+    assert.equal((await runIssue(deps, { ...cfg, captureRules }, one, live())).outcome, "pass");
+    assert.deepEqual(nudges, asked ? [0] : []);
   }
 });
 
