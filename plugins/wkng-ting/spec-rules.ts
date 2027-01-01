@@ -45,7 +45,7 @@ export function isAgentConfig(path: string) {
 
 /** Settings that decide what a project's checks catch. shortcut: by common file names; add a tool's own when a project uses another one. */
 export function isCheckConfig(path: string) {
-  return /(^|\/)(\.github\/workflows|\.githooks|\.husky)\/|(^|\/)(biome\.jsonc?|\.?oxlintrc[^/]*|\.eslintrc[^/]*|(eslint|lint|vite|vitest|jest|playwright)\.config\.[^/]+|tsconfig[^/]*\.json|lefthook\.ya?ml|knip\.jsonc?|\.dependency-cruiser\.[^/]+|[^/]*(baseline|allowlist)\.json)$/i.test(path);
+  return /(^|\/)(\.github\/workflows|\.githooks|\.husky)\/|(^|\/)(biome\.jsonc?|\.?oxlintrc[^/]*|\.eslintrc[^/]*|(eslint|lint|vite|vitest|jest|playwright)\.config\.[^/]+|tsconfig[^/]*\.json|lefthook\.ya?ml|knip\.jsonc?|\.dependency-cruiser\.[^/]+|wkng-lint\.mjs|no-timed-wait\.grit|guard\.mjs|[^/]*(baseline|allowlist)\.json)$/i.test(path);
 }
 
 export function isTerraformState(path: string) {
