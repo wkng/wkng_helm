@@ -1,11 +1,11 @@
 import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
-import { waitIdle, waitStarted, WorkerEnded } from "../worker-status.ts";
+import { waitIdle, waitReport, waitStarted, WorkerEnded } from "../worker-status.ts";
 
 const queuedMessages = { list: async () => [] };
 
 /** Runs `wait` on a fake clock and returns how many milliseconds it slept. */
-async function slept(t: TestContext, wait: () => Promise<void>): Promise<number> {
+async function slept(t: TestContext, wait: () => Promise<unknown>): Promise<number> {
   t.mock.timers.enable({ apis: ["setTimeout"] });
   let done = false;
   let ms = 0;
@@ -88,4 +88,53 @@ test("a new thread that never answers fails when its time is up, and one whose s
   polls = 0;
   await slept(t, () => assert.rejects(start("error"), WorkerEnded));
   assert.equal(polls, 201);
+});
+
+const MINUTE = 60_000;
+type Step = { from: number; status?: string; output?: string; agents?: number; turn?: string };
+
+/** What `waitReport` gives for a reviewer that changes at these times, and after how many milliseconds. */
+async function report(t: TestContext, steps: Step[], timeoutMs = 45 * MINUTE) {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: 0 });
+  const now = () => steps.filter(s => s.from <= Date.now()).at(-1)!;
+  const threads = {
+    queuedMessages,
+    get: async () => ({ status: now().status ?? "idle", activeBackgroundAgentCount: now().agents ?? 0 }),
+    output: async () => ({ output: now().output ?? null }),
+    events: { list: async () => [{ type: "turn/completed", data: { status: now().turn ?? "completed" } }] },
+  } as unknown as Parameters<typeof waitReport>[0];
+  let result: unknown;
+  const wait = waitReport(threads, "rev", timeoutMs, new AbortController().signal).then(r => { result = r; }, e => { result = e; });
+  while (result === undefined) {
+    await new Promise(resolve => setImmediate(resolve));
+    if (result === undefined) t.mock.timers.tick(1000);
+  }
+  await wait;
+  const ms = Date.now();
+  t.mock.timers.reset();
+  return { result, ms };
+}
+
+test("a reviewer that ends turns while its sub-agents run is waited for until the turn with its verdict", async (t) => {
+  // The times of an OpenCode reviewer whose sub-agents bb did not count.
+  const turns: Step[] = [{ from: 0, status: "active" }, { from: 348_000, output: "Waiting on the Standards and Spec reviews." }, { from: 467_000, status: "active" },
+    { from: 473_000, output: "Waiting on the Standards review." }, { from: 536_000, status: "active" }, { from: 573_000, output: "None.\n\nVERDICT: PASS" }];
+  const { result, ms } = await report(t, turns);
+  assert.equal(result, "None.\n\nVERDICT: PASS");
+  assert.ok(ms >= 573_000 && ms <= 580_000);
+});
+
+test("a reviewer without a verdict is given up 20 minutes after its last turn, and never while bb counts its agents", async (t) => {
+  assert.deepEqual(await report(t, [{ from: 0, output: "Waiting." }]), { result: null, ms: 20 * MINUTE });
+  // A turn too short to be seen running also starts the time again.
+  assert.deepEqual(await report(t, [{ from: 0, output: "Waiting for two." }, { from: 15 * MINUTE, output: "Waiting for one." }]), { result: null, ms: 35 * MINUTE });
+  assert.deepEqual(await report(t, [{ from: 0, output: "Waiting.", agents: 1 }, { from: 30 * MINUTE, output: "VERDICT: FAIL" }]), { result: "VERDICT: FAIL", ms: 30 * MINUTE });
+  const late = await report(t, [{ from: 0, output: "Waiting.", agents: 1 }]);
+  assert.match(String(late.result), /did not finish within 45 minutes/);
+});
+
+test("an interrupted reviewer is given up at once, and a dead one counts as ended", async (t) => {
+  assert.deepEqual(await report(t, [{ from: 0, output: "Waiting.", turn: "interrupted" }]), { result: null, ms: 0 });
+  const dead = await report(t, [{ from: 0, output: "Waiting." }, { from: MINUTE, status: "error" }]);
+  assert.ok(dead.result instanceof WorkerEnded);
 });

@@ -113,6 +113,11 @@ function fake(opts: FakeOpts = {}) {
         return { threadId: id, startedWith: { providerId: "claude-code", model: `reviewer-model-${round}`, reasoningLevel: "high" }, skills: opts.reviewer };
       },
       waitIdle: async (id) => opts.onWait?.(id),
+      waitReport: async (id) => {
+        opts.onWait?.(id);
+        const output = await deps.agents.output(id);
+        return /(?:VERDICT|UNAVAILABLE): /.test(output) ? output : null;
+      },
       send: async (id, text, effort) => {
         efforts.push(effort);
         if (text.startsWith("Your working tree")) nudges++;
@@ -803,6 +808,8 @@ test("a reviewer that is cut off is replaced once, in the same round", async () 
   const result = await runIssue(twice.deps, cfg, one, live());
   assert.match(result.outcome === "fail" ? result.reason : "", /interrupted twice/);
   assert.ok(!twice.calls.some(c => c.startsWith("push ")));
+  // Its sub-agents can still be running, and nothing reads their work any more.
+  assert.deepEqual(twice.calls.filter(c => / rev-/.test(c)), ["stop rev-2", "archive rev-2", "stop rev-3", "archive rev-3"]);
 
   const deliberate = fake({ verdicts: ["No database here.\nVERDICT: INTERRUPTED", "VERDICT: PASS"] });
   assert.equal((await runIssue(deliberate.deps, cfg, one, live())).outcome, "fail");

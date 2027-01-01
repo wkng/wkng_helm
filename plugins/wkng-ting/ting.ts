@@ -157,6 +157,8 @@ export type TingDeps = {
     spawnReviewer(ticket: Ticket, implementerId: string, baseBranch: string, round: number, prompt: SkillPrompt): Promise<{ threadId: string; startedWith: ModelChoice; skills?: WorkerSkills }>;
     /** Resolves when the thread is idle; throws on timeout, error, or abort. */
     waitIdle(threadId: string, timeoutMs: number): Promise<void>;
+    /** A reviewer's report once it ended its review, however many turns that took, or null when it stopped without one. Throws like `waitIdle`. */
+    waitReport(threadId: string, timeoutMs: number): Promise<string | null>;
     /** Without `effort` the thread keeps the one it has. */
     send(threadId: string, text: string, effort?: string): Promise<void>;
     output(threadId: string): Promise<string>;
@@ -407,9 +409,10 @@ async function runIssueSteps(
   };
 
   // A worker that ran out of time is still working. Stop it before its slot goes to another ticket.
-  const settled = async (id: string, timeoutMs: number) => {
+  const settled = (id: string, timeoutMs: number) => orStop(id, agents.waitIdle(id, timeoutMs));
+  const orStop = async <T>(id: string, wait: Promise<T>) => {
     try {
-      await agents.waitIdle(id, timeoutMs);
+      return await wait;
     } catch (error) {
       if (signal.aborted) throw error; // the abort path stops both workers
       const reason = error instanceof Error ? error.message : String(error);
@@ -425,8 +428,9 @@ async function runIssueSteps(
     deps.record(n, { type: "review-started", round, threadId: id, commit, files, startedWith });
     if (skills?.specialists.length) deps.record(n, { type: "specialists", names: skills.specialists });
     deps.log(`${label} reviewer ${id} round ${round}`);
+    let report: string | null;
     try {
-      await settled(id, cfg.reviewerTimeoutMs);
+      report = await orStop(id, agents.waitReport(id, cfg.reviewerTimeoutMs));
     } catch (error) {
       if (!(error instanceof IssueFailure && error.cause instanceof WorkerEnded)) throw error;
       deps.log(`${label} reviewer ${id} was cut off: ${error.message}`);
@@ -434,7 +438,9 @@ async function runIssueSteps(
     }
     try {
       signal.throwIfAborted();
-      const out = (await agents.output(id)).trim();
+      // Nothing reads what its sub-agents still do, so they must not go on.
+      if (report === null) await agents.stop(id).catch(error => deps.log(`Could not stop ${id}: ${error}`));
+      const out = report?.trim() ?? "";
       const { path } = await agents.workspace(id);
       if (!(await git.isClean(path)) || (await git.head(path)) !== commit) throw new IssueFailure("The reviewer modified files. Review discarded.");
       const missing = unavailableSkill(out, skills ?? defaultWorker("reviewSkill"));

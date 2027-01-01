@@ -73,8 +73,9 @@ Only bugs that fail the review go back to the implementer. The rest stay as note
 sums itself up in one line and names the items under the ticket's Acceptance criteria that it confirmed. Ting saves both with the round,
 or as unknown when they are missing or malformed. They never change the verdict or the ticket's text. The next
 reviewer also gets the earlier reviews when it judges. Ting asks you when a bug needs a product
-decision, and stops when fixes add 200 lines or more and over half the size first reviewed (lockfiles left out), or after five rounds, when the last fix awaits **Re-review**. A reviewer that is cut off is
-replaced once. **Re-review**, or `review-ticket` in the spec thread, checks the clean commits in the idle worktree, sends clear bugs
+decision, and stops when fixes add 200 lines or more and over half the size first reviewed (lockfiles left out), or after five rounds, when the last fix awaits **Re-review**. A reviewer may end
+its turn while its sub-agents still run, so Ting waits for the turn with the verdict. A reviewer that is cut off, or that stays idle for 20 minutes
+without a verdict while bb shows no running agents, is stopped and replaced once. **Re-review**, or `review-ticket` in the spec thread, checks the clean commits in the idle worktree, sends clear bugs
 back for up to five more rounds and reports the result to the spec thread. In a spec run, a stuck ticket holds back only the tickets
 that depend on it. Ting reports it when the rest is done, or at once when a second one gets stuck. Ting also notifies your devices through
 bb's push-notifications plugin when a run stops, needs you or ends before the spec is finished, and when a spec is ready to merge. The spec thread also pings you about big decisions that don't stop
@@ -317,7 +318,7 @@ spec's thread without waking it. Final reviews run one at a time across all spec
   close a ticket, but cannot accept that. The next reviewer is told only about what you accepted.
 - A pass counts only for the commits and base branch it reviewed. After new code the review runs again and looks at what changed.
   A PR that targets another base branch than the project's settings stops the spec.
-- A reviewer that is cut off is replaced once. After that, after five final reviews without a pass, or when you choose
+- A reviewer that is cut off or gives no verdict is replaced once, as in a ticket's review. After that, after five final reviews without a pass, or when you choose
   **Stop**, the spec stops. **Run final review** lets it go on.
 
 Pausing a spec lets a final review finish but starts no fixes.

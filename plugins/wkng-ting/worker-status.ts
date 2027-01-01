@@ -1,9 +1,15 @@
 import timers from "node:timers/promises";
+import type { BbPluginApi } from "@get-bb/plugin-sdk";
 
 type Read = { threadId: string; signal: AbortSignal };
-type Threads = {
-  get(input: Read): Promise<{ status: string }>;
+type Threads<T = { status: string }> = {
+  get(input: Read): Promise<T>;
   queuedMessages: { list(input: Read): Promise<{ state: string; waitingOn: { kind: string } | null }[]> };
+};
+
+type ReviewThreads = Threads<{ status: string; activeBackgroundAgentCount: number }> & {
+  output(input: Read): Promise<{ output: string | null }>;
+  events: Pick<BbPluginApi["sdk"]["threads"]["events"], "list">;
 };
 
 // Retry only read operations. Replaying a timed-out spawn or send could duplicate work.
@@ -49,15 +55,58 @@ const POLL_MS = 5000;
 // before the status, so a message delivered in between shows up as an active thread.
 export async function waitIdle(threads: Threads, threadId: string, timeoutMs: number, signal: AbortSignal) {
   for (let left = timeoutMs; ; left -= POLL_MS) {
-    const queued = (await readWorker(() => threads.queuedMessages.list({ threadId, signal }), signal))
-      .filter((m) => m.waitingOn?.kind !== "superseded"); // bb never sends these
-    if (queued.some((m) => m.state === "failed_exhausted")) throw new Error(`bb could not deliver a message to thread ${threadId}.`);
-    const { status } = await readWorker(() => threads.get({ threadId, signal }), signal);
-    signal.throwIfAborted();
-    if (status === "idle" && !queued.length) return;
-    if (!["idle", "pending", "starting", "active", "stopping"].includes(status))
-      throw new WorkerEnded(`thread ${threadId} ended in status ${status}`);
-    if (left <= 0) throw new Error(`Thread ${threadId} did not finish within ${timeoutMs / 60000} minutes.`);
+    if (await idleThread(threads, threadId, signal)) return;
+    if (left <= 0) throw outOfTime(threadId, timeoutMs);
     await timers.setTimeout(Math.min(POLL_MS, left), undefined, { signal });
+  }
+}
+
+const outOfTime = (threadId: string, timeoutMs: number) => new Error(`Thread ${threadId} did not finish within ${timeoutMs / 60000} minutes.`);
+
+/** The thread when it is idle with nothing queued, or null while it works. Throws when it can't go on. */
+async function idleThread<T extends { status: string }>(threads: Threads<T>, threadId: string, signal: AbortSignal): Promise<T | null> {
+  const queued = (await readWorker(() => threads.queuedMessages.list({ threadId, signal }), signal))
+    .filter((m) => m.waitingOn?.kind !== "superseded"); // bb never sends these
+  if (queued.some((m) => m.state === "failed_exhausted")) throw new Error(`bb could not deliver a message to thread ${threadId}.`);
+  const thread = await readWorker(() => threads.get({ threadId, signal }), signal);
+  signal.throwIfAborted();
+  if (thread.status === "idle") return queued.length ? null : thread;
+  if (!["pending", "starting", "active", "stopping"].includes(thread.status))
+    throw new WorkerEnded(`thread ${threadId} ended in status ${thread.status}`);
+  return null;
+}
+
+// shortcut: bb does not report the sub-agents that OpenCode runs in the background, so a reviewer that waits for them
+// looks the same as one that forgot its verdict. Drop this limit once bb counts them in activeBackgroundAgentCount.
+const QUIET_MS = 20 * 60_000;
+
+/** Whether the last line ends a review: a verdict, or a skill the reviewer could not load. Valid or not, no other one follows. */
+const concluded = (output: string) =>
+  /^(?:VERDICT|SKILL UNAVAILABLE|SPECIALIST UNAVAILABLE):/i.test(output.trimEnd().split("\n").at(-1)!.replace(/[*`]/g, "").trim());
+
+/**
+ * What a reviewer wrote in the turn that ended its review, or null when it stopped without ending it. A reviewer can end
+ * a turn while its sub-agents still run. Their results then start its next turn, so an idle thread alone says nothing.
+ * After null, sub-agents can still be running.
+ */
+export async function waitReport(threads: ReviewThreads, threadId: string, timeoutMs: number, signal: AbortSignal): Promise<string | null> {
+  let quiet = 0;
+  let last: string | null = null;
+  for (let left = timeoutMs; ; left -= POLL_MS) {
+    const idle = await idleThread(threads, threadId, signal);
+    if (idle) {
+      const { output } = await readWorker(() => threads.output({ threadId, signal }), signal);
+      if (output && concluded(output)) return output;
+      const [turn] = await readWorker(() => threads.events.list({ threadId, order: "desc", limit: "1", types: ["turn/completed"], signal }), signal);
+      signal.throwIfAborted();
+      if (turn?.type === "turn/completed" && turn.data.status === "interrupted") return null;
+      // A turn can start and end between two reads.
+      if (idle.activeBackgroundAgentCount || output !== last) quiet = 0;
+      last = output;
+      if (!idle.activeBackgroundAgentCount && (quiet >= QUIET_MS || left <= 0)) return null;
+    } else quiet = 0;
+    if (left <= 0) throw outOfTime(threadId, timeoutMs);
+    await timers.setTimeout(Math.min(POLL_MS, left), undefined, { signal });
+    quiet += POLL_MS;
   }
 }

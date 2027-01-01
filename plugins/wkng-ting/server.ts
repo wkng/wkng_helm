@@ -19,7 +19,7 @@ import { createGitHub } from "./github.ts";
 import { afterDispatch, afterIdle, draft, draftForSpec, grillingLog, makeTickets, openDrafts, specLinks, startDraft, withPublishedSpec, withTickets, writeSpec, type Draft } from "./drafts.ts";
 import { boardTag, draftTag, draftsTag, ghAccountsTag, modelSettingsTag, rpcContract, slotsTag, trackersTag, viewedTag } from "./rpc.ts";
 import { IMPLEMENTER_EVENT_TYPES, applyEvent, interfaceReview, markResolved, passedChange, publishedCommits, queuedRecord, readImplementerEvents, runLabel, type RunRecord, type RunTicket } from "./run-record.ts";
-import { readWorker, waitIdle } from "./worker-status.ts";
+import { readWorker, waitIdle, waitReport } from "./worker-status.ts";
 import { evidenceService } from "./evidence.ts";
 import { sendable } from "./evidence-model.ts";
 import { publicationQueue } from "./publication.ts";
@@ -167,6 +167,7 @@ export default async function plugin(bb: BbPluginApi) {
           return { ...await spawn(`Ting ${runLabel(ticketRun(ticket))} review ${round}`.slice(0, 80), prompt(skills), startedWith, branch, implementerId), skills };
         },
         waitIdle: (threadId, timeoutMs) => waitIdle(threads, threadId, timeoutMs, signal),
+        waitReport: (threadId, timeoutMs) => waitReport(threads, threadId, timeoutMs, signal),
         async send(threadId, text, effort) {
           await threads.send({ threadId, ...(effort && { reasoningLevel: effort }), mode: "auto", input: skillInput(text) });
         },

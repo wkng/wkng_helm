@@ -8,7 +8,7 @@ import { MAX_REVIEW_ROUNDS } from "./run-record.ts";
 import { liveParent, workerParent } from "./skill-thread.ts";
 import { pullState } from "./ticket-sync.ts";
 import { draftTag } from "./rpc.ts";
-import { readWorker, waitIdle, WorkerEnded } from "./worker-status.ts";
+import { waitReport, WorkerEnded } from "./worker-status.ts";
 import { pullRef } from "./git.ts";
 
 const TIMEOUT_MS = 45 * 60_000;
@@ -255,11 +255,13 @@ export function createFinalReviews(bb: BbPluginApi, store: ReturnType<typeof cre
         store.saveFinalReview(s.id, { ...row, thread: threadId });
         bb.rpc.experimental_invalidate(draftTag({ threadId }));
       }
-      await waitIdle(threads, threadId, TIMEOUT_MS, signal);
+      const output = await waitReport(threads, threadId, TIMEOUT_MS, signal);
+      // Nothing reads what its sub-agents still do, so they must not go on.
+      if (output === null) await threads.stop({ threadId }).catch(error => bb.log.warn(`Could not stop ${threadId}: ${error}`));
       idle = true;
-      const output = (await readWorker(() => threads.output({ threadId, signal }), signal)).output ?? "";
       if (!await ops.untouched(threadId, at.tip, signal)) throw new Error("The reviewer changed files, so its verdict does not count.");
       signal.throwIfAborted();
+      if (output === null) return null;
       const found = parseFinalReview(output, tickets);
       if (found && "interrupted" in found) throw new ReviewerGaveUp(found.interrupted);
       return found && { ...found, output };
