@@ -502,7 +502,7 @@ async function runIssueSteps(
     }
     await deps.principles(); // a wrong path should not cost an implementation first
     signal.throwIfAborted();
-    const impl = reviewOnly ?? carryOn ?? await agents.spawnImplementer(ticket, own => implementerPrompt(ticket, notes, own?.skill, own?.specialists, cfg.captureRules), cfg.effort, from, parent?.parentTip ?? existing?.sha, parent?.anchor);
+    const impl = reviewOnly ?? carryOn ?? await agents.spawnImplementer(ticket, own => implementerPrompt(ticket, notes, own?.skill, own?.specialists, cfg.captureRules, own?.standardsSkill), cfg.effort, from, parent?.parentTip ?? existing?.sha, parent?.anchor);
     implId = impl.threadId;
     const builderSkills = impl.skills ?? defaultWorker("ticketSkill");
     let base = impl.base;
@@ -600,7 +600,7 @@ async function runIssueSteps(
       }
       signal.throwIfAborted();
       const reviewOnce = () => review(ticket, implHead, checked.files, ws.branch, round,
-        own => reviewerPrompt(ticket, ws.branch, base, round, limit, own?.skill, own?.specialists, { earlier, since, principles, interfaceStep, interfaceSkill: own?.interfaceSkill, checklist, notes, claims }), checklist.length);
+        own => reviewerPrompt(ticket, ws.branch, base, round, limit, own?.skill, own?.specialists, { earlier, since, principles, interfaceStep, interfaceSkill: own?.interfaceSkill, standardsSkill: own?.standardsSkill, checklist, notes, claims }), checklist.length);
       // A reviewer changes nothing, so one that was cut off can safely be replaced. Once.
       const verdict = await reviewOnce() ?? await reviewOnce();
       if (!verdict) throw new IssueFailure("Review interrupted twice. The reviewers returned no valid verdict.");

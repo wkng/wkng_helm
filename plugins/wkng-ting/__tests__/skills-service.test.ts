@@ -88,6 +88,10 @@ test("the skill that leads a stage cannot be switched off from the list", async 
   assert.ok((await row("proj_a", REVIEW))?.review.locked);
   await assert.rejects(handlers.chooseSkill({ project: "proj_a", name: REVIEW, stage: "review", on: false }), /Settings/);
   assert.ok((await used("proj_a")).includes(`review ${REVIEW}`));
+  // Ting loads the shared coding rules by itself, where they are installed.
+  const shared = fixture({ proj_a: [...standard, "coding-standards"], proj_b: standard });
+  await assert.rejects(shared.handlers.chooseSkill({ project: "proj_a", name: "coding-standards", stage: "implement", on: false }), /loads this skill/);
+  assert.equal(await shared.row("proj_b", "coding-standards"), undefined);
 });
 
 test("the interface check only works in review", async () => {

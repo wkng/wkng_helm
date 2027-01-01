@@ -26,7 +26,7 @@ plugin prefix. Other providers use their skill of the same name, with or without
 ticket implementation temporarily and restore the default, run these separately.
 
 ```sh
-bb plugin config wkng-ting set ticketSkill mattpocock-skills:tdd
+bb plugin config wkng-ting set ticketSkill mattpocock-skills:implement
 bb plugin config wkng-ting unset ticketSkill
 ```
 
@@ -53,6 +53,10 @@ a bug that fails the review. A conflict between principles that matters stops th
 The first round reviews the whole change. A later one checks the earlier bugs and what changed since the last completed
 review. It covers the whole change again if the fix is 200 lines or more (lockfiles left out), if the fix rewrote reviewed commits, if no review was completed yet, or
 after Ting merged another ticket into the branch. **Re-review** starts with a full round.
+
+Builders work with Matt Pocock's `tdd` skill by default. Ting does the rest of his `implement` skill itself, and only a person may
+start that one, so some providers cannot load it. Nobody can answer during a run, so the builder takes the test boundaries from the ticket,
+or chooses them and lists them in its summary. Where a `coding-standards` skill is installed, every builder and Standards review loads it.
 
 Ting delegates testing strategy to the ticket skill and asks it to leave independent review
 to Ting. Each round starts a fresh reviewer thread, which runs the required checks and tests the riskiest part first.
