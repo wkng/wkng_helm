@@ -48,6 +48,13 @@ export type StoredTicket = z.infer<typeof storedTicket>;
 export type OldRun = { queuedAt: string; change: PassedChange | null };
 export type StoredSpec = z.infer<typeof storedSpec>;
 
+const CLOSE_MERGED = `INSERT INTO spec_suggestions SELECT id, '{"status":"closed"}' FROM specs s
+    WHERE EXISTS (SELECT 1 FROM tickets WHERE spec=s.id)
+      AND NOT EXISTS (SELECT 1 FROM tickets t WHERE t.spec=s.id AND (t.status<>'done' OR (t.pr IS NOT NULL AND t.syncNote IS NOT 'Merged'
+        AND NOT EXISTS (SELECT 1 FROM pull_states p WHERE p.state='merged' AND lower(t.pr)=lower('https://github.com/' || p.repository || '/pull/' || p.number)))))
+      AND NOT EXISTS (SELECT 1 FROM spec_pulls l WHERE l.spec=s.id
+        AND NOT EXISTS (SELECT 1 FROM pull_states p WHERE p.state='merged' AND p.repository=l.repository AND p.number=l.number))`;
+
 // Append only. Branch identity must also be unique across separate bb servers.
 export const migrations = [
   `CREATE TABLE specs (
@@ -171,12 +178,7 @@ export const migrations = [
   // What Ting suggests after a spec's merge, as JSON. No row until it has looked.
   "CREATE TABLE spec_suggestions (spec INTEGER PRIMARY KEY REFERENCES specs(id) ON DELETE CASCADE, suggestion TEXT NOT NULL)",
   // Specs that merged before Ting made suggestions get none.
-  `INSERT INTO spec_suggestions SELECT id, '{"status":"closed"}' FROM specs s
-    WHERE EXISTS (SELECT 1 FROM tickets WHERE spec=s.id)
-      AND NOT EXISTS (SELECT 1 FROM tickets t WHERE t.spec=s.id AND (t.status<>'done' OR (t.pr IS NOT NULL AND t.syncNote IS NOT 'Merged'
-        AND NOT EXISTS (SELECT 1 FROM pull_states p WHERE p.state='merged' AND lower(t.pr)=lower('https://github.com/' || p.repository || '/pull/' || p.number)))))
-      AND NOT EXISTS (SELECT 1 FROM spec_pulls l WHERE l.spec=s.id
-        AND NOT EXISTS (SELECT 1 FROM pull_states p WHERE p.state='merged' AND p.repository=l.repository AND p.number=l.number))`,
+  CLOSE_MERGED,
   // Why a person sent a Done ticket back, as JSON, until it passes again. Apart from the ticket, because agents can read that.
   "CREATE TABLE ticket_requests (ticket INTEGER PRIMARY KEY REFERENCES tickets(id) ON DELETE CASCADE, request TEXT NOT NULL)",
   // The open reviews on GitHub that request changes, as JSON.
@@ -197,6 +199,8 @@ export const migrations = [
   "ALTER TABLE specs ADD COLUMN boss TEXT",
   // The threads that led a spec before another one took over.
   "CREATE TABLE former_bosses (thread TEXT PRIMARY KEY, spec INTEGER NOT NULL REFERENCES specs(id) ON DELETE CASCADE)",
+  // A spec with one bug in its reviews had nothing to compare before Ting looked at earlier specs too. Those that already merged get no suggestion.
+  CLOSE_MERGED + " ON CONFLICT DO NOTHING",
 ];
 
 /** Holds only for this commit and base branch. */

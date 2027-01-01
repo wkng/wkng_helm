@@ -112,7 +112,7 @@ export function backlogService(bb: BbPluginApi, ops: {
     return run && t.oldRun === run.queuedAt ? null : run;
   }
   const stats = createStats(bb, db, store, { logs: ops.logs, busy, readRecord: async t => t.project ? ops.readRecord(t.project, runId(t)) : null });
-  const suggestions = createSuggestions(bb, store, { bugs: stats.bugsOf, settings: async () => (await ops.modelSettings()).reviewer, planningProject, changed: () => changed() });
+  const suggestions = createSuggestions(bb, store, { bugs: stats.bugsOf, earlierBugs: stats.earlierBugs, settings: async () => (await ops.modelSettings()).reviewer, planningProject, changed: () => changed() });
   const changed = () => bb.rpc.experimental_invalidate(["backlog"]);
   function saveSpec(input: Parameters<typeof store.saveSpec>[0], mode?: Parameters<typeof store.saveSpec>[1]) {
     const saved = store.saveSpec(input, mode);
@@ -331,7 +331,7 @@ export function backlogService(bb: BbPluginApi, ops: {
 
   const bigDecisions = (id: number) => "Also read the implementer summary and review notes of each ticket that finished since your last update, and look for big decisions: choices made without the user, or left open, that change what people can see or do, access, stored data, cost or the agreed scope, or that are hard to undo. Naming, layout details and code structure are not big. For each new one, ask the user in this thread with your recommendation, and ping them once with " +
     `bb push-notifications send --title 'Ting · S-${id} big decision' --body 'T-N: the question in one plain sentence' --thread "$BB_THREAD_ID". ` +
-    "Leave customer data and secrets out of the ping. Keep the approved run going meanwhile, unless the next ticket builds on the answer. Do not ping for a question that Ting already stopped on.";
+    "Leave customer data and secrets out of the ping. Keep the approved run going meanwhile, unless the next ticket builds on the answer. Do not ping for a question that Ting already stopped on. If you have the decisions skill, follow it to record each choice that the user settles.";
 
   async function report(id: number, ids: number[], reason: string) {
     const spec = store.spec(id);

@@ -8,6 +8,7 @@ import { claimId, judge, openFindings, parseAnswers, type Claim } from "./findin
 import { answerRules, carryOnPrompt, decisionPrompt, reconcilePrompt, retryPrompt, commitNudgePrompt, fixPrompt, implementerPrompt, reviewerPrompt, screenshotNudgePrompt, type EarlierReview } from "./prompts.ts";
 import { canMerge, isTerraformState } from "./spec-rules.ts";
 import { WorkerEnded } from "./worker-status.ts";
+import { toKnow } from "./to-know.ts";
 import { bugsIn, MAX_REVIEW_ROUNDS, runLabel, type LookLine, type RunEvent, type RunRecord, type RunTicket } from "./run-record.ts";
 
 export const SPEC_STOPPED = "spec-stopped";
@@ -654,7 +655,7 @@ async function runIssueSteps(
           throw new IssueFailure(`refusing to push protected branch ${head}`);
         }
         if (stack && parent && specPr) {
-          const body = ticketSection(ticket, await agents.output(implId), verdict.findings, round);
+          const body = ticketSection(ticket, await agents.output(implId), verdict.findings, round, checked.paths);
           await stack.verify(parent, signal);
           signal.throwIfAborted();
           await git.push(ws.path, implHead, head, "0".repeat(implHead.length));
@@ -677,7 +678,7 @@ async function runIssueSteps(
         const implSummary = await agents.output(implId);
         const publication: PendingPublication = {
           branch: head, base: specPr?.base ?? cfg.baseBranch, expected: expected ?? open?.sha ?? null, tip: implHead,
-          body: (specPr ? ticketSection : prBody)(ticket, implSummary, verdict.findings, round),
+          body: (specPr ? ticketSection : prBody)(ticket, implSummary, verdict.findings, round, checked.paths),
         };
         await deps.publication?.save(publication);
         await git.push(ws.path, implHead, head, expected);
@@ -792,9 +793,13 @@ function closesLine(ticket: Ticket): string {
 
 const FOOTER = "_Opened by Ting. Not merged automatically._";
 
-function prBody(ticket: Ticket, implSummary: string, findings: string, rounds: number): string {
+function prBody(ticket: Ticket, implSummary: string, findings: string, rounds: number, paths: string[]): string {
   return [
     closesLine(ticket),
+    "",
+    "## To know",
+    "",
+    toKnow(implSummary, findings, paths),
     "",
     "## Implementer summary",
     "",
@@ -819,11 +824,15 @@ function sectionHeading(ticket: Ticket): string {
 }
 
 /** One ticket's part of its spec's PR. */
-function ticketSection(ticket: Ticket, implSummary: string, findings: string, rounds: number): string {
+function ticketSection(ticket: Ticket, implSummary: string, findings: string, rounds: number, paths: string[]): string {
   return [
     sectionHeading(ticket),
     "",
     closesLine(ticket),
+    "",
+    "### To know",
+    "",
+    toKnow(implSummary, findings, paths),
     "",
     "### Implementer summary",
     "",

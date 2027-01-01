@@ -3,7 +3,7 @@ import { z } from "zod";
 import { experimental_BbHttpError, type BbPluginApi } from "@get-bb/plugin-sdk";
 import { runId, type createBacklog, type Database, type EscapedBug, type StoredTicket } from "./backlog.ts";
 import { ownCommits } from "./git.ts";
-import { bugList, bugSection, type RunRecord } from "./run-record.ts";
+import { bugKind, bugKinds, bugList, bugSection, type BugKind, type RunRecord } from "./run-record.ts";
 import { draftTag } from "./rpc.ts";
 import { serial } from "./serial.ts";
 import { PROVIDER } from "./skill-thread.ts";
@@ -40,6 +40,8 @@ export type SpecStats = {
   total: {
     /** `tokensUnknown`: the tickets with a part of another provider than Claude Code that is unknown, which makes the totals unknown too. */
     tokensUnknown: string[]; tokens: Total | null; tokensLeaveOut: string[]; tokensPer100Lines: number | null; tokensPer100LinesLeaveOut: string[];
+    /** How many bugs reviews listed of each kind. One that a later review repeats counts again. */
+    bugKinds: Partial<Record<BugKind | "unknown", number>>;
     escapedBugs: number; falseAlarms: { wrong: number; findings: number; open: number } | null; falseAlarmsLeaveOut: string[]; corrections: number | null; correctionsLeaveOut: string[];
   };
   /** Bugs from the final review that name no ticket. */
@@ -57,6 +59,8 @@ const usageRow = z.object({ thread: z.string(), at: z.string(), model: z.string(
 const TURN_EVENTS = ["thread/identity", "client/turn/requested", "turn/started", "turn/completed"] as const;
 const session = z.object({ providerThreadId: z.string() });
 const request = z.object({ execution: z.object({ reasoningLevel: z.string().nullish() }) });
+/** How many bugs from earlier work one comparison gets, so that its prompt stays short. */
+const EARLIER_BUGS = 40;
 const iso = (at: number) => new Date(at).toISOString();
 
 export function createStats(bb: BbPluginApi, db: Database, store: ReturnType<typeof createBacklog>, ops: {
@@ -112,12 +116,26 @@ export function createStats(bb: BbPluginApi, db: Database, store: ReturnType<typ
       if (!known.has(threadId)) bb.rpc.experimental_invalidate(draftTag({ threadId }));
   }
 
+  function bugsInReviews(rows: unknown): FoundBug[] {
+    const wrong = db.prepare("SELECT 1 FROM review_answers WHERE thread=? AND bug=? AND wrong=1 AND agreed=1");
+    return z.array(z.object({ thread: z.string(), ticket: z.number(), findings: z.string() })).parse(rows)
+      .flatMap(r => bugList(r.findings).filter(b => !wrong.get(r.thread, b.number)).map(b => ({ ticket: r.ticket, text: b.text })));
+  }
+
+  const ticketReviewBugs = (spec: number) =>
+    bugsInReviews(db.prepare("SELECT thread, ticket, findings FROM ticket_threads WHERE findings IS NOT NULL AND ticket IN (SELECT id FROM tickets WHERE spec=?) ORDER BY startedAt, thread").all(spec));
+
+  /** What reviews found in the project's other specs before the last review of this one, the newest first. Never from another project. */
+  function earlierBugs(spec: number, project: string): FoundBug[] {
+    return bugsInReviews(db.prepare(`SELECT thread, ticket, findings FROM ticket_threads WHERE findings IS NOT NULL
+      AND ticket IN (SELECT id FROM tickets WHERE spec<>?1 AND project=?2)
+      AND startedAt < (SELECT MAX(startedAt) FROM ticket_threads WHERE findings IS NOT NULL AND ticket IN (SELECT id FROM tickets WHERE spec=?1))
+      ORDER BY startedAt DESC, thread LIMIT ${EARLIER_BUGS}`).all(spec, project)).slice(0, EARLIER_BUGS);
+  }
+
   /** What reviews found in a spec, oldest first. A bug that a later review found wrong too was none. */
   function bugsOf(spec: number): FoundBug[] {
-    const reviews = z.array(z.object({ thread: z.string(), ticket: z.number(), findings: z.string() }))
-      .parse(db.prepare("SELECT thread, ticket, findings FROM ticket_threads WHERE findings IS NOT NULL AND ticket IN (SELECT id FROM tickets WHERE spec=?) ORDER BY startedAt, thread").all(spec));
-    const wrong = db.prepare("SELECT 1 FROM review_answers WHERE thread=? AND bug=? AND wrong=1 AND agreed=1");
-    return [...reviews.flatMap(r => bugList(r.findings).filter(b => !wrong.get(r.thread, b.number)).map(b => ({ ticket: r.ticket, text: b.text }))),
+    return [...ticketReviewBugs(spec),
       ...store.escapedBugs(spec).filter(b => b.source === "final-review").map(b => ({ ticket: b.ticket, text: b.proof }))];
   }
 
@@ -321,6 +339,7 @@ export function createStats(bb: BbPluginApi, db: Database, store: ReturnType<typ
       total: {
         tokensUnknown: never, tokens: known.length && !never.length ? { ...onlyUsage(sum(known)), weighted: weighted(sum(known)) } : null, tokensLeaveOut: except(known),
         tokensPer100Lines: sized.length && !never.length ? per100(sum(sized), sized.reduce((lines, t) => lines + t.changedLines!, 0)) : null, tokensPer100LinesLeaveOut: except(sized),
+        bugKinds: kindsOf(ticketReviewBugs(id)),
         escapedBugs: bugs.length,
         falseAlarms: judged.length ? judged.map(t => t.falseAlarms!).reduce((a, b) => ({ wrong: a.wrong + b.wrong, findings: a.findings + b.findings, open: a.open + b.open })) : null,
         falseAlarmsLeaveOut: except(judged),
@@ -337,7 +356,7 @@ export function createStats(bb: BbPluginApi, db: Database, store: ReturnType<typ
   }
 
   return {
-    bugsOf, workOf,
+    bugsOf, earlierBugs, workOf,
     track, of,
     /** A turn of any thread ended. Reads its usage if it worked on a ticket. */
     turnEnded(thread: string) {
@@ -366,6 +385,15 @@ export function createStats(bb: BbPluginApi, db: Database, store: ReturnType<typ
   };
 }
 
+function kindsOf(bugs: FoundBug[]) {
+  const counts: SpecStats["total"]["bugKinds"] = {};
+  for (const kind of [...bugKinds, "unknown"] as const) {
+    const count = bugs.filter(b => (bugKind(b.text) ?? "unknown") === kind).length;
+    if (count) counts[kind] = count;
+  }
+  return counts;
+}
+const kinds = (counts: SpecStats["total"]["bugKinds"]) => Object.entries(counts).map(([kind, count]) => `${kind} ${count}`).join(", ") || "none";
 const number = (n: number) => n.toLocaleString("en-US");
 const alarms = (f: TicketStats["falseAlarms"]) => f ? `${f.wrong} of ${f.findings}${f.open ? ` (${f.open} not settled)` : ""}` : "unknown";
 const bugLine = (b: Omit<EscapedBug, "ticket">) => `    ${b.source}, ${b.severity ?? "severity unknown"}: ${b.proof.replace(/\s+/g, " ").slice(0, 160)}`;
@@ -389,6 +417,7 @@ export function formatStats(s: SpecStats): string {
     "", "Total",
     `  Tokens: ${total.tokens ? usageLine(total.tokens) + leavesOut(total.tokensLeaveOut) : unknownTotal}`,
     `  Tokens per 100 changed lines: ${total.tokensPer100Lines === null ? unknownTotal : number(total.tokensPer100Lines) + leavesOut(total.tokensPer100LinesLeaveOut)}`,
+    `  Bugs in reviews: ${kinds(total.bugKinds)}`,
     `  Escaped bugs: ${total.escapedBugs}`, ...(s.ticketUnknown.length ? ["  Ticket unknown:", ...s.ticketUnknown.map(bugLine)] : []),
     `  False alarms: ${alarms(total.falseAlarms)}${leavesOut(total.falseAlarmsLeaveOut)}`,
     `  Corrections: ${total.corrections ?? "unknown"}${leavesOut(total.correctionsLeaveOut)}`,

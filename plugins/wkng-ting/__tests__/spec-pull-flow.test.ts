@@ -2868,6 +2868,25 @@ test("without a repeated bug there is no suggestion", async t => {
   }
 });
 
+test("one bug is compared with earlier specs of the same project, and never with another project's", async t => {
+  const f = setup(t);
+  const before = await f.shared();
+  f.reviewsFound((await before("Old", "proj_web")).id, "1. The old list counts wrong when empty");
+  f.reviewsFound((await before("Other", "proj_api")).id, "1. Secret of another project");
+  const { id } = await (await f.shared())("New", "proj_web");
+  await f.run(id);
+  f.reviewsFound(id, "None.", "1. The new total counts wrong when empty");
+  f.pass();
+  f.hub.squash(100);
+  await f.reconcile();
+  const comparing = await f.reviewers(1);
+  assert.match(comparing.prompt, /B1 \(T-3\): 1\. The new total[^]*<earlier-bugs>\nB2 \(T-1\): 1\. The old list/);
+  assert.doesNotMatch(comparing.prompt, /Secret/);
+  comparing.end(EMPTY_LISTS.replace("B1, B3", "B1, B2"));
+  await f.settle();
+  assert.equal((await f.handlers.backlog()).find(s => s.tickets.some(x => x.id === id))!.suggestion?.times, 2);
+});
+
 test("nothing is compared before the merge, and a restart during it starts no second thread", async t => {
   const f = setup(t);
   const { id } = await (await f.shared())("First", "proj_web");
@@ -4131,6 +4150,7 @@ test("an agent that marks an approved ticket ready does not keep its approval", 
   await f.set(f.c, "todo");
   await f.approvePlan([f.c]);
   await f.runSpec(f.a);
+  await f.queued(1);
   await f.commands["triage-ticket"].run({ positionals: {}, passthrough: [], help: "", options: { ticket: f.c, revision: (await f.ticket(f.c)).revision, status: "ready" } } as never, { threadId: "thr_spec" } as never);
   await f.ends(f.a);
   assert.deepEqual([(await f.ticket(f.c)).approved, await f.queued(1)], [false, ["T-1"]]);
@@ -4377,7 +4397,9 @@ test("a ticket that the user started by hand and that fails notifies them once",
   for (const paused of [false, true]) {
     const f = await crowded(t);
     if (paused) await f.runSpec(f.a, f.b);
+    const before = f.jobs.length;
     await move(f, f.d, "Running");
+    await f.queued(before + 1);
     if (paused) { await f.ends(f.a); await f.control("pause"); }
     await f.ends(f.d, FAILED_RUN);
     await f.reconcile();
@@ -4386,7 +4408,9 @@ test("a ticket that the user started by hand and that fails notifies them once",
     assert.match(f.sent.at(-1)!, /T-4 needs attention/);
     // It fails again after another try, and that is news.
     await f.click(f.d);
+    await f.queued(before + 2);
     await f.ends(f.d, FAILED_RUN);
+    for (let i = 0; i < 100 && f.pushes.length < 2; i++) await f.settle();
     assert.equal(f.pushes.length, 2);
   }
 });
