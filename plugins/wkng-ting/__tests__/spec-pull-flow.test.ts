@@ -1285,13 +1285,14 @@ test("two Done tickets start exactly one final review, under the spec's thread a
   await f.reconcile();
   await f.reviewers(1);
   // Its sub-agents still run, so this turn ends without a verdict. Their results start the turn that has one.
+  t.mock.timers.enable({ apis: ["setTimeout"] });
   reviewer.end("Waiting on the sub-agents.");
   await f.settle();
   await f.reviewers(1);
   assert.equal((await f.board()).state.state, "Final review");
   assert.deepEqual(f.archivedReviewers, []);
   reviewer.end(PASS);
-  for (let i = 0; i < 200 && !f.archivedReviewers.length; i++) await new Promise(r => setTimeout(r, 50));
+  t.mock.timers.tick(5000); // Ting's next look
   await f.settle();
   await f.reconcileLater();
   await f.reviewers(1);

@@ -409,8 +409,7 @@ async function runIssueSteps(
   };
 
   // A worker that ran out of time is still working. Stop it before its slot goes to another ticket.
-  const settled = (id: string, timeoutMs: number) => orStop(id, agents.waitIdle(id, timeoutMs));
-  const orStop = async <T>(id: string, wait: Promise<T>) => {
+  const settled = async <T>(id: string, wait: Promise<T>) => {
     try {
       return await wait;
     } catch (error) {
@@ -430,7 +429,7 @@ async function runIssueSteps(
     deps.log(`${label} reviewer ${id} round ${round}`);
     let report: string | null;
     try {
-      report = await orStop(id, agents.waitReport(id, cfg.reviewerTimeoutMs));
+      report = await settled(id, agents.waitReport(id, cfg.reviewerTimeoutMs));
     } catch (error) {
       if (!(error instanceof IssueFailure && error.cause instanceof WorkerEnded)) throw error;
       deps.log(`${label} reviewer ${id} was cut off: ${error.message}`);
@@ -524,7 +523,7 @@ async function runIssueSteps(
       unanswered = null;
     };
     if (!reviewOnly) {
-      await settled(implId, cfg.implementerTimeoutMs);
+      await settled(implId, agents.waitIdle(implId, cfg.implementerTimeoutMs));
       const question = await asked(implId);
       if (question) return waitForAnswer(question);
       const missing = unavailableSkill(await agents.output(implId), builderSkills);
@@ -538,7 +537,7 @@ async function runIssueSteps(
     let checked = await ensureCommitted(implId, ws, base, ticket.kind);
     if (!reviewOnly && checked.paths.some(path => UI_FILE.test(path)) && !SCREENSHOT_LINE.test(await agents.output(implId))) {
       await tell(implId, screenshotNudgePrompt(cfg.captureRules));
-      await settled(implId, cfg.fixTimeoutMs);
+      await settled(implId, agents.waitIdle(implId, cfg.fixTimeoutMs));
       checked = await ensureCommitted(implId, ws, base, ticket.kind);
     }
 
@@ -639,7 +638,7 @@ async function runIssueSteps(
             signal.throwIfAborted();
             implIsOurs = true;
             await tell(implId, reconcilePrompt(tip));
-            await settled(implId, cfg.fixTimeoutMs);
+            await settled(implId, agents.waitIdle(implId, cfg.fixTimeoutMs));
             signal.throwIfAborted();
             const question = await asked(implId);
             if (question) return waitForAnswer(question);
@@ -701,7 +700,7 @@ async function runIssueSteps(
           // The user answers in the implementer's thread, so it has to know what the review found.
           implIsOurs = true;
           await tell(implId, decisionPrompt(findings, answerRules));
-          await settled(implId, cfg.fixTimeoutMs);
+          await settled(implId, agents.waitIdle(implId, cfg.fixTimeoutMs));
           signal.throwIfAborted();
           return waitForAnswer(await asked(implId) ?? { text: verdict.summary ?? reason, context: "" });
         }
@@ -715,7 +714,7 @@ async function runIssueSteps(
       signal.throwIfAborted();
       implIsOurs = true;
       await tell(implId, fixPrompt(findings, builderSkills.skill, ticket.kind === "ting" ? answerRules : ""));
-      await settled(implId, cfg.fixTimeoutMs);
+      await settled(implId, agents.waitIdle(implId, cfg.fixTimeoutMs));
       signal.throwIfAborted();
       const missing = unavailableSkill(await agents.output(implId), builderSkills);
       if (missing) throw new IssueFailure(`The implementer could not load /${missing} for its fixes. Check that its provider has the skill in this project.`);
@@ -777,7 +776,7 @@ async function runIssueSteps(
     if (!(await ok())) {
       if (!implIsOurs) throw new IssueFailure("Commit your changes and leave the implementation worktree clean before re-review.");
       await tell(threadId, commitNudgePrompt());
-      await settled(threadId, cfg.fixTimeoutMs);
+      await settled(threadId, agents.waitIdle(threadId, cfg.fixTimeoutMs));
       if (!(await ok())) throw new IssueFailure("implementer left no clean commits");
     }
     const tip = await deps.git.head(ws.path);

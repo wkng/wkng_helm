@@ -104,7 +104,7 @@ async function report(t: TestContext, steps: Step[], timeoutMs = 45 * MINUTE) {
     events: { list: async () => [{ type: "turn/completed", data: { status: now().turn ?? "completed" } }] },
   } as unknown as Parameters<typeof waitReport>[0];
   let result: unknown;
-  const wait = waitReport(threads, "rev", timeoutMs, new AbortController().signal).then(r => { result = r; }, e => { result = e; });
+  const wait = waitReport(threads, { threadId: "rev", signal: new AbortController().signal }, timeoutMs).then(r => { result = r; }, e => { result = e; });
   while (result === undefined) {
     await new Promise(resolve => setImmediate(resolve));
     if (result === undefined) t.mock.timers.tick(1000);

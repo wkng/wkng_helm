@@ -1,7 +1,7 @@
 import timers from "node:timers/promises";
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 
-type Read = { threadId: string; signal: AbortSignal };
+type Read = Pick<Parameters<BbPluginApi["sdk"]["threads"]["get"]>[0], "threadId"> & { signal: AbortSignal };
 type Threads<T = { status: string }> = {
   get(input: Read): Promise<T>;
   queuedMessages: { list(input: Read): Promise<{ state: string; waitingOn: { kind: string } | null }[]> };
@@ -55,20 +55,21 @@ const POLL_MS = 5000;
 // before the status, so a message delivered in between shows up as an active thread.
 export async function waitIdle(threads: Threads, threadId: string, timeoutMs: number, signal: AbortSignal) {
   for (let left = timeoutMs; ; left -= POLL_MS) {
-    if (await idleThread(threads, threadId, signal)) return;
-    if (left <= 0) throw outOfTime(threadId, timeoutMs);
+    if (await idleThread(threads, { threadId, signal })) return;
+    if (left <= 0) throw outOfTime({ threadId, signal }, timeoutMs);
     await timers.setTimeout(Math.min(POLL_MS, left), undefined, { signal });
   }
 }
 
-const outOfTime = (threadId: string, timeoutMs: number) => new Error(`Thread ${threadId} did not finish within ${timeoutMs / 60000} minutes.`);
+const outOfTime = ({ threadId }: Read, timeoutMs: number) => new Error(`Thread ${threadId} did not finish within ${timeoutMs / 60000} minutes.`);
 
 /** The thread when it is idle with nothing queued, or null while it works. Throws when it can't go on. */
-async function idleThread<T extends { status: string }>(threads: Threads<T>, threadId: string, signal: AbortSignal): Promise<T | null> {
-  const queued = (await readWorker(() => threads.queuedMessages.list({ threadId, signal }), signal))
+async function idleThread<T extends { status: string }>(threads: Threads<T>, worker: Read): Promise<T | null> {
+  const { threadId, signal } = worker;
+  const queued = (await readWorker(() => threads.queuedMessages.list(worker), signal))
     .filter((m) => m.waitingOn?.kind !== "superseded"); // bb never sends these
   if (queued.some((m) => m.state === "failed_exhausted")) throw new Error(`bb could not deliver a message to thread ${threadId}.`);
-  const thread = await readWorker(() => threads.get({ threadId, signal }), signal);
+  const thread = await readWorker(() => threads.get(worker), signal);
   signal.throwIfAborted();
   if (thread.status === "idle") return queued.length ? null : thread;
   if (!["pending", "starting", "active", "stopping"].includes(thread.status))
@@ -89,15 +90,16 @@ const concluded = (output: string) =>
  * a turn while its sub-agents still run. Their results then start its next turn, so an idle thread alone says nothing.
  * After null, sub-agents can still be running.
  */
-export async function waitReport(threads: ReviewThreads, threadId: string, timeoutMs: number, signal: AbortSignal): Promise<string | null> {
+export async function waitReport(threads: ReviewThreads, worker: Read, timeoutMs: number): Promise<string | null> {
+  const { signal } = worker;
   let quiet = 0;
   let last: string | null = null;
   for (let left = timeoutMs; ; left -= POLL_MS) {
-    const idle = await idleThread(threads, threadId, signal);
+    const idle = await idleThread(threads, worker);
     if (idle) {
-      const { output } = await readWorker(() => threads.output({ threadId, signal }), signal);
+      const { output } = await readWorker(() => threads.output(worker), signal);
       if (output && concluded(output)) return output;
-      const [turn] = await readWorker(() => threads.events.list({ threadId, order: "desc", limit: "1", types: ["turn/completed"], signal }), signal);
+      const [turn] = await readWorker(() => threads.events.list({ ...worker, order: "desc", limit: "1", types: ["turn/completed"] }), signal);
       signal.throwIfAborted();
       if (turn?.type === "turn/completed" && turn.data.status === "interrupted") return null;
       // A turn can start and end between two reads.
@@ -105,7 +107,7 @@ export async function waitReport(threads: ReviewThreads, threadId: string, timeo
       last = output;
       if (!idle.activeBackgroundAgentCount && (quiet >= QUIET_MS || left <= 0)) return null;
     } else quiet = 0;
-    if (left <= 0) throw outOfTime(threadId, timeoutMs);
+    if (left <= 0) throw outOfTime(worker, timeoutMs);
     await timers.setTimeout(Math.min(POLL_MS, left), undefined, { signal });
     quiet += POLL_MS;
   }

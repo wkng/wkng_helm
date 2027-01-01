@@ -255,7 +255,7 @@ export function createFinalReviews(bb: BbPluginApi, store: ReturnType<typeof cre
         store.saveFinalReview(s.id, { ...row, thread: threadId });
         bb.rpc.experimental_invalidate(draftTag({ threadId }));
       }
-      const output = await waitReport(threads, threadId, TIMEOUT_MS, signal);
+      const output = await waitReport(threads, { threadId, signal }, TIMEOUT_MS);
       // Nothing reads what its sub-agents still do, so they must not go on.
       if (output === null) await threads.stop({ threadId }).catch(error => bb.log.warn(`Could not stop ${threadId}: ${error}`));
       idle = true;

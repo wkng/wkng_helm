@@ -167,7 +167,7 @@ export default async function plugin(bb: BbPluginApi) {
           return { ...await spawn(`Ting ${runLabel(ticketRun(ticket))} review ${round}`.slice(0, 80), prompt(skills), startedWith, branch, implementerId), skills };
         },
         waitIdle: (threadId, timeoutMs) => waitIdle(threads, threadId, timeoutMs, signal),
-        waitReport: (threadId, timeoutMs) => waitReport(threads, threadId, timeoutMs, signal),
+        waitReport: (threadId, timeoutMs) => waitReport(threads, { threadId, signal }, timeoutMs),
         async send(threadId, text, effort) {
           await threads.send({ threadId, ...(effort && { reasoningLevel: effort }), mode: "auto", input: skillInput(text) });
         },
