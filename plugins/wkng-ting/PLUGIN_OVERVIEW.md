@@ -564,8 +564,9 @@ Ting never deletes source files. Other checkout branches and notes outside this 
 Project settings → PR evidence starts on **Automatic** for a new project. A project set up before keeps
 its setting, and one without a setting stays **Off**. **Manual** enables capture on an open ticket PR.
 **Automatic** has each implementer save its screenshots and evidence report while it works, so no
-extra thread runs. Capturing from a ticket's Evidence page, in either mode, starts a separate Claude Code
-thread in a managed worktree. Use it for video, a demo, or when the implementer left no report.
+extra thread runs. Ting checks the report before each review and asks the implementer once to correct one it
+cannot use. A report that is still wrong does not stop the ticket. Capturing from a ticket's Evidence page, in either mode, starts a separate Claude Code
+thread in a managed worktree. A capture that ended without a report leaves the implementer's in place. Use it for video, a demo, or when the implementer left no report.
 Use the target project's setup prompt to document its mock commands and supported states.
 
 The Evidence page reads a local preview from the storage of the thread that made it. Keep a capture

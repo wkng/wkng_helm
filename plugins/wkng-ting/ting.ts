@@ -5,7 +5,7 @@ import { defaultSkills, INTERFACE_SKILL, type InterfaceCheck, type WorkerSkills 
 import type { ticketStack } from "./stack.ts";
 import type { ModelChoice } from "./model-choice.ts";
 import { claimId, judge, openFindings, parseAnswers, type Claim } from "./findings.ts";
-import { answerRules, carryOnPrompt, decisionPrompt, reconcilePrompt, retryPrompt, commitNudgePrompt, fixPrompt, implementerPrompt, reviewerPrompt, screenshotNudgePrompt, type EarlierReview } from "./prompts.ts";
+import { answerRules, carryOnPrompt, decisionPrompt, reconcilePrompt, retryPrompt, commitNudgePrompt, evidenceNudgePrompt, fixPrompt, implementerPrompt, reviewerPrompt, screenshotNudgePrompt, type EarlierReview } from "./prompts.ts";
 import { canMerge, isTerraformState } from "./spec-rules.ts";
 import { WorkerEnded } from "./worker-status.ts";
 import { toKnow } from "./to-know.ts";
@@ -164,6 +164,8 @@ export type TingDeps = {
     send(threadId: string, text: string, effort?: string): Promise<void>;
     output(threadId: string): Promise<string>;
     workspace(threadId: string): Promise<Workspace>;
+    /** Why the evidence that the implementer left cannot be used, or null when it can. */
+    evidenceProblem(implementer: Pick<CarryOn, "threadId">): Promise<string | null>;
     archive(threadId: string): Promise<void>;
     stop(threadId: string): Promise<void>;
   };
@@ -194,7 +196,7 @@ export type TingConfig = {
   effort: string;
   /** What reviews do when the ticket changes interface files. Unset: nothing. */
   interfaceCheck?: InterfaceCheck;
-  /** What the implementer saves about its change. Default: screenshots only. */
+  /** What the implementer saves about its change, including an evidence report. Default: screenshots only, without a report. */
   captureRules?: string;
   maxIssues: number;
   /** The branch PRs merge into. */
@@ -557,8 +559,17 @@ async function runIssueSteps(
     let limit = carryOn && carryOn.after !== "retry" ? Math.max(first, MAX_REVIEW_ROUNDS) : first + MAX_REVIEW_ROUNDS - 1;
     let reserved = false;
     let reconciled: string | undefined;
+    let evidenceAsked = false;
     for (let round = first; round <= limit; round++) {
       rounds = round;
+      const rules = reviewOnly || evidenceAsked ? undefined : cfg.captureRules;
+      const problem = rules && await agents.evidenceProblem(impl);
+      if (problem) {
+        evidenceAsked = true;
+        await tell(implId, evidenceNudgePrompt(problem, rules));
+        await settled(implId, agents.waitIdle(implId, cfg.fixTimeoutMs));
+        checked = await ensureCommitted(implId, ws, base, ticket.kind);
+      }
       const implHead = checked.tip;
       if (reviewOnly) {
         await git.requireAncestor(ws.path, base, implHead);

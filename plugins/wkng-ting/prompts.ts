@@ -447,6 +447,10 @@ export function screenshotNudgePrompt(captureRules = screenshotRules): string {
   return "Your change touches the UI, but your summary has no SCREENSHOTS line. " + captureRules + " " + browserRules + " Leave the working tree clean. Then reply with your full summary again, ending with that line.";
 }
 
+export function evidenceNudgePrompt(problem: string, captureRules: string): string {
+  return `Ting cannot use the evidence you left for this ticket: ${problem} Correct it under \`$BB_THREAD_STORAGE\` and leave the code as it is. Keep what still holds. These are the rules for it:\n${captureRules}\nThen reply with your full summary again.`;
+}
+
 export function commitNudgePrompt(): string {
   return "Your working tree is not clean or has no commits on this branch. Commit your finished work to the current branch (never main, never --no-verify), leave the working tree clean, and reply with your full summary again. " + commitRules + " " + infrastructureRules + " " + checkRules;
 }

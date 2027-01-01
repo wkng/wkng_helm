@@ -7,7 +7,7 @@ import { promisify } from "node:util";
 import { execFile } from "node:child_process";
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import { current, evidenceService } from "../evidence.ts";
-import { capturePrompt, evidenceBody, readPreview } from "../evidence-files.ts";
+import { capturePrompt, evidenceBody, evidenceProblem, readPreview } from "../evidence-files.ts";
 import { publicationQueue } from "../publication.ts";
 import { applyEvent, passedChange, queuedRecord, type RunRecord } from "../run-record.ts";
 
@@ -56,9 +56,12 @@ test("the approved report is bound to the exact media, PR and base and excludes 
   const root = await mkdtemp(join(tmpdir(), "ting-preview-"));
   t.after(() => rm(root, { recursive: true, force: true }));
   const path = join(root, "evidence.json");
+  assert.match((await evidenceProblem(root))!, /no evidence\.json/);
   await writeFile(path, JSON.stringify({ ...report, mockOnly: false }));
   await assert.rejects(readPreview(root, snapshot), /mock/);
+  assert.match((await evidenceProblem(root))!, /mockOnly: must be true/);
   await writeFile(path, JSON.stringify(report));
+  assert.equal(await evidenceProblem(root), null);
   const first = await readPreview(root, snapshot);
   assert.notEqual(first.digest, (await readPreview(root, { ...snapshot, pr: 13 })).digest);
   await writeFile(join(root, "demo.html"), "<p>Example</p>");
@@ -121,12 +124,14 @@ async function implementerEvidence(t: TestContext, evidence: "manual" | "automat
   await writeFile(join(root, "evidence.json"), JSON.stringify(report));
   // A later ticket moved the PR to another tip. `onBranch` says whether T-1's commit is still in it.
   const state = { run: passedRun(snapshot.head), onBranch: true, open: true, uploaded: "" };
+  const captureRoot = await mkdtemp(join(tmpdir(), "ting-capture-"));
+  t.after(() => rm(captureRoot, { recursive: true, force: true }));
   let saved: unknown;
   const bb = { log: { debug() {} }, storage: { kv: { get: async () => saved, set: async (_: string, c: unknown) => { saved = c; } } },
     rpc: { experimental_invalidate() {} }, sdk: { threads: {
       get: async () => ({ status: "idle", projectId: project, environmentId: null, archivedAt: 1 }),
       spawn: async () => assert.fail("no capture thread"),
-      storageLocation: async ({ threadId }: { threadId: string }) => { assert.equal(threadId, "thr_impl"); return { storageRootPath: root }; } } } };
+      storageLocation: async ({ threadId }: { threadId: string }) => ({ storageRootPath: threadId === "thr_capture" ? captureRoot : (assert.equal(threadId, "thr_impl"), root) }) } } };
   t.mock.method(globalThis, "fetch", async (url: string) => Response.json(url.includes("/compare/")
     ? { status: state.onBranch ? "ahead" : "diverged" }
     : { ...pull, state: state.open ? "open" : "closed", head: ref("c".repeat(40)), base: ref("d".repeat(40)) }));
@@ -135,7 +140,7 @@ async function implementerEvidence(t: TestContext, evidence: "manual" | "automat
     token: async () => "fixture", acquire: publicationQueue(), title: async () => "Test", pull: async () => 12, change: async () => passedChange(state.run),
     upload: async s => { state.uploaded = s.head; return { url: "https://github.com/team/app/pull/12/artifacts/1", demo: null }; },
   });
-  return { root, state, service };
+  return { root, state, service, save: (c: unknown) => { saved = c; }, captureRoot };
 }
 
 test("an implementer's own report is published for its commit without a capture thread, and outlives later tickets", async t => {
@@ -151,6 +156,17 @@ test("an implementer's own report is published for its commit without a capture 
   // New commits for this ticket ask for approval again.
   state.run = passedRun("e".repeat(40));
   assert.equal((await service.inspect(key)).status, "ready");
+});
+
+test("a capture that was stopped before it saved a report leaves the implementer's in place", async t => {
+  const { service, save, captureRoot } = await implementerEvidence(t, "automatic");
+  save({ ...snapshot, thread: "thr_capture", ticketHead: snapshot.head });
+  const view = await service.inspect(key);
+  assert.deepEqual([view.status, view.thread], ["ready", "thr_impl"]);
+  assert.equal(await service.unpublished(key), true);
+  // One that saved something is the newer evidence, also when it is wrong.
+  await writeFile(join(captureRoot, "evidence.json"), JSON.stringify({ ...report, mockOnly: false }));
+  assert.deepEqual([(await service.inspect(key)).status, (await service.inspect(key)).thread], ["error", "thr_capture"]);
 });
 
 test("an implementer's report cannot be published once its commit left the branch or the PR closed", async t => {
