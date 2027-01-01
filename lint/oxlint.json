@@ -2,7 +2,7 @@
   "jsPlugins": ["./wkng-lint.mjs"],
   "plugins": ["typescript", "import"],
   "categories": { "correctness": "off" },
-  "ignorePatterns": ["**/dist/**", "**/plugins/*/shared/**", "**/node_modules/**"],
+  "ignorePatterns": ["**/dist/**", "**/node_modules/**"],
   "rules": {
     "typescript/no-explicit-any": "error",
     "import/no-cycle": "error",

@@ -3,7 +3,7 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "lint": "cd .. && oxlint -c lint/oxlint.json --max-warnings=225 plugins shared"
+    "lint": "cd .. && oxlint -c lint/oxlint.json --max-warnings=197 --ignore-pattern 'plugins/*/shared' plugins shared"
   },
   "devDependencies": {
     "oxlint": "1.100.0"
