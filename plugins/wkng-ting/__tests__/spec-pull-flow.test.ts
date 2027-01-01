@@ -157,7 +157,8 @@ function setup(t: TestContext) {
   const sent: string[] = [], sentTo: string[] = [];
   const pushes: { title: string; body: string }[] = [];
   /** The final reviewers Ting started. `end` lets one finish with its report, or with a thread that died. */
-  const finals: { id: string; prompt: string; model?: string; reasoningLevel?: string; parentThreadId?: string; parentNotifications?: string; environmentId: string; over: boolean; end(output: string | null): void; output: string; ended: Promise<string> }[] = [];
+  const archivedReviewers: string[] = [];
+  const finals: { id: string; prompt: string; model?: string; reasoningLevel?: string; parentThreadId?: string; parentNotifications?: string; environmentId: string; over: boolean; turn: string; end(output: string | null, turn?: string): void; output: string; ended: Promise<string> }[] = [];
   const stopped: string[] = [];
   /** The provider and model of each thread, as bb has them. A thread that a test only names is a Claude Code thread. */
   type Works = { providerId: string; model: string; reasoningLevel: string; serviceTier: string; permissionMode: string };
@@ -240,7 +241,7 @@ function setup(t: TestContext) {
         let finish!: (status: string) => void;
         const ended = new Promise<string>(r => { finish = r; });
         const id = `thr_final${finals.length + 1}`;
-        const final = { ...o, prompt: input?.[0]!.text ?? o.prompt, id, environmentId: o.environment.environmentId ?? `env_${id}`, output: "", over: false, ended, end(output: string | null) { this.output = output ?? ""; this.over = output !== null; finish(output === null ? "error" : "idle"); } };
+        const final = { ...o, prompt: input?.[0]!.text ?? o.prompt, id, environmentId: o.environment.environmentId ?? `env_${id}`, output: "", over: false, turn: "", ended, end(output: string | null, turn = "completed") { this.turn = turn; this.output = output ?? ""; this.over = output !== null; finish(output === null ? "error" : "idle"); } };
         finals.push(final);
         works.set(id, { ...worksWith(id), ...Object.fromEntries((["providerId", "model", "reasoningLevel", "serviceTier", "permissionMode"] as const).flatMap(k => o[k] ? [[k, o[k]]] : [])) });
         if (nextThreads === "dead" || nextThreads === "silent") silent.add(id);
@@ -250,8 +251,8 @@ function setup(t: TestContext) {
       },
       storageLocation: async (o: { threadId: string }) => ({ storageRootPath: join(root, o.threadId) }),
       output: async (o: { threadId: string }) => ({ output: finals.find(x => x.id === o.threadId)!.output }),
-      stop: async (o: { threadId: string }) => void stopped.push(o.threadId), archive: async () => {},
-      events: { list: async (o: { threadId: string; types: string[] }) => o.types.includes("client/turn/requested") ? [...turns].reverse()
+      stop: async (o: { threadId: string }) => void stopped.push(o.threadId), archive: async (o: { threadId: string }) => { if (finals.some(x => x.id === o.threadId)) archivedReviewers.push(o.threadId); },
+      events: { list: async (o: { threadId: string; types: string[] }) => o.types.includes("turn/completed") ? [{ type: "turn/completed", data: { status: finals.find(x => x.id === o.threadId)!.turn } }] : o.types.includes("client/turn/requested") ? [...turns].reverse()
         : o.types.includes("item/started") && finals.some(x => x.id === o.threadId) && !silent.has(o.threadId) ? [{ type: "item/started" }] : [] },
       queuedMessages: { list: async () => [] } }, environments: { get: async (o: { environmentId: string }) => ({ id: o.environmentId, path: worktree, status: "ready", hostId: "host", isGitRepo: true, isWorktree: true, branchName: "bb/work" }) }, projects: { commands: async (o: { provider: string }) => ({ commands: providers.get(o.provider)!.skills.map(name => ({ name, source: "skill", origin: "user" })) }), get: async (o: { projectId: keyof typeof paths }) => ({ sources: [{ isDefault: true, hostId: "host", path: paths[o.projectId] }] }) } },
   };
@@ -386,7 +387,7 @@ function setup(t: TestContext) {
   }
   return { askedFor, personOnly, unlisted, providers, machine, allowSpecialists(...names: typeof specialists) { specialists = names; }, catalog, modelSettings, stopWorker, catalogFails(code: string | null) { catalogError = code ? { code } : null; }, get service() { return service; },
     root, uploads, refused, tokens(left: number | null, resetsAt: string | null = null) { tokens = left === null ? null : { left, resetsAt }; }, wake: () => service.wakeForTokens(),
-    paths, reviewers, finals, settle, queued, logged, stopped, fetched, reviewerEdits() { edits = true; }, hub, api, db, records, pass, manyWorkers, ends, sent, sentTo, works, nextThreads(next: typeof nextThreads) { nextThreads = next; }, pushes, jobs, work, board, ticket, approve, approvePlan, post,
+    paths, reviewers, archivedReviewers, finals, settle, queued, logged, stopped, fetched, reviewerEdits() { edits = true; }, hub, api, db, records, pass, manyWorkers, ends, sent, sentTo, works, nextThreads(next: typeof nextThreads) { nextThreads = next; }, pushes, jobs, work, board, ticket, approve, approvePlan, post,
     get handlers() { return service.handlers; }, get commands() { return service.commands; },
     changes: async (ticket: number) => {
       const changes = await service.changesOfTicket({ ticket, ignoreWhitespace: false }, AbortSignal.timeout(20_000));
@@ -1286,7 +1287,15 @@ test("two Done tickets start exactly one final review, under the spec's thread a
   assert.deepEqual([f.sent.length, f.pushes.length], [0, 0]);
   await f.reconcile();
   await f.reviewers(1);
+  // Its sub-agents still run, so this turn ends without a verdict. Their results start the turn that has one.
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  reviewer.end("Waiting on the sub-agents.");
+  await f.settle();
+  await f.reviewers(1);
+  assert.equal((await f.board()).state.state, "Final review");
+  assert.deepEqual(f.archivedReviewers, []);
   reviewer.end(PASS);
+  t.mock.timers.tick(5000); // Ting's next look
   await f.settle();
   await f.reconcileLater();
   await f.reviewers(1);
@@ -1385,8 +1394,9 @@ test("a ticket that passes after the final review needs a new one, before GitHub
 test("a cut-off final reviewer is replaced once, and a second one stops the spec until the user starts it again", async t => {
   const f = await finished(t);
   (await f.reviewers(1)).end(null);
-  (await f.reviewers(2)).end("I had a look but gave no verdict");
+  (await f.reviewers(2)).end("I had a look but gave no verdict", "interrupted");
   await f.settle();
+  assert.ok(f.stopped.includes("thr_final2"));
   await f.reconcile();
   await f.reviewers(2);
   const { state, id, revision } = await f.board();
@@ -1677,7 +1687,9 @@ test("a final review that a restart cut off is stopped and done again", async t 
 
 test("stopping a spec stops its final review, and pausing keeps a finding from starting work", async t => {
   const f = await finished(t);
-  await f.reviewers(1);
+  // It is idle between turns, but its sub-agents still run.
+  (await f.reviewers(1)).end("Waiting on the sub-agents.");
+  await f.settle();
   await f.control("stop");
   await f.settle();
   await f.reconcile();
@@ -3240,7 +3252,7 @@ test("a ticket added to a spec that is ready to merge must be approved, and the 
   await f.reconcileLater();
   const final = await f.reviewers(1);
   assert.equal((await f.board()).state.state, "Final review");
-  final.end("PASS\n\nSUMMARY: Works together.");
+  final.end(PASS);
 });
 
 test("a suggested ticket is not saved without its project when bb cannot look that up", async t => {
