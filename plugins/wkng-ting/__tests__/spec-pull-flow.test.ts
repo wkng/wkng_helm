@@ -4397,7 +4397,9 @@ test("a ticket that the user started by hand and that fails notifies them once",
   for (const paused of [false, true]) {
     const f = await crowded(t);
     if (paused) await f.runSpec(f.a, f.b);
+    const before = f.jobs.length;
     await move(f, f.d, "Running");
+    await f.queued(before + 1);
     if (paused) { await f.ends(f.a); await f.control("pause"); }
     await f.ends(f.d, FAILED_RUN);
     await f.reconcile();
@@ -4406,7 +4408,9 @@ test("a ticket that the user started by hand and that fails notifies them once",
     assert.match(f.sent.at(-1)!, /T-4 needs attention/);
     // It fails again after another try, and that is news.
     await f.click(f.d);
+    await f.queued(before + 2);
     await f.ends(f.d, FAILED_RUN);
+    for (let i = 0; i < 100 && f.pushes.length < 2; i++) await f.settle();
     assert.equal(f.pushes.length, 2);
   }
 });
