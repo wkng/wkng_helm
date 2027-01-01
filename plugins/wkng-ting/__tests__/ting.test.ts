@@ -24,6 +24,7 @@ import {
 } from "../ting.ts";
 import { applyEvent, interfaceReview, queuedRecord, runLabel, type RunEvent, type RunRecord, type RunTicket } from "../run-record.ts";
 import { WorkerEnded } from "../worker-status.ts";
+import { FinalReviewRefused, refuseOwnAgentConfig } from "../final-review.ts";
 import { createGitHub, isTrusted } from "../github.ts";
 
 const cfg: TingConfig = {
@@ -310,6 +311,17 @@ test("runTing handles at most 3 issues", async () => {
   const results = await runTing(deps, fake({ candidates }).github, { ...cfg, maxIssues: 99 }, live());
   assert.equal(results.length, 3);
   assert.equal(calls.filter((c) => c.startsWith("spawn impl")).length, 3);
+});
+
+test("an issue that an outsider wrote never reaches an agent, and neither do an outsider's comments", async t => {
+  let author = "NONE";
+  t.mock.method(globalThis, "fetch", async (url: string) => Response.json(url.includes("/comments")
+    ? [{ body: "From the team", author_association: "MEMBER" }, { body: "From outside", author_association: "NONE" }]
+    : { number: 7, title: "Export", body: "Do this", labels: [], author_association: author }));
+  const github = createGitHub("o/r", "token", live());
+  await assert.rejects(github.getIssue(7), /not written by a repository collaborator/);
+  author = "OWNER";
+  assert.deepEqual((await github.getIssue(7)).comments, ["From the team"]);
 });
 
 test("only collaborators' issue text is trusted", () => {
@@ -837,6 +849,25 @@ test("manual review uses the existing implementation, and only a pass publishes 
   }
 });
 
+test("a re-review does not count when the code changed meanwhile", async () => {
+  for (const change of ["commit", "edit"]) {
+    const { deps, calls } = fake({ verdicts: ["VERDICT: PASS"] });
+    const ticket = { kind: "ting" as const, spec: "S-3", ticket: "T-5", title: "Follow-up", text: "", specText: "" };
+    deps.tracker = boardTracker(async () => ticket);
+    deps.git.requireAncestor = async () => {};
+    const { output } = deps.agents, { head, isClean } = deps.git;
+    let reviewed = false;
+    deps.agents.output = async id => { reviewed ||= id.startsWith("rev-"); return output(id); };
+    deps.git.head = async path => reviewed && change === "commit" && !path.includes("rev-") ? "def456" : head(path);
+    deps.git.isClean = async path => !(reviewed && change === "edit" && !path.includes("rev-")) && isClean(path);
+    const result = await runIssue(deps, cfg, ticket, live(), {
+      specPr, reviewOnly: { threadId: "original", branch: "bb/feature", base: "before", previousRounds: 2 },
+    });
+    assert.match(result.outcome === "fail" ? result.reason : "", /changed during review/, change);
+    assert.ok(!calls.some(c => c.startsWith("push")), change);
+  }
+});
+
 test("a run that a restart cut off continues with its own implementer, and keeps the reviews it had", async () => {
   const round = (n: number, findings: string | null) => ({ round: n, threadId: "r", startedAt: "", files: 1, finishedAt: findings && "2026-12-30", pass: findings ? false : null, findings, look: [], summary: null, confirmed: null });
   const carryOn = { threadId: "impl-0", base: "before", rounds: [round(1, "1. Off by one"), round(2, null)], after: "restart" as const };
@@ -1301,6 +1332,12 @@ test("unmerged agent configuration stops every review, whichever skills are used
     assert.ok(!calls.some(c => c.startsWith("spawn review") || c.startsWith("push")));
     assert.equal((await runIssue(fake(extra).deps, cfg, one, live())).outcome, "pass");
   }
+});
+
+test("a final review refuses an open pull request that changes its own agents, and accepts a merged one", async () => {
+  const git = { unmergedAgentConfig: async () => [".claude/settings.json"] };
+  await assert.rejects(refuseOwnAgentConfig(git, "/checkout", { number: 7, base: "main", merged: false }, "tip"), FinalReviewRefused);
+  await refuseOwnAgentConfig(git, "/checkout", { number: 7, base: "main", merged: true }, "tip");
 });
 
 test("an implementer that cannot load a specialist stops the run by name, without a commit nudge", async () => {

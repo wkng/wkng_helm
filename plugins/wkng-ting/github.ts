@@ -20,12 +20,13 @@ type RawIssue = {
   sub_issues_summary?: { total?: number; completed?: number };
 };
 
-/** Whether GitHub can be reached. Any answer about the repository counts, also a refusal. */
-export async function githubAnswers(repository: string) {
+/** Why GitHub can't be reached, or null when it can. Any answer about the repository counts, also a refusal. */
+export async function githubProblem(repository: string): Promise<string | null> {
   try {
-    return (await fetch(`${API}/repos/${repository}/branches/main`, { signal: AbortSignal.timeout(10_000) })).status < 500;
-  } catch {
-    return false;
+    const { status } = await fetch(`${API}/repos/${repository}/branches/main`, { signal: AbortSignal.timeout(10_000) });
+    return status < 500 ? null : `status ${status}`;
+  } catch (error) {
+    return error instanceof Error ? error.message : "unknown error";
   }
 }
 

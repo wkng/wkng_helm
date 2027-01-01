@@ -18,6 +18,7 @@ import { skillsService } from "../skills-service.ts";
 import type { RunRecord } from "../run-record.ts";
 import { rpcContract, type TrackerConfig } from "../rpc.ts";
 import type { SpecStats } from "../stats.ts";
+import { settle } from "./settle.ts";
 
 type Pull = { number: number; state: string; merged: boolean; merged_at?: string; draft: boolean; title: string; body: string; user: { id: number };
   base: { ref: string; sha?: string }; head: { ref: string; sha: string; repo: { full_name: string } } };
@@ -170,6 +171,8 @@ function setup(t: TestContext) {
   const archived = new Set<string>();
   /** Threads whose last turn died. */
   const dead = new Set<string>();
+  /** Threads that bb cannot look up right now. */
+  const unreachable = new Set<string>();
   const fetched: { number: number; tip: string; since: string | null }[] = [];
   let edits = false;
   const logged: string[] = [];
@@ -209,7 +212,7 @@ function setup(t: TestContext) {
   const kv = new Map<string, unknown>();
   const pages = new Map<string, (c: unknown) => Promise<Response>>();
   const bb = {
-    log: { warn(line: string) { logged.push(line); } },
+    log: { debug() {}, warn(line: string) { logged.push(line); } },
     http: { route(method: string, path: string, handler: (c: unknown) => Promise<Response>) { assert.equal(method, "POST"); pages.set(path, handler); } },
     storage: { kv: { get: async (k: string) => kv.get(k), set: async (k: string, v: unknown) => void kv.set(k, structuredClone(v)) }, database: () => db, migrate(_: unknown, sql: string[]) { sql.slice(migrated).forEach(s => db.exec(s)); migrated = sql.length; } },
     rpc: { experimental_invalidate(tags: string[]) { stale.push(...tags); } },
@@ -227,6 +230,7 @@ function setup(t: TestContext) {
         works.set(threadId, { ...worksWith(threadId), ...change });
       },
       get: async (o: { threadId: string; signal?: AbortSignal }) => {
+        if (unreachable.has(o.threadId)) throw Error("bb did not answer");
         const final = finals.find(x => x.id === o.threadId);
         const status = dead.has(o.threadId) ? "error" : !final || final.over ? "idle" : !o.signal ? "active" : await Promise.race([final.ended, new Promise<string>((_, no) => o.signal?.addEventListener("abort", () => no(o.signal!.reason)))]);
         return { projectId: "proj_web", status, archivedAt: archived.has(o.threadId) ? 1 : null, environmentId: worktree && o.threadId === "thr_w" || planned && o.threadId === "thr_spec" ? "env_w" : final?.environmentId ?? null, providerId: worksWith(o.threadId).providerId };
@@ -367,16 +371,15 @@ function setup(t: TestContext) {
     const { id, revision, tickets } = await board();
     await approve({ id, revision, tickets: tickets.filter(t => !ids || ids.includes(t.id)).map(t => ({ id: t.id, revision: t.revision })) });
   }
-  const settle = () => new Promise(r => setTimeout(r, 20));
   /** Jobs are queued a moment after the call that causes them. */
   const queued = async (count: number) => {
-    for (let i = 0; i < 100 && jobs.length < count; i++) await new Promise(r => setTimeout(r, 5));
+    for (let i = 0; i < 100 && jobs.length < count; i++) await settle();
     await settle();
     return jobs.map(j => j.ticket);
   };
   /** The final reviewers so far, once a new one has had time to start. */
   async function reviewers(count: number) {
-    for (let i = 0; i < 100 && finals.length < count; i++) await new Promise(r => setTimeout(r, 5));
+    for (let i = 0; i < 100 && finals.length < count; i++) await settle();
     await settle();
     assert.equal(finals.length, count);
     return finals.at(-1)!;
@@ -467,7 +470,7 @@ function setup(t: TestContext) {
       t.mock.timers.enable({ apis: ["Date"], now });
       await service.reconcile();
     },
-    archived, dead, stale,
+    archived, dead, unreachable, stale,
     /** The builder of a ticket that passed left this report. `reviews`: when each review of its code ended, the last one passing. */
     leavesEvidence(id: number, { summary = `What T-${id} did`, madeAt = "2026-12-01T00:00:00Z", reviews = [] as string[] } = {}) {
       const run = records.get(`T-${id}`)!, last = run.rounds.at(-1)!;
@@ -621,7 +624,7 @@ test("starting a spec queues its first ticket without a turn in the spec thread"
   const { id, revision, tickets: [first] } = await f.board();
   await f.approvePlan();
   await f.handlers.manageSpec({ id, revision, action: "next", limit: 1, tickets: [{ id: first!.id, revision: first!.revision }] });
-  for (let i = 0; i < 100 && !f.jobs.length; i++) await new Promise(r => setTimeout(r, 10));
+  await f.queued(1);
   assert.deepEqual(f.jobs.map(j => j.ticket), [`T-${first!.id}`]);
   assert.deepEqual(f.sent, []);
 });
@@ -951,7 +954,7 @@ test("a run that waits for a merge needs you, also when a ticket outside the run
   const a = await add("API", "proj_api"), b = await add("Form", "proj_web", a.id);
   await f.approvePlan();
   await f.handlers.manageSpec({ id, revision, action: "start", limit: 1, tickets: [a, b].map(t => ({ id: t.id, revision: t.revision })) });
-  for (let i = 0; i < 100 && !f.jobs.length; i++) await new Promise(r => setTimeout(r, 10));
+  await f.queued(1);
   await add("Added later", "proj_web");
   f.pass();
   await f.reconcileLater();
@@ -3238,6 +3241,19 @@ test("a ticket added to a spec that is ready to merge must be approved, and the 
   const final = await f.reviewers(1);
   assert.equal((await f.board()).state.state, "Final review");
   final.end("PASS\n\nSUMMARY: Works together.");
+});
+
+test("a suggested ticket is not saved without its project when bb cannot look that up", async t => {
+  const f = await planned(t);
+  const { id, tickets } = await f.board();
+  const suggest = async () => f.commands["suggest-ticket"].run({ positionals: {}, passthrough: [], help: "", options: { spec: id, title: "Idea", body: "" } } as never, {} as never);
+  // A spec from before Ting saved the planning project.
+  f.db.prepare("UPDATE specs SET planningProject=NULL WHERE id=?").run(id);
+  f.unreachable.add("thr_spec");
+  await assert.rejects(suggest, /bb did not answer/);
+  f.unreachable.clear();
+  await suggest();
+  assert.deepEqual((await f.board()).tickets.slice(tickets.length).map(x => x.project), ["proj_web"]);
 });
 
 test("a merged spec takes no more tickets, from the page or from an agent", async t => {

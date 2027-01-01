@@ -39,8 +39,8 @@ function read(key: string): DiffOptions {
       // Stored by an older version or edited by hand: start from defaults.
       const stored: unknown = JSON.parse(raw);
       if (isOptions(stored)) value = stored;
-    } catch {
-      value = DEFAULTS;
+    } catch (error) {
+      console.warn("The saved diff options could not be read, so the defaults apply.", error);
     }
   }
   cache.set(key, { raw, value });

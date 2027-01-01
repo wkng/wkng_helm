@@ -109,7 +109,8 @@ export function price(cost?: Context["cost"]) {
   if (!cost) return undefined;
   try {
     return cost.amount.toLocaleString("en-US", { style: "currency", currency: cost.currency });
-  } catch {
+  } catch (error) {
+    if (!(error instanceof RangeError)) throw error; // not a currency code that the browser knows
     return cost.amount + " " + cost.currency;
   }
 }
@@ -209,8 +210,9 @@ export function pollReading<T>(
     let next: T;
     try {
       next = await read(signal, force);
-    } catch {
+    } catch (error) {
       // A transport failure says nothing about whether the reading still exists.
+      if (!signal.aborted) console.warn("A reading failed. The last one stays.", error);
       return false;
     } finally {
       if (!signal.aborted) timer = setTimeout(() => refresh(signal), delay);
@@ -271,8 +273,9 @@ export function watchReading<T>(
       if (signal.aborted) return;
       failures = 0;
       update(value);
-    } catch {
+    } catch (error) {
       if (signal.aborted) return;
+      console.warn("A reading failed. The last one stays.", error);
       failures++;
     }
     reading = false;
