@@ -40,7 +40,11 @@ Run these for every package you change. All must pass before you commit.
 
 In `plugins/combined-diff/`, `plugins/wkng-ting/`, `plugins/wkng-pulse/` and `plugins/wkng-thread-status/`:
 install (worktrees start without `node_modules`), then `npm run typecheck` and `npm test`.
+In `lint/`: install, then `npm run lint`. It checks all plugins and `shared/`.
 `.github/workflows/check.yml` runs the same on every PR.
+
+Lint errors must be fixed. Warnings (an ID typed as plain `string`, a file over 300 lines) are older code that waits for its own ticket.
+`--max-warnings` in `lint/package.json` is their number today: lower it when you fix some, never raise it.
 
 Install in the bb sandbox, where `~/.npm` is not writable, with:
 
