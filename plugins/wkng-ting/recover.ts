@@ -3,7 +3,7 @@ import { applyEvent, runLabel, type RunRecord } from "./run-record.ts";
 type Operations = {
   records(): Promise<RunRecord[]>;
   isBusy(r: RunRecord): boolean;
-  /** Stop the thread if it is still working. A deleted thread counts as stopped. */
+  /** Stop the thread and any sub-agents it still has. A deleted thread counts as stopped. */
   stopWorker(threadId: string): Promise<void>;
   /** Take Ting's in-progress label off the run's GitHub issue. */
   releaseIssue(r: RunRecord): Promise<void>;

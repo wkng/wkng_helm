@@ -278,7 +278,8 @@ export function createFinalReviews(bb: BbPluginApi, store: ReturnType<typeof cre
   async function end(threadId: string) {
     try {
       const { status } = await bb.sdk.threads.get({ threadId });
-      if (status !== "idle" && status !== "error") await bb.sdk.threads.stop({ threadId });
+      // An idle reviewer can still have sub-agents running.
+      if (status !== "error") await bb.sdk.threads.stop({ threadId });
       await bb.sdk.threads.archive({ threadId });
     } catch (error) {
       if (!(error instanceof experimental_BbHttpError && error.status === 404)) throw error; // deleted meanwhile

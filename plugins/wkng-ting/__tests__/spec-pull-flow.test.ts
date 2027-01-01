@@ -1392,6 +1392,7 @@ test("a cut-off final reviewer is replaced once, and a second one stops the spec
   (await f.reviewers(1)).end(null);
   (await f.reviewers(2)).end("I had a look but gave no verdict", "interrupted");
   await f.settle();
+  assert.ok(f.stopped.includes("thr_final2"));
   await f.reconcile();
   await f.reviewers(2);
   const { state, id, revision } = await f.board();
@@ -1682,7 +1683,9 @@ test("a final review that a restart cut off is stopped and done again", async t 
 
 test("stopping a spec stops its final review, and pausing keeps a finding from starting work", async t => {
   const f = await finished(t);
-  await f.reviewers(1);
+  // It is idle between turns, but its sub-agents still run.
+  (await f.reviewers(1)).end("Waiting on the sub-agents.");
+  await f.settle();
   await f.control("stop");
   await f.settle();
   await f.reconcile();

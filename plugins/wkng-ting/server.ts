@@ -263,7 +263,8 @@ export default async function plugin(bb: BbPluginApi) {
   async function stopWorker(threadId: string) {
     try {
       const { status } = await bb.sdk.threads.get({ threadId });
-      if (status !== "idle" && status !== "error") await bb.sdk.threads.stop({ threadId });
+      // An idle reviewer can still have sub-agents running.
+      if (status !== "error") await bb.sdk.threads.stop({ threadId });
     } catch (error) {
       if (!(error instanceof experimental_BbHttpError && error.status === 404)) throw error;
     }
