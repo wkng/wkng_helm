@@ -82,7 +82,7 @@ export function NewSpec({ project, projects }: { project: string; projects: Proj
             <button type="submit" disabled={!ready} className={buttonLook(true)}>Start planning</button>
           </div>
         </div>
-        {settings.data && <RoleFields value={models} places={settings.data} onChange={setModels} />}
+        {settings.data ? <RoleFields value={models} places={settings.data} onChange={setModels} /> : null}
         <p className={cn("text-[14px] leading-5", secondary)}>Already talking to an agent about it? Write “make this a Ting spec” in that thread.</p>
       </form>
     </PageFrame>
@@ -111,7 +111,7 @@ export function PlanSpec({ spec, project, skill, onClose }: { spec: Spec; projec
   return (
     <PageFrame gap="@min-[1000px]:gap-7" title="Plan in chat" heading={specHeading(spec, new Date())} back={<Back label={spec.title} onClick={onClose} />} alert={<Problem error={error ?? settings.error ?? null} />}>
       <form className="flex max-w-190 flex-col items-start gap-5" onSubmit={e => { e.preventDefault(); submit(); }}>
-        {settings.data && <RoleFields value={models} places={settings.data} onChange={setModels} />}
+        {settings.data ? <RoleFields value={models} places={settings.data} onChange={setModels} /> : null}
         <Choice label="Update docs" value={withDocs ? "yes" : "no"} onChange={value => setWithDocs(value === "yes")} options={[["yes", "Yes"], ["no", "No"]]} />
         <button type="submit" disabled={busy || !allConfirmed(models, settings.data)} className={buttonLook(true)}>Start planning</button>
       </form>
@@ -202,8 +202,8 @@ function ModelField({ role, value, unset, first, places, onChange }: {
   return (
     <div role="group" aria-label={label} className="flex min-w-0 flex-wrap items-center gap-x-4 gap-y-2">
       <Choice label={label} value={value ? "own" : ""} onChange={own => onChange(own ? value ?? first : null)} options={[["", unset], ["own", "Only for this spec"]]} />
-      {value && <Picker value={value} places={places} onChange={onChange} />}
-      {value && <FullAccess role={role} value={value} places={places} onChange={onChange} />}
+      {value ? <Picker value={value} places={places} onChange={onChange} /> : null}
+      {value ? <FullAccess role={role} value={value} places={places} onChange={onChange} /> : null}
     </div>
   );
 }
@@ -218,10 +218,10 @@ function LeaderField({ now, value, places, agreed, onAgree, onChange }: {
     <div role="group" aria-label={roleNames.boss} className="flex min-w-0 flex-wrap items-center gap-x-4 gap-y-2">
       <span className={cn("text-[13px] leading-4.5", secondary)}>{roleNames.boss}</span>
       <Picker value={value} places={places} onChange={onChange} />
-      {moves && <FullAccess role="boss" value={value} places={places} onChange={onChange} />}
-      {moves && <Confirm checked={agreed} onChange={onAgree}>
+      {moves ? <FullAccess role="boss" value={value} places={places} onChange={onChange} /> : null}
+      {moves ? <Confirm checked={agreed} onChange={onAgree}>
         Start a new thread with {name} as {roleNames.boss}. The conversation doesn’t come along: the new Boss starts by reading the spec, its tickets and what has happened so far. Glossary and ADR changes that aren’t published stay in the old worktree. Running tickets go on, and the old thread stays open for reading.
-      </Confirm>}
+      </Confirm> : null}
     </div>
   );
 }
@@ -301,16 +301,16 @@ export function EditSpec({ spec, projects, onClose }: { spec: Spec; projects: Pr
           <Field label="Name"><input autoFocus required maxLength={200} value={title} onChange={e => setTitle(e.target.value)} className={box} /></Field>
           <Field label="Spec"><textarea maxLength={60000} value={text} onChange={e => setText(e.target.value)} className={cn(box, body, "min-h-75 [field-sizing:content]")} /></Field>
           <Choice label="Project for new tickets" value={target} onChange={setTarget} options={[...(spec.planningProject ? [] : [["", "None"] as const]), ...projectChoices(projects)]} />
-          {settings.data && <div className="flex flex-col gap-3">
+          {settings.data ? <div className="flex flex-col gap-3">
             {!spec.thread ? <RoleFields value={models} places={settings.data} onChange={setModels} /> : <>
-              {now && <LeaderField now={now} value={leader ?? now} places={settings.data} agreed={agreed} onAgree={setAgreed}
-                onChange={next => { if (next.providerId !== (leader ?? now).providerId) setAgreed(false); setLeader(next); }} />}
-              {saving && moves && <p role="status" className="text-[14px] leading-5">Starting the new Boss. Setting up its worktree can take minutes. This goes on if you close the form, and the spec page then shows who leads.</p>}
+              {now ? <LeaderField now={now} value={leader ?? now} places={settings.data} agreed={agreed} onAgree={setAgreed}
+                onChange={next => { if (next.providerId !== (leader ?? now).providerId) setAgreed(false); setLeader(next); }} /> : null}
+              {saving && moves ? <p role="status" className="text-[14px] leading-5">Starting the new Boss. Setting up its worktree can take minutes. This goes on if you close the form, and the spec page then shows who leads.</p> : null}
               <WorkerFields value={models} places={settings.data} onChange={setModels} />
             </>}
             <p className={cn("text-[14px] leading-5", secondary)}>Another model for the Boss counts from its next turn. The others count from the next builder or reviewer that starts. A ticket that already has a builder keeps its model, also for fixes and Retry.</p>
-          </div>}
-          {(spec.approved || spec.oldText) && <p className={cn("text-[14px] leading-5", secondary)}>Running tickets finish with the old text. Nothing new starts until you say so.</p>}
+          </div> : null}
+          {(spec.approved || spec.oldText) ? <p className={cn("text-[14px] leading-5", secondary)}>Running tickets finish with the old text. Nothing new starts until you say so.</p> : null}
         </fieldset>
       </form>
     </PageFrame>
@@ -341,7 +341,7 @@ export function TicketForm({ spec, ticket, projects, onClose }: { spec: Spec; ti
       back={<Back label={spec.title} onClick={onClose} />}
       alert={clashes ? <Clash what="ticket" patch={textPatch(asText(opened), asText(ticket))} keep={() => setOpened(ticket)} take={() => { setOpened(ticket); setDraft(start()); }} />
         : <><Problem error={started ?? save.error} />
-          {save.error && ticket && asks(ticket) && ticket.run?.thread && <button type="button" onClick={() => navigate.toThread(ticket.run!.thread!)} className={cn(buttonLook(), "self-start")}>Open thread</button>}</>}
+          {save.error && ticket && asks(ticket) && ticket.run?.thread ? <button type="button" onClick={() => navigate.toThread(ticket.run!.thread!)} className={cn(buttonLook(), "self-start")}>Open thread</button> : null}</>}
       actions={<FormActions form={form} cancel={onClose} disabled={!draft.title.trim() || save.isPending || clashes || !!started} />}>
       <form id={form} className="flex max-w-215 flex-col gap-5" onSubmit={e => {
         e.preventDefault();
@@ -428,7 +428,7 @@ export function DeleteDialog({ project, spec, ticket, onClose }: { project: stri
         <p className="break-words font-medium">{title}</p>
         <p className="text-muted-foreground">This permanently removes the {target.kind}{count > 0 && " and its tickets"} from
           the shared Ting backlog across all projects. Threads, worktrees, files and GitHub PRs stay unchanged.</p>
-        {error && <p role="alert" className="text-destructive">{error}</p>}
+        {error ? <p role="alert" className="text-destructive">{error}</p> : null}
         <div className="flex justify-end gap-2">
           <Button variant="secondary" disabled={remove.isPending} onClick={() => dialog.current?.close()}>Cancel</Button>
           <Button variant="primary" className="bg-destructive text-white hover:bg-destructive/90"

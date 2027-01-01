@@ -7,7 +7,7 @@ import { z } from "zod";
 
 const API = "https://api.github.com";
 
-export const ticketStatus = z.enum([
+const ticketStatus = z.enum([
   "merged", // GitHub: closed by a merged PR
   "done", // local: Status resolved
   "closed",
@@ -36,10 +36,10 @@ export type PrSize = z.infer<typeof prSize>;
 const state = z.enum(["open", "closed"]);
 
 /** `id` goes in the URL; `label` is what the page prints ("#6" on GitHub, "01" in a local tracker). `spec` is null for a ticket outside any spec. */
-export const ticketRef = z.object({ id: z.string(), label: z.string(), title: z.string(), state, spec: z.string().nullable() });
+const ticketRef = z.object({ id: z.string(), label: z.string(), title: z.string(), state, spec: z.string().nullable() });
 export type TicketRef = z.infer<typeof ticketRef>;
 
-export const ticketRow = z.object({
+const ticketRow = z.object({
   id: z.string(),
   label: z.string(),
   title: z.string(),
@@ -221,7 +221,7 @@ export function withTicketFields(body: string, { build, doneWhen }: TicketFields
 }
 
 /** One line of a ticket's history (design B3). `detail` is the label, the spec ("#14") or the PR ("#23"); `by` is a login, "you", or null. */
-export const historyEntry = z.object({
+const historyEntry = z.object({
   kind: z.enum(["created", "labelled", "pr", "closed"]),
   at: z.string(),
   by: z.string().nullable(),
@@ -385,7 +385,7 @@ export function deriveStatus(t: {
 const CLOSING = /\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\s+#(\d+)\b/gi;
 
 /** The issues a PR body closes with a closing keyword ("Closes #23"). */
-export const closedIssues = (body: string | null) => [...(body ?? "").matchAll(CLOSING)].map((m) => Number(m[1]));
+const closedIssues = (body: string | null) => [...(body ?? "").matchAll(CLOSING)].map((m) => Number(m[1]));
 
 /** Issue number → the PR that closes it. An open PR beats a merged one, which beats a closed one. */
 export function pullsByIssue(pulls: readonly RawPull[]): Map<number, PullRequest> {

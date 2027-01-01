@@ -60,7 +60,7 @@ function plain(value: string) {
 }
 /** Shown exactly as it was printed. GitHub reads no Markdown or mentions in it. */
 const output = (value?: string) => value ? ["<pre>" + value.replace(/[&\\`*_{}[\]()<>!#|@]/g, c => "&#" + c.charCodeAt(0) + ";") + "</pre>"] : [];
-export function summary(s: Snapshot, preview: Preview) {
+function summary(s: Snapshot, preview: Preview) {
   const r = preview.report;
   return [`### ${s.label} · ${s.head.slice(0, 8)}`, plain(r.summary),
     "**Before** " + plain(r.before), ...output(r.beforeOutput), "**After** " + plain(r.after), ...output(r.afterOutput),

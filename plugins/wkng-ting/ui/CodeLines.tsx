@@ -144,10 +144,10 @@ function Lines({ path, lines, notes, view, ask }: { path: string; lines: readonl
               <div data-line-type={type} className="flex">{view === "split" ? <>{half(left, true)}{half(right, true)}</> : half(left, false)}</div>
               {here.flatMap(i => after.get(i) ?? []).map((text, n) => <ReviewerNote key={n}>{text}</ReviewerNote>)}
               {/* It would push the lines away from the pointer during a drag. */}
-              {ask && range && !dragging && here.includes(range.end) && (
+              {ask && range && !dragging && here.includes(range.end) ? (
                 <AskRow field={field} onClose={close} send={question => ask(diffQuote(path, lines, range.start, range.end)!, question)}
                   about={range.start === range.end ? `line ${number(range.end)}` : `lines ${number(range.start)} to ${number(range.end)}`} />
-              )}
+              ) : null}
             </div>
           );
         })}
@@ -194,7 +194,7 @@ function AskRow({ field, about, send, onClose }: { field: RefObject<HTMLInputEle
           className={cn("h-9 min-w-0 flex-1 rounded-md border border-input bg-background px-3 text-[13px] leading-4.5 text-foreground placeholder:text-muted-foreground", focusInside)} />
         <button type="submit" disabled={busy || !text.trim()} className={buttonLook(true)}>Send to thread</button>
       </div>
-      {error && <p role="alert" className="text-[13px] leading-5 text-destructive">Couldn’t send it. {error}</p>}
+      {error ? <p role="alert" className="text-[13px] leading-5 text-destructive">Couldn’t send it. {error}</p> : null}
     </form>
   );
 }

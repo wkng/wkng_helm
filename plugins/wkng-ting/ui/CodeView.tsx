@@ -152,11 +152,11 @@ function Review({ code, input, canSplit }: { code: Code; input: Key; canSplit: b
   return (
     <div className="flex min-h-0 flex-1 flex-col">
       {look.length > 0 ? <WhereToLook look={look} targets={targets} onOpen={openLook} /> : <Source code={code} />}
-      {mark.error && (
+      {mark.error ? (
         <p role="alert" className="border-b border-border px-6 py-2 text-xs text-destructive">
           {mark.error.message}
         </p>
-      )}
+      ) : null}
       <div className="flex min-h-0 flex-1">
         <nav aria-label="Changed files" className="flex w-67.5 shrink-0 flex-col gap-0.5 overflow-y-auto border-r border-border px-2 py-2.5">
           <div className="flex items-center gap-2 px-1.5 pt-0.5 pb-2">
@@ -220,11 +220,11 @@ function Review({ code, input, canSplit }: { code: Code; input: Key; canSplit: b
                 Chat
               </Button>
             )}
-            {file && (
+            {file ? (
               <Button variant="secondary" size="sm" onClick={() => void toggleViewed(file)}>
                 {viewed.has(file.path) ? "Viewed ✓" : "Mark viewed"}
               </Button>
-            )}
+            ) : null}
           </div>
           {file === null ? (
             <p className="text-sm text-muted-foreground">No files changed.</p>
@@ -249,7 +249,7 @@ function Review({ code, input, canSplit }: { code: Code; input: Key; canSplit: b
             </Card>
           )}
         </div>
-        {chatOpen && (
+        {chatOpen ? (
           <ChatPane
             projectId={input.project}
             target={chatTarget}
@@ -259,26 +259,26 @@ function Review({ code, input, canSplit }: { code: Code; input: Key; canSplit: b
             onDrained={() => setPending([])}
             onClose={() => setChatOpen(false)}
           />
-        )}
+        ) : null}
       </div>
       <div className="flex flex-wrap items-center gap-2 border-t border-border px-7 py-3.5">
-        {code.source?.pr && (
+        {code.source?.pr ? (
           <UrlLink href={code.source.pr.url} className={buttonClass({ variant: "primary" })}>
             <svg width="12" height="12" viewBox="0 0 12 12" aria-hidden className="shrink-0">
               <path d="M4.5 2.5h5v5M9.5 2.5L3 9" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
             </svg>
             Open PR #{code.source.pr.number}
           </UrlLink>
-        )}
-        {record?.implementer && (
+        ) : null}
+        {record?.implementer ? (
           <Button variant="secondary" onClick={() => navigate.toThread(record.implementer!.threadId)}>
             <svg width="13" height="13" viewBox="0 0 16 16" aria-hidden className="shrink-0 text-muted-foreground">
               <path d="M3 3.5h10a1 1 0 0 1 1 1v6a1 1 0 0 1-1 1H7l-3 2.5V11.5H3a1 1 0 0 1-1-1v-6a1 1 0 0 1 1-1z" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinejoin="round" />
             </svg>
             Open implementer thread
           </Button>
-        )}
-        {canSplit && <TicketPlanningButton method="splitTicket" input={input} />}
+        ) : null}
+        {canSplit ? <TicketPlanningButton method="splitTicket" input={input} /> : null}
         <span className="flex-1" />
         <span className="text-xs text-muted-foreground">
           {viewed.size} of {code.files.length} viewed{generated > 0 ? ` · ${generated} generated hidden` : ""}
@@ -349,11 +349,11 @@ function Source({ code }: { code: Code }) {
         <UrlLink href={s.url} className="shrink-0 font-mono text-foreground/80 hover:underline">
           {s.sha.slice(0, 8)}
         </UrlLink>
-        {s.pr && (
+        {s.pr ? (
           <UrlLink href={s.pr.url} className="shrink-0 font-mono text-foreground/80 hover:underline">
             PR #{s.pr.number} · {s.pr.state}
           </UrlLink>
-        )}
+        ) : null}
         <span className="min-w-0 truncate text-muted-foreground">{s.subject}</span>
       </p>
       {code.alsoResolves.length > 0 && (

@@ -49,7 +49,7 @@ class ReviewerGaveUp extends Error {}
  * The findings in a report, or null when it has no valid verdict. A report that contradicts its verdict or names a
  * ticket outside the spec is not valid: a problem must never pass or reach the wrong ticket.
  */
-export function parseFinalReview(output: string, tickets: number[]): FinalFindings | { interrupted: string } | null {
+function parseFinalReview(output: string, tickets: number[]): FinalFindings | { interrupted: string } | null {
   const lines = output.trimEnd().split("\n");
   const verdict = /^VERDICT:\s*(PASS|FAIL|INTERRUPTED)$/i.exec(lines.pop()!.replace(/[*`]/g, "").trim())?.[1]!.toUpperCase();
   if (!verdict) return null;

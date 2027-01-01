@@ -34,7 +34,7 @@ const branchName = z
  * `spec`: each ticket of a spec is pushed to one branch, `ting/spec-<spec>`, and adds to that branch's PR;
  * a spec's tickets run one at a time. `ticket`: each ticket opens its own PR.
  */
-export const pullRequestMode = z.enum(["ticket", "spec"]);
+const pullRequestMode = z.enum(["ticket", "spec"]);
 
 /**
  * Where one bb project keeps its specs and tickets. A local tracker's GitHub repo shows code, runs tickets,

@@ -120,7 +120,7 @@ export function SelectionOverlay({
 }) {
   return (
     <>
-      {hover && hover.rect.height > 0 && (
+      {hover && hover.rect.height > 0 ? (
         <button
           type="button"
           aria-label="Choose lines from here"
@@ -137,8 +137,8 @@ export function SelectionOverlay({
             <path d="M6 2v8M2 6h8" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" />
           </svg>
         </button>
-      )}
-      {pillAt && pillAt.bottom > 0 && pillAt.top < window.innerHeight && (
+      ) : null}
+      {pillAt && pillAt.bottom > 0 && pillAt.top < window.innerHeight ? (
         <div
           role="group"
           aria-label="Selection actions"
@@ -160,7 +160,7 @@ export function SelectionOverlay({
             Add to chat
           </button>
         </div>
-      )}
+      ) : null}
     </>
   );
 }

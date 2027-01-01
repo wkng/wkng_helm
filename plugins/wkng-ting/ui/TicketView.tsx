@@ -123,7 +123,7 @@ function TicketPage({ spec, project, projects, alert, t, requesting, toSpec, toV
   const why = reason && (
     <section aria-label="Why it waits" className="flex flex-col gap-2 border-b border-border-hairline pb-7 max-md:border-0 max-md:pb-0">
       <h2 className="text-xl leading-7 font-semibold tracking-[-0.01em] text-[var(--ting-text-strong,var(--foreground))] wrap-anywhere max-md:text-[18px] max-md:leading-6.5">{reason.title}</h2>
-      {reason.text && <Markdown content={reason.text} className={cn("text-[14px] leading-5.5 max-md:text-[15px]", secondary)} />}
+      {reason.text ? <Markdown content={reason.text} className={cn("text-[14px] leading-5.5 max-md:text-[15px]", secondary)} /> : null}
     </section>
   );
   const what = text ? <Markdown content={text} className={prose} /> : !criteria.length && <p className={cn("text-[14px] leading-5", secondary)}>No description</p>;
@@ -163,27 +163,27 @@ function TicketPage({ spec, project, projects, alert, t, requesting, toSpec, toV
   return (
     <PageFrame phone={{ bar: phoneBar, menu }} gap={requesting && canRequest ? "@min-[1000px]:gap-7" : "@min-[1000px]:gap-11"} title={t.title} heading={phone ? phoneTicketHeading(spec, t, now) : ticketHeading(spec, t, now)}
       back={<Back label={spec.title} onClick={toSpec} />}
-      alert={<>{alert}{(work.error ?? runError?.message) && <p role="alert" className="text-[14px] leading-5 text-destructive">{work.error ?? runError?.message}</p>}
-        {refusal && <div className="flex flex-wrap items-center gap-2.5">
+      alert={<>{alert}{(work.error ?? runError?.message) ? <p role="alert" className="text-[14px] leading-5 text-destructive">{work.error ?? runError?.message}</p> : null}
+        {refusal ? <div className="flex flex-wrap items-center gap-2.5">
           <p role="alert" className="text-[14px] leading-5 text-warning">{refusal.reason}.</p>
-          {refusal.thread && <button type="button" onClick={() => navigate.toThread(refusal.thread!)} className={buttonLook()}>Open thread</button>}
-        </div>}</>}
+          {refusal.thread ? <button type="button" onClick={() => navigate.toThread(refusal.thread!)} className={buttonLook()}>Open thread</button> : null}
+        </div> : null}</>}
       actions={<>
         {actions.map(action => <ActionButton key={action.label} action={action} busy={work.busy} act={act} />)}
-        {canRequest && !requesting && <button type="button" onClick={request.choose} className={cn(buttonLook(), "@min-[1000px]:hidden")}>{request.label}</button>}
+        {canRequest && !requesting ? <button type="button" onClick={request.choose} className={cn(buttonLook(), "@min-[1000px]:hidden")}>{request.label}</button> : null}
         {menu}
       </>}>
-      {asking && low && <AskLow question={low} busy={work.busy}
-        wait={() => { setAsking(false); if (canWait) void work.runNext([t]); }} start={() => { setAsking(false); void work.startTicketAnyway(t); }} />}
+      {asking && low ? <AskLow question={low} busy={work.busy}
+        wait={() => { setAsking(false); if (canWait) void work.runNext([t]); }} start={() => { setAsking(false); void work.startTicketAnyway(t); }} /> : null}
       {phone ? <>
         {form}{why}
-        {canAnswer(spec, t) && (answered === question ? <p role="status" className={cn("text-[15px] leading-5.5", secondary)}>Answer sent. The ticket goes on by itself.</p>
+        {canAnswer(spec, t) ? (answered === question ? <p role="status" className={cn("text-[15px] leading-5.5", secondary)}>Answer sent. The ticket goes on by itself.</p>
           : <AnswerBox answer={draft.question === question ? draft.answer : ""} setAnswer={answer => setDraft({ question, answer })} send={text => void work.attempt(async () => {
             await sdk.threads.send({ threadId: t.run!.thread!, mode: "auto", input: [{ type: "text", text, mentions: [] }] });
             setAnswered(question);
-          })} />)}
+          })} />) : null}
         {checklist}{evidence}{code}
-        {what && <section className="flex flex-col gap-2.5"><h2 className="text-[15px] leading-5.5 font-semibold">What to build</h2>{what}</section>}
+        {what ? <section className="flex flex-col gap-2.5"><h2 className="text-[15px] leading-5.5 font-semibold">What to build</h2>{what}</section> : null}
         {rest}{happened}
       </> : (
         <div className="flex flex-col gap-10 @min-[1000px]:flex-row @min-[1000px]:items-start @min-[1000px]:gap-[clamp(40px,8.7cqw,120px)]">
@@ -238,9 +238,9 @@ function TodaysView({ spec, projects, alert, t, input, view, toTicket }: Props &
         <Back label={t.title} onClick={toTicket} />
         <h1 className="text-xl leading-7 font-semibold tracking-[-0.01em]">{viewNames[view]}</h1>
         {alert}
-        {view === "run" && data && settings.data && <p className={cn("text-[13px] leading-4.5", secondary)}>
+        {view === "run" && data && settings.data ? <p className={cn("text-[13px] leading-4.5", secondary)}>
           Effort: {effortText(t, spec.builder, settings.data.builder, data.record)}{t.specialists.length > 0 && ` · Specialists: ${t.specialists.join(", ")}`}
-        </p>}
+        </p> : null}
       </header>
       {view === "run" ? <RunTab input={input} canImplement={false} tracker="ting" effort={t.effort ?? spec.builder?.reasoningLevel ?? null} reviewEffort={spec.reviewer?.reasoningLevel ?? null} />
         : <ReviewTab input={input} reviewable={t.run?.reviewable} synced={status === "review" || status === "done" || note === "Awaiting re-review" ? note : null}

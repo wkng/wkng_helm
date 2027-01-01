@@ -65,12 +65,12 @@ function SettingsPage({ project, onDone }: { project: Project; onDone?: () => vo
             <p className="text-[10.5px] leading-3.5 font-semibold tracking-[0.09em] text-muted-foreground uppercase">Project settings</p>
             <h1 className="truncate text-xl leading-6 font-semibold tracking-[-0.028em]">{project.name}</h1>
           </div>
-          {onDone && (
+          {onDone ? (
             <button onClick={onDone} className="flex shrink-0 items-center gap-1.5 rounded-sm px-2.5 py-1.5 text-xs text-muted-foreground hover:bg-accent hover:text-foreground">
               Back to specs
               <kbd className="rounded-[5px] border border-[var(--ting-control-border,var(--border))] px-1.25 py-px font-mono text-[10px] leading-3 text-subtle-foreground">esc</kbd>
             </button>
-          )}
+          ) : null}
         </header>
         <TrackerForm project={project} onDone={onDone} />
       </div>
@@ -99,7 +99,7 @@ function ProjectPage({ project, route }: { project: Project; route: Route & { pr
       {notice}
       {/* Stays behind the skills page and the notice on a phone, so what is not saved yet is still there on the way back. */}
       <div className={skills || phone ? "hidden" : "h-full"}><SettingsPage project={project} onDone={skills || phone ? undefined : toSpecs} /></div>
-      {skills && !phone && <SkillsPage project={project} onBack={toSettings} />}
+      {skills && !phone ? <SkillsPage project={project} onBack={toSettings} /> : null}
     </>;
   }
   if (route.spec === null) {
@@ -112,7 +112,7 @@ function ProjectPage({ project, route }: { project: Project; route: Route & { pr
         <p>
           Tickets come from{" "}
           <span className="font-mono text-foreground">{t.kind === "github" ? `${t.repository} (as ${t.githubUser})` : t.kind === "local" ? t.directory : "Ting"}</span>
-          {t.kind === "github" && t.nightly && ", run nightly at 02:00"}
+          {t.kind === "github" && t.nightly ? ", run nightly at 02:00" : null}
           {t.pullRequests === "spec" && ", one PR per spec"}.{" "}
           <button onClick={toSettings} className="text-foreground underline underline-offset-2">
             Change
@@ -172,9 +172,9 @@ function Spec({ route, list }: {
   return (
     <div className="flex h-full min-h-0">
       <div className={cn("flex min-w-0 flex-1 flex-col gap-4.5 overflow-y-auto py-7", panel ? "px-8" : "px-8 xl:px-14")}>
-        {error && <p role="alert" className="text-sm text-destructive">{error.message}</p>}
-        {!heading && !error && <BoardLoading>Loading specs and tickets…</BoardLoading>}
-        {heading && (
+        {error ? <p role="alert" className="text-sm text-destructive">{error.message}</p> : null}
+        {!heading && !error ? <BoardLoading>Loading specs and tickets…</BoardLoading> : null}
+        {heading ? (
           <header className="flex items-start gap-4">
             <div className="flex min-w-0 flex-1 flex-col gap-1.5">
               <span className="font-mono text-[11px] text-muted-foreground">
@@ -187,35 +187,35 @@ function Spec({ route, list }: {
                 {heading.title}
               </h1>
             </div>
-            {data && (
+            {data ? (
               <div className="flex shrink-0 items-center gap-2">
-                {data.specThreadId && (
+                {data.specThreadId ? (
                   <Button variant="secondary" onClick={() => navigate.toThread(data.specThreadId!)}>
                     Open spec thread
                   </Button>
-                )}
+                ) : null}
                 {tab !== "spec" && (
                   <Button variant="secondary" onClick={() => setTab("spec")}>
                     Read spec
                   </Button>
                 )}
-                {data.location.kind === "github" && remaining.length > 0 && (
+                {data.location.kind === "github" && remaining.length > 0 ? (
                   <Button variant="primary" onClick={() => runIt(remaining)} disabled={implement.isPending}>
                     {actions.queue ? "Queue" : "Implement"} remaining {remaining.length}
                   </Button>
-                )}
+                ) : null}
               </div>
-            )}
+            ) : null}
           </header>
-        )}
-        {heading && !data && !error && <ReadStatus>Loading tickets…</ReadStatus>}
-        {data && (
+        ) : null}
+        {heading && !data && !error ? <ReadStatus>Loading tickets…</ReadStatus> : null}
+        {data ? (
           <>
-            {implement.error && (
+            {implement.error ? (
               <p role="alert" className="text-xs text-destructive">
                 {implement.error.message}
               </p>
-            )}
+            ) : null}
             <div className="flex items-center gap-3 border-b border-border">
               <Tabs
                 label="Spec views"
@@ -229,14 +229,14 @@ function Spec({ route, list }: {
                   ...(list?.kind === "github" ? ([["grilling", "Grilling log"]] as const) : []),
                 ]}
               />
-              {isFetching && <ReadStatus>{data.location.kind === "github" ? "Refreshing from GitHub" : "Refreshing…"}</ReadStatus>}
+              {isFetching ? <ReadStatus>{data.location.kind === "github" ? "Refreshing from GitHub" : "Refreshing…"}</ReadStatus> : null}
             </div>
 
             {tab === "tickets" && <Tickets tickets={tickets} doneWord={doneWord} selected={route.ticket} onOpen={open} actions={actions} slots={slots ?? null} />}
             {tab === "spec" && <SpecTab spec={data} source={list?.source ?? null} input={{ project: route.project, spec: route.spec }} onOpenTicket={(id) => open(id, "details")} />}
             {tab === "grilling" && <GrillingLogTab input={{ project: route.project, spec: route.spec }} />}
           </>
-        )}
+        ) : null}
       </div>
       {panel}
     </div>
@@ -290,7 +290,7 @@ function Tickets({
               {s.n} {s.label}
             </span>
           ))}
-          {!n("running") && slotText && <span className="text-muted-foreground">{slotText}</span>}
+          {!n("running") && slotText ? <span className="text-muted-foreground">{slotText}</span> : null}
         </p>
       </div>
       <div className="flex flex-col gap-4">
@@ -337,12 +337,12 @@ function DoneGroup({
         <span className="shrink-0 text-[13px] leading-4 font-medium text-foreground/90 capitalize">{word}</span>
         <span className="shrink-0 rounded-full bg-muted px-1.75 py-px text-[11px] leading-4 font-medium text-muted-foreground">{group.tickets.length}</span>
         <span className="flex-1" />
-        {last && <span className="shrink-0 text-xs text-muted-foreground">Last {word} {ago(last)}</span>}
+        {last ? <span className="shrink-0 text-xs text-muted-foreground">Last {word} {ago(last)}</span> : null}
         <span className="flex shrink-0 items-center gap-1 pl-2.5 text-xs font-medium text-foreground/75">
           {open ? "Hide" : "Show all"} <Chevron open={open} />
         </span>
       </button>
-      {open && <TicketRows group={group} selected={selected} onOpen={onOpen} actions={actions} />}
+      {open ? <TicketRows group={group} selected={selected} onOpen={onOpen} actions={actions} /> : null}
     </Card>
   );
 }

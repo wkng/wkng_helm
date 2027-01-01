@@ -95,7 +95,7 @@ function ContextDetails({ context }: { context?: Context | null }) {
   const about = (n: number) => (parts.estimated ? "~" : "") + compact(n);
   return <div className="wp-context" data-pressure={pressure(percent)}>
     <div className="wp-row">
-      <strong>{about(parts.free)} left{parts.compacts && " before auto-compact"}</strong>
+      <strong>{about(parts.free)} left{parts.compacts ? " before auto-compact" : null}</strong>
       <span>{Math.round(percent)}% of {compact(context.modelContextWindow)}</span>
     </div>
     <Meter {...contextDots(parts, context.modelContextWindow, 80)} columns={80} />
@@ -233,7 +233,7 @@ export function Strip({ visibility, hostId, onCompact, onRefreshLimits, loadActi
         {context && parts && percent !== null ? <span className="wp-reading" data-pressure={pressure(percent)}>
           <Meter {...contextDots(parts, context.modelContextWindow, 27)} columns={27} running={running} />
           {Math.round(percent)}%
-          <span className="wp-count">{parts.estimated && "~"}{compact(parts.free)} left</span>
+          <span className="wp-count">{parts.estimated ? "~" : null}{compact(parts.free)} left</span>
         </span> : "—"}
       </Group>
       <Group label="Usage" onOpen={refreshActivity} details={<>
@@ -243,11 +243,11 @@ export function Strip({ visibility, hostId, onCompact, onRefreshLimits, loadActi
         <Row label="Cached input" value={tokens?.cachedInputTokens} />
         <Row label="Output" value={tokens?.outputTokens} />
         <Row label="Reasoning" value={tokens?.reasoningOutputTokens} />
-        {cost && <Row label="Reported cost" value={cost} />}
+        {cost ? <Row label="Reported cost" value={cost} /> : null}
         <Sources activity={activity} />
       </>}>
         {tokens ? compact(tokens.totalTokens) : "—"}<span className="wp-unit"> tokens</span>
-        {cost && <strong className="wp-cost">{cost}</strong>}
+        {cost ? <strong className="wp-cost">{cost}</strong> : null}
       </Group>
       <Group label="Limits" onOpen={() => setLimitsOpen(true)} onClose={() => setLimitsOpen(false)}
         details={<LimitCard key={[limits?.accountKey, limits?.accountEmail].join("|")} open={limitsOpen}

@@ -39,24 +39,24 @@ export function RunTab({ input, canImplement, tracker, effort, reviewEffort }: {
     <Shell
       footer={
         <>
-          {r.implementer && (
+          {r.implementer ? (
             <Button variant="primary" onClick={() => navigate.toThread(r.implementer!.threadId)}>
               <svg width="13" height="13" viewBox="0 0 16 16" aria-hidden className="shrink-0">
                 <path d="M2.5 4.5a2 2 0 0 1 2-2h7a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2H7l-3 2.5v-2.5h0a1.5 1.5 0 0 1-1.5-1.5z" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinejoin="round" />
               </svg>
               Open implementer thread
             </Button>
-          )}
+          ) : null}
           <span className="flex-1" />
-          {isActive(r) && (
+          {isActive(r) ? (
             <Button variant="secondary" onClick={() => stop.mutate(input).catch(() => undefined)} disabled={stop.isPending}>
               <svg width="11" height="11" viewBox="0 0 12 12" aria-hidden className="shrink-0 text-destructive">
                 <rect x="2.5" y="2.5" width="7" height="7" rx="1.5" fill="currentColor" />
               </svg>
               {r.phase === "queued" ? "Remove from queue" : "Stop run"}
             </Button>
-          )}
-          {!isActive(r) && canImplement && <ImplementButton input={input} />}
+          ) : null}
+          {!isActive(r) && canImplement ? <ImplementButton input={input} /> : null}
         </>
       }
       error={stop.error?.message}
@@ -76,18 +76,18 @@ export function RunTab({ input, canImplement, tracker, effort, reviewEffort }: {
             <span className={cn("min-w-0 flex-1 truncate text-[13.5px] leading-4", s.state === "active" ? "font-medium text-foreground" : s.state === "todo" ? "text-muted-foreground" : "text-foreground/80")}>
               {s.label}
             </span>
-            {s.aside && (
+            {s.aside ? (
               <span title={s.aside} className={cn("shrink-0 text-xs leading-3.5", s.state === "active" ? cn("font-medium", accentText) : "text-muted-foreground", i === 0 && "font-mono")}>
                 {s.aside}
               </span>
-            )}
+            ) : null}
           </div>
         ))}
       </Card>
       {models.length > 0 && <p className="text-[13px] text-muted-foreground">{models.join(" · ")}</p>}
       {r.specialists.length > 0 && <p className="text-[13px] text-muted-foreground">Specialists requested: {r.specialists.join(", ")}</p>}
-      {r.interrupted && <p className="text-[13px] text-muted-foreground">{reviewSummary(r, MAX_REVIEW_ROUNDS, null)?.title}</p>}
-      {data.live && <Live run={r} live={data.live} />}
+      {r.interrupted ? <p className="text-[13px] text-muted-foreground">{reviewSummary(r, MAX_REVIEW_ROUNDS, null)?.title}</p> : null}
+      {data.live ? <Live run={r} live={data.live} /> : null}
     </Shell>
   );
 }
@@ -106,13 +106,13 @@ function Live({ run, live }: { run: Run; live: NonNullable<RunData["live"]> }) {
           </span>
         </div>
         <div aria-live="polite" className="flex flex-col gap-1.75 rounded-lg border border-border bg-background px-4 py-3.5 shadow-[inset_0_1px_3px_#00000080]">
-          {lines.length === 0 && !command && <span className="font-mono text-xs leading-4 text-muted-foreground">Nothing yet.</span>}
+          {lines.length === 0 && !command ? <span className="font-mono text-xs leading-4 text-muted-foreground">Nothing yet.</span> : null}
           {lines.map((line, i) => (
             <span key={i} className="font-mono text-xs leading-4 break-words text-muted-foreground">
               <StepMark line={line} />
             </span>
           ))}
-          {command && <span className="font-mono text-xs leading-4 break-words text-foreground">› {command}</span>}
+          {command ? <span className="font-mono text-xs leading-4 break-words text-foreground">› {command}</span> : null}
         </div>
       </section>
       <section className="flex flex-col gap-2.5">
@@ -176,11 +176,11 @@ export function ReviewTab({ input, reviewable, synced, done, pr, canRetry, canRe
       footerClassName="items-center py-4 pr-5 pl-7"
       footer={
         <>
-          {reviewable && !done && r?.implementer && r.branch && r.baseCommit && r.rounds.length > 0 && !isActive(r) && (r.outcome?.kind !== "pass" || synced === "Awaiting re-review") && /^S-\d+$/.test(input.spec) && (
+          {reviewable && !done && r?.implementer && r.branch && r.baseCommit && r.rounds.length > 0 && !isActive(r) && (r.outcome?.kind !== "pass" || synced === "Awaiting re-review") && /^S-\d+$/.test(input.spec) ? (
             <Button variant="primary" title={pr ? "Review the committed changes in the existing worktree without pushing." : "Review the committed changes in the existing worktree. A pass publishes them."} disabled={reReview.isPending}
               onClick={() => reReview.mutate(input).catch(() => undefined)}>Re-review</Button>
-          )}
-          {retryable && (
+          ) : null}
+          {retryable ? (
             <Button
               variant="primary"
               onClick={() =>
@@ -194,20 +194,20 @@ export function ReviewTab({ input, reviewable, synced, done, pr, canRetry, canRe
               <RegrillGlyph className="text-[var(--ting-accent-strong,currentColor)]" />
               Retry with notes
             </Button>
-          )}
-          {canResolve && !isActive(r) && (
+          ) : null}
+          {canResolve && !isActive(r) ? (
             <Button variant="secondary" onClick={() => resolve.mutate(input).catch(() => undefined)} disabled={resolve.isPending}>
               Mark resolved
             </Button>
-          )}
-          {r?.implementer && (
+          ) : null}
+          {r?.implementer ? (
             <Button variant="secondary" onClick={() => navigate.toThread(r.implementer!.threadId)}>
               <svg width="13" height="13" viewBox="0 0 16 16" aria-hidden className="shrink-0 text-muted-foreground">
                 <path d="M2.5 4.5a2 2 0 0 1 2-2h7a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2H7l-3 2.5v-2.5h0a1.5 1.5 0 0 1-1.5-1.5z" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinejoin="round" />
               </svg>
               Continue in thread
             </Button>
-          )}
+          ) : null}
           <span className="flex-1" />
           <Button variant="ghost" onClick={onClose}>
             Close
@@ -216,27 +216,27 @@ export function ReviewTab({ input, reviewable, synced, done, pr, canRetry, canRe
       }
       error={sync.error?.message ?? reReview.error?.message ?? retry.error?.message ?? resolve.error?.message}
     >
-      {message && <p role="status" className="text-xs text-muted-foreground">{message}</p>}
-      {summary &&
+      {message ? <p role="status" className="text-xs text-muted-foreground">{message}</p> : null}
+      {summary ?
         (summary.tone === "fail" || summary.tone === "findings" ? (
           <div role="status" className={cn("flex gap-3 rounded-lg border px-4 py-3.5", summary.tone === "findings" ? "border-warning/25 bg-warning/7 text-warning" : "border-destructive/22 bg-destructive/7 text-destructive")}>
             <RingGlyph mark="alert" className="size-4.5 shrink-0" />
             <div className="flex min-w-0 flex-col gap-0.75">
               <p className="text-[13.5px] leading-4 font-semibold">{summary.title}</p>
-              {summary.detail && <p className="text-[13px] leading-4.75 text-foreground/65">{summary.detail}</p>}
+              {summary.detail ? <p className="text-[13px] leading-4.75 text-foreground/65">{summary.detail}</p> : null}
             </div>
           </div>
         ) : (
-          <p className={cn("text-[13px] leading-4.75", summary.tone === "pass" ? "text-success" : "text-muted-foreground")}>{summary.title} {summary.detail && <span className="block text-muted-foreground">{summary.detail}</span>}</p>
-        ))}
+          <p className={cn("text-[13px] leading-4.75", summary.tone === "pass" ? "text-success" : "text-muted-foreground")}>{summary.title} {summary.detail ? <span className="block text-muted-foreground">{summary.detail}</span> : null}</p>
+        )) : null}
       <div className="flex items-center justify-between">
         <SectionLabel>Review history</SectionLabel>
-          {!done && !isActive(r) && r?.implementer && /^S-\d+$/.test(input.spec) && (
+          {!done && !isActive(r) && r?.implementer && /^S-\d+$/.test(input.spec) ? (
             <Button variant="secondary" disabled={sync.isPending} onClick={() => {
               setMessage("");
               void sync.mutate({ id: Number(input.ticket.slice(2)) }).then(setMessage).catch(() => undefined);
             }}>{sync.isPending ? "Syncing…" : "Sync status"}</Button>
-          )}
+          ) : null}
       </div>
       {!r || r.rounds.length === 0 ? (
         <p className="text-[13px] text-muted-foreground">{r && isActive(r) ? "No review yet: the implementer is still working." : "No reviews yet."}</p>
@@ -247,7 +247,7 @@ export function ReviewTab({ input, reviewable, synced, done, pr, canRetry, canRe
               <details key={round.round} open={i === 0} className={cn("px-4 py-3.5", i > 0 && "border-t border-border-hairline")}>
                 <summary className="flex cursor-pointer items-center gap-2">
                     <span aria-hidden className="text-muted-foreground transition-[rotate] duration-150 ease-out motion-reduce:transition-none in-open:rotate-90">›</span>
-                    {(round.pass !== null || (i === 0 && r.phase === "reviewing" && isActive(r))) && <VerdictIcon pass={round.pass} />}
+                    {(round.pass !== null || (i === 0 && r.phase === "reviewing" && isActive(r))) ? <VerdictIcon pass={round.pass} /> : null}
                     <span className="text-[13px] leading-4 font-semibold text-foreground">Round {round.round}</span>
                     {round.pass === null && (i !== 0 || !isActive(r) || r.phase !== "reviewing") ? <span className="text-xs text-muted-foreground">Interrupted</span> : <Verdict pass={round.pass} />}
                     <span className="flex-1" />
@@ -267,7 +267,7 @@ export function ReviewTab({ input, reviewable, synced, done, pr, canRetry, canRe
           </Card>
         </section>
       )}
-      {retryable && (
+      {retryable ? (
         <label className="flex flex-col gap-2.5">
           <span className="flex items-center justify-between">
             <SectionLabel>Your notes for the retry</SectionLabel>
@@ -282,7 +282,7 @@ export function ReviewTab({ input, reviewable, synced, done, pr, canRetry, canRe
             className="min-h-24 rounded-lg border border-input bg-background px-3.5 py-3 text-[13.5px] leading-5.25 [box-shadow:var(--ting-field-shadow,none)] placeholder:text-subtle-foreground focus-visible:[box-shadow:var(--ting-field-focus-shadow,0_0_0_1px_var(--ring))] focus-visible:outline-none"
           />
         </label>
-      )}
+      ) : null}
     </Shell>
   );
 }
@@ -303,7 +303,7 @@ export function ImplementButton({ input, className }: { input: Key; className?: 
         </svg>
         {slots && slots.used >= slots.max ? "Queue" : "Implement"}
       </Button>
-      {implement.error && <span className="self-center text-xs text-destructive">{implement.error.message}</span>}
+      {implement.error ? <span className="self-center text-xs text-destructive">{implement.error.message}</span> : null}
     </>
   );
 }
@@ -332,13 +332,13 @@ function Shell({ children, footer, error, className, footerClassName }: { childr
     <>
       <div className={cn("flex min-h-0 flex-1 flex-col gap-3.5 overflow-y-auto px-5 py-4", className)}>
         {children}
-        {error && (
+        {error ? (
           <p role="alert" className="text-xs text-destructive">
             {error}
           </p>
-        )}
+        ) : null}
       </div>
-      {footer && <div className={cn("flex flex-wrap gap-2 border-t border-border px-5 py-3.5", footerClassName)}>{footer}</div>}
+      {footer ? <div className={cn("flex flex-wrap gap-2 border-t border-border px-5 py-3.5", footerClassName)}>{footer}</div> : null}
     </>
   );
 }

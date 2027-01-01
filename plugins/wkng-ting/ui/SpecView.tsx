@@ -149,10 +149,10 @@ export function SpecView({ spec, project, projects, alert }: { spec: Spec; proje
       phone={{ bar: bar.length > 0 && bar.map(button), menu }}
       back={<Back label="Specs" onClick={() => navigate.toPluginPanel(PANEL_PATH, { subPath: "" })} />}
       title={spec.title} heading={heading} gap={banner || question || moveQuestion || github.pull ? "@min-[1000px]:gap-7" : "@min-[1000px]:gap-8"}
-      alert={<>{alert}{work.error && <p role="alert" className="text-[14px] leading-5 text-destructive">{work.error}</p>}
-        {!spec.docsPr && spec.docsCommit && <p className={cn("text-[13px] leading-4.5", secondary)}>Planning docs pending · retry publish-docs in the spec thread</p>}</>}
+      alert={<>{alert}{work.error ? <p role="alert" className="text-[14px] leading-5 text-destructive">{work.error}</p> : null}
+        {!spec.docsPr && spec.docsCommit ? <p className={cn("text-[13px] leading-4.5", secondary)}>Planning docs pending · retry publish-docs in the spec thread</p> : null}</>}
       actions={<>
-        {left && <p className={cn("pr-1.5 text-[13px] leading-4.5", toneText[left.tone])}>{left.text}</p>}
+        {left ? <p className={cn("pr-1.5 text-[13px] leading-4.5", toneText[left.tone])}>{left.text}</p> : null}
         {actions.map((action, i) => (
           <div key={action.label} className="contents">
             {i === starts && howMuch}
@@ -162,28 +162,28 @@ export function SpecView({ spec, project, projects, alert }: { spec: Spec; proje
         {menu}
       </>}>
       <Models spec={spec} />
-      {phone && starts >= 0 && howMuch}
-      {phone && left && <p className={cn("text-[13px] leading-4.5", toneText[left.tone])}>{left.text}</p>}
-      {ready && <Ready spec={spec} toEvidence={toEvidence} toCode={toCode} />}
-      {question && asking && <AskLow question={question} busy={work.busy}
-        wait={() => { setAsking(null); if (spec.thread) start(asking); }} start={() => { setAsking(null); startAnyway(asking); }} />}
-      {moveQuestion && moved && <AskLow question={moveQuestion} busy={work.busy}
-        wait={() => { setMoving(null); if (canWait) void work.runNext([moved]); }} start={() => { setMoving(null); void work.startTicketAnyway(moved); }} />}
-      <p role="status" className="sr-only">{refused && `${named(refused)} stays in ${refused.state.column}. ${refusal!.reason}`}</p>
-      {banner && !question && !moveQuestion && (
+      {phone && starts >= 0 ? howMuch : null}
+      {phone && left ? <p className={cn("text-[13px] leading-4.5", toneText[left.tone])}>{left.text}</p> : null}
+      {ready ? <Ready spec={spec} toEvidence={toEvidence} toCode={toCode} /> : null}
+      {question && asking ? <AskLow question={question} busy={work.busy}
+        wait={() => { setAsking(null); if (spec.thread) start(asking); }} start={() => { setAsking(null); startAnyway(asking); }} /> : null}
+      {moveQuestion && moved ? <AskLow question={moveQuestion} busy={work.busy}
+        wait={() => { setMoving(null); if (canWait) void work.runNext([moved]); }} start={() => { setMoving(null); void work.startTicketAnyway(moved); }} /> : null}
+      <p role="status" className="sr-only">{refused ? `${named(refused)} stays in ${refused.state.column}. ${refusal!.reason}` : null}</p>
+      {banner && !question && !moveQuestion ? (
         <section aria-label="Status" className={notice}>
           <div className="flex min-w-0 flex-col gap-0.5 text-[14px] leading-5">
             <p className={cn("font-semibold wrap-anywhere", banner.tone && toneText[banner.tone])}>{banner.title}</p>
-            {banner.text && <p className={cn("wrap-anywhere", secondary)}>{banner.text}</p>}
+            {banner.text ? <p className={cn("wrap-anywhere", secondary)}>{banner.text}</p> : null}
           </div>
-          {banner.aside && <p className="shrink-0 text-[13px] leading-4 font-medium">{banner.aside}</p>}
-          {banner.choices && <div className="flex flex-wrap gap-4">
+          {banner.aside ? <p className="shrink-0 text-[13px] leading-4 font-medium">{banner.aside}</p> : null}
+          {banner.choices ? <div className="flex flex-wrap gap-4">
             {banner.choices.map(action => <ActionButton key={action.label} action={action} busy={work.busy} act={act} />)}
-          </div>}
-          {banner.action && <ActionButton action={banner.action} busy={work.busy} act={act} className={cn("shrink-0 rounded-sm text-[13px] leading-4 font-medium hover:underline", focus)} />}
+          </div> : null}
+          {banner.action ? <ActionButton action={banner.action} busy={work.busy} act={act} className={cn("shrink-0 rounded-sm text-[13px] leading-4 font-medium hover:underline", focus)} /> : null}
         </section>
-      )}
-      {github.pull && <GithubComments spec={spec} github={github} />}
+      ) : null}
+      {github.pull ? <GithubComments spec={spec} github={github} /> : null}
       {requestedPull(spec) && spec.tickets.every(t => t.status === "done") ? null : spec.state.state === "Waiting for approval" ? <ApprovalPage spec={spec} openTicket={toTicket} openText={() => setOpen("text")} />
         : rewordedSpec(spec) && !over ? <TicketsLeft spec={spec} openTicket={toTicket} add={phone ? null : () => setOpen("addTicket")} />
         : spec.tickets.length > 0 && phone ? <PhoneSteps spec={spec} now={now} open={toTicket} />
@@ -256,7 +256,7 @@ function LinkPull({ spec, project, name, onDone }: { spec: Spec; project: string
       <label className="text-[14px]">{spec.strategy === "stacked" ? "Use this PR as the spec PR" : "Publish tickets to this PR"} in {name}.
         <input required type="url" name="url" placeholder="https://github.com/owner/repo/pull/123" className={cn(field, "mt-2")} />
       </label>
-      {link.error && <p role="alert" className="text-[14px] text-destructive">{link.error.message}</p>}
+      {link.error ? <p role="alert" className="text-[14px] text-destructive">{link.error.message}</p> : null}
       <Button variant="primary" className="self-start" type="submit" disabled={link.isPending}>Link PR</Button>
     </form>
   );

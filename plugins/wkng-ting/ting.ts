@@ -237,7 +237,7 @@ export function unavailableSkill(output: string, { skill, specialists }: Pick<Wo
 export type Question = { text: string; context: string };
 
 /** The question an implementer stopped on, from the last lines of its reply, or null. */
-export function parseQuestion(output: string): Question | null {
+function parseQuestion(output: string): Question | null {
   const found = /(?:^|\n)[*`]*QUESTION:[*`]*[ \t]*(\S[^\n]*?)[*`]*(?:\s*\n[*`]*CONTEXT:[*`]*[ \t]*([^\n]*?)[*`]*)?\s*$/.exec(output);
   return found && { text: found[1]!.trim(), context: found[2]?.trim() ?? "" };
 }

@@ -16,7 +16,7 @@ export function GithubAccounts() {
         {data.map((a) => (
           <li key={a.login} className="flex items-center gap-2.5 px-3 py-2">
             <span className="font-mono text-[13px]">{a.login}</span>
-            {a.active && <span className="rounded border border-border px-1.5 py-0.5 text-[11px] text-success">active</span>}
+            {a.active ? <span className="rounded border border-border px-1.5 py-0.5 text-[11px] text-success">active</span> : null}
             {!a.ok && <span className="text-[11px] text-destructive">token not working</span>}
             <span className="flex-1" />
             {!a.active && (
@@ -28,7 +28,7 @@ export function GithubAccounts() {
         ))}
         </ul>
       </Card>
-      {sw.error && <p className="text-xs text-destructive">{sw.error.message}</p>}
+      {sw.error ? <p className="text-xs text-destructive">{sw.error.message}</p> : null}
       <p className="text-xs text-muted-foreground">
         Switching changes gh and git over HTTPS for the whole Mac, your terminal too. Ting itself always uses each project's own account.
       </p>

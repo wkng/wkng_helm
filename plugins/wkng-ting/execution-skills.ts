@@ -46,7 +46,7 @@ export const INTERFACE_SKILL = "interfaces:better-interface";
 const specialistName = skillName.refine(name => !name.startsWith("/"), "Omit the leading slash.");
 export const specialistNames = z.array(specialistName).max(5, "A ticket can use at most 5 specialists.").refine(names => new Set(names).size === names.length, "Choose each specialist once.");
 /** How many skills a project can approve as specialists. One that is used in both stages counts once. */
-export const MAX_SPECIALISTS = 20;
+const MAX_SPECIALISTS = 20;
 const distinct = (skills: { name: string }[]) => new Set(skills.map(s => s.name)).size;
 export const tooMany = (skills: { name: string }[]) => distinct(skills) > MAX_SPECIALISTS;
 export const TOO_MANY = `A project can use at most ${MAX_SPECIALISTS} extra skills. Turn one off first.`;

@@ -96,12 +96,12 @@ function SharedSteps({ threadId, project, plan }: {
       <span className="text-xs text-muted-foreground">S-{plan.id}</span>
       {plan.total > 0 && <span className="text-xs text-muted-foreground">{plan.completed} of {plan.total} done</span>}
       <span className="flex-1" />
-      {action.error && <span className="truncate text-xs text-destructive">{action.error.message}</span>}
-      {plan.idle && plan.next && <>
+      {action.error ? <span className="truncate text-xs text-destructive">{action.error.message}</span> : null}
+      {plan.idle && plan.next ? <>
         <Button size="sm" variant="secondary" disabled={action.isPending} onClick={() => plan.next && send(plan.next)}>
           {plan.next === "to-spec" ? "Write spec" : "Make tickets"}
         </Button>
-      </>}
+      </> : null}
       <OpenInTing path={sharedPath(project, String(plan.id))} />
     </TingRoot>
   );
@@ -147,16 +147,16 @@ function TrackerSteps({ threadId, d }: { threadId: string; d: Draft }) {
         </Fragment>
       ))}
       <span className="flex-1" />
-      {advance.error && <span className="truncate text-xs text-destructive">{advance.error.message}</span>}
-      {d.markdown && (
+      {advance.error ? <span className="truncate text-xs text-destructive">{advance.error.message}</span> : null}
+      {d.markdown ? (
         <>
-          {(stop.error || drop.error || retry.error) && <span className="truncate text-xs text-destructive">{(stop.error ?? drop.error ?? retry.error)?.message}</span>}
-          {d.markdown.error && (
+          {(stop.error || drop.error || retry.error) ? <span className="truncate text-xs text-destructive">{(stop.error ?? drop.error ?? retry.error)?.message}</span> : null}
+          {d.markdown.error ? (
             <>
               <span className="truncate text-xs text-destructive" title={d.markdown.error}>{d.markdown.error}</span>
               <Button variant="secondary" size="sm" disabled={retry.isPending} onClick={() => retry.mutate({ threadId }).catch(() => undefined)}>Retry push</Button>
             </>
-          )}
+          ) : null}
           {!confirmDrop && <Button variant="ghost" size="sm" disabled={stop.isPending} onClick={() => stop.mutate({ threadId }).catch(() => undefined)}>Stop spec</Button>}
           {confirmDrop ? (
             <>
@@ -166,7 +166,7 @@ function TrackerSteps({ threadId, d }: { threadId: string; d: Draft }) {
             </>
           ) : <Button variant="ghost" size="sm" onClick={() => setConfirmDrop(true)}>Drop spec</Button>}
         </>
-      )}
+      ) : null}
       {confirmDrop || d.markdown?.error ? null : d.running ? (
         <span className="text-xs text-muted-foreground">Writing…</span>
       ) : d.stage === "grilling" ? (
@@ -189,11 +189,11 @@ function TrackerSteps({ threadId, d }: { threadId: string; d: Draft }) {
         </span>
       ) : d.stage === "build" ? (
         <span className="flex items-center gap-2.5">
-          {build && (
+          {build ? (
             <span className="text-xs whitespace-pre text-muted-foreground">
               {build.running} running · <span className={cn("font-medium", accentText)}>{build.merged}</span> of {build.total} {d.markdown ? "resolved" : "merged"}
             </span>
-          )}
+          ) : null}
           <Button variant="secondary" size="sm" onClick={openInTing}>
             Open in Ting
             <svg width="10" height="10" viewBox="0 0 12 12" aria-hidden className="shrink-0 text-muted-foreground">

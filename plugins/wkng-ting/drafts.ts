@@ -9,7 +9,7 @@ import { skill, command, shellGuidance } from "./skill-thread.ts";
  * `typedAt` is when a typed `/to-spec` or `/to-tickets` started the running stage; null when the plugin's own step
  * sent it, which asks for a closing line instead.
  */
-export const draftStage = z.enum(["grilling", "spec", "tickets", "build"]);
+const draftStage = z.enum(["grilling", "spec", "tickets", "build"]);
 
 // Records saved before the row had a build stage.
 const OLD_STAGES: Record<string, { stage: z.infer<typeof draftStage>; running: boolean }> = {

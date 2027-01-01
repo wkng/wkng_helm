@@ -95,7 +95,7 @@ export function specHeading(spec: Spec, now: Date): Heading {
 export const choosesAmount = (spec: Spec) => !!spec.thread && !isDone(spec) && ["Ready to run", "Paused"].includes(spec.state.state) && selection(spec, "run", false).length > 0;
 
 const approvedTickets = (spec: Spec) => spec.approved ? spec.tickets.filter(t => t.approved) : [];
-export const nextTicket = (spec: Spec) => approvedTickets(spec).find(t => startable(spec, t));
+const nextTicket = (spec: Spec) => approvedTickets(spec).find(t => startable(spec, t));
 
 /** The tickets that an action starts, which the user has approved. `whole`: everything that is left, and not only the next ticket. */
 export function selection(spec: Spec, action: "run" | "resume" | "retry", whole: boolean) {

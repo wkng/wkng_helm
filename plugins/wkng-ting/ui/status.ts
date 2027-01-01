@@ -89,7 +89,7 @@ export function implementable(tickets: readonly Ticket[], runs: ReadonlyMap<stri
 }
 
 /** Past this many files a change asks to be split (design B1: "106 files · too big, split?"). */
-export const TOO_MANY_FILES = 50;
+const TOO_MANY_FILES = 50;
 
 export type ChangeNote = { files: number; additions: number | null; deletions: number | null; tooBig: boolean };
 

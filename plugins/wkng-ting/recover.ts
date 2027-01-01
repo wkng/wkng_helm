@@ -12,7 +12,7 @@ type Operations = {
 };
 
 /** The thread a run was waiting for. A review may borrow an implementer someone has since gone back to, so that one is left alone. */
-export function workingThread(r: RunRecord): string | null {
+function workingThread(r: RunRecord): string | null {
   if (["implementing", "fixing", "reconciling"].includes(r.phase)) return r.implementer?.threadId ?? null;
   if (r.phase === "reviewing") return r.rounds.at(-1)?.threadId ?? null;
   return null;

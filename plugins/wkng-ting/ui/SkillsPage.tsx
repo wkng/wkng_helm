@@ -76,8 +76,8 @@ export function SkillsPage({ project, onBack }: { project: Project; onBack(): vo
           </ul>
         </div>
       )}
-      {data?.canAdd && <p className={cn("text-[14px] leading-5", secondary)}>Missing one? Write “add this skill” with a GitHub link in any thread.</p>}
-      {asking && <UseInAll project={project} onClose={() => setAsking(false)} />}
+      {data?.canAdd ? <p className={cn("text-[14px] leading-5", secondary)}>Missing one? Write “add this skill” with a GitHub link in any thread.</p> : null}
+      {asking ? <UseInAll project={project} onClose={() => setAsking(false)} /> : null}
     </PageFrame>
   );
 }
@@ -90,11 +90,11 @@ function SkillItem({ skill, said, flip }: { skill: Skill; said: string | null; f
       <div className="flex min-w-0 flex-1 flex-col justify-center gap-0.5 py-2">
         <p className="text-[14px] leading-5 font-medium wrap-anywhere">{skill.label}</p>
         <p id={text} title={description ?? undefined} className={cn("line-clamp-3 text-[13px] leading-4.5 wrap-anywhere @min-[600px]:line-clamp-1", secondary)}>
-          {note && <span className={cn(skill.missing && "text-warning")}>{note}</span>}
-          {note && description && " · "}
-          {description && (note ? goesOn(description) : description)}
+          {note ? <span className={cn(skill.missing && "text-warning")}>{note}</span> : null}
+          {note && description ? " · " : null}
+          {description ? (note ? goesOn(description) : description) : null}
         </p>
-        {said && <p role="alert" className="text-[13px] leading-4.5 text-warning">{said}</p>}
+        {said ? <p role="alert" className="text-[13px] leading-4.5 text-warning">{said}</p> : null}
       </div>
       {stages.map(([stage, , name]) => {
         const { on, locked } = skill[stage];
@@ -143,7 +143,7 @@ function UseInAll({ project, onClose }: { project: Project; onClose(): void }) {
       <div className="flex flex-col gap-4 text-[13px] leading-4.5">
         <h2 id={title} className="text-[16px] leading-5 font-semibold wrap-anywhere">Use the skills from {project.name} in all projects?</h2>
         {!data && (error ? <p role="alert" className="text-destructive">{error.message}</p> : <p role="status" className={secondary}>Checking your projects…</p>)}
-        {data && <div tabIndex={0} role="group" aria-label="What changes" className={cn("flex max-h-[50vh] flex-col gap-4 overflow-y-auto rounded-sm", focus)}>
+        {data ? <div tabIndex={0} role="group" aria-label="What changes" className={cn("flex max-h-[50vh] flex-col gap-4 overflow-y-auto rounded-sm", focus)}>
           {!n && <p className={secondary}>There is nothing to change in your other projects.</p>}
           {groups.map(g => (
             <section key={g.heading} className="flex flex-col gap-2">
@@ -161,12 +161,12 @@ function UseInAll({ project, onClose }: { project: Project; onClose(): void }) {
           ))}
           {data.unread.length > 0 && <p className="text-warning wrap-anywhere">Couldn’t read the skills in {data.unread.join(", ")}. Nothing changes there.</p>}
           {data.notSetUp.length > 0 && <p className={cn("wrap-anywhere", secondary)}>Not set up in Ting, so nothing changes: {data.notSetUp.join(", ")}</p>}
-        </div>}
-        {failed && <p role="alert" className="text-destructive">{failed}</p>}
+        </div> : null}
+        {failed ? <p role="alert" className="text-destructive">{failed}</p> : null}
         <div className="flex justify-end gap-2">
           <Button variant="secondary" disabled={use.isPending} onClick={() => dialog.current?.close()}>{data && !n ? "Close" : "Cancel"}</Button>
-          {data && n > 0 && <Button variant="primary" disabled={use.isPending} onClick={() => void confirm(data.digest)}>
-            {use.isPending ? "Saving…" : `Use in ${n} ${n === 1 ? "project" : "projects"}`}</Button>}
+          {data && n > 0 ? <Button variant="primary" disabled={use.isPending} onClick={() => void confirm(data.digest)}>
+            {use.isPending ? "Saving…" : `Use in ${n} ${n === 1 ? "project" : "projects"}`}</Button> : null}
         </div>
       </div>
     </dialog>
