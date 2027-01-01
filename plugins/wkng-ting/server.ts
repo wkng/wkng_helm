@@ -318,6 +318,7 @@ export default async function plugin(bb: BbPluginApi) {
       unpublished: key => evidence.unpublished(key),
       inspect: key => evidence.inspect(key),
       // The pages of GitHub issues and markdown tickets publish here too, and name a ticket the way their board does.
+      setAutoPublish: wanted => evidence.setAutoPublish(wanted),
       publish: async ({ spec, ...key }, digest) => evidence.publish(await evidenceKey({ ...key, spec: spec! }), digest),
     },
     async fetchBase(project, repository, githubToken, base) {
@@ -732,6 +733,7 @@ export default async function plugin(bb: BbPluginApi) {
           id: p.id,
           name: p.name,
           tracker: await savedTracker(p.id),
+          autoPublishes: await evidence.autoPublishes(p.id),
         })),
       );
     },

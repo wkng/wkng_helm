@@ -166,7 +166,7 @@ export const rpcContract = defineRpcContract({
   planSpec: { input: z.object({ id: z.number().int().positive(), project: projectId, skill: grillSkill.optional() }), output: z.string() },
   evidence: { input: ticketInput, output: evidenceView, tags: k => ["evidence:" + k.project, trackersTag, ...boardTag(k)] },
   captureEvidence: { input: ticketInput, output: z.null() },
-  /** Publishing is not here, so no agent can ask for it: the user's click does it (`publish-evidence` in backlog-service.ts), or Ting itself in a private repository (`publishIfPrivate` in evidence.ts). */
+  /** Publishing is not here, so no agent can ask for it: the user's click does it (`publish-evidence` in backlog-service.ts), or Ting itself where the user turned that on (`publishIfPrivate` in evidence.ts). */
   specEvidence: { input: z.object({ id: z.number().int().positive() }).strict(), output: specEvidence, tags: () => [evidenceTag, trackersTag, "backlog"] },
   syncTicket: { input: z.object({ id: z.number().int().positive() }), output: z.string() },
   runTicket: { input: z.object({ id: z.number().int().positive(), revision: z.number().int().positive() }), output: z.null() },
@@ -193,6 +193,8 @@ export const rpcContract = defineRpcContract({
         id: z.string(),
         name: z.string(),
         tracker: trackerConfig.nullable(),
+        /** The repository where the user lets Ting publish evidence without asking. Set by `auto-publish-evidence` in backlog-service.ts. */
+        autoPublishes: z.string().nullable(),
       }),
     ),
     tags: () => [trackersTag],

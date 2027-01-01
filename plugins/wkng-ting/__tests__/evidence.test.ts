@@ -126,8 +126,9 @@ async function implementerEvidence(t: TestContext, evidence: "manual" | "automat
   const state = { run: passedRun(snapshot.head), onBranch: true, open: true, uploaded: "", visibility: "public" };
   const captureRoot = await mkdtemp(join(tmpdir(), "ting-capture-"));
   t.after(() => rm(captureRoot, { recursive: true, force: true }));
-  let saved: unknown;
-  const bb = { log: { debug() {} }, storage: { kv: { get: async () => saved, set: async (_: string, c: unknown) => { saved = c; } } },
+  let saved: unknown, allowed: unknown;
+  const bb = { log: { debug() {} }, storage: { kv: { get: async (k: string) => k.startsWith("evidence-auto:") ? allowed : saved,
+    set: async (k: string, c: unknown) => { if (k.startsWith("evidence-auto:")) allowed = c; else saved = c; } } },
     rpc: { experimental_invalidate() {} }, sdk: { threads: {
       get: async ({ threadId }: { threadId: string }) => ({ status: "idle", projectId: project, environmentId: threadId === "thr_capture" ? "env" : null, archivedAt: 1 }),
       spawn: async () => assert.fail("no capture thread"),
@@ -160,8 +161,15 @@ test("an implementer's own report is published for its commit without a capture 
   assert.equal((await service.inspect(key)).status, "ready");
 });
 
-test("only an implementer's valid report in a private repository is published without a click", async t => {
+test("without a click, only an implementer's valid report is published, in the private repository the user allowed", async t => {
   const { service, state, root, save, captureRoot } = await implementerEvidence(t, "automatic");
+  state.visibility = "private";
+  for (const repository of [undefined, null, "team/other"]) {
+    if (repository !== undefined) await service.setAutoPublish({ project, repository });
+    await service.publishIfPrivate(key);
+  }
+  assert.equal(state.uploaded, "");
+  await service.setAutoPublish({ project, repository: snapshot.repo });
   for (const visibility of ["public", "internal"]) {
     state.visibility = visibility;
     await service.publishIfPrivate(key);

@@ -2978,6 +2978,7 @@ test("a spec lists the evidence of its tickets, and only a click on the page pub
   assert.deepEqual(answer, JSON.parse(JSON.stringify(answer)));
   assert.deepEqual([f.uploads, f.body()], [[], ""]);
   await assert.rejects(f.publish([a], undefined, ""), /Only the Ting page/);
+  await assert.rejects(f.post("/auto-publish-evidence", { project: "proj_web", repository: "team/web" }, ""), /Only the Ting page/);
   assert.deepEqual(f.uploads, []);
 
   assert.deepEqual(await f.publish([b]), { failed: [] });

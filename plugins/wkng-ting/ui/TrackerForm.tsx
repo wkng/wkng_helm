@@ -3,6 +3,7 @@ import { useId, useState, type ReactNode } from "react";
 import { cn } from "@/lib/utils";
 import { defaultSpecialists, trialPrompt, type ExecutionSkills, type Role, type SpecialistConfig } from "../execution-skills";
 import { rpcContract } from "../rpc";
+import { setAutoPublish } from "./approve";
 import { PANEL_PATH, routePath } from "./route";
 import { Button, Card } from "./ui";
 
@@ -32,6 +33,8 @@ function TrackerFields({ project, onDone, suggested, accounts }: FormProps & {
   const [githubUser, setGithubUser] = useState(start.githubUser);
   const [baseBranch, setBaseBranch] = useState(t && t.kind !== "github" ? (t.code?.baseBranch ?? "") : "");
   const [evidence, setEvidence] = useState(t ? t.evidence ?? "off" : "automatic");
+  const [publishes, setPublishes] = useState(project.autoPublishes !== null && project.autoPublishes.toLowerCase() === start.repository.toLowerCase());
+  const [unsaved, setUnsaved] = useState<string>();
   const [nightly, setNightly] = useState(t?.kind === "github" && t.nightly);
   const [pullRequests, setPullRequests] = useState<"ticket" | "spec">(t?.pullRequests ?? "ticket");
   const save = experimental_useRpcMutation({ contract: rpcContract, method: "setTracker" });
@@ -48,6 +51,8 @@ function TrackerFields({ project, onDone, suggested, accounts }: FormProps & {
     // Skills and specialists are left out while unchanged here, so what was chosen on the skills page stays.
     const specialists = mode && { ...(t?.specialists ?? defaultSpecialists), mode };
     await save.mutate({ project: project.id, tracker: { ...tracker, evidence, ...(skills && { skills }), ...(specialists && { specialists }) } });
+    const allowed = evidence === "automatic" && publishes && gh.repository ? gh.repository : null;
+    if (allowed !== project.autoPublishes) await setAutoPublish({ project: project.id, repository: allowed });
     onDone?.();
   }
 
@@ -58,7 +63,8 @@ function TrackerFields({ project, onDone, suggested, accounts }: FormProps & {
     <form
       onSubmit={(e) => {
         e.preventDefault();
-        submit().catch(() => undefined); // the failure shows from save.error
+        setUnsaved(undefined);
+        submit().catch((error: unknown) => setUnsaved(error instanceof Error ? error.message : String(error)));
       }}
       className="flex flex-col gap-6"
     >
@@ -111,7 +117,16 @@ function TrackerFields({ project, onDone, suggested, accounts }: FormProps & {
               <option value="automatic">With every ticket</option>
             </select>
           </Field>
-          <p className="px-4 pb-3 text-xs text-muted-foreground">With every ticket: the implementer saves screenshots and a short report while it works. Capturing from the Evidence tab starts a separate Claude Code thread. In a private repository, Ting puts the report on the pull request when the ticket passes. Everything else waits for your approval.</p>
+          <p className="px-4 pb-3 text-xs text-muted-foreground">With every ticket: the implementer saves screenshots and a short report while it works. Capturing from the Evidence tab starts a separate Claude Code thread. Publishing waits for your approval.</p>
+          {evidence === "automatic" && (
+            <label className="flex cursor-pointer gap-2.5 px-4 pb-3.5 text-xs">
+              <input type="checkbox" className="mt-0.5 shrink-0" checked={publishes} onChange={e => setPublishes(e.target.checked)} />
+              <span className="flex flex-col gap-0.75">
+                <span className="font-medium">Publish without asking, if the repository is private</span>
+                <span className="leading-[17px] text-muted-foreground">Ting puts the report on the pull request when the ticket passes. Nobody checks it for private data first.</span>
+              </span>
+            </label>
+          )}
           <Field label="Repository" htmlFor={ids.repo} first>
             <input
               id={ids.repo}
@@ -217,9 +232,9 @@ function TrackerFields({ project, onDone, suggested, accounts }: FormProps & {
         </section>
       )}
 
-      {save.error ? (
+      {unsaved ? (
         <p role="alert" className="text-sm text-destructive">
-          {save.error.message}
+          {unsaved}
         </p>
       ) : null}
       <div className="flex justify-end gap-2">

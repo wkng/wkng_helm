@@ -25,6 +25,9 @@ export const evidenceView = z.object({
   })) }).optional(),
 });
 export type Evidence = z.infer<typeof evidenceView>;
+/** `repository`: where Ting may publish this project's reports without asking, while it is private. Null: nowhere. */
+export const autoPublish = z.object({ project: z.string().min(1).max(100), repository: z.string().min(1).max(200).nullable() }).strict();
+export type AutoPublish = z.infer<typeof autoPublish>;
 /** Without what is undefined, which bb refuses to send to the page. */
 export const sendable = <T extends object>(value: T) => Object.fromEntries(Object.entries(value).filter(([, v]) => v !== undefined)) as T;
 
