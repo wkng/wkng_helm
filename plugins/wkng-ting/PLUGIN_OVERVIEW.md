@@ -336,8 +336,8 @@ answering any ticket, or accepting the spec ends the pause. A final review waits
 
 ### A suggestion after the merge
 
-When reviews in a spec listed two or more bugs, one short thread compares them after the merge, with the reviewer's model. If the same
-kind of bug came up more than once, the spec suggests one check that would catch it. **Make it a ticket** creates a new spec with that
+After the merge, one short thread compares the bugs that reviews listed in the spec with each other and with up to 40 from earlier specs in the
+same project, with the reviewer's model. If a kind of bug from this spec came up more than once, the spec suggests one check that would catch it. **Make it a ticket** creates a new spec with that
 ticket, which waits for your approval. **No thanks** ends it. A spec never gets a second suggestion.
 
 ### What a ticket cost
@@ -353,6 +353,8 @@ ticket, which waits for your approval. **No thanks** ends it. A spec never gets 
 - **Escaped bugs:** proven bugs found after the ticket was Done. A final review saves the ones it finds. Save others with
   `bb wkng-ting escaped-bug --ticket N --source final-review|ci|user|spot-check|after-merge --severity serious|normal --proof "<text>"`.
   This does not change the ticket.
+- **Bugs in reviews**, only in the total: why each bug got as far as a review. `unclear-ticket`, `missed-case`, `broke-existing`, `access-data` or
+  `failed-check`, and `unknown` for reviews from before Ting asked. A bug that a later review repeats counts again.
 - **False alarms:** findings that the implementer called wrong, with a reason, and the next review agreed about.
 - **Corrections:** how often you sent the ticket back with **Request changes** or **Fix these**. Unknown for tickets that were Done before Ting counted them.
 
@@ -519,6 +521,10 @@ Ting never merges a PR or pushes to `main` or `master`. It discards a review if 
 changes files. Infrastructure code under `infra/`, Terraform configuration and environment
 variable definitions follow the normal ticket review process. Ting rejects paths containing
 `.tfstate` (case-insensitive), including backups and files removed by a later commit.
+
+Each ticket's part of a pull request starts with **To know**: decisions made without you, what was not tested for real, known gaps, and every
+changed file with check settings, such as lint, TypeScript or CI. Ting finds those files by name itself. A part that the builder left out says
+"not reported". Builders may not loosen a check, and a review fails one that did, unless the ticket asks for it. That rule is an instruction. The list is not.
 
 ## Deployment approval
 

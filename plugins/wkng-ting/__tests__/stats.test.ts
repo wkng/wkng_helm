@@ -373,6 +373,14 @@ test("a finding is a false alarm only when the next review agrees that it is wro
   assert.equal((await f.stats()).tickets[0]!.falseAlarms, null);
 });
 
+test("bugs in reviews are counted by kind, without the ones that were no bugs", async t => {
+  const f = setup(t);
+  const [id] = await f.spec("Total") as [number];
+  const findings = "## Bugs\n1. [missed-case] a.ts:1 empty list\n2. **[access-data]** b.ts:2 other company\n3. [missed-case] c.ts:3 no bug\n4. d.ts:4 no kind\n\n## Notes\nNone.";
+  f.save(id, { implementer: implementer("thr_i"), rounds: [round(1, "thr_r1", 1, { pass: false, findings, bugs: 4, answers: [{ bug: 3, wrong: true, reason: "Checked.", agreed: true }] })] });
+  assert.deepEqual((await f.stats()).total.bugKinds, { "missed-case": 1, "access-data": 1, unknown: 1 });
+});
+
 test("threads from before Ting kept track of them are found by their titles, final reviewers too", async t => {
   const f = setup(t);
   const [id] = await f.spec("Total") as [number];

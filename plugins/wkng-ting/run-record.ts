@@ -139,6 +139,15 @@ export function bugsIn(findings: string | null) {
   return bugSection(findings)?.match(/^\d+[.)][ \t]/gm)?.length ?? null;
 }
 
+/** Why a bug got as far as a review. The reviewer starts each bug with one of these in square brackets. */
+export const bugKinds = ["unclear-ticket", "missed-case", "broke-existing", "access-data", "failed-check"] as const;
+export type BugKind = typeof bugKinds[number];
+const KIND = new RegExp(`\\[(${bugKinds.join("|")})\\]`, "i");
+/** Null when its first line names none, as in reviews from before Ting asked for it. */
+export function bugKind(text: string): BugKind | null {
+  return (KIND.exec(text.split("\n")[0]!)?.[1]?.toLowerCase() as BugKind | undefined) ?? null;
+}
+
 /** The bugs a review lists, each with its number in that list. */
 export function bugList(section: string) {
   return section.split(/^(?=\d+[.)][ \t])/m).flatMap(text => {
