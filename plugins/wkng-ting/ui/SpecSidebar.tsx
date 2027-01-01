@@ -61,7 +61,7 @@ export function SpecSidebar({ subPath }: PluginNavPanelProps) {
           <path d="M3.5 4.75L6 7.25l2.5-2.5" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" />
         </svg>
       </div>
-      {project && (
+      {project ? (
         <button
           type="button"
           aria-label="Project settings"
@@ -78,17 +78,17 @@ export function SpecSidebar({ subPath }: PluginNavPanelProps) {
         >
           <SlidersGlyph />
         </button>
-      )}
+      ) : null}
       </div>
-      {error && <p className="px-3 text-xs text-destructive">{error.message}</p>}
-      {project && !route.settings && (
+      {error ? <p className="px-3 text-xs text-destructive">{error.message}</p> : null}
+      {project && !route.settings ? (
         <Fragment key={project.id + (shared ? ":shared" : ":tracker")}>
-          {project.tracker && project.tracker.kind !== "ting" && (
+          {project.tracker && project.tracker.kind !== "ting" ? (
             <button className="rounded-md border border-border px-3 py-2 text-xs hover:bg-accent"
               onClick={() => navigate.toPluginPanel(PANEL_PATH, { subPath: project.id + (!shared ? "/~backlog" : project.tracker?.kind === "local" ? "/~legacy" : "") })}>
               {!shared ? "Shared Ting backlog" : project.tracker.kind === "github" ? "GitHub Issues" : "Legacy markdown board"}
             </button>
-          )}
+          ) : null}
           {shared ? <>
             <SpecList project={project.id} selected={subPath.split("/")[2] ? "S-" + subPath.split("/")[2] : null} shared={projects ?? []} />
             <NewIdea project={project.id} shared />
@@ -99,7 +99,7 @@ export function SpecSidebar({ subPath }: PluginNavPanelProps) {
             </>
           )}
         </Fragment>
-      )}
+      ) : null}
     </TingRoot>
   );
 }
@@ -114,7 +114,7 @@ function ProjectList({ projects, error }: Pick<ReturnType<typeof useProject>, "p
   return (
     <TingRoot className="flex h-full flex-col gap-2 bg-sidebar px-3 py-4 text-sidebar-foreground">
       <h2 className="px-3 text-[13px] leading-4 font-medium text-muted-foreground">Projects</h2>
-      {error && <p role="alert" className="px-3 text-xs text-destructive">{error.message}</p>}
+      {error ? <p role="alert" className="px-3 text-xs text-destructive">{error.message}</p> : null}
       <nav aria-label="Projects" className="flex min-h-0 flex-col gap-1 overflow-y-auto">
         {projects?.map(p => {
           const { name, subPath } = target(p);
@@ -162,8 +162,8 @@ function NewIdea({ project, shared }: { project: string; shared?: boolean }) {
         <label htmlFor={inputId} className="px-0.5 text-[10.5px] leading-3.5 font-semibold tracking-[0.09em] text-muted-foreground uppercase">
           New idea
         </label>
-        {shared && <button type="button" className="text-xs text-muted-foreground hover:text-foreground"
-          onClick={() => navigate.toPluginPanel(PANEL_PATH, { subPath: sharedPath(project, "new") })}>New spec</button>}
+        {shared ? <button type="button" className="text-xs text-muted-foreground hover:text-foreground"
+          onClick={() => navigate.toPluginPanel(PANEL_PATH, { subPath: sharedPath(project, "new") })}>New spec</button> : null}
       </div>
       <div className="flex flex-col rounded-[12px] border border-border bg-popover [box-shadow:var(--ting-card-shadow,none)] focus-within:border-[var(--ting-accent-border,var(--ring))] focus-within:[box-shadow:0_0_0_3px_#ab9ff214,var(--ting-card-shadow,none)]">
         <textarea
@@ -188,12 +188,12 @@ function NewIdea({ project, shared }: { project: string; shared?: boolean }) {
         />
         <div className="flex items-center gap-1.5 py-1.5 pr-1.5 pl-2">
           <DocsToggle withDocs={withDocs} onChange={setWithDocs} />
-          {shared && <select aria-label="Pull request strategy" value={stacked ? "stacked" : "single"}
+          {shared ? <select aria-label="Pull request strategy" value={stacked ? "stacked" : "single"}
             className="min-w-0 bg-transparent text-xs text-muted-foreground" disabled={start.isPending}
             onChange={event => setStacked(event.target.value === "stacked")}>
             <option value="single">Single PR</option>
             <option value="stacked">Spec PR + ticket PRs</option>
-          </select>}
+          </select> : null}
           <span className="flex-1" />
           <button
             type="submit"
@@ -221,11 +221,11 @@ function NewIdea({ project, shared }: { project: string; shared?: boolean }) {
           </button>
         </div>
       </div>
-      {start.error && (
+      {start.error ? (
         <p role="alert" className="rounded-[9px] border border-destructive/20 bg-destructive/7 px-2.5 py-2 text-[11.5px] leading-4 text-destructive">
           Couldn't start the thread: {start.error.message}
         </p>
-      )}
+      ) : null}
     </form>
   );
 }
@@ -272,10 +272,10 @@ function SpecList({ project, selected, shared }: { shared?: PluginRpcResult<type
 
   return (
     <>
-      {shared && <label className="flex items-center gap-2 text-xs text-muted-foreground">
+      {shared ? <label className="flex items-center gap-2 text-xs text-muted-foreground">
         <input type="checkbox" checked={allProjects} onChange={e => setAllProjects(e.target.checked)} />
         All projects
-      </label>}
+      </label> : null}
       <label className="flex items-center gap-2 rounded-md border border-border bg-popover py-2 pr-2.5 pl-3 [box-shadow:var(--ting-control-shadow,none)] focus-within:border-ring">
         <SearchGlyph />
         <span className="sr-only">Search specs and tickets</span>
@@ -315,11 +315,11 @@ function SpecList({ project, selected, shared }: { shared?: PluginRpcResult<type
             <DraftList drafts={drafts.data} error={drafts.error} />
           ) : (
             <>
-              {isLoading && <SpecSkeleton />}
-              {error && <p className="px-3 text-xs text-destructive">{error.message}</p>}
-              {data && byTab[tab].length === 0 && (
+              {isLoading ? <SpecSkeleton /> : null}
+              {error ? <p className="px-3 text-xs text-destructive">{error.message}</p> : null}
+              {data && byTab[tab].length === 0 ? (
                 <p className="px-3 text-xs text-muted-foreground">{tab === "active" ? `No open specs in ${data.source}.` : tab === "drafts" ? "No specs without tickets." : "No finished specs."}</p>
-              )}
+              ) : null}
               <nav aria-label="Specs" className="-mx-0.5 flex min-h-0 flex-col gap-1 overflow-y-auto px-0.5">
                 {byTab[tab].map((s) => (
                   <SpecRow key={s.id} spec={s} number={shared ? s.id : null} doneWord={doneWord} current={selected === s.id} onOpen={() => open(s.id, null)} />
@@ -367,8 +367,8 @@ function SearchResults({
   const data = plans ? searchPlans(plans, query) : read.data;
   return (
     <>
-      {isLoading && <p className="px-3 text-xs text-muted-foreground">Searching…</p>}
-      {error && <p className="px-3 text-xs text-destructive">{error.message}</p>}
+      {isLoading ? <p className="px-3 text-xs text-muted-foreground">Searching…</p> : null}
+      {error ? <p className="px-3 text-xs text-destructive">{error.message}</p> : null}
       {data?.length === 0 && <p className="px-3 text-xs text-muted-foreground">Nothing matches “{query}”.</p>}
       <nav aria-label="Search results" className="-mx-0.5 flex min-h-0 flex-col gap-1 overflow-y-auto px-0.5">
         {data?.map((hit) => (
@@ -381,7 +381,7 @@ function SearchResults({
               <span className="shrink-0 font-mono text-[11px] text-muted-foreground">{hit.kind === "spec" && !plans ? "spec" : hit.label}</span>
               <span className="truncate text-[13px] font-medium">{hit.title}</span>
             </span>
-            {hit.spec && <span className="truncate text-[11px] text-muted-foreground">in {hit.spec.title}</span>}
+            {hit.spec ? <span className="truncate text-[11px] text-muted-foreground">in {hit.spec.title}</span> : null}
           </button>
         ))}
       </nav>
@@ -398,7 +398,7 @@ function DraftList({ drafts, error }: { drafts: DraftItem[] | undefined; error: 
   const navigate = useBbNavigate();
   return (
     <>
-      {error && <p className="px-3 text-xs text-destructive">{error.message}</p>}
+      {error ? <p className="px-3 text-xs text-destructive">{error.message}</p> : null}
       {drafts?.length === 0 && <p className="px-3 text-xs text-muted-foreground">No ideas being grilled. Start one with New idea.</p>}
       <nav aria-label="Drafts" className="-mx-0.5 flex min-h-0 flex-col gap-1 overflow-y-auto px-0.5">
         {drafts?.map((d) => (
@@ -440,7 +440,7 @@ function SpecRow({ spec: s, number, doneWord, current, onOpen }: { spec: Spec; n
     >
       <span className="flex items-baseline justify-between gap-2">
         <span className={cn("truncate text-[13px]", current ? "font-semibold" : "font-medium")}>{s.title}</span>
-        {flag && <span className={cn("shrink-0 text-[11px]", flag.tone)}>{flag.text}</span>}
+        {flag ? <span className={cn("shrink-0 text-[11px]", flag.tone)}>{flag.text}</span> : null}
       </span>
       <ProgressBar
         total={s.total}
@@ -453,7 +453,7 @@ function SpecRow({ spec: s, number, doneWord, current, onOpen }: { spec: Spec; n
         ]}
       />
       <span className="text-[11px] text-muted-foreground">
-        {number && `${number} · `}
+        {number ? `${number} · ` : null}
         {s.total === 0
           ? "Spec written · make tickets"
           : `${s.completed} / ${s.total} ${doneWord}${s.running ? ` · ${s.running} running` : ""}`}

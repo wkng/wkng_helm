@@ -13,7 +13,7 @@ const MAX_TRIES = 3;
 export type FoundBug = { ticket: number | null; text: string };
 
 /** What the comparison found, or null when no kind of bug came up twice, none of them is new or the answer is not valid. The first `own` bugs are the spec's. */
-export function parseSuggestion(output: string, own: number, bugs: number): { bugs: number[]; what: string; title: string; body: string } | null {
+function parseSuggestion(output: string, own: number, bugs: number): { bugs: number[]; what: string; title: string; body: string } | null {
   const line = (name: string) => new RegExp(`^${name}:[ \\t]*(.+)$`, "m").exec(output)?.[1]!.trim();
   const same = [...new Set([...(line("SAME") ?? "").matchAll(/\bB(\d+)\b/g)].map(m => Number(m[1])))];
   const what = line("WHAT"), title = line("TITLE"), body = /^TICKET:[ \t]*\n([\s\S]+)/m.exec(output)?.[1]!.trim();

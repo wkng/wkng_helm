@@ -10,7 +10,7 @@ export const MAX_REVIEW_ROUNDS = 5;
 export const lookLine = z.object({ path: z.string(), line: z.number(), note: z.string() });
 export type LookLine = z.infer<typeof lookLine>;
 
-export const runRound = z.object({
+const runRound = z.object({
   round: z.number(),
   threadId: z.string(),
   startedAt: z.string(),
@@ -47,7 +47,7 @@ export function interfaceReview(rounds: RunRecord["rounds"]) {
   return found && { round: found.round, findings: found.findings ?? "" };
 }
 
-export const runOutcome = z.discriminatedUnion("kind", [
+const runOutcome = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("pass"), pr: z.number() }),
   z.object({ kind: z.literal("fail"), reason: z.string() }),
   z.object({ kind: z.literal("changes"), updated: z.boolean(), /** Why Ting stopped before the last round. */ reason: z.string().optional(),
@@ -58,7 +58,7 @@ export const runOutcome = z.discriminatedUnion("kind", [
 ]);
 
 /** What the implementer is doing now (design B6 "Latest from the implementer"), folded from its thread's events. */
-export const implementerLatest = z.object({
+const implementerLatest = z.object({
   /** The last thread event folded in. */
   seq: z.number(),
   /** Finished step lines, oldest first, at most LATEST_LINES. */
@@ -318,7 +318,7 @@ function summaryCount(output: string, word: "pass" | "fail"): number | null {
  * How a finished test command went: its summary line's counts, else its pass and fail lines.
  * The exit code is the runner's only without a pipe; a piped run is judged by its output alone.
  */
-export function testOutcome(command: string, output: string, exitCode: number): TestOutcome {
+function testOutcome(command: string, output: string, exitCode: number): TestOutcome {
   const lines = output.split("\n");
   return judge(command, summaryCount(output, "pass") ?? countPassed(lines), summaryCount(output, "fail") ?? countFailed(lines), exitCode);
 }

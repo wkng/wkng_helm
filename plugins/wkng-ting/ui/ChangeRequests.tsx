@@ -100,12 +100,12 @@ export function GithubComments({ spec, github: { pull, shown, comments, error, c
                     : <span>{shown.tickets.length ? "left out" : "no ticket can take it now"}</span>}
                 </p>
               </div>
-              {c.trusted && shown.tickets.length > 0 && (
+              {c.trusted && shown.tickets.length > 0 ? (
                 <button type="button" onClick={() => choose(c.key, to === null ? own.ticket ?? own.waitsFor : null)}
                   className={cn("shrink-0 rounded-sm text-[13px] leading-4.5 font-medium hover:underline", focus)}>
                   {to === null ? "Include" : "Leave out"}<span className="sr-only"> “{c.text.slice(0, 60)}”</span>
                 </button>
-              )}
+              ) : null}
             </li>;
           })}
         </ul>

@@ -88,7 +88,7 @@ function Step({ name, spec, now, tickets, drag, refusal, press, open }: {
       <h2 className="flex items-center gap-2 pb-1.5 text-[14px] leading-5">
         <StateIcon name={name} /><span className="font-semibold">{name}</span> <span className={secondary}>{tickets.length}</span>
       </h2>
-      {zone && <div className={cn("flex h-19.5 items-center justify-center rounded-lg border border-dashed border-[var(--ting-accent,var(--ring))] bg-[var(--ting-accent-surface,transparent)] px-4 text-center text-[13px] leading-4.5", accentText)}>{zone}</div>}
+      {zone ? <div className={cn("flex h-19.5 items-center justify-center rounded-lg border border-dashed border-[var(--ting-accent,var(--ring))] bg-[var(--ting-accent-surface,transparent)] px-4 text-center text-[13px] leading-4.5", accentText)}>{zone}</div> : null}
       {tickets.length > 0 && <ul className="flex flex-col gap-2.5">
         {tickets.map(t => <Card key={t.id} spec={spec} t={t} now={now} drag={drag?.ticket.id === t.id ? drag : null} refusal={refusal?.ticket === t.id ? refusal : null}
           press={e => press(e, t)} open={() => open(`T-${t.id}`)} />)}
@@ -108,12 +108,12 @@ function Card({ spec, t, now, drag, refusal, press, open }: { spec: Spec; t: Tic
           drag && "cursor-grabbing border-[var(--ting-accent,var(--ring))] bg-[var(--ting-control-active,var(--secondary))] shadow-[0_12px_32px_#00000080] hover:bg-[var(--ting-control-active,var(--secondary))]")}>
         <span className="text-[14px] leading-5 font-medium wrap-anywhere">{t.title}</span>
         <span className={cn("line-clamp-4 text-[13px] leading-4.5 wrap-anywhere", secondary)}>
-          <span className="whitespace-nowrap">T-{t.id}</span>{line && <>
-            {" · "}<span className={toneText[line.tone]}>{t.state.mark === "needs you" && !drag && <span className="sr-only">Needs you: </span>}{line.text}</span>
-          </>}
+          <span className="whitespace-nowrap">T-{t.id}</span>{line ? <>
+            {" · "}<span className={toneText[line.tone]}>{t.state.mark === "needs you" && !drag ? <span className="sr-only">Needs you: </span> : null}{line.text}</span>
+          </> : null}
         </span>
       </button>
-      {refusal?.thread && <button type="button" onClick={() => navigate.toThread(refusal.thread!)} className={cn("self-start rounded-sm px-4 text-[13px] leading-4.5 font-medium hover:underline", focus)}>Open thread</button>}
+      {refusal?.thread ? <button type="button" onClick={() => navigate.toThread(refusal.thread!)} className={cn("self-start rounded-sm px-4 text-[13px] leading-4.5 font-medium hover:underline", focus)}>Open thread</button> : null}
     </li>
   );
 }
@@ -129,9 +129,9 @@ export function PhoneSteps({ spec, now, open }: { spec: Spec; now: Date; open(id
             <button type="button" onClick={() => open(`T-${t.id}`)} className={cn("flex w-full items-center gap-3 border-t border-border-hairline py-[11px] text-left hover:bg-accent/50", focusInside)}>
               <span className="flex min-w-0 flex-1 flex-col gap-0.5">
                 <span className="text-[15px] leading-5.5 font-medium wrap-anywhere">{t.title}</span>
-                {line && <span className={cn("line-clamp-4 text-[13px] leading-4.5 wrap-anywhere", toneText[line.tone])}>
+                {line ? <span className={cn("line-clamp-4 text-[13px] leading-4.5 wrap-anywhere", toneText[line.tone])}>
                   {t.state.mark === "needs you" && <span className="sr-only">Needs you: </span>}{withoutNumbers(line.text)}
-                </span>}
+                </span> : null}
               </span>
               <Glyph d={chevronRight} />
             </button>
@@ -156,7 +156,7 @@ function PhoneStep({ name, count, folded, children }: { name: Column; count: num
           </button>
         ) : <span className={line}>{title}</span>}
       </h2>
-      {unfolded && <ul>{children}</ul>}
+      {unfolded ? <ul>{children}</ul> : null}
     </section>
   );
 }

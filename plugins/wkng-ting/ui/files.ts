@@ -17,7 +17,7 @@ export function kindOf(path: string): Kind {
 export const dirOf = (path: string) => path.slice(0, path.lastIndexOf("/") + 1);
 export const nameOf = (path: string) => path.slice(path.lastIndexOf("/") + 1);
 
-export const SECTION_TITLE: Record<Kind, string> = { source: "Source", tests: "Tests", generated: "Generated" };
+const SECTION_TITLE: Record<Kind, string> = { source: "Source", tests: "Tests", generated: "Generated" };
 
 /** The changed file a reviewer's Where to look line names: its path from the repo root, else the one file ending in it. */
 export function lookTarget(paths: readonly string[], named: string): string | null {

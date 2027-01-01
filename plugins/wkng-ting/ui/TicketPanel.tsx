@@ -66,8 +66,8 @@ export function TicketPanel({
             {label}
             {tab === "code" ? (
               <>
-                {pr && ` · PR #${pr.number}`}
-                {code?.source && ` · ${code.files.length}${code.truncated ? "+" : ""} ${code.files.length === 1 && !code.truncated ? "file" : "files"}`}
+                {pr ? ` · PR #${pr.number}` : null}
+                {code?.source ? ` · ${code.files.length}${code.truncated ? "+" : ""} ${code.files.length === 1 && !code.truncated ? "file" : "files"}` : null}
                 {" · "}
                 <button onClick={() => onTab("details")} className="hover:text-foreground hover:underline">
                   ← back to {specLabel}
@@ -78,11 +78,11 @@ export function TicketPanel({
             )}
           </span>
           <span className="flex-1" />
-          {data && status && (
+          {data && status ? (
             <Chip icon={<StatusIcon status={status === "Approved" ? "done" : findings ? "triage" : data.status} className="size-3" />} className="first-letter:uppercase">
               {status}
             </Chip>
-          )}
+          ) : null}
           {labels.map((l) => (
             <Chip key={l} className="font-mono text-[11px] font-normal">
               {l}
@@ -108,9 +108,9 @@ export function TicketPanel({
         />
       </div>
 
-      {isLoading && <p className="px-5 py-4 text-sm text-muted-foreground">Loading…</p>}
-      {error && <p className="px-5 py-4 text-sm text-destructive">{error.message}</p>}
-      {data &&
+      {isLoading ? <p className="px-5 py-4 text-sm text-muted-foreground">Loading…</p> : null}
+      {error ? <p className="px-5 py-4 text-sm text-destructive">{error.message}</p> : null}
+      {data ?
         (tab === "code" ? (
           <CodeView input={input} canSplit={canPlan(data)} />
         ) : tab === "review" ? (
@@ -121,7 +121,7 @@ export function TicketPanel({
           <RunTab input={input} canImplement={canImplement && data.status === "ready"} tracker={data.location.kind} effort={null} reviewEffort={null} />
         ) : (
           <Details data={data} input={input} canImplement={canImplement && data.status === "ready" && !isActive(run)} onOpen={onOpen} onOpenSpec={onOpenSpec} />
-        ))}
+        )) : null}
     </aside>
   );
 }
@@ -155,20 +155,20 @@ function Details({
           )
         ) : (
           <>
-            {sections.whatToBuild && (
+            {sections.whatToBuild ? (
               <section className="flex flex-col gap-2.5">
                 <SectionLabel>What to build</SectionLabel>
                 <Markdown content={sections.whatToBuild} className={prose} />
               </section>
-            )}
+            ) : null}
             {sections.criteria.length > 0 && <Criteria criteria={sections.criteria} />}
-            {sections.rest && <Markdown content={sections.rest} className={prose} />}
+            {sections.rest ? <Markdown content={sections.rest} className={prose} /> : null}
           </>
         )}
         <section className="flex flex-col gap-2.5">
           <SectionLabel>Links</SectionLabel>
           <Card label="Links">
-            {data.parent && (
+            {data.parent ? (
               <Link label="Spec">
                 <button onClick={() => onOpenSpec(data.parent!.id)} className="flex min-w-0 flex-1 items-center gap-3 text-left hover:underline">
                   <span className="min-w-0 flex-1 truncate text-[13px] text-foreground/85">
@@ -179,29 +179,29 @@ function Details({
                   <ChevronRight />
                 </button>
               </Link>
-            )}
+            ) : null}
             <Link label="Blocks" divider={data.parent !== null}>
               <Refs refs={data.blocking} onOpen={onOpen} />
             </Link>
             <Link label="Waits on" divider>
               <Refs refs={data.blockedBy} onOpen={onOpen} />
             </Link>
-            {data.pr && (
+            {data.pr ? (
               <Link label="PR" divider>
                 <UrlLink href={data.pr.url} className="text-[13px] text-foreground/85 hover:underline">
                   #{data.pr.number} · {data.pr.state}
                 </UrlLink>
               </Link>
-            )}
+            ) : null}
           </Card>
         </section>
         {data.history.length > 0 && <History entries={data.history} />}
       </div>
       <div className="flex flex-wrap items-center gap-2 border-t border-border px-5 py-4">
-        {canImplement && <ImplementButton input={input} />}
-        {data.canTriage && <TicketPlanningButton method="triageTicket" input={input} />}
-        {canPlan(data) && <TicketPlanningButton method="grillTicket" input={input} />}
-        {data.specThreadId && <TicketPlanningButton method="splitTicket" input={input} />}
+        {canImplement ? <ImplementButton input={input} /> : null}
+        {data.canTriage ? <TicketPlanningButton method="triageTicket" input={input} /> : null}
+        {canPlan(data) ? <TicketPlanningButton method="grillTicket" input={input} /> : null}
+        {data.specThreadId ? <TicketPlanningButton method="splitTicket" input={input} /> : null}
         <span className="flex-1" />
         <LocationButton location={data.location} className="border-transparent bg-transparent px-2.5 text-muted-foreground shadow-none [box-shadow:none]" />
       </div>
@@ -231,11 +231,11 @@ function Criteria({ criteria }: { criteria: Criterion[] }) {
                   c.done ? "border-success bg-success text-background" : "border-subtle-foreground",
                 )}
               >
-                {c.done && (
+                {c.done ? (
                   <svg width="9" height="9" viewBox="0 0 10 10" aria-hidden>
                     <path d="M2 5.2l2 2 4-4.4" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
                   </svg>
-                )}
+                ) : null}
               </span>
               <span className={cn("min-w-0 text-[13.5px] leading-4", c.done ? "text-muted-foreground" : "text-foreground/85")}>{c.text}</span>
             </li>

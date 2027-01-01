@@ -158,17 +158,17 @@ export function LimitCard({ hostId, open, provider, windows, limits, notice, now
       return <div key={index} className="wp-limit" data-pressure={pressure(w.usedPercent)}>
         <Row label={w.action ?? w.label} value={used + "%" + (w.action ? ` used · ${Math.max(0, 100 - used)}% left` : "")} />
         <Meter filled={dots(w.usedPercent, 80)} columns={80} />
-        {w.cost && <Row label="Spend" value={budget(w.cost)} />}
+        {w.cost ? <Row label="Spend" value={budget(w.cost)} /> : null}
         {info ? <BalanceRow window={w} index={index} info={info} balance={balance} hover={setHovered} focus={setFocused} busy={pending || loading}
           choose={credit => { clearPreview(); setSelected(credit); }} /> :
           <div className="wp-muted">{w.reset?.detail ?? "Reset time unavailable"}</div>}
       </div>;
     })}
-    {fallback && <div className="wp-compact wp-fallback">
+    {fallback ? <div className="wp-compact wp-fallback">
       <span>{balance ? balance.count + " account reset" + (balance.count === 1 ? "" : "s") : "Balance unavailable"}</span>
       <UrlLink href="https://chatgpt.com/codex/settings/usage">Reset options</UrlLink>
-    </div>}
-    {(limits || refresh) && <footer className="wp-compact wp-check" data-resets={provider.resets}>
+    </div> : null}
+    {(limits || refresh) ? <footer className="wp-compact wp-check" data-resets={provider.resets}>
       <span role="status" className="wp-preview">
         <span aria-hidden={!!preview}>{message || (limits && "Checked " + (age > 0 ? age + "m ago" : "just now"))}</span>
         {rows.map((row, i) => row && <span key={i} aria-hidden={preview?.index !== i}>
@@ -179,11 +179,11 @@ export function LimitCard({ hostId, open, provider, windows, limits, notice, now
           </span>
         </span>)}
       </span>
-      {refresh && <button type="button" disabled={pending || loading} data-busy={pending || loading} onClick={update} aria-label="Refresh limits" title="Refresh limits">
+      {refresh ? <button type="button" disabled={pending || loading} data-busy={pending || loading} onClick={update} aria-label="Refresh limits" title="Refresh limits">
         <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round">
           <path d="M13.5 7A5.6 5.6 0 1 0 12.6 11M13.5 2.8V7H9.4"/>
         </svg>
-      </button>}
-    </footer>}
+      </button> : null}
+    </footer> : null}
   </>;
 }

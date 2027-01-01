@@ -30,11 +30,11 @@ export function SpecTab({ spec, source, input, onOpenTicket }: { spec: SpecData;
           )
         ) : (
           <>
-            {sections.problem && <Section title="Problem">{sections.problem}</Section>}
-            {sections.solution && <Section title="Solution">{sections.solution}</Section>}
+            {sections.problem ? <Section title="Problem">{sections.problem}</Section> : null}
+            {sections.solution ? <Section title="Solution">{sections.solution}</Section> : null}
             {sections.stories.length > 0 && <Stories stories={sections.stories} tickets={spec.tickets} onOpen={onOpenTicket} />}
-            {sections.outOfScope && <Section title="Out of scope">{sections.outOfScope}</Section>}
-            {sections.rest && <Markdown content={sections.rest} className={prose} />}
+            {sections.outOfScope ? <Section title="Out of scope">{sections.outOfScope}</Section> : null}
+            {sections.rest ? <Markdown content={sections.rest} className={prose} /> : null}
           </>
         )}
       </div>
@@ -107,15 +107,15 @@ function SideCard({ spec, source, input }: { spec: SpecData; source: string | nu
             {where}
           </span>
         </SideRow>
-        {log && (
+        {log ? (
           <SideRow label="Grilling" divider>
             <button onClick={() => navigate.toThread(log.threadId)} className="hover:underline">
               {log.entries.length} {log.entries.length === 1 ? "question" : "questions"}
             </button>
           </SideRow>
-        )}
+        ) : null}
       </Card>
-      {stale > 0 && spec.editedAt && (
+      {stale > 0 && spec.editedAt ? (
         <div role="status" className="flex gap-2.5 rounded-xl border border-warning/25 bg-warning/[0.07] px-3.5 py-3">
           <WarningGlyph />
           <div className="flex flex-col gap-0.5">
@@ -125,10 +125,10 @@ function SideCard({ spec, source, input }: { spec: SpecData; source: string | nu
             </span>
           </div>
         </div>
-      )}
+      ) : null}
       <div className="flex flex-wrap items-center gap-2">
-        {canPlan(spec) && <DocsToggle withDocs={withDocs} onChange={setWithDocs} />}
-        {canPlan(spec) && (
+        {canPlan(spec) ? <DocsToggle withDocs={withDocs} onChange={setWithDocs} /> : null}
+        {canPlan(spec) ? (
           <Button
             variant="secondary"
             className="h-8.5 flex-1 justify-center text-[12.5px] font-medium"
@@ -143,14 +143,14 @@ function SideCard({ spec, source, input }: { spec: SpecData; source: string | nu
             <RegrillGlyph />
             Grill again
           </Button>
-        )}
+        ) : null}
         <LocationButton location={spec.location} className="h-8.5 flex-1 justify-center text-[12.5px] font-medium" />
       </div>
-      {grill.error && (
+      {grill.error ? (
         <p role="alert" className="text-xs text-destructive">
           {grill.error.message}
         </p>
-      )}
+      ) : null}
     </aside>
   );
 }

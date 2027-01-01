@@ -204,7 +204,7 @@ export const migrations = [
 ];
 
 /** Holds only for this commit and base branch. */
-export const pullChecks = z.object({
+const pullChecks = z.object({
   head: z.string(), target: z.string(),
   /** The PR's own branch. */
   branch: z.string(),
@@ -218,7 +218,7 @@ export const pullChecks = z.object({
 });
 export type PullChecks = z.infer<typeof pullChecks>;
 /** What someone wrote on GitHub. It is untrusted, so it only reaches an agent once the user has chosen it. */
-export const githubComment = z.object({
+const githubComment = z.object({
   /** Changes with the text, so that the user never chooses a text they have not seen. */
   key: z.string(),
   author: z.string(), text: z.string(), path: z.string().nullable(), line: z.number().nullable(),
@@ -254,7 +254,7 @@ type FollowUp = z.infer<typeof followUp>;
 const noFollowUp: FollowUp = { fix: null, told: null, announced: null, toldReviews: [], handledReviews: [] };
 
 /** A spec's run as it is stored. `ask`: the user chose one ticket. `remaining`: tickets it has yet to start. */
-export const savedRun = z.object({
+const savedRun = z.object({
   limit: z.number(), ask: z.boolean(), remaining: z.array(id), started: z.array(id),
   paused: z.boolean(), halted: z.enum(["user", "blocked"]).nullable(), message: z.string(),
   /** Missing in a run that was saved before Ting kept it. */
@@ -268,7 +268,7 @@ export type SavedRun = z.infer<typeof savedRun>;
 /** Commits by `reviewKey`. */
 const commits = z.record(z.string(), z.string());
 /** The final review of a spec. `findings` is a review that found problems or missing parts. */
-export const finalReview = z.object({
+const finalReview = z.object({
   status: z.enum(["running", "passed", "findings", "stopped"]),
   /** Reviews in a row without a pass. */
   failed: z.number(),
@@ -290,7 +290,7 @@ export const finalReview = z.object({
 });
 export type FinalReview = z.infer<typeof finalReview>;
 /** `asking`: a thread compares the bugs. `closed`: there is nothing to suggest, or the user has answered. */
-export const suggestion = z.discriminatedUnion("status", [
+const suggestion = z.discriminatedUnion("status", [
   z.object({ status: z.literal("asking"), thread: z.string() }),
   z.object({ status: z.literal("open"), /** How often reviews found it. */ times: z.number(), what: z.string(), title: z.string(), body: z.string(), project: z.string().nullable() }),
   z.object({ status: z.literal("closed") }),
@@ -362,7 +362,7 @@ export function dependencyReady(current: Pick<StoredTicket, "project"> & Pick<Pl
 }
 
 /** The PRs that ship a spec, one or more per repository. A ticket's own PR into the spec PR is not one of them. */
-export function specPulls(plan: StoredSpec & { pulls: SpecPull[]; tickets: StoredTicket[] }) {
+function specPulls(plan: StoredSpec & { pulls: SpecPull[]; tickets: StoredTicket[] }) {
   const found = new Map<string, { url: string; repository: string; number: number; project: string | null; state: "open" | "merged" | "closed" }>();
   function add(url: string, project: string | null, note?: string | null) {
     const [, repository, number] = /github\.com\/([^/]+\/[^/]+)\/pull\/(\d+)/.exec(url) ?? [];

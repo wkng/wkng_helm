@@ -105,10 +105,10 @@ export const DiffSection = memo(function DiffSection({
           className={cn("min-w-0 flex-1 truncate font-mono", viewed && "opacity-60")}
           title={file.previousPath ? `${file.previousPath} → ${file.path}` : file.path}
         >
-          {file.previousPath && (
+          {file.previousPath ? (
             <span className="text-muted-foreground">{file.previousPath}</span>
-          )}
-          {file.previousPath && <span className="text-muted-foreground"> → </span>}
+          ) : null}
+          {file.previousPath ? <span className="text-muted-foreground"> → </span> : null}
           <SplitPath path={file.path} />
         </span>
         <FileActions environmentId={environmentId} file={file} />
@@ -160,7 +160,7 @@ function SectionBody({
       return (
         <div data-rendered="" style={{ contentVisibility: "auto", containIntrinsicSize: `auto ${estimateHeight(file)}px` }}>
           <Diff patch={read.patch.patch} path={file.path} view={view} />
-          {read.patch.truncated && <Notice>Patch truncated by bb's Git plugin.</Notice>}
+          {read.patch.truncated ? <Notice>Patch truncated by bb's Git plugin.</Notice> : null}
         </div>
       );
     case "unavailable":
@@ -212,7 +212,7 @@ function FileActions({ environmentId, file }: { environmentId: string; file: Cha
           );
         }}
       />
-      {canOpen && (
+      {canOpen ? (
         <HeaderIconButton
           label={`Open ${file.path} in editor`}
           icon="ExternalLink"
@@ -223,7 +223,7 @@ function FileActions({ environmentId, file }: { environmentId: string; file: Cha
             }
           }}
         />
-      )}
+      ) : null}
     </span>
   );
 }

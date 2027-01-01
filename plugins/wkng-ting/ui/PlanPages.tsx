@@ -20,7 +20,7 @@ function TicketRow({ spec, t, note, open }: { spec: Spec; t: Ticket; note: strin
       <button type="button" onClick={() => open(`T-${t.id}`)} className={cn("flex min-h-12 w-full items-center gap-3 border-t border-border-hairline py-1 text-left hover:bg-accent/50", focusInside)}>
         <span className={cn("w-5 shrink-0 text-[13px] leading-4.5", secondary)}>{spec.tickets.indexOf(t) + 1}</span>
         <span className="min-w-0 flex-1 text-[14px] leading-5 font-medium wrap-anywhere">{t.title}</span>
-        {note && <span className={cn("shrink-0 text-[13px] leading-4.5", secondary)}>{note}</span>}
+        {note ? <span className={cn("shrink-0 text-[13px] leading-4.5", secondary)}>{note}</span> : null}
         <Glyph d={chevronRight} />
       </button>
     </li>
@@ -73,9 +73,9 @@ export function TicketsLeft({ spec, openTicket, add }: { spec: Spec; openTicket(
       <h2 className={cn("pb-3.5", heading)}>Tickets that still have to run</h2>
       <ul>
         {spec.tickets.filter(t => !t.running && t.status !== "done").map(t => <TicketRow key={t.id} spec={spec} t={t} note={note(t)} open={openTicket} />)}
-        {add && <li>
+        {add ? <li>
           <button type="button" onClick={add} className={cn("flex min-h-12 w-full items-center border-t border-border-hairline text-left text-[14px] leading-5 font-medium hover:text-foreground", secondary, focusInside)}>Add a ticket</button>
-        </li>}
+        </li> : null}
       </ul>
     </section>
   );

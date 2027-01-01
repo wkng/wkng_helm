@@ -158,7 +158,7 @@ export function FileTree<F extends Entry>({ groups, activePath, viewed, onSelect
                   {node.name} · {node.fileCount}
                   {open ? "" : " · hidden"}
                 </span>
-                {notes[node.key] && <span className="shrink-0 font-normal tracking-normal text-success normal-case">{notes[node.key]}</span>}
+                {notes[node.key] ? <span className="shrink-0 font-normal tracking-normal text-success normal-case">{notes[node.key]}</span> : null}
               </div>
               {!open && (
                 <div className="flex items-center gap-2 rounded-md px-1.5 py-1.25 hover:bg-accent/60">

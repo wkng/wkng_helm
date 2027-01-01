@@ -82,20 +82,20 @@ export function TicketEvidence({ t, input, alert, toTicket }: { t: Ticket; input
   const problem = failed ?? capture.error?.message ?? error?.message;
   return (
     <PageFrame gap={asking ? "@min-[1000px]:gap-6" : gap} title="Evidence" heading={data && evidenceHeading(t, data)} back={<Back label={t.title} onClick={toTicket} />}
-      alert={<>{alert}{problem && <Problem>{problem}</Problem>}</>}
+      alert={<>{alert}{problem ? <Problem>{problem}</Problem> : null}</>}
       actions={data && (asking ? <>
         <button type="button" disabled={busy} onClick={() => setAsked(null)} className={buttonLook()}>Cancel</button>
         <button type="button" disabled={busy} onClick={() => void publish(preview.digest)} className={buttonLook(true)}>{publishing ? "Publishing…" : "Yes, publish"}</button>
       </> : <>
-        {thread && <button type="button" onClick={() => navigate.toThread(thread)} className={buttonLook()}>Open thread</button>}
-        {data.status === "published" && data.demo && <UrlLink href={data.demo} className={buttonLook()}>Open demo</UrlLink>}
-        {data.status === "published" && data.url && <UrlLink href={data.url} className={buttonLook()}>View on GitHub</UrlLink>}
-        {canCapture && <button type="button" disabled={busy} onClick={startCapture} className={buttonLook(data.status === "ready" ? undefined : true)}>
+        {thread ? <button type="button" onClick={() => navigate.toThread(thread)} className={buttonLook()}>Open thread</button> : null}
+        {data.status === "published" && data.demo ? <UrlLink href={data.demo} className={buttonLook()}>Open demo</UrlLink> : null}
+        {data.status === "published" && data.url ? <UrlLink href={data.url} className={buttonLook()}>View on GitHub</UrlLink> : null}
+        {canCapture ? <button type="button" disabled={busy} onClick={startCapture} className={buttonLook(data.status === "ready" ? undefined : true)}>
           {capture.isPending ? "Starting…" : data.status === "empty" ? "Capture" : "Capture again"}
-        </button>}
-        {data.status === "ready" && preview && <button type="button" disabled={busy} onClick={() => setAsked(preview.digest)} className={buttonLook(true)}>Publish to PR #{data.pr}</button>}
+        </button> : null}
+        {data.status === "ready" && preview ? <button type="button" disabled={busy} onClick={() => setAsked(preview.digest)} className={buttonLook(true)}>Publish to PR #{data.pr}</button> : null}
       </>)}>
-      {asking && <LastLook text={evidenceGoesTo({ ...data, preview })} />}
+      {asking ? <LastLook text={evidenceGoesTo({ ...data, preview })} /> : null}
       {!data ? !error && <Loading /> : missing ? <Message {...missing} /> : preview && <Report preview={preview} />}
     </PageFrame>
   );
@@ -129,26 +129,26 @@ function Report({ preview: { report, files } }: { preview: Preview }) {
           return (
             <section key={side} className="flex min-w-0 flex-col gap-3">
               <h2 className="text-[14px] leading-5 font-semibold">{side === "before" ? "Before" : "After"}</h2>
-              {image && (
+              {image ? (
                 <button type="button" aria-pressed={whole} aria-label={`Show whole pictures, ${side} the change`} onClick={() => setWhole(!whole)}
                   className={cn("overflow-hidden rounded-lg border border-border bg-card", whole ? "cursor-zoom-out" : "h-75 cursor-zoom-in", focus)}>
                   <img src={imageOf(image)} alt={`The screen ${side} the change`} className={cn("w-full", !whole && "h-full object-cover object-top")} />
                 </button>
-              )}
-              {video && <video controls aria-label={`Video ${side} the change`} className="w-full rounded-lg border border-border bg-card" src={`data:video/mp4;base64,${video.content}`} />}
-              {output && <pre tabIndex={0} aria-label={`Output ${side} the change`}
-                className={cn("min-h-45 overflow-x-auto rounded-lg border border-border bg-card px-5 py-4 font-mono text-[12px] leading-6", bodyText, focus)}>{output}</pre>}
+              ) : null}
+              {video ? <video controls aria-label={`Video ${side} the change`} className="w-full rounded-lg border border-border bg-card" src={`data:video/mp4;base64,${video.content}`} /> : null}
+              {output ? <pre tabIndex={0} aria-label={`Output ${side} the change`}
+                className={cn("min-h-45 overflow-x-auto rounded-lg border border-border bg-card px-5 py-4 font-mono text-[12px] leading-6", bodyText, focus)}>{output}</pre> : null}
               <p className={cn("text-[14px] leading-5.5 whitespace-pre-wrap wrap-anywhere", bodyText)}>{report[side]}</p>
             </section>
           );
         })}
       </div>
-      {demo && <details className="text-[14px] leading-5.5">
+      {demo ? <details className="text-[14px] leading-5.5">
         <summary className={cn("cursor-pointer rounded-sm", focus)}>Source of the demo</summary>
         <pre className={cn("mt-3 max-h-75 overflow-auto rounded-lg border border-border bg-card px-5 py-4 font-mono text-[12px] leading-5 whitespace-pre-wrap", bodyText)}>
           {new TextDecoder().decode(Uint8Array.from(atob(demo.content), c => c.charCodeAt(0)))}
         </pre>
-      </details>}
+      </details> : null}
       <div className={cn(columns, "border-t border-border-hairline pt-6")}>
         <Checked title="Checked" tone="text-success" text={report.verified} />
         <Checked title="Not checked" tone="text-warning" text={report.unverified} />
@@ -207,17 +207,17 @@ export function SpecEvidence({ spec, project, alert }: { spec: Spec; project: st
   return (
     <PageFrame gap="@min-[1000px]:gap-7" title="Evidence" heading={data && specEvidenceHeading(rows, chosen.length)}
       back={<Back label={spec.title} onClick={() => navigate.toPluginPanel(PANEL_PATH, { subPath: path })} />}
-      alert={<>{alert}{(problem ?? error?.message) && <Problem>{problem ?? error?.message}</Problem>}</>}
+      alert={<>{alert}{(problem ?? error?.message) ? <Problem>{problem ?? error?.message}</Problem> : null}</>}
       actions={asking ? <>
         <button type="button" disabled={publishing} onClick={() => setAsked(null)} className={buttonLook()}>Cancel</button>
         <button type="button" disabled={publishing} onClick={() => void publish()} className={buttonLook(true)}>{publishing ? "Publishing…" : "Yes, publish"}</button>
       </> : rows.length > 0 && <>
         {pulls.map(url => <UrlLink key={url} href={url} className={buttonLook()}>Open PR #{url.split("/").pop()}</UrlLink>)}
-        {rows.some(r => r.ready) && <button type="button" disabled={!chosen.length} onClick={() => setAsked(evidenceAsked(chosen))} className={buttonLook(true)}>
+        {rows.some(r => r.ready) ? <button type="button" disabled={!chosen.length} onClick={() => setAsked(evidenceAsked(chosen))} className={buttonLook(true)}>
           Publish {chosen.length}
-        </button>}
+        </button> : null}
       </>}>
-      {asking && <LastLook text={chosenGoesTo(chosen)} />}
+      {asking ? <LastLook text={chosenGoesTo(chosen)} /> : null}
       {!data ? !error && <Loading /> : <>
         {rows.length > 0 && <ul aria-label="Evidence by ticket" className="flex flex-col">
           {rows.map(row => <Row key={row.ticket} row={row} input={{ project: row.project, spec: `S-${spec.id}`, ticket: `T-${row.ticket}` }} chosen={chosen.includes(row)} busy={publishing}
@@ -235,7 +235,7 @@ function Row({ row, input, chosen, busy, toggle, open }: { row: EvidenceRow; inp
       <label className={cn("flex shrink-0 items-center rounded-sm pr-4 has-focus-visible:ring-2 has-focus-visible:ring-ring", row.ready && !busy && "cursor-pointer")}>
         <input type="checkbox" checked={chosen} disabled={!row.ready || busy} onChange={toggle} aria-label={`Publish ${row.title}`} className="sr-only" />
         <span aria-hidden className={cn("flex size-4 items-center justify-center rounded-[5px] border-[1.4px]", chosen ? "border-primary bg-primary text-primary-foreground" : "border-subtle-foreground")}>
-          {chosen && <svg width="12" height="12" viewBox="0 0 12 12" className="shrink-0"><path d="M2.5 6.2l2.3 2.3 4.7-5" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" /></svg>}
+          {chosen ? <svg width="12" height="12" viewBox="0 0 12 12" className="shrink-0"><path d="M2.5 6.2l2.3 2.3 4.7-5" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" /></svg> : null}
         </span>
       </label>
       <button type="button" onClick={open} className={cn("flex min-w-0 flex-1 items-center gap-4 py-3 text-left hover:bg-accent/50", focusInside)}>

@@ -61,7 +61,7 @@ export function Sources({ activity }: { activity?: Activity | "error" }) {
     })}
     {!activity.groups.length && <p>No recorded tool calls or skill reads.</p>}
     <p>~1 token per 4 characters of saved result text. Excludes images and repeated input. These estimates do not add up to billed usage.</p>
-    {activity.groups.some(g => g.sources.some(s => s.missing)) &&
-      <p>* Some results lack separate text. Only their calls are counted.</p>}
+    {activity.groups.some(g => g.sources.some(s => s.missing)) ?
+      <p>* Some results lack separate text. Only their calls are counted.</p> : null}
   </section>;
 }

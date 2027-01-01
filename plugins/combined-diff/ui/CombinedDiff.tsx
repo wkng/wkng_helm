@@ -330,11 +330,11 @@ function CombinedDiffView({
         <ViewedProgress viewed={viewedCount} total={ordered.length} />
         {chrome?.end}
       </div>
-      {truncated && (
+      {truncated ? (
         <div className="shrink-0 border-b border-border px-3 py-1.5 text-xs text-[color:var(--warning-text)]">
           bb's Git plugin truncated the file list; only the first {files.length} files are shown.
         </div>
-      )}
+      ) : null}
       <div className="flex min-h-0 flex-1">
         {!treeHidden && (
           <FileTree

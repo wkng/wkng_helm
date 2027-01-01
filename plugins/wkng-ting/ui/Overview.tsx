@@ -114,7 +114,7 @@ export function Overview() {
         {newSpec}
       </>
     }>
-      {error && <p role="alert" className="text-[13px] leading-4.5 text-destructive">Couldn’t refresh your specs. What you see may be out of date.</p>}
+      {error ? <p role="alert" className="text-[13px] leading-4.5 text-destructive">Couldn’t refresh your specs. What you see may be out of date.</p> : null}
       {query.trim() ? <Results specs={visible} query={query} {...shared} />
         : !visible.length ? <p className={cn("text-sm leading-5", secondary)}>No specs in this project</p>
         : view === "list" ? <List specs={visible} {...shared} />
@@ -175,11 +175,11 @@ function ListGroup({ group, folded, closed, specs, projects, open }: ReturnType<
           </button>
         ) : <span className={line}>{title}</span>}
       </h2>
-      {unfolded && (
+      {unfolded ? (
         <Limited items={specs} limit={folded ? SHOWN.list : specs.length} className={cn(specRow, focusInside, "text-[13px] leading-4.5", secondary)}>
           {s => <SpecRow key={s.id} spec={s} projects={projects} open={open} />}
         </Limited>
-      )}
+      ) : null}
     </section>
   );
 }
@@ -337,7 +337,7 @@ function Results({ specs, query, projects, open }: { specs: Spec[]; query: strin
                     <span className="flex min-w-0 flex-1 flex-col gap-0.5 @min-[1000px]:contents">
                       <span className="line-clamp-2 text-[15px] leading-5.5 font-medium break-words @min-[1000px]:w-75 @min-[1000px]:shrink-0 @min-[1000px]:text-sm @min-[1000px]:leading-5">{ticket.title}</span>
                       <span className={cn("line-clamp-2 min-w-0 flex-1 text-[13px] leading-4.5 break-words", secondary)}>
-                        in {plan.title}{merged && ` · merged${merged.at ? ` ${dayOf(merged.at, new Date())}` : ""}`}
+                        in {plan.title}{merged ? ` · merged${merged.at ? ` ${dayOf(merged.at, new Date())}` : ""}` : null}
                       </span>
                     </span>
                     <span className={cn("shrink-0 text-[13px] leading-4.5", secondary)}>T-{ticket.id}</span>
@@ -426,7 +426,7 @@ export function StateIcon({ name, label }: { name: SpecGroup | Column; label?: s
   return (
     <svg width="16" height="16" viewBox="0 0 16 16" {...(label ? { role: "img", "aria-label": label } : { "aria-hidden": true })} className={cn("shrink-0", tone)}
       fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round">
-      {label && <title>{label}</title>}
+      {label ? <title>{label}</title> : null}
       {solid ? <circle cx="8" cy="8" r="7" fill="currentColor" stroke="none" /> : <circle cx="8" cy="8" r="6.25" />}
       {mark}
     </svg>

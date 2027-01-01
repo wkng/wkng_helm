@@ -101,11 +101,11 @@ function SavedCode({ spec, project, groups: found, single, tail, label, ...page 
   const viewedIds = useMemo(() => new Set(groups.flatMap(g => g.entries).filter(f => marks?.[f.id] === f.revision).map(f => f.id)), [groups, marks]);
   if (!marks && !error) return <Waiting {...page} label={label} />;
   if (!groups.some(g => g.entries.length)) return <NoCode {...page} label={label} title="No changes" text={page.options.ignoreWhitespace ? "Only whitespace changed." : "The published code is the same as before."}>
-    {page.options.ignoreWhitespace && <button type="button" onClick={() => page.setOptions({ ignoreWhitespace: false })} className={cn(buttonLook(), "mt-2 self-start")}>Show whitespace</button>}
+    {page.options.ignoreWhitespace ? <button type="button" onClick={() => page.setOptions({ ignoreWhitespace: false })} className={cn(buttonLook(), "mt-2 self-start")}>Show whitespace</button> : null}
   </NoCode>;
   return (
     <CodeReview<FileChange & { id: string }> {...page} key={String(page.options.ignoreWhitespace)} groups={groups} notes={notes} viewedIds={viewedIds} setViewed={setViewed}
-      alert={<>{page.alert}{error && <p role="alert" className="text-[14px] leading-5 text-destructive">Couldn’t load which files you viewed. {error.message}</p>}</>}
+      alert={<>{page.alert}{error ? <p role="alert" className="text-[14px] leading-5 text-destructive">Couldn’t load which files you viewed. {error.message}</p> : null}</>}
       line={files => changesLine(files, { running: false, tail })}
       body={(file, lines, onSettled) => <SavedBody file={file} lines={lines} onSettled={onSettled} />} />
   );
@@ -154,7 +154,7 @@ function WorktreeReview({ t, environmentId, target, read, uncommitted, marks, ..
   const reviews = t.run?.rounds ?? 0;
   return (
     <CodeReview {...page} groups={groups} notes={null} viewedIds={viewedIds} setViewed={setViewed}
-      alert={<>{page.alert}{read.truncated && <p className="text-[14px] leading-5 text-warning">Only the first {read.files.length} files are shown.</p>}</>}
+      alert={<>{page.alert}{read.truncated ? <p className="text-[14px] leading-5 text-warning">Only the first {read.files.length} files are shown.</p> : null}</>}
       line={files => changesLine(files, { running: true, tail: !reviews ? "not reviewed yet" : reviews === 1 ? "1 review" : `${reviews} reviews` })}
       body={(file, lines, onSettled) => <WorktreeBody file={file} lines={lines} onSettled={onSettled} initial={initial.get(file.path)} patchKey={gitPatchKey(environmentId, target, page.options.ignoreWhitespace, file)} />} />
   );
@@ -165,7 +165,7 @@ function WorktreeBody({ file, patchKey, initial, lines, onSettled }: { file: Cha
   const text = read.state === "ready" ? read.patch.patch : null;
   const patches = useMemo(() => text === null ? [] : [text], [text]);
   switch (read.state) {
-    case "ready": return <>{lines(patches)}{read.patch.truncated && <Notice>The rest of this diff is too large to show.</Notice>}</>;
+    case "ready": return <>{lines(patches)}{read.patch.truncated ? <Notice>The rest of this diff is too large to show.</Notice> : null}</>;
     case "binary": return <Notice>Binary file not shown.</Notice>;
     case "too_large": return <Notice>This diff is too large to show.</Notice>;
     case "on_demand": return <Notice>Large diff. <TextButton onClick={read.load}>Load it</TextButton></Notice>;
@@ -205,7 +205,7 @@ function Waiting({ label, error, retry, ...page }: Page & { label: string; error
         <div role="alert" className="flex max-w-115 flex-col gap-2 pt-2">
           <h2 className="text-xl leading-7 font-semibold tracking-[-0.01em]">Couldn’t load the changes</h2>
           <p className={cn("text-[14px] leading-5.5 wrap-anywhere", secondary)}>{error}</p>
-          {retry && <button type="button" onClick={retry} className={cn(buttonLook(), "mt-2 self-start")}>Try again</button>}
+          {retry ? <button type="button" onClick={retry} className={cn(buttonLook(), "mt-2 self-start")}>Try again</button> : null}
         </div>
       ) : <Delayed><p role="status" className={cn("text-[14px] leading-5.5", secondary)}>Loading changes…</p></Delayed>}
     </Plain>
@@ -278,10 +278,10 @@ function CodeReview<F extends ReviewFile>({ back, actions, alert, compare, optio
       <div role="toolbar" aria-label="Diff" className="flex min-h-8.5 shrink-0 flex-wrap items-center gap-x-5 gap-y-2">
         {compare ?? viewed}
         <span className="flex-1" />
-        {compare && viewed}
+        {compare ? viewed : null}
         <button type="button" onClick={() => review.goToUnviewed(1)} disabled={review.viewedCount === ordered.length} title="Next file you haven’t viewed (N, Shift+N for the previous one)" className={cn(textButton, "text-foreground")}>Next unviewed</button>
         <button type="button" onClick={() => setOptions({ ignoreWhitespace: !options.ignoreWhitespace })} className={cn(textButton, secondary)}>{options.ignoreWhitespace ? "Show whitespace" : "Hide whitespace"}</button>
-        {wide && (
+        {wide ? (
           <div role="group" aria-label="Layout" className="flex h-8.5 shrink-0 rounded-sm bg-popover p-[3px]">
             {(["unified", "split"] as const).map(id => (
               <button key={id} type="button" aria-pressed={options.view === id} onClick={() => setOptions({ view: id })}
@@ -290,7 +290,7 @@ function CodeReview<F extends ReviewFile>({ back, actions, alert, compare, optio
               </button>
             ))}
           </div>
-        )}
+        ) : null}
       </div>
       <div className="flex flex-col gap-5 @min-[1000px]:min-h-0 @min-[1000px]:flex-1 @min-[1000px]:flex-row @min-[1000px]:gap-8">
         <ChangesTree groups={groups} roots={roots} activeId={review.activeId} viewedIds={viewedIds} noted={noted} onNavigate={review.navigateToFile} onToggleViewed={review.onToggleViewed} />

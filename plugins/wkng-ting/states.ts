@@ -87,7 +87,7 @@ export function eligible(t: TicketFacts) {
   return t.status === "ready" && !!t.project && !t.pr && !t.running && !t.result;
 }
 
-export function runnable(plan: Tickets, t: TicketFacts) {
+function runnable(plan: Tickets, t: TicketFacts) {
   return eligible(t) && !waitsFor(plan, t);
 }
 

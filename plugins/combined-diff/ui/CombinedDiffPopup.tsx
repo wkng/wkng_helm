@@ -63,7 +63,7 @@ function PopupDialog({ threadId }: { threadId: string }) {
     <span className="flex min-w-0 shrink items-center gap-1.5 border-r border-border pr-2.5">
       <Icon name="FileDiff" aria-hidden className="size-4 shrink-0 text-muted-foreground" />
       <span className="shrink-0 font-medium text-foreground">Combined diff</span>
-      {title && <span className="max-w-[24ch] truncate text-muted-foreground">{title}</span>}
+      {title ? <span className="max-w-[24ch] truncate text-muted-foreground">{title}</span> : null}
     </span>
   );
   const closeButton = (

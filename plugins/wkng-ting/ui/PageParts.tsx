@@ -34,9 +34,9 @@ export function PhoneFrame({ bar, scroller, children }: { bar?: ReactNode; scrol
         <div className="flex flex-col gap-5.5 px-5 pt-2 pb-8">{children}</div>
       </div>
       {/* 34px below the buttons is where the home bar is. bb keeps what the phone needs of it free itself, and the page above the keyboard. */}
-      {bar && <footer className="flex shrink-0 flex-wrap gap-2.5 border-t border-border-hairline px-5 pt-3 pb-[max(0px,calc(34px-var(--bb-content-bottom-inset,0px)))] *:flex-1 *:rounded-lg *:px-3 *:py-[13px] *:text-center *:text-[15px] *:leading-5 *:whitespace-nowrap">
+      {bar ? <footer className="flex shrink-0 flex-wrap gap-2.5 border-t border-border-hairline px-5 pt-3 pb-[max(0px,calc(34px-var(--bb-content-bottom-inset,0px)))] *:flex-1 *:rounded-lg *:px-3 *:py-[13px] *:text-center *:text-[15px] *:leading-5 *:whitespace-nowrap">
         {bar}
-      </footer>}
+      </footer> : null}
     </div>
   );
 }
@@ -44,9 +44,9 @@ export function PhoneFrame({ bar, scroller, children }: { bar?: ReactNode; scrol
 export function PhoneHeader({ back, title, sub, menu, alert }: { back: ReactNode; title: string; sub?: ReactNode; menu?: ReactNode; alert?: ReactNode }) {
   return (
     <header className="flex flex-col gap-2.5">
-      <div className="flex items-center justify-between gap-4">{back}{menu && <div className="-my-2 shrink-0">{menu}</div>}</div>
+      <div className="flex items-center justify-between gap-4">{back}{menu ? <div className="-my-2 shrink-0">{menu}</div> : null}</div>
       <h1 className={cn("text-[26px] leading-8 font-semibold tracking-[-0.024em] wrap-anywhere", strong)}>{title}</h1>
-      {sub && <p className={cn("text-[14px] leading-5", secondary)}>{sub}</p>}
+      {sub ? <p className={cn("text-[14px] leading-5", secondary)}>{sub}</p> : null}
       {alert}
     </header>
   );
@@ -71,9 +71,9 @@ export function PageHeader({ back, title, sub, actions, alert }: { back: ReactNo
       <div className="flex flex-col items-start gap-5 @min-[1000px]:flex-row @min-[1000px]:justify-between @min-[1000px]:gap-10">
         <div className="flex min-w-0 flex-col gap-2">
           <h1 className={cn("text-[32px] leading-9.5 font-semibold tracking-[-0.028em] wrap-anywhere", strong)}>{title}</h1>
-          {sub && <p className={cn("text-[14px] leading-5", secondary)}>{sub}</p>}
+          {sub ? <p className={cn("text-[14px] leading-5", secondary)}>{sub}</p> : null}
         </div>
-        {actions && <div className="relative flex w-full flex-wrap items-center gap-2.5 @min-[1000px]:w-auto @min-[1000px]:shrink-0">{actions}</div>}
+        {actions ? <div className="relative flex w-full flex-wrap items-center gap-2.5 @min-[1000px]:w-auto @min-[1000px]:shrink-0">{actions}</div> : null}
       </div>
       {alert}
     </header>
@@ -205,12 +205,12 @@ export function MoreMenu({ items, trigger }: { items: MenuItem[]; trigger: RefOb
     <div className="max-md:relative @min-[1000px]:relative" onBlur={e => { if (!e.currentTarget.contains(e.relatedTarget)) setOpen(false); }}>
       <button ref={trigger} type="button" aria-label="More actions" aria-haspopup="menu" aria-expanded={open} aria-controls={open ? id : undefined}
         onClick={() => setOpen(!open)} onKeyDown={e => { if (e.key === "ArrowDown") { e.preventDefault(); setOpen(true); } }} className={cn(buttonLook(), "max-md:-mr-4 max-md:bg-transparent")}>⋯</button>
-      {open && (
+      {open ? (
         <div ref={menu} id={id} role="menu" aria-label="More actions" onKeyDown={onKeyDown}
           className={cn("absolute top-full left-0 z-20 mt-2.5 flex w-75 max-w-[calc(100vw-2rem)] flex-col rounded-lg border border-input p-1.5 shadow-[0_16px_40px_#00000099] max-md:right-0 max-md:left-auto max-md:max-h-[60dvh] max-md:overflow-y-auto @min-[1000px]:right-0 @min-[1000px]:left-auto", control)}>
           {items.map(item => (
             <div key={item.label} className="contents">
-              {item.danger && <div role="separator" className="h-px shrink-0 bg-input" />}
+              {item.danger ? <div role="separator" className="h-px shrink-0 bg-input" /> : null}
               <button type="button" role="menuitem" tabIndex={-1} aria-disabled={!!item.disabled}
                 onClick={() => {
                   if (item.disabled) return;
@@ -225,7 +225,7 @@ export function MoreMenu({ items, trigger }: { items: MenuItem[]; trigger: RefOb
             </div>
           ))}
         </div>
-      )}
+      ) : null}
     </div>
   );
 }

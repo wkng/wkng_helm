@@ -149,7 +149,7 @@ function TrackerFields({ project, onDone, suggested, accounts }: FormProps & {
               />
             </Field>
           )}
-          {showPrs && (
+          {showPrs ? (
             <Field label="Pull requests" labelId={ids.prs}>
               <div role="radiogroup" aria-labelledby={ids.prs} className="flex h-8 flex-1 gap-0.5 rounded-[9px] border border-border bg-background p-[3px]">
                 {(
@@ -175,12 +175,12 @@ function TrackerFields({ project, onDone, suggested, accounts }: FormProps & {
                 ))}
               </div>
             </Field>
-          )}
-          {showPrs && pullRequests === "spec" && (
+          ) : null}
+          {showPrs && pullRequests === "spec" ? (
             <p className="px-4 pb-3.5 text-xs leading-[17px] text-muted-foreground">
               Each ticket of a spec is pushed to ting/spec-&lt;spec&gt; and adds to that branch's PR. A spec's tickets run one at a time.
             </p>
-          )}
+          ) : null}
         </Card>
       </section>
 
@@ -217,17 +217,17 @@ function TrackerFields({ project, onDone, suggested, accounts }: FormProps & {
         </section>
       )}
 
-      {save.error && (
+      {save.error ? (
         <p role="alert" className="text-sm text-destructive">
           {save.error.message}
         </p>
-      )}
+      ) : null}
       <div className="flex justify-end gap-2">
-        {onDone && (
+        {onDone ? (
           <Button variant="secondary" onClick={onDone}>
             Cancel
           </Button>
-        )}
+        ) : null}
         <Button type="submit" variant="primary" disabled={save.isPending}>
           {save.isPending ? "Saving…" : "Save"}
         </Button>
@@ -296,15 +296,15 @@ function ProjectSkills({ project, skills, change, isSetUp, mode, changeMode }: {
         {available.map(s => <option key={s.name}>{s.name}</option>)}
       </select>
     </div>
-    {selected && <>
+    {selected ? <>
       <p className="max-h-24 overflow-auto text-muted-foreground">{selected.description}</p>
       <textarea aria-label="Trial task" className={control} placeholder="What should the skill look at?"
         value={task} onChange={e => setTask(e.target.value)} />
-      {task.trim() && <label>Prompt · select to copy
+      {task.trim() ? <label>Prompt · select to copy
         <textarea readOnly rows={6} className={control + " mt-1 font-mono"} onFocus={e => e.currentTarget.select()}
           value={trialPrompt(selected.name, provider, task)} />
-      </label>}
-    </>}
+      </label> : null}
+    </> : null}
     <strong className="mt-1 border-t border-border pt-4">Automation</strong>
     <p className="text-muted-foreground">Only choose skills that support the role’s workflow. Saving changes affects future runs in this project.</p>
     {roles.map(([role, label]) => {
@@ -314,10 +314,10 @@ function ProjectSkills({ project, skills, change, isSetUp, mode, changeMode }: {
       return <label key={role} className="flex flex-col gap-1">{label}
         <select className={control} value={current} onChange={e => update(role, e.target.value)}>
           <option value="">Inherit · {inherited}</option>
-          {current && missing && <option value={current}>{current}</option>}
+          {current && missing ? <option value={current}>{current}</option> : null}
           {workers.map(s => <option key={s.name}>{s.name}</option>)}
         </select>
-        {missing && <span role="alert">Unavailable in this project. Runs using this skill will stop.</span>}
+        {missing ? <span role="alert">Unavailable in this project. Runs using this skill will stop.</span> : null}
       </label>;
     })}
     <strong className="mt-1 border-t border-border pt-4">Specialists</strong>

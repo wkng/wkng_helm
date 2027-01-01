@@ -15,7 +15,7 @@ export function sharedPath(project: string, spec?: string | null, ticket?: strin
 }
 
 /** Ting's approval is not the end: the PR still has to merge, so say what the ticket waits for. */
-export function reviewText(t: Pick<Ticket, "pr">, note: string | null) {
+function reviewText(t: Pick<Ticket, "pr">, note: string | null) {
   return note === "Approved" && t.pr ? `Approved · waiting for PR #${t.pr.split("/").pop()} to merge` : note;
 }
 

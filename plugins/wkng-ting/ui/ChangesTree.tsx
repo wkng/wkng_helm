@@ -69,7 +69,7 @@ function Row<F extends ReviewFile>({ row, viewedIds, noted, finished, onToggleVi
       <div {...common} aria-expanded={expanded} title={group ? node.name : node.path} className={look} onClick={row.onToggle}>
         <Glyph d={expanded ? "M3.5 5.5L7 9l3.5-3.5" : "M5.5 3.5L9 7l-3.5 3.5"} />
         <span className={cn("min-w-0 flex-1 truncate text-[13px] leading-4.5", group ? "font-semibold" : secondary)}>{node.name}</span>
-        {group && <span className={cn(tail, secondary)}>{finished ? `${node.fileCount} viewed` : node.fileCount}</span>}
+        {group ? <span className={cn(tail, secondary)}>{finished ? `${node.fileCount} viewed` : node.fileCount}</span> : null}
       </div>
     );
   }
@@ -84,7 +84,7 @@ function Row<F extends ReviewFile>({ row, viewedIds, noted, finished, onToggleVi
       {/* The keyboard ticks a file at its own header. */}
       <span className="-m-1 p-1" onClick={e => { e.stopPropagation(); onToggleViewed(file, !viewed); }}><Checkbox checked={viewed} /></span>
       <span className={cn("min-w-0 truncate text-[13px] leading-4.5", viewed && secondary)}>{node.name}</span>
-      <span className="flex flex-1 items-center">{noted.has(id) && <Dot />}</span>
+      <span className="flex flex-1 items-center">{noted.has(id) ? <Dot /> : null}</span>
       {file.binary ? <span className={cn(tail, secondary)}>binary</span> : <>
         <span className={cn(tail, file.additions ? "text-success" : secondary)}>+{file.additions}</span>
         <span className={cn(tail, "min-w-6", file.deletions ? "text-destructive" : secondary)}>−{file.deletions}</span>

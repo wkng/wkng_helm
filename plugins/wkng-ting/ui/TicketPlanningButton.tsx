@@ -33,7 +33,7 @@ export function TicketPlanningButton({ method, input }: {
         )}
         {labels[method]}
       </Button>
-      {action.error && <p role="alert" className="w-full text-xs text-destructive">{action.error.message}</p>}
+      {action.error ? <p role="alert" className="w-full text-xs text-destructive">{action.error.message}</p> : null}
     </>
   );
 }
