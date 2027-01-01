@@ -1332,13 +1332,15 @@ test("the implementer builds, continues and fixes with the run's effort, and the
 });
 
 test("specialists reach only the worker for their stage and are recorded once", async () => {
-  const { deps, prompts, events } = fake({ builder: using("implement", "polish"), reviewer: using("code-review", "audit") });
+  const { deps, prompts, events } = fake({ builder: { ...using("tdd", "polish"), standardsSkill: "house-rules" }, reviewer: { ...using("code-review", "audit"), standardsSkill: "house-rules" } });
   await runIssue(deps, cfg, one, live());
   const [impl, review] = prompts;
   assert.match(impl, /specialist skills [^:]*: `polish`/);
   assert.doesNotMatch(impl, /audit/);
   assert.match(review, /specialist skills, [^:]*: `audit`/);
   assert.doesNotMatch(review, /polish/);
+  assert.match(impl, /Load the `house-rules` skill/);
+  assert.match(review, /Standards reviewer to load the `house-rules` skill/);
   assert.equal(events.filter(e => e === "#1 specialists").length, 2);
 
   const plain = fake();

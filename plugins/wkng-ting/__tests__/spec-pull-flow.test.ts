@@ -199,9 +199,9 @@ function setup(t: TestContext) {
   const provider = (displayName: string, permissionModes: string[], ...skills: string[]) => ({ displayName, permissionModes, skills, available: true });
   const planning = ["grill-with-docs", "grill-me", "to-spec", "to-tickets"];
   const providers = new Map([
-    ["claude-code", provider("Claude Code", ["accept-edits", "auto", "full"], "mattpocock-skills:implement", "mattpocock-skills:code-review", ...planning.map(name => `mattpocock-skills:${name}`), "team:polish")],
-    ["codex", provider("Codex", ["accept-edits", "auto", "full"], "implement", "code-review", ...planning, "polish")],
-    ["acp-opencode", provider("opencode", ["accept-edits", "full"], "implement", "code-review", ...planning, "polish")],
+    ["claude-code", provider("Claude Code", ["accept-edits", "auto", "full"], "mattpocock-skills:tdd", "mattpocock-skills:code-review", ...planning.map(name => `mattpocock-skills:${name}`), "team:polish")],
+    ["codex", provider("Codex", ["accept-edits", "auto", "full"], "tdd", "code-review", "coding-standards", ...planning, "polish")],
+    ["acp-opencode", provider("opencode", ["accept-edits", "full"], "tdd", "code-review", ...planning, "polish")],
     ["bb-harness", provider("bb harness", ["full"], "browser-automation")],
   ]);
   const listed = () => [...providers].map(([id, p]) => ({ id, displayName: p.displayName, available: p.available, capabilities: { permissionModes: p.permissionModes, modelCatalogScope: "workspace" } }));
@@ -4668,7 +4668,7 @@ async function workersOf(f: Flow, job: Job) {
 
 test("a spec is built and reviewed by the providers the user chose, each with its own skills and access", async t => {
   const f = setup(t);
-  const claudeCode = ["claude-code", "auto"], [build, review] = ["mattpocock-skills:implement", "mattpocock-skills:code-review"];
+  const claudeCode = ["claude-code", "auto"], [build, review] = ["mattpocock-skills:tdd", "mattpocock-skills:code-review"];
   const a = await (await f.shared())("First", "proj_web");
   await f.run(a.id);
   const [job] = f.jobs as [Job];
@@ -4676,9 +4676,11 @@ test("a spec is built and reviewed by the providers the user chose, each with it
   await chooseModels(f, a.spec, { reviewer: { ...opencode, ...yes } });
   assert.deepEqual(await workersOf(f, job), [[...claudeCode, build], ["acp-opencode", "full", "code-review"]]);
   await chooseModels(f, a.spec, { builder: { ...opencode, ...yes }, reviewer: null });
-  assert.deepEqual(await workersOf(f, job), [["acp-opencode", "full", "implement"], [...claudeCode, review]]);
+  assert.deepEqual(await workersOf(f, job), [["acp-opencode", "full", "tdd"], [...claudeCode, review]]);
+  // The shared rules are not installed for opencode, which does not stop it.
+  assert.equal((await f.service.newBuilder(a.id, "low", "proj_web")).skills.standardsSkill, undefined);
   await chooseModels(f, a.spec, { builder: codex, reviewer: { ...opencode, ...yes } });
-  assert.deepEqual(await workersOf(f, job), [["codex", "auto", "implement"], ["acp-opencode", "full", "code-review"]]);
+  assert.deepEqual(await workersOf(f, job), [["codex", "auto", "tdd"], ["acp-opencode", "full", "code-review"]]);
 });
 
 test("a model without effort levels starts, whatever effort the picker or the ticket names", async t => {
@@ -4731,7 +4733,7 @@ test("a provider that is gone, or that lacks a skill, stops the start by name be
     await assert.rejects(f.run(a.id), reason);
     assert.deepEqual([f.jobs, f.hub.pulls, f.finals], [[], [], []]);
   };
-  await refused({ builder: { ...opencode, providerId: "bb-harness", ...yes } }, /bb harness does not have the skill \/mattpocock-skills:implement/);
+  await refused({ builder: { ...opencode, providerId: "bb-harness", ...yes } }, /bb harness does not have the skill \/mattpocock-skills:tdd/);
   await refused({ reviewer: { ...opencode, providerId: "bb-harness", ...yes } }, /bb harness does not have the skill \/mattpocock-skills:code-review.*Reviewer/);
   // Claude Code's skill of that name is fine, but this one is not the same file.
   f.personOnly.add(`acp-opencode ${f.providers.get("acp-opencode")!.skills.at(-1)}`);
@@ -4747,7 +4749,7 @@ test("a provider that is gone, or that lacks a skill, stops the start by name be
   await chooseModels(f, a.spec, { builder: codex, reviewer: null });
   await f.run(a.id);
   const { skills } = await f.service.newBuilder(a.id, "low", "proj_web");
-  assert.deepEqual([skills.skill, skills.specialists], ["implement", ["polish"]]);
+  assert.deepEqual([skills.skill, skills.specialists, skills.standardsSkill], ["tdd", ["polish"], "coding-standards"]);
 });
 
 test("a builder on opencode goes on in its thread after an answer, a restart and a Retry", async t => {
@@ -4764,7 +4766,7 @@ test("a builder on opencode goes on in its thread after an answer, a restart and
   await f.restart({ implementer, outcome: null });
   assert.deepEqual([f.jobs.length, f.jobs.at(-1)!.carryOn?.after], [3, "restart"]);
   const run = f.jobs.at(-1)!.carryOn!;
-  assert.equal((await f.service.builderSkills(a.id, "proj_web", run)).skill, "implement");
+  assert.equal((await f.service.builderSkills(a.id, "proj_web", run)).skill, "tdd");
 
   // Another builder for new work leaves this one alone, but takes back what the user allowed it.
   f.stopWorker({ implementer });
@@ -4844,7 +4846,7 @@ for (const [name, boss, skill] of [["Codex", astra, ""], ["Claude Code", claude(
     const ticket = await planWithTicket(f, thread);
     await runs(f, thread, "spec-workflow", { mode: "next", revision: (await f.board()).revision, tickets: `${ticket.id}:${ticket.revision}` });
     await f.queued(1);
-    assert.deepEqual(await workersOf(f, f.jobs[0]!), [["acp-opencode", "full", "implement"], ["acp-opencode", "full", "code-review"]]);
+    assert.deepEqual(await workersOf(f, f.jobs[0]!), [["acp-opencode", "full", "tdd"], ["acp-opencode", "full", "code-review"]]);
     assert.equal(f.service.specThread(ticket.id), thread);
     assert.deepEqual(await f.handlers.boss({ thread }), { providerId: boss.providerId, choice: boss });
   });
@@ -4994,7 +4996,7 @@ for (const [name, next, reason] of [["is refused by bb", "refused", /could not s
 
 test("a new boss that can't lead is refused before anything starts", async t => {
   const { f, old, id } = await changed(t);
-  f.providers.get("acp-opencode")!.skills = ["implement", "code-review"];
+  f.providers.get("acp-opencode")!.skills = ["tdd", "code-review"];
   const boss = (choice: ModelChoice) => chooseModels(f, id, { boss: choice, newThread: true, reviewer: tiny });
   await assert.rejects(boss({ ...astra, model: "gone" }), /gone is not available/);
   await assert.rejects(boss(opencode), /full access.*Boss/);

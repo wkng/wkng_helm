@@ -90,9 +90,12 @@ const workerRole = "Use the supplied ticket as the tracker record. Ting runs the
 
 const listSkills = (names: string[]) => names.map(name => `\`${name}\``).join(", ");
 
+/** A ticket skill such as `tdd` agrees with the user where to test, and nobody answers in an unattended run. */
+const testBoundaries = "If a skill tells you to agree with the user where to test, do not ask. Use the test boundaries in the ticket or spec. If they name none, choose them yourself and list them in your summary, each with what it catches and what it misses.";
+
 const verification = "Verify the changed behavior directly. For a fix, reproduce the failure and confirm it is gone. Keep a test when a realistic, consequential regression would escape existing checks. Prefer extending one existing case. Temporary proof is enough for cosmetic changes.";
 
-export function implementerPrompt(ticket: Ticket, notes?: string, skill = defaultSkills.ticketSkill, specialists = noSpecialists.implement, captureRules = screenshotRules): string {
+export function implementerPrompt(ticket: Ticket, notes?: string, skill = defaultSkills.ticketSkill, specialists = noSpecialists.implement, captureRules = screenshotRules, standardsSkill?: string): string {
   const retry = notes?.trim()
     ? `
 There was earlier work on this ticket. Follow these notes for this attempt:
@@ -110,7 +113,10 @@ ${workerRole}
 Do this:
 
 1. Read \`AGENTS.md\` and the docs it points to for the area you touch.
-2. Use the supplied ticket as the source of truth. Keep the existing UI unless a change is requested.
+${standardsSkill ? `   Load the \`${standardsSkill}\` skill with your skill tool, or by reading its SKILL.md, and read the rules it points to. The review
+   checks your change against them. If you cannot load it, go on and say so in your summary.
+` : ""}2. Use the supplied ticket as the source of truth. Keep the existing UI unless a change is requested.
+   ${testBoundaries}
    ${verification}
 ${specialists.length ? `   Before editing, load these specialist skills with your skill tool, or by reading their SKILL.md if you have none: ${listSkills(specialists)}.
    Apply them only within the ticket's scope. The ticket, repository rules and Ting's workflow win over their
@@ -154,6 +160,8 @@ type ReviewContext = {
   interfaceStep?: InterfaceCheck;
   /** INTERFACE_SKILL, as the reviewer's provider calls it. */
   interfaceSkill?: string;
+  /** STANDARDS_SKILL, as the reviewer's provider calls it, if it has it. */
+  standardsSkill?: string;
   /** The ticket's checklist items, in order. */
   checklist?: string[];
   /** What the implementer was told besides the ticket. */
@@ -163,7 +171,7 @@ type ReviewContext = {
 };
 
 /** `base`: the commit the implementer started from; the change is `base..HEAD`. */
-export function reviewerPrompt(ticket: Ticket, branch: string, base: string, round: number, maxRounds: number, skill = defaultSkills.reviewSkill, specialists = noSpecialists.review, { earlier = [], since, principles, interfaceStep, interfaceSkill = INTERFACE_SKILL, checklist = [], notes, claims = [] }: ReviewContext = {}): string {
+export function reviewerPrompt(ticket: Ticket, branch: string, base: string, round: number, maxRounds: number, skill = defaultSkills.reviewSkill, specialists = noSpecialists.review, { earlier = [], since, principles, interfaceStep, interfaceSkill = INTERFACE_SKILL, standardsSkill, checklist = [], notes, claims = [] }: ReviewContext = {}): string {
   const from = since ?? base;
   return invokeSkill(skill, `Review against \`${from}\` using the supplied ticket as the spec. You must NOT change, create, delete, stage or commit
 any file, and must not push or call \`gh\`. Read and run checks only.
@@ -201,7 +209,10 @@ Ting review constraints:
   describes, in every round. Give both the scope above. Neither may see the other's report. If the skill defines no such
   pair, start both yourself. Tell the Spec reviewer to also check what each role or permission level sees and can do, and whether the version that is still
   running keeps working between a migration and its deploy, and after a rollback.
-${principles ? `- Tell the Standards reviewer to also read the user's shared principles in \`${principles}\`, from that file. Do not copy it.
+${standardsSkill ? `- Tell the Standards reviewer to load the \`${standardsSkill}\` skill with its skill tool, or from its SKILL.md, and to check the
+  scope against the rules it points to. If it cannot, go on without it and say so above \`## Bugs\`. That is never a bug and never
+  a reason for VERDICT: INTERRUPTED.
+` : ""}${principles ? `- Tell the Standards reviewer to also read the user's shared principles in \`${principles}\`, from that file. Do not copy it.
   A broken principle is a NOTE, unless you prove, as described below, that it causes a BUG. If two principles conflict
   over this change, the file does not settle which one wins, and the choice matters, put the question first under
   \`## Bugs\` and end with VERDICT: DECIDE. If the file cannot be read, end with VERDICT: INTERRUPTED.
@@ -431,7 +442,7 @@ export function reconcilePrompt(commit: string) {
 }
 
 export function fixPrompt(findings: string, skill = defaultSkills.ticketSkill, answers = ""): string {
-  return invokeSkill(skill, `Fix every bug in the review below with the smallest change that solves it. Do not refactor or widen the ticket: Ting stops the run if fixes make the change much larger. Leave every known gap as it is. Other notes are optional: fix one only if it is quick and within the ticket. ${verification} Run ${requiredChecks}. Commit, leave the working tree clean, and reply with a short summary. Repeat the \`Big decisions:\` and \`Not tested:\` parts of your first summary, brought up to date. ${commitRules}
+  return invokeSkill(skill, `Fix every bug in the review below with the smallest change that solves it. Do not refactor or widen the ticket: Ting stops the run if fixes make the change much larger. Leave every known gap as it is. Other notes are optional: fix one only if it is quick and within the ticket. ${testBoundaries} ${verification} Run ${requiredChecks}. Commit, leave the working tree clean, and reply with a short summary. Repeat the \`Big decisions:\` and \`Not tested:\` parts of your first summary, brought up to date. ${commitRules}
 ${infrastructureRules}
 ${checkRules}
 ${browserRules}

@@ -85,14 +85,19 @@ test("shared planning buttons invoke one skill in the linked idle thread and res
   assert.equal(sent.length, 2);
 });
 
-test("implementation and fixes invoke implement and leave review to Matt's dedicated reviewer", () => {
+test("implementation and fixes invoke tdd and leave review to Matt's dedicated reviewer", () => {
   const ticket = { kind: "ting" as const, spec: "S-7", ticket: "T-9", title: "Export", text: "Ticket text", specText: "Parent scope" };
   const impl = implementerPrompt(ticket);
-  assert.match(impl, /^\/mattpocock-skills:implement <ting>/);
+  assert.match(impl, /^\/mattpocock-skills:tdd <ting>/);
   assert.match(impl, /Parent scope/);
-  assert.doesNotMatch(impl, /:tdd|:code-review/);
-  assert.match(fixPrompt("missing check"), /^\/mattpocock-skills:implement <ting>/);
+  assert.doesNotMatch(impl, /:implement|:code-review/);
+  assert.match(fixPrompt("missing check"), /^\/mattpocock-skills:tdd <ting>/);
+  // Nobody answers during a run, and tdd asks where to test.
+  for (const prompt of [impl, fixPrompt("missing check")]) assert.match(prompt, /agree with the user where to test, do not ask/);
   const review = reviewerPrompt(ticket, "branch", "abc123", 1, 2);
+  assert.doesNotMatch(impl + review, /coding-standards/);
+  assert.match(implementerPrompt(ticket, undefined, undefined, undefined, undefined, "coding-standards"), /Load the `coding-standards` skill/);
+  assert.match(reviewerPrompt(ticket, "branch", "abc123", 1, 2, undefined, undefined, { standardsSkill: "coding-standards" }), /Standards reviewer to load the `coding-standards` skill/);
   assert.match(review, /^\/mattpocock-skills:code-review <ting>.*abc123/s);
   assert.match(review, /Ticket text/);
   assert.match(review, /VERDICT: PASS\nVERDICT: FAIL\nVERDICT: FAIL EARLY\nVERDICT: DECIDE\nVERDICT: INTERRUPTED\s*<\/ting>/);

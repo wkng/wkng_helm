@@ -3,7 +3,7 @@
 import { createHash } from "node:crypto";
 import { experimental_PluginRpcRefusal, type BbPluginApi } from "@get-bb/plugin-sdk";
 import {
-  approvedSpecialists, catalog, defaultSpecialists, INTERFACE_SKILL, isLoadable, providerCommands, resolveSkills, resolveSpecialists, TOO_MANY, tooMany,
+  approvedSpecialists, catalog, defaultSpecialists, INTERFACE_SKILL, isLoadable, providerCommands, resolveSkills, resolveSpecialists, STANDARDS_SKILL, TOO_MANY, tooMany,
   type ExecutionSkills, type InstalledSkill, type Role, type SpecialistConfig, type WorkerSkills,
 } from "./execution-skills.ts";
 import { boardTag, trackersTag, type SkillRow, type TrackerConfig } from "./rpc.ts";
@@ -37,6 +37,7 @@ function rows(tracker: Choices, defaults: ExecutionSkills, installed: InstalledS
     const gone = missing.includes(name);
     const [implement, review] = stages.map(stage => {
       if (leads(name, stage)) return { on: true, locked: `Every ${stage === "implement" ? "build" : "review"} runs this skill. Choose another one in Settings.` };
+      if (name === STANDARDS_SKILL) return { on: true, locked: "Every build and review loads this skill while it is installed." };
       const on = isCheck ? stage === "review" && checkIsOn(config) : chosen.some(s => s.name === name && s.stage === stage);
       // What is on can always be turned off.
       const locked = on || (isCheck && stage === "review") ? null
@@ -49,7 +50,8 @@ function rows(tracker: Choices, defaults: ExecutionSkills, installed: InstalledS
     const note = gone ? led.length ? "Missing, so runs stop" : isCheck ? checkIsOn(config) ? "Not installed, so the check is skipped" : "Not installed" : "Missing, so tickets that use it stop"
       : led.length ? `Runs every ${led.join(" and ")}`
       : reserved.has(name) ? PERSON_ONLY
-      : isCheck ? "UI tickets only" : null;
+      : isCheck ? "UI tickets only"
+      : name === STANDARDS_SKILL ? "Used in every build and review" : null;
     return { name, description, missing: gone && (!isCheck || led.length > 0 || config.interfaceCheck === "automatic"), note, implement, review };
   });
 }
@@ -146,12 +148,12 @@ export function skillsService(bb: BbPluginApi, ops: {
       const role = roleOf[stage];
       const skill = bare(resolveSkills(defaults, tracker?.skills, skills, [role], PROVIDER)[role]);
       await requireSpecialists(project, own);
-      return { skill, specialists: own, interfaceSkill: INTERFACE_SKILL };
+      return { skill, specialists: own, interfaceSkill: INTERFACE_SKILL, standardsSkill: skills.find(s => s.name === STANDARDS_SKILL && s.providers.includes(PROVIDER))?.name };
     }
     const main = bare({ ...await ops.defaults(), ...tracker?.skills }[roleOf[stage]]);
     const known = await knownTo(project, provider.id);
     const called = (name: string) => known(name) ?? lacks(provider, name, stage === "implement" ? "Builder" : "Reviewer");
-    const result = { skill: called(main), specialists: own.map(called), interfaceSkill: known(INTERFACE_SKILL) ?? INTERFACE_SKILL };
+    const result = { skill: called(main), specialists: own.map(called), interfaceSkill: known(INTERFACE_SKILL) ?? INTERFACE_SKILL, standardsSkill: known(STANDARDS_SKILL) };
     if (own.length) {
       // bb lists no providers for its own skills, which every provider gets.
       const installed = (await bb.sdk.skills.list({ projectId: project, environmentId: null })).skills.filter(s => !s.providers.length || s.providers.includes(provider.id));

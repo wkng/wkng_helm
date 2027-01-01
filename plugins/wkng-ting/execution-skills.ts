@@ -3,7 +3,7 @@ import { z } from "zod";
 // Only command names belong in settings. Workflow and ticket data stay separate.
 export const skillName = z.string().regex(/^\/?[a-zA-Z0-9_-]+(?::[a-zA-Z0-9_-]+)*$/, "Enter one skill name without arguments.");
 export const defaultSkills = {
-  ticketSkill: "mattpocock-skills:implement",
+  ticketSkill: "mattpocock-skills:tdd",
   reviewSkill: "mattpocock-skills:code-review",
 };
 export type ExecutionSkills = typeof defaultSkills;
@@ -28,8 +28,8 @@ export function providerCommands<T extends InstalledSkill & { scope: string }>(s
     ? [{ ...s, name: BB_PREFIX + s.name, providers: ["claude-code"] }, { ...s, providers: ["codex"] }] : [s]);
 }
 
-/** The skills one worker uses, by the names its provider knows them under. `interfaceSkill`: INTERFACE_SKILL. */
-export type WorkerSkills = { skill: string; specialists: string[]; interfaceSkill: string };
+/** The skills one worker uses, by the names its provider knows them under. `interfaceSkill`: INTERFACE_SKILL. `standardsSkill`: STANDARDS_SKILL, if it is installed. */
+export type WorkerSkills = { skill: string; specialists: string[]; interfaceSkill: string; standardsSkill?: string };
 
 /** The message as bb's composer sends it. The skill it starts with is marked, so that each provider calls it in its own way. */
 export const skillInput = (text: string) => marked(text, /^\/(\S+) <ting>\n/.exec(text)?.[1]);
@@ -42,6 +42,8 @@ function marked(text: string, command: string | undefined) {
 
 /** Any ticket can name this without project approval. Ting runs it once, in a review, if the ticket changes the interface. */
 export const INTERFACE_SKILL = "interfaces:better-interface";
+/** The coding rules that projects share. Every builder and Standards review loads it where it is installed. */
+export const STANDARDS_SKILL = "coding-standards";
 
 const specialistName = skillName.refine(name => !name.startsWith("/"), "Omit the leading slash.");
 export const specialistNames = z.array(specialistName).max(5, "A ticket can use at most 5 specialists.").refine(names => new Set(names).size === names.length, "Choose each specialist once.");
