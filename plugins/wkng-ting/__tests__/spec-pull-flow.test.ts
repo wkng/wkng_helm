@@ -4150,6 +4150,7 @@ test("an agent that marks an approved ticket ready does not keep its approval", 
   await f.set(f.c, "todo");
   await f.approvePlan([f.c]);
   await f.runSpec(f.a);
+  await f.queued(1);
   await f.commands["triage-ticket"].run({ positionals: {}, passthrough: [], help: "", options: { ticket: f.c, revision: (await f.ticket(f.c)).revision, status: "ready" } } as never, { threadId: "thr_spec" } as never);
   await f.ends(f.a);
   assert.deepEqual([(await f.ticket(f.c)).approved, await f.queued(1)], [false, ["T-1"]]);
