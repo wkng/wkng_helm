@@ -1,0 +1,25 @@
+{
+  "jsPlugins": ["./wkng-lint.mjs"],
+  "plugins": ["typescript", "import"],
+  "categories": { "correctness": "off" },
+  "ignorePatterns": ["**/dist/**", "**/plugins/*/shared/**", "**/node_modules/**"],
+  "rules": {
+    "typescript/no-explicit-any": "error",
+    "import/no-cycle": "error",
+    "wkng/no-leaked-render": "error",
+    "wkng/no-silent-catch": "error",
+    "wkng/branded-ids": "warn",
+    "max-lines": ["warn", { "max": 300, "skipBlankLines": true }]
+  },
+  "overrides": [
+    {
+      "files": ["**/__tests__/**"],
+      "rules": {
+        "wkng/no-timed-wait": "error",
+        "wkng/no-silent-catch": "off",
+        "wkng/branded-ids": "off",
+        "max-lines": "off"
+      }
+    }
+  ]
+}
