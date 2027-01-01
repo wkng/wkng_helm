@@ -48,7 +48,9 @@ export function evidenceService(bb: BbPluginApi, ops: {
     const get = () => api<Pull>("GET", "/pulls/" + pr);
     const contains = (commit: string, branch: string) =>
       createGitHub(repo, token, AbortSignal.timeout(60000)).contains(branch, commit);
-    return { mode, repo, pr, token, get, contains };
+    /** GitHub's "internal" is open to a whole enterprise, so it does not count. */
+    const isPrivate = async () => (await api<{ visibility: string }>("GET", "")).visibility === "private";
+    return { mode, repo, pr, token, get, contains, isPrivate };
   }
 
   type Target = { repo: string; pr: number; get(): Promise<Pull>; contains(commit: string, branch: string): Promise<boolean> };
@@ -212,6 +214,18 @@ export function evidenceService(bb: BbPluginApi, ops: {
       } finally { release(); }
     });
   }
+
+  /** Publishes the implementer's own evidence without asking, when only people with access to the repository can see it. Anything else waits for the user's click. */
+  async function publishIfPrivate(key: Key) {
+    const t = await target(key);
+    if (t.mode !== "automatic" || !t.pr) return;
+    const { capture: c } = await find(key, t);
+    if (c?.source !== "implementer") return;
+    const view = await inspect(key);
+    if (view.status !== "ready" || view.thread !== c.thread || !await t.isPrivate()) return;
+    await publish(key, view.preview!.digest);
+  }
+
   /** Whether the ticket has files that nobody published. It asks no other service, so it does not know whether they are out of date. */
   async function unpublished(key: Key) {
     const tracker = await ops.tracker(key.project);
@@ -229,5 +243,5 @@ export function evidenceService(bb: BbPluginApi, ops: {
       return false;
     }
   }
-  return { capture, inspect, publish, unpublished };
+  return { capture, inspect, publish, publishIfPrivate, unpublished };
 }

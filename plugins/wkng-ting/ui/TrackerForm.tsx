@@ -111,7 +111,7 @@ function TrackerFields({ project, onDone, suggested, accounts }: FormProps & {
               <option value="automatic">With every ticket</option>
             </select>
           </Field>
-          <p className="px-4 pb-3 text-xs text-muted-foreground">With every ticket: the implementer saves screenshots and a short report while it works. Capturing from the Evidence tab starts a separate Claude Code thread. Publishing always needs your approval.</p>
+          <p className="px-4 pb-3 text-xs text-muted-foreground">With every ticket: the implementer saves screenshots and a short report while it works. Capturing from the Evidence tab starts a separate Claude Code thread. In a private repository, Ting puts the report on the pull request when the ticket passes. Everything else waits for your approval.</p>
           <Field label="Repository" htmlFor={ids.repo} first>
             <input
               id={ids.repo}

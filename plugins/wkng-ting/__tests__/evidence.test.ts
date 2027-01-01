@@ -123,16 +123,18 @@ async function implementerEvidence(t: TestContext, evidence: "manual" | "automat
   t.after(() => rm(root, { recursive: true, force: true }));
   await writeFile(join(root, "evidence.json"), JSON.stringify(report));
   // A later ticket moved the PR to another tip. `onBranch` says whether T-1's commit is still in it.
-  const state = { run: passedRun(snapshot.head), onBranch: true, open: true, uploaded: "" };
+  const state = { run: passedRun(snapshot.head), onBranch: true, open: true, uploaded: "", visibility: "public" };
   const captureRoot = await mkdtemp(join(tmpdir(), "ting-capture-"));
   t.after(() => rm(captureRoot, { recursive: true, force: true }));
   let saved: unknown;
   const bb = { log: { debug() {} }, storage: { kv: { get: async () => saved, set: async (_: string, c: unknown) => { saved = c; } } },
     rpc: { experimental_invalidate() {} }, sdk: { threads: {
-      get: async () => ({ status: "idle", projectId: project, environmentId: null, archivedAt: 1 }),
+      get: async ({ threadId }: { threadId: string }) => ({ status: "idle", projectId: project, environmentId: threadId === "thr_capture" ? "env" : null, archivedAt: 1 }),
       spawn: async () => assert.fail("no capture thread"),
-      storageLocation: async ({ threadId }: { threadId: string }) => ({ storageRootPath: threadId === "thr_capture" ? captureRoot : (assert.equal(threadId, "thr_impl"), root) }) } } };
-  t.mock.method(globalThis, "fetch", async (url: string) => Response.json(url.includes("/compare/")
+      storageLocation: async ({ threadId }: { threadId: string }) => ({ storageRootPath: threadId === "thr_capture" ? captureRoot : (assert.equal(threadId, "thr_impl"), root) }) }, environments: { get: async () => ({ path: join(captureRoot, "app") }) } } };
+  t.mock.method(globalThis, "fetch", async (url: string) => url.endsWith("/repos/team/app")
+    ? state.visibility ? Response.json({ visibility: state.visibility }) : new Response("", { status: 502 })
+    : Response.json(url.includes("/compare/")
     ? { status: state.onBranch ? "ahead" : "diverged" }
     : { ...pull, state: state.open ? "open" : "closed", head: ref("c".repeat(40)), base: ref("d".repeat(40)) }));
   const service = evidenceService(bb as unknown as BbPluginApi, {
@@ -156,6 +158,34 @@ test("an implementer's own report is published for its commit without a capture 
   // New commits for this ticket ask for approval again.
   state.run = passedRun("e".repeat(40));
   assert.equal((await service.inspect(key)).status, "ready");
+});
+
+test("only an implementer's valid report in a private repository is published without a click", async t => {
+  const { service, state, root, save, captureRoot } = await implementerEvidence(t, "automatic");
+  for (const visibility of ["public", "internal"]) {
+    state.visibility = visibility;
+    await service.publishIfPrivate(key);
+  }
+  state.visibility = "";
+  await assert.rejects(service.publishIfPrivate(key), /502/);
+  state.visibility = "private";
+  await writeFile(join(root, "evidence.json"), JSON.stringify({ ...report, mockOnly: false }));
+  await service.publishIfPrivate(key);
+  await writeFile(join(root, "evidence.json"), JSON.stringify(report));
+  // A separate capture is newer than the implementer's report, and waits for the click.
+  await writeFile(join(captureRoot, "evidence.json"), JSON.stringify(report));
+  const git = (...args: string[]) => promisify(execFile)("git", ["-C", captureRoot, ...args]);
+  await git("init", "-q", "app");
+  await git("-C", "app", "-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "--allow-empty", "-m", "mock");
+  const head = (await git("-C", "app", "rev-parse", "HEAD")).stdout.trim();
+  save({ ...snapshot, head, thread: "thr_capture", ticketHead: snapshot.head });
+  assert.equal((await service.inspect(key)).status, "ready");
+  await service.publishIfPrivate(key);
+  assert.equal(state.uploaded, "");
+  save(undefined);
+  await service.publishIfPrivate(key);
+  assert.equal(state.uploaded, snapshot.head);
+  assert.equal((await service.inspect(key)).status, "published");
 });
 
 test("a capture that was stopped before it saved a report leaves the implementer's in place", async t => {

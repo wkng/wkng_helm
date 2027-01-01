@@ -166,7 +166,7 @@ export const rpcContract = defineRpcContract({
   planSpec: { input: z.object({ id: z.number().int().positive(), project: projectId, skill: grillSkill.optional() }), output: z.string() },
   evidence: { input: ticketInput, output: evidenceView, tags: k => ["evidence:" + k.project, trackersTag, ...boardTag(k)] },
   captureEvidence: { input: ticketInput, output: z.null() },
-  /** Publishing is not here: only the user's click on the page may do that, see `publish-evidence` in backlog-service.ts. */
+  /** Publishing is not here, so no agent can ask for it: the user's click does it (`publish-evidence` in backlog-service.ts), or Ting itself in a private repository (`publishIfPrivate` in evidence.ts). */
   specEvidence: { input: z.object({ id: z.number().int().positive() }).strict(), output: specEvidence, tags: () => [evidenceTag, trackersTag, "backlog"] },
   syncTicket: { input: z.object({ id: z.number().int().positive() }), output: z.string() },
   runTicket: { input: z.object({ id: z.number().int().positive(), revision: z.number().int().positive() }), output: z.null() },

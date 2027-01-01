@@ -584,7 +584,12 @@ without a passed review, or when an implementer's report is older than the revie
 What is ready is chosen, and what is out of date can't be. If one can't be published, the others still
 are, and Publish tries it again. Ting asks once whether everything chosen is made-up data, and asks again when
 you choose something else. The server refuses to publish without that confirmation. Publishing the same evidence twice changes nothing on the PR.
-Only the user's click on the page publishes: there is no RPC method or command for it.
+There is no RPC method or command that publishes, so an agent can't ask for it.
+
+In **Automatic**, Ting publishes an implementer's valid report itself when the ticket passes, if GitHub says the
+repository is private. Nobody looks for private data first, and what is published becomes public if the repository
+does. In a public or internal repository, and for every separate capture, only the user's click publishes. If Ting
+can't read the repository's visibility or the upload fails, it logs why and the evidence waits for the click.
 
 Review the text, media and any HTML source for private data. The worker's mock-data declaration
 is not a privacy scan. Only confirm publication after checking the preview. Ting checks the
