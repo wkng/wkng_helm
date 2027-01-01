@@ -209,8 +209,10 @@ export function evidenceService(bb: BbPluginApi, ops: {
     try {
       const location = await bb.sdk.threads.storageLocation({ threadId: c.thread });
       return (await readPreview(location.storageRootPath, c)).digest !== c.published;
-    } catch {
-      return false; // nothing here that could be published. The ticket's evidence view says why
+    } catch (error) {
+      // Nothing here that could be published. The ticket's evidence view says why.
+      bb.log.debug(`${key.ticket} has no evidence to publish: ${error instanceof Error ? error.message : "unknown error"}`);
+      return false;
     }
   }
   return { capture, inspect, publish, unpublished };

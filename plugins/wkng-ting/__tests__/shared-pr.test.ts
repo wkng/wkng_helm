@@ -17,6 +17,11 @@ test("link only an open same-repository PR targeting the configured base", async
   pr.base.ref = "other";
   await assert.rejects(read(), /targeting/);
   pr.base.ref = "main";
+  for (const protectedBranch of ["main", "master"]) {
+    head.ref = protectedBranch;
+    await assert.rejects(read(), /non-protected/, protectedBranch);
+  }
+  head.ref = "bb/plan-s3";
   pr.state = "closed";
   await assert.rejects(read(), /open/);
 });

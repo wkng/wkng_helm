@@ -13,7 +13,7 @@ import { ticketStack } from "./stack.ts";
 import { changeRequests, inspectPull, pullState, type Review } from "./ticket-sync.ts";
 import { execution, modelChoice, needsFullAccess, requireAllowed, requireModel, roleNames, type ModelChoice, type ModelSettings, type Place, type Role, type SpecRole } from "./model-choice.ts";
 import { isLow, lowest, resetTime, type TokenReader } from "./tokens.ts";
-import { createGitHub, githubAnswers } from "./github.ts";
+import { createGitHub, githubProblem } from "./github.ts";
 import { createGit, requireSpecBranch, fetchBranch, fetchPull, githubRepository, originUrl } from "./git.ts";
 import { combine, heldBy, isInAny, missingCommits, pullChanges, ticketChanges, trunkHolds, worktreeBase } from "./ticket-changes.ts";
 import { defaultBranch } from "./remote-files.ts";
@@ -241,8 +241,9 @@ export function backlogService(bb: BbPluginApi, ops: {
       const thread = await bb.sdk.threads.get({ threadId: spec.thread });
       legacyProjects.set(spec.thread, thread.projectId);
       return thread.projectId;
-    } catch {
-      return null;
+    } catch (error) {
+      if (error instanceof experimental_BbHttpError && error.status === 404) return null;
+      throw error;
     }
   }
 
@@ -1186,9 +1187,10 @@ export function backlogService(bb: BbPluginApi, ops: {
     const next = new Set([...store.launched.list(), ...[...store.savedRuns().values()].flatMap(run => run.paused ? [] : run.remaining)]);
     const project = store.list().flatMap(s => s.tickets).find(t => next.has(t.id) && t.project)?.project;
     const repository = project && await repositoryOf(project);
-    if (repository && unanswered < 10 && !await githubAnswers(repository)) {
+    const problem = repository && unanswered < 10 ? await githubProblem(repository) : null;
+    if (problem) {
       unanswered++;
-      bb.log.warn("GitHub can't be reached. Work that the restart cut off waits for it.");
+      bb.log.warn(`GitHub can't be reached (${problem}). Work that the restart cut off waits for it.`);
       return false;
     }
     const cut: number[] = [];

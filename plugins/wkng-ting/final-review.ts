@@ -34,6 +34,14 @@ export type FinalReviewer = {
 /** Trying again does not help. */
 export class FinalReviewRefused extends Error {}
 
+/** The reviewer starts in an open PR's branch and follows its settings, instructions and skills. */
+export async function refuseOwnAgentConfig(git: { unmergedAgentConfig(path: string, base: string, tip: string): Promise<string[]> },
+  path: string, c: { number: number; base: string; merged: boolean }, tip: string) {
+  const edited = c.merged ? [] : await git.unmergedAgentConfig(path, c.base, tip);
+  if (edited.length)
+    throw new FinalReviewRefused(`PR #${c.number} has unmerged agent configuration (${edited.slice(0, 3).join(", ")}), so an automated review cannot be trusted. Review it by hand, or merge those files first.`);
+}
+
 /** The reason is the reviewer's own text, so it is shown on the spec page and goes nowhere else. */
 class ReviewerGaveUp extends Error {}
 

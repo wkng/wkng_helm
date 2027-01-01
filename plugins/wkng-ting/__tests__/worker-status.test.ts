@@ -53,11 +53,12 @@ test("a 75-second bb transport timeout while the reviewer is active does not end
   assert.equal(reads, 3);
 });
 
-test("time the clock loses to a sleeping Mac does not count against the worker", async () => {
+test("time the clock loses to a sleeping Mac does not count against the worker", async t => {
+  t.mock.timers.enable({ apis: ["Date"] });
   let reads = 0;
   const threads = { queuedMessages, get: async () => {
     if (++reads > 1) return { status: "idle" };
-    await new Promise((resolve) => setTimeout(resolve, 60)); // far past the allotted 20 ms
+    t.mock.timers.setTime(3_600_000); // far past the allotted 20 ms
     return { status: "active" };
   } };
   await waitIdle(threads, "rev", 20, new AbortController().signal);

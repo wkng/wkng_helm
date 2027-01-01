@@ -50,8 +50,11 @@ async function activeGhUser(): Promise<string | null> {
   try {
     const { stdout } = await run("gh", ["config", "get", "-h", "github.com", "user"]);
     return stdout.trim() || null;
-  } catch {
-    return null; // gh missing or never logged in: the suggestion stays blank and the form asks
+  } catch (error) {
+    // gh missing or never logged in: the suggestion stays blank and the form asks.
+    const { code } = error as { code?: string | number };
+    if (code === "ENOENT" || code === 1) return null;
+    throw error;
   }
 }
 

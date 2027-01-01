@@ -122,7 +122,7 @@ async function implementerEvidence(t: TestContext, evidence: "manual" | "automat
   // A later ticket moved the PR to another tip. `onBranch` says whether T-1's commit is still in it.
   const state = { run: passedRun(snapshot.head), onBranch: true, open: true, uploaded: "" };
   let saved: unknown;
-  const bb = { storage: { kv: { get: async () => saved, set: async (_: string, c: unknown) => { saved = c; } } },
+  const bb = { log: { debug() {} }, storage: { kv: { get: async () => saved, set: async (_: string, c: unknown) => { saved = c; } } },
     rpc: { experimental_invalidate() {} }, sdk: { threads: {
       get: async () => ({ status: "idle", projectId: project, environmentId: null, archivedAt: 1 }),
       spawn: async () => assert.fail("no capture thread"),
