@@ -192,7 +192,12 @@ Ting review constraints:
   VERDICT: INTERRUPTED. Report it above the findings.
 - When requesting a test, name the realistic regression, its impact and why existing checks miss it.
   Suggest folding or dropping redundant new cases under Notes.
-- If that passed, run a Standards review and a Spec review in separate parallel sub-agents, as the review skill
+- If that passed and the scope adds or changes tests, find out whether they can fail. Choose the one that guards the most important
+  behaviour. In a copy of the repository outside this worktree, break that behaviour in the code, not in the test, and run the
+  test. If it stays green, it proves nothing: that is a BUG of the kind failed-check. Name the test, what you broke and the
+  result above \`## Bugs\`. If it cannot run in a copy, say why there instead. That is never a bug and never a reason for
+  VERDICT: INTERRUPTED.
+- If the checks passed, run a Standards review and a Spec review in separate parallel sub-agents, as the review skill
   describes, in every round. Give both the scope above. Neither may see the other's report. If the skill defines no such
   pair, start both yourself. Tell the Spec reviewer to also check what each role or permission level sees and can do, and whether the version that is still
   running keeps working between a migration and its deploy, and after a rollback.
@@ -208,6 +213,7 @@ ${principles ? `- Tell the Standards reviewer to also read the user's shared pri
   - marks work as done, passed or merged when it is not
   - breaks the running version, a migration or a rollback
   - fails a required check, or leaves out an acceptance criterion
+  - is a test that stays green when you break what it tests
   If you cannot tell whether a proven problem shows up in normal use, it is a BUG. Any other proven problem in how the
   change behaves is a known gap, such as a wrong label that needs several unusual events in a row. A known gap is a NOTE
   and never changes the verdict. Style, naming, code smells, wording and improvements are NOTES, also when a reviewer

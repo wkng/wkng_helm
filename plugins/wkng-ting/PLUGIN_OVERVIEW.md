@@ -526,6 +526,8 @@ Each ticket's part of a pull request starts with **To know**: decisions made wit
 changed file with check settings, such as lint, TypeScript or CI. Ting finds those files by name itself. A part that the builder left out says
 "not reported". Builders may not loosen a check, and a review fails one that did, unless the ticket asks for it. That rule is an instruction. The list is not.
 
+When a change adds or changes tests, the reviewer breaks the behaviour behind the most important one, in a copy outside the worktree. A test that stays green is a bug.
+
 ## Deployment approval
 
 Unattended workers must leave live operations such as deployment, apply and destroy for a
