@@ -1,7 +1,7 @@
 // What only the user's own click may do. The server takes these from this page, never as an RPC call.
 import type { Approval } from "../backlog";
 import type { ChangesWanted, CommentChoices, Comments, ModelsWanted, NewSpecWanted } from "../backlog-service";
-import type { EvidenceChoice, EvidenceResult } from "../evidence-model";
+import type { AutoPublish, EvidenceChoice, EvidenceResult } from "../evidence-model";
 
 /** The user's click counts as approval of exactly these revisions. */
 export function approve(spec: { id: number; revision: number }, tickets: Approval["tickets"]) {
@@ -26,6 +26,9 @@ export const fixComments = (input: CommentChoices) => post("fix-comments", input
 
 /** Puts evidence on its pull request. Only for after the user confirmed that all of it shows made-up data. Returns what could not be published. */
 export const publishConfirmed = (evidence: EvidenceChoice): Promise<EvidenceResult> => post("publish-evidence", { madeUp: true, evidence }, "Could not publish the evidence");
+
+/** Lets Ting publish a project's evidence without asking, or stops that. */
+export const setAutoPublish = (input: AutoPublish) => post("auto-publish-evidence", input, "Could not save whether Ting publishes evidence itself");
 
 async function post(path: string, input: unknown, failed: string) {
   const response = await fetch(`/api/v1/plugins/wkng-ting/http/${path}`, {

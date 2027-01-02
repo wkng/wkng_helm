@@ -60,7 +60,7 @@ function setup(t: TestContext) {
     },
   };
   const start = () => backlogService(bb as unknown as BbPluginApi, {
-    specialists: async () => ({ mode: "suggest", skills: [] }), planningCommands: async () => [], workerSkills: async () => ({ skill: "implement", specialists: [], interfaceSkill: "better-interface" }), modelSettings: async () => ({ builder: { providerId: "claude-code", model: "model", reasoningLevel: "medium" }, reviewer: { providerId: "claude-code", model: "model", reasoningLevel: "high" } }), evidence: { unpublished: async () => false, inspect: async () => { throw Error("unused"); }, publish: async () => {} }, capacity: () => true,
+    specialists: async () => ({ mode: "suggest", skills: [] }), planningCommands: async () => [], workerSkills: async () => ({ skill: "implement", specialists: [], interfaceSkill: "better-interface" }), modelSettings: async () => ({ builder: { providerId: "claude-code", model: "model", reasoningLevel: "medium" }, reviewer: { providerId: "claude-code", model: "model", reasoningLevel: "high" } }), evidence: { unpublished: async () => false, inspect: async () => { throw Error("unused"); }, publish: async () => {}, setAutoPublish: async () => {} }, capacity: () => true,
     stopManaged: unexpected, stopJob: unexpected, enqueue: unexpected, requireTracker: unexpected, fetchBase: unexpected, logs: { claude: logs, codex }, tokens: { known: () => [], read: async () => [] },
     finalReviewer: { fetch: unexpected, untouched: unexpected },
     isBusy: (_, x) => x.ticket === busy, inLine: () => false, async startWaiting() {}, readRecord: async (_, x) => records.get(x.ticket) ?? null,

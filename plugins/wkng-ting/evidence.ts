@@ -1,6 +1,6 @@
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import { capturePrompt, evidenceBody, noReport, publishArtifacts, readPreview, type Snapshot } from "./evidence-files.ts";
-import type { Evidence } from "./evidence-model.ts";
+import type { AutoPublish, Evidence } from "./evidence-model.ts";
 import { createGit, fetchBranch, githubRepository, originUrl } from "./git.ts";
 import { createGitHub, githubRest } from "./github.ts";
 import { ghToken } from "./trackers.ts";
@@ -34,6 +34,7 @@ export function evidenceService(bb: BbPluginApi, ops: {
   const active = new Set<string>();
   const lock = publicationQueue();
   const storageKey = (k: Key) => `evidence:${k.project}:${runKey(k)}`;
+  const autoKey = (project: string) => `evidence-auto:${project}`;
   const invalidate = (key: Key) => bb.rpc.experimental_invalidate(["evidence:" + key.project, evidenceTag]);
   async function target(key: Key) {
     const tracker = await ops.tracker(key.project);
@@ -48,7 +49,9 @@ export function evidenceService(bb: BbPluginApi, ops: {
     const get = () => api<Pull>("GET", "/pulls/" + pr);
     const contains = (commit: string, branch: string) =>
       createGitHub(repo, token, AbortSignal.timeout(60000)).contains(branch, commit);
-    return { mode, repo, pr, token, get, contains };
+    /** GitHub's "internal" is open to a whole enterprise, so it does not count. */
+    const isPrivate = async () => (await api<{ visibility: string }>("GET", "")).visibility === "private";
+    return { mode, repo, pr, token, get, contains, isPrivate };
   }
 
   type Target = { repo: string; pr: number; get(): Promise<Pull>; contains(commit: string, branch: string): Promise<boolean> };
@@ -212,6 +215,22 @@ export function evidenceService(bb: BbPluginApi, ops: {
       } finally { release(); }
     });
   }
+
+  /** The repository the user allowed. Another one needs a new choice, since an agent can change the project's repository. */
+  const autoPublishes = async (project: string) => await bb.storage.kv.get<string | null>(autoKey(project)) ?? null;
+  const setAutoPublish = ({ project, repository }: AutoPublish) => bb.storage.kv.set(autoKey(project), repository);
+
+  /** Publishes the implementer's own evidence without asking, when the user turned that on and the repository is private. Anything else waits for the user's click. */
+  async function publishIfPrivate(key: Key) {
+    const t = await target(key);
+    if (t.mode !== "automatic" || !t.pr || (await autoPublishes(key.project))?.toLowerCase() !== t.repo.toLowerCase()) return;
+    const { capture: c } = await find(key, t);
+    if (c?.source !== "implementer") return;
+    const view = await inspect(key);
+    if (view.status !== "ready" || view.thread !== c.thread || !await t.isPrivate()) return;
+    await publish(key, view.preview!.digest);
+  }
+
   /** Whether the ticket has files that nobody published. It asks no other service, so it does not know whether they are out of date. */
   async function unpublished(key: Key) {
     const tracker = await ops.tracker(key.project);
@@ -229,5 +248,5 @@ export function evidenceService(bb: BbPluginApi, ops: {
       return false;
     }
   }
-  return { capture, inspect, publish, unpublished };
+  return { capture, inspect, publish, publishIfPrivate, autoPublishes, setAutoPublish, unpublished };
 }

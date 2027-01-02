@@ -5,7 +5,7 @@ import { approvedSpecialists, resolveSpecialists, commandInput, selectionGuidanc
 import { changedSince, specManager, type Headline, type Plan as ManagedPlan } from "./spec-manager.ts";
 import { approval, bugSources, canSync, createBacklog, inRepository, isMerged, migrations, runId, severities, type ChangeRequest, type OldRun, type PullChecks, type StoredTicket, type TicketRequest } from "./backlog.ts";
 import { readChecks } from "./checks.ts";
-import { evidenceChoice, evidenceConfirmed, sendable, type Evidence, type EvidenceResult, type SpecEvidence } from "./evidence-model.ts";
+import { autoPublish, evidenceChoice, evidenceConfirmed, sendable, type AutoPublish, type Evidence, type EvidenceResult, type SpecEvidence } from "./evidence-model.ts";
 import { asks, canRequestChanges, isFix, isMergedSpec, isPaused, mergeHeldBy, pullForUser, pullNeedsUser, pullsToFix, specState, standing, ticketForUser, ticketState, finalReviewerLine, formerBossLine, waitingLine, workerLine, type Column, type PullFact, type SpecFacts } from "./states.ts";
 import { createFinalReviews, type FinalReviewer } from "./final-review.ts";
 import { openSpecPull, readSpecPull, openPlanningDraft } from "./shared-pr.ts";
@@ -17,7 +17,7 @@ import { createGitHub, githubProblem } from "./github.ts";
 import { createGit, requireSpecBranch, fetchBranch, fetchPull, githubRepository, originUrl } from "./git.ts";
 import { combine, heldBy, isInAny, missingCommits, pullChanges, ticketChanges, trunkHolds, worktreeBase } from "./ticket-changes.ts";
 import { defaultBranch } from "./remote-files.ts";
-import { draftTag, type ChangesOfSpec, type ChangesOfTicket, type Moved, type TrackerConfig, type WorkerRow } from "./rpc.ts";
+import { draftTag, trackersTag, type ChangesOfSpec, type ChangesOfTicket, type Moved, type TrackerConfig, type WorkerRow } from "./rpc.ts";
 import type { Job } from "./run-queue.ts";
 import type { CarryOn, PublicationStore, SpecPr } from "./ting.ts";
 import { bugsIn, canGoOn, passedChange, phaseSince, questionOf, requestedChanges, type RunRecord, type RunTicket } from "./run-record.ts";
@@ -97,6 +97,7 @@ export function backlogService(bb: BbPluginApi, ops: {
     unpublished(ticket: RunTicket & { project: string }): Promise<boolean>;
     inspect(ticket: RunTicket & { project: string }): Promise<Evidence>;
     publish(ticket: RunTicket & { project: string }, digest: string): Promise<unknown>;
+    setAutoPublish(wanted: AutoPublish): Promise<void>;
   };
   /** Bring the latest commit of a base branch into the project's checkout, where every worktree can use it. */
   fetchBase(project: string, repository: string, githubToken: string, base: string): Promise<string>;
@@ -1386,6 +1387,16 @@ export function backlogService(bb: BbPluginApi, ops: {
     } catch (error) {
       return Response.json({ error: error instanceof Error ? error.message : String(error) }, { status: 409 });
     }
+    return Response.json({});
+  });
+
+  // Not a part of `setTracker`, which agents can call.
+  bb.http.route("POST", "/auto-publish-evidence", async c => {
+    if (!c.req.header("origin")) return Response.json({ error: "Only the Ting page can turn on publishing without asking." }, { status: 403 });
+    const input = autoPublish.safeParse(await c.req.json().catch(() => null));
+    if (!input.success) return Response.json({ error: "Name the project and its repository." }, { status: 400 });
+    await ops.evidence.setAutoPublish(input.data);
+    bb.rpc.experimental_invalidate([trackersTag]);
     return Response.json({});
   });
 
