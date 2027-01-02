@@ -1,12 +1,13 @@
 import { useState } from "react";
 import {
   experimental_NewThreadComposer,
+  experimental_useRpcQuery,
   useBbNavigate,
   useRpc,
   type NewThreadRequest,
   type PluginNavPanelProps,
 } from "@get-bb/plugin-sdk/app";
-import type { rpcContract } from "./rpc.ts";
+import { rpcContract } from "./rpc.ts";
 
 const NewThreadComposer = experimental_NewThreadComposer;
 
@@ -38,7 +39,9 @@ export function StartEaPanel({ subPath, experimental_search }: PluginNavPanelPro
   const fromThread = search.get("from");
   const rpc = useRpc<typeof rpcContract>();
   const navigate = useBbNavigate();
+  const config = experimental_useRpcQuery({ contract: rpcContract, method: "config", input: { projectId } });
   const [error, setError] = useState<string | null>(null);
+  const effective = config.data?.profiles.find((profile) => profile.id === "ea")?.selection ?? null;
 
   const cancel = () => {
     if (fromThread) {
@@ -46,6 +49,11 @@ export function StartEaPanel({ subPath, experimental_search }: PluginNavPanelPro
       return;
     }
     navigate.toProject(projectId);
+  };
+
+  const configure = () => {
+    const next = new URLSearchParams(fromThread === null ? {} : { from: fromThread });
+    navigate.toPluginPanel("config", { subPath: projectId, experimental_search: next.toString() });
   };
 
   const start = async (request: NewThreadRequest) => {
@@ -64,20 +72,36 @@ export function StartEaPanel({ subPath, experimental_search }: PluginNavPanelPro
       <div className="flex flex-col gap-2">
         <div className="flex flex-wrap items-start justify-between gap-3">
           <h1 className="text-lg font-semibold">Start Project EA — {projectName}</h1>
-          <button type="button" className="rounded-md border px-3 py-1.5 text-sm" onClick={cancel}>
-            Cancel
-          </button>
+          <div className="flex flex-wrap items-center gap-2">
+            <button type="button" className="rounded-md border px-3 py-1.5 text-sm" onClick={configure}>
+              Project defaults &amp; profiles
+            </button>
+            <button type="button" className="rounded-md border px-3 py-1.5 text-sm" onClick={cancel}>
+              Cancel
+            </button>
+          </div>
         </div>
         <p className="text-sm text-muted-foreground">
           Send the first message to create this project's pinned EA thread. Nothing runs and no credits are spent until you send it.
           Keep {projectName} selected as the project.
         </p>
+        {effective ? (
+          <p className="text-sm text-muted-foreground">
+            The EA starts with this project's configured selection. Change it under Project defaults &amp; profiles before sending.
+          </p>
+        ) : null}
+        {config.error ? <p role="alert" className="text-sm text-destructive">{config.error.message}</p> : null}
       </div>
       {error === null ? null : (
         <p role="alert" className="text-sm text-destructive">{error}</p>
       )}
       <NewThreadComposer
         defaultProjectId={projectId}
+        {...(effective ? {
+          defaultProviderId: effective.providerId,
+          defaultModel: effective.model,
+          defaultReasoningLevel: effective.reasoningLevel,
+        } : {})}
         placeholder={`Ask the ${projectName} project EA…`}
         focusRequest={1}
         onSubmit={start}

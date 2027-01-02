@@ -4,12 +4,21 @@ import {
   type ExperimentalPluginActionContext,
   type PluginRpcResult,
 } from "@get-bb/plugin-sdk/app";
+import { ConfigPanel } from "./ConfigPanel.tsx";
 import { rpcContract } from "./rpc.ts";
 import { StartEaPanel } from "./StartEaPanel.tsx";
 
 const PLUGIN_ID = "wkng-ea";
 
 type OpenContext = Pick<ExperimentalPluginActionContext, "sdk" | "navigate">;
+
+function openConfigPanel(context: OpenContext, rawProject: string, fromThread: string | null) {
+  const search = new URLSearchParams(fromThread === null ? {} : { from: fromThread });
+  context.navigate.toPluginPanel("config", {
+    subPath: rawProject,
+    experimental_search: search.toString(),
+  });
+}
 
 async function openProjectEa(context: OpenContext, rawProject: string, fromThread: string | null) {
   try {
@@ -43,6 +52,15 @@ export default definePluginApp((app) => {
     },
   });
 
+  app.commands.register({
+    id: "configure-project-ea",
+    title: "Project EA: configure",
+    isAvailable: ({ projectId }) => projectId !== null,
+    run(context) {
+      if (context.projectId) openConfigPanel(context, context.projectId, context.threadId);
+    },
+  });
+
   app.slots.experimental_threadAction({
     id: "open-project-ea",
     title: "Open project EA",
@@ -67,5 +85,14 @@ export default definePluginApp((app) => {
     path: "start",
     experimental_hideFromNavigation: true,
     component: StartEaPanel,
+  });
+
+  app.slots.navPanel({
+    id: "config",
+    title: "Project EA configuration",
+    icon: "Bot",
+    path: "config",
+    experimental_hideFromNavigation: true,
+    component: ConfigPanel,
   });
 });

@@ -1,5 +1,6 @@
 import { defineRpcContract } from "@get-bb/plugin-sdk";
 import { z } from "zod";
+import { configView, configTag, profileIdSchema, profileSkillsSchema, selectionSchema } from "./profile-config.ts";
 
 const inputSource = z.enum(["explicit", "client-preference"]);
 
@@ -28,6 +29,9 @@ const newThreadRequest = z.object({
   sendAt: z.number().int().nonnegative().optional(),
 }).strict();
 
+const configProject = z.object({ projectId: z.string().min(1).max(200) }).strict();
+const replace = { confirmReplaceEa: z.boolean().optional() };
+
 export const rpcContract = defineRpcContract({
   openProjectEa: {
     input: z.object({ projectId: z.string().min(1) }).strict(),
@@ -42,6 +46,32 @@ export const rpcContract = defineRpcContract({
       request: newThreadRequest,
     }).strict(),
     output: z.object({ threadId: z.string().min(1) }).strict(),
+  },
+  config: {
+    input: configProject,
+    output: configView,
+    tags: ({ projectId }) => [configTag(projectId)],
+  },
+  saveProjectProvider: {
+    input: z.object({ ...configProject.shape, selection: selectionSchema, ...replace }).strict(),
+    output: configView,
+    tags: ({ projectId }) => [configTag(projectId)],
+  },
+  saveProfile: {
+    input: z.object({
+      ...configProject.shape,
+      profile: profileIdSchema,
+      override: selectionSchema.nullable(),
+      skills: profileSkillsSchema,
+      ...replace,
+    }).strict(),
+    output: configView,
+    tags: ({ projectId }) => [configTag(projectId)],
+  },
+  resetProfile: {
+    input: z.object({ ...configProject.shape, profile: profileIdSchema, ...replace }).strict(),
+    output: configView,
+    tags: ({ projectId }) => [configTag(projectId)],
   },
 });
 

@@ -1,11 +1,5 @@
-declare const projectIdBrand: unique symbol;
-declare const threadIdBrand: unique symbol;
-
-export type ProjectId = string & { readonly [projectIdBrand]: "project" };
-export type ThreadId = string & { readonly [threadIdBrand]: "thread" };
-
-export const asProjectId = (value: string) => value as ProjectId;
-export const asThreadId = (value: string) => value as ThreadId;
+import { asProjectId, asThreadId, type ProjectId, type ThreadId } from "./ids.ts";
+export { asProjectId, asThreadId, type ProjectId, type ThreadId };
 
 export type StoredBinding = {
   projectId: ProjectId;
@@ -124,7 +118,14 @@ export function createBindingStore(db: Database, now = Date.now) {
     db.prepare("UPDATE ea_bindings SET claim_token = NULL WHERE claim_token IS NOT NULL").run();
   }
 
-  return { byProject, byThread, ensurePending, claim, bindClaim, finishClaim, releaseClaim, clearStaleClaims };
+  function detachThread(projectId: ProjectId, threadId: ThreadId) {
+    const result = db.prepare(
+      "UPDATE ea_bindings SET thread_id = NULL, claim_token = NULL WHERE project_id = ? AND thread_id = ?",
+    ).run(projectId, threadId) as { changes?: number };
+    if (result?.changes !== 1) throw new Error(`The project EA binding for ${projectId} changed while replacing its provider.`);
+  }
+
+  return { byProject, byThread, ensurePending, claim, bindClaim, finishClaim, releaseClaim, clearStaleClaims, detachThread };
 }
 
 export type BindingStore = ReturnType<typeof createBindingStore>;

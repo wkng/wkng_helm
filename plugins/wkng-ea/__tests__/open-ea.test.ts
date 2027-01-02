@@ -78,6 +78,28 @@ async function fixture(t: TestContext, options: { legacyBinding?: { projectId: s
         return project;
       },
     },
+    providers: {
+      list: async () => [{
+        id: "codex", displayName: "Codex", available: true,
+        capabilities: { permissionModes: ["accept-edits", "auto", "full"], modelCatalogScope: "host" },
+      }],
+      models: async ({ providerId }: { providerId?: string } = {}) => ({
+        providers: [], selectedOnlyModels: [], permissionCeiling: "auto", modelLoadError: null,
+        models: providerId === "codex" ? [{
+          id: "gpt-5", model: "gpt-5", displayName: "GPT-5", description: "", isDefault: true,
+          reasoningDiscovery: "known", defaultReasoningEffort: "medium",
+          supportedReasoningEfforts: [
+            { reasoningEffort: "low", description: "Low" },
+            { reasoningEffort: "medium", description: "Medium" },
+            { reasoningEffort: "high", description: "High" },
+          ],
+        }] : [],
+      }),
+    },
+    skills: {
+      list: async () => ({ skills: [] }),
+      getContent: async () => ({ content: "---\nname: unused\n---\n", revision: "1" }),
+    },
     threads: {
       spawn: async (args: SpawnArgs) => {
         spawns.push(args);
@@ -86,6 +108,7 @@ async function fixture(t: TestContext, options: { legacyBinding?: { projectId: s
         const thread = makeThreadResponse({
           id,
           projectId: args.projectId,
+          providerId: args.providerId,
           title: args.title ?? null,
           pinnedAt: args.pinned ? 100 + nextId : null,
           createdAt: 100 + nextId,
@@ -204,7 +227,7 @@ test("starting sends the explicit first message once, binds before the first tur
 
   assert.deepEqual(f.firstTurnConfigs, [{
     threadId,
-    tools: [TOOL],
+    tools: [TOOL, "ea_project_config", "ea_set_project_provider", "ea_set_profile", "ea_reset_profile"],
     instructions: f.firstTurnConfigs[0]!.instructions,
   }]);
   assert.ok(f.firstTurnConfigs[0]!.instructions);
@@ -271,7 +294,7 @@ test("only the bound EA gets project context; unrelated threads, forks and other
   f.threads.set(fork.id, fork);
 
   const bound = await f.configure({ thread: { id: ea }, project: { id: "proj_alpha", name: "Alpha" } });
-  assert.deepEqual(bound.tools.map((tool) => tool.name), [TOOL]);
+  assert.deepEqual(bound.tools.map((tool) => tool.name), [TOOL, "ea_project_config", "ea_set_project_provider", "ea_set_profile", "ea_reset_profile"]);
 
   const contexts: ConfigurationOverrides[] = [
     { thread: { id: "thr_other" }, project: { id: "proj_alpha", name: "Alpha" } },
