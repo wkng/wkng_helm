@@ -1,15 +1,35 @@
 # wkng_helm
 
-wkng's [BB](https://getbb.app) plugins, in one repository. Every plugin lives under `plugins/<id>/` as an ordinary plugin package with its own `package.json`, and `.bb/plugins.json` indexes them as a collection.
+wkng's [BB](https://getbb.app) plugins, in one repository. Every plugin lives under `plugins/<id>/` as an ordinary plugin package with its own `package.json`, and `.bb/plugins.json` indexes the permanent collection.
 
 | Plugin | Directory | What it does |
 | --- | --- | --- |
 | Combined Diff | [`plugins/combined-diff`](plugins/combined-diff) | One scrolling diff of every changed file, with a resizable folder tree, beside each thread. |
+| [Project EA](plugins/wkng-ea/README.md) | [`plugins/wkng-ea`](plugins/wkng-ea) | Open one project's executive assistant in a pinned native thread and expose project context only to it. |
 | [Token Bar](plugins/wkng-pulse/README.md) | [`plugins/wkng-pulse`](plugins/wkng-pulse) | Track context, tokens, cost and provider limits. Compact threads and use saved Codex resets. Inspired by Conductor. |
 | Wkng Ting | [`plugins/wkng-ting`](plugins/wkng-ting) | Turns ready tickets into reviewed pull requests with agent threads. |
 | [Thread Status](plugins/wkng-thread-status/README.md) | [`plugins/wkng-thread-status`](plugins/wkng-thread-status) | Status labels or compact icons in bb’s native thread list. |
 
 ## Install
+
+### Project EA
+
+Project EA is experimental and is not registered in `.bb/plugins.json`. Install its plugin directory directly.
+
+From a local checkout:
+
+```sh
+pnpm --dir plugins/wkng-ea install --frozen-lockfile
+bb plugin install path:$PWD/plugins/wkng-ea
+```
+
+From GitHub:
+
+```sh
+bb plugin install git:https://github.com/wkng/wkng_helm.git --subdirectory plugins/wkng-ea
+```
+
+See [the plugin README](plugins/wkng-ea/README.md) for verification and disable steps.
 
 ### Token Bar
 
