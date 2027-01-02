@@ -75,6 +75,12 @@ export const noSpecialists: Specialists = { implement: [], review: [] };
 /** What a project has until it saves its own choice. */
 export const defaultSpecialists: SpecialistConfig = { mode: "suggest", skills: [] };
 
+/** The same choices by the names the skills are installed under. Two names for one skill become one choice. */
+export function byInstalledName(skills: SpecialistConfig["skills"], has: (name: string) => boolean) {
+  const named = skills.map(s => ({ ...s, name: installedName(s.name, has) ?? s.name }));
+  return [...new Map(named.map(s => [`${s.stage} ${s.name}`, s])).values()];
+}
+
 /** The specialists a project approved. INTERFACE_SKILL needs no approval and has its own setting. */
 export function approvedSpecialists<T extends { name: string }>(skills: T[]) {
   return skills.filter(s => !isInterfaceSkill(s.name));

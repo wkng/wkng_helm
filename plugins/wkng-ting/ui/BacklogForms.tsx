@@ -368,7 +368,7 @@ function Specialists({ config, chosen: saved, onChange }: { config: typeof defau
   const inStages = approvedSpecialists(config.skills);
   const approved = [...new Set(inStages.map(s => s.name))].map(name => ({ name, stages: inStages.filter(s => s.name === name).map(s => s.stage === "implement" ? "Implement" : "Review").sort().join(", ") }));
   // A ticket can still name a skill with the plugin it had.
-  const chosen = saved.map(name => installedName(name, known => approved.some(s => s.name === known)) ?? name);
+  const chosen = [...new Set(saved.map(name => installedName(name, known => approved.some(s => s.name === known)) ?? name))];
   const checkOff = config.interfaceCheck === "off";
   const check = chosen.find(isInterfaceSkill);
   const unapproved = chosen.filter(name => !isInterfaceSkill(name) && !approved.some(s => s.name === name));

@@ -34,7 +34,7 @@ function fixture(installed: Record<string, string[]>, trackers: Record<string, P
   const { handlers, workerSkills, planningCommands } = skillsService(bb as unknown as BbPluginApi, {
     defaults: async () => defaultSkills,
     trackerKey: project => `tracker:${project}`,
-    savedTracker: async project => (structuredClone(kv.get(`tracker:${project}`)) as TrackerConfig | undefined) ?? null,
+    savedTracker: async project => { const raw = kv.get(`tracker:${project}`); return raw ? trackerConfig.parse(raw) : null; },
     now: () => now,
   });
   const row = async (project: string, name: string) => (await handlers.skills({ project })).skills.find(s => s.name === name);
@@ -227,4 +227,18 @@ test("settings and tickets that name a skill with its plugin work where it is in
   // An unrelated skill can have the short name, so the plugin's goes first.
   assert.equal((await workerSkills("proj_b", "review", claude, [])).skill, REVIEW);
   assert.deepEqual(await planningCommands("proj_b", claude, ["to-spec"]), ["/mattpocock-skills:to-spec"]);
+});
+
+test("a skill that was chosen with and without its plugin is saved once when the plugin is gone", async () => {
+  const both = { specialists: { mode: "manual" as const, skills: ["team:polish", "polish"].map(name => ({ name, stage: "review" as const })) } };
+  const { handlers, workerSkills, used, saved } = fixture({ proj_a: standard, proj_b: [...standard, "team:polish"], proj_c: standard }, { proj_a: both, proj_b: both });
+  const names = (project: string) => saved(project)?.specialists?.skills.map(s => `${s.stage} ${s.name}`).sort();
+  assert.deepEqual((await workerSkills("proj_a", "review", { id: "claude-code", name: "Claude Code" }, ["team:polish", "polish"])).specialists, ["polish"]);
+  await handlers.chooseSkill({ project: "proj_a", name: "audit", stage: "implement", on: true });
+  assert.deepEqual(names("proj_a"), ["implement audit", "review polish"]);
+  assert.ok((await used("proj_a")).includes("review polish"));
+  const { digest } = await handlers.skillsForAll({ project: "proj_b" });
+  await handlers.useSkillsInAll({ project: "proj_b", digest });
+  assert.deepEqual(names("proj_c"), ["review polish"]);
+  assert.ok((await used("proj_c")).includes("review polish"));
 });
