@@ -27,7 +27,7 @@ import { scratchSource } from "./scratch-source.ts";
 import { createSuggestions } from "./suggestion.ts";
 import { createStats, formatStats } from "./stats.ts";
 import type { SessionLogs } from "./usage-log.ts";
-import { DEFAULT_GRILL, PROVIDER, planningGrill, planningStep, takeOverPrompt, type GrillSkill, type PlanningSkill } from "./skill-thread.ts";
+import { CLAUDE, DEFAULT_GRILL, PROVIDER, planningGrill, planningStep, takeOverPrompt, type GrillSkill, type PlanningSkill } from "./skill-thread.ts";
 import { ghToken } from "./trackers.ts";
 import { ANSWER_EVENTS, waitStarted } from "./worker-status.ts";
 
@@ -1612,7 +1612,7 @@ export function backlogService(bb: BbPluginApi, ops: {
     const source = (await bb.sdk.projects.get({ projectId: project })).sources.find(s => s.isDefault);
     if (!source) throw new Error("Choose a planning project with a checkout.");
     const { works, invoke } = spec.boss ? await chosenBoss(id, spec.boss, { hostId: source.hostId, projectId: project }, skill)
-      : { works: { providerId: PROVIDER, permissionMode: "auto" as const }, invoke: undefined };
+      : { works: { providerId: PROVIDER, permissionMode: "auto" as const }, invoke: (await ops.planningCommands(project, CLAUDE, [skill]))[0] };
     const thread = await bb.sdk.threads.spawn({
       projectId: project, ...works,
       environment: { type: "host", hostId: source.hostId, workspace: { type: "managed-worktree", baseBranch: { kind: "default" } } },
@@ -1718,8 +1718,8 @@ ${spec.body}`),
       const link = store.linkedPlan(threadId);
       if (!link || link.id !== id || link.revision !== revision || link.next !== step)
         throw new Error("The shared plan changed. Reopen it in Ting.");
-      const [invoke] = thread.providerId === PROVIDER ? []
-        : await ops.planningCommands(thread.projectId, { id: thread.providerId, name: await providerName(thread.projectId, thread.providerId) }, [step]);
+      const [invoke] = await ops.planningCommands(thread.projectId, thread.providerId === PROVIDER ? CLAUDE
+        : { id: thread.providerId, name: await providerName(thread.projectId, thread.providerId) }, [step]);
       await bb.sdk.threads.send({ threadId, mode: "auto", input: commandInput(planningStep(step, id, invoke)) });
       return null;
     } finally {

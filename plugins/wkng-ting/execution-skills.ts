@@ -8,6 +8,13 @@ export const defaultSkills = {
 };
 export type ExecutionSkills = typeof defaultSkills;
 
+export const shortName = (name: string) => name.split(":").at(-1)!;
+/**
+ * The name a skill is installed under. Settings and tickets can name it with its plugin ("mattpocock-skills:tdd"),
+ * and where it is installed without one it is just "tdd".
+ */
+export const installedName = (name: string, has: (name: string) => boolean) => [name, shortName(name)].find(has);
+
 export function invokeSkill(name: string, workflow: string, context = "") {
   const command = skillName.parse(name).replace(/^\//, "");
   // Claude expands user-only skills only when the slash command leads the turn.
@@ -42,6 +49,7 @@ function marked(text: string, command: string | undefined) {
 
 /** Any ticket can name this without project approval. Ting runs it once, in a review, if the ticket changes the interface. */
 export const INTERFACE_SKILL = "interfaces:better-interface";
+export const isInterfaceSkill = (name: string) => name === INTERFACE_SKILL || name === shortName(INTERFACE_SKILL);
 /** The coding rules that projects share. Every builder and Standards review loads it where it is installed. */
 export const STANDARDS_SKILL = "coding-standards";
 
@@ -69,13 +77,14 @@ export const defaultSpecialists: SpecialistConfig = { mode: "suggest", skills: [
 
 /** The specialists a project approved. INTERFACE_SKILL needs no approval and has its own setting. */
 export function approvedSpecialists<T extends { name: string }>(skills: T[]) {
-  return skills.filter(s => s.name !== INTERFACE_SKILL);
+  return skills.filter(s => !isInterfaceSkill(s.name));
 }
 
 export function resolveSpecialists(config: SpecialistConfig | undefined, names: string[]): Specialists {
   // INTERFACE_SKILL is not loaded like the others, see `interfaceCheck`.
-  const chosen = names.filter(name => name !== INTERFACE_SKILL).flatMap(name => {
-    const found = config?.skills.filter(s => s.name === name) ?? [];
+  const chosen = names.filter(name => !isInterfaceSkill(name)).flatMap(name => {
+    const approved = installedName(name, known => !!config?.skills.some(s => s.name === known));
+    const found = config?.skills.filter(s => s.name === approved) ?? [];
     if (!found.length) throw Error(`/${name} is not an approved specialist in this project. Edit the ticket or check Ting project skills.`);
     return found;
   });
@@ -90,7 +99,7 @@ export type InterfaceCheck = "run" | "note";
 /** What reviews do about a changed interface. `names`: the ticket's specialists, or null when its tracker has none. */
 export function interfaceCheck(config: SpecialistConfig | undefined, names: string[] | null): InterfaceCheck | undefined {
   if (!names || config?.interfaceCheck === "off") return undefined;
-  return names.includes(INTERFACE_SKILL) ? "run" : "note";
+  return names.some(isInterfaceSkill) ? "run" : "note";
 }
 
 /** Workers load specialists themselves, and may not load skills reserved for a person. */
@@ -129,8 +138,9 @@ export function resolveSkills(defaults: ExecutionSkills, overrides: Partial<Exec
   const result = executionSchema.parse({ ...executionSchema.parse(defaults), ...overrides });
   for (const role of roles) {
     const name = result[role].replace(/^\//, "");
-    if (!installed.some(s => s.name === name && s.providers.includes(provider)))
-      throw Error(`/${name} is unavailable for ${provider} in this project. Check Ting project skills or enable the skill.`);
+    const known = installedName(name, name => installed.some(s => s.name === name && s.providers.includes(provider)));
+    if (known && known !== name) result[role] = known;
+    if (!known) throw Error(`/${name} is unavailable for ${provider} in this project. Check Ting project skills or enable the skill.`);
   }
   return result;
 }

@@ -6,7 +6,7 @@ import { cn } from "@/lib/utils";
 import type { deletion } from "../backlog";
 import { ticketFields, withTicketFields, type TicketFields } from "../board";
 import { efforts } from "../effort";
-import { approvedSpecialists, defaultSpecialists, INTERFACE_SKILL } from "../execution-skills";
+import { approvedSpecialists, defaultSpecialists, installedName, INTERFACE_SKILL, isInterfaceSkill } from "../execution-skills";
 import { roleNames, type ModelChoice, type SpecRole } from "../model-choice";
 import { rpcContract } from "../rpc";
 import { asks } from "../states";
@@ -364,13 +364,16 @@ export function TicketForm({ spec, ticket, projects, onClose }: { spec: Spec; ti
   );
 }
 
-function Specialists({ config, chosen, onChange }: { config: typeof defaultSpecialists; chosen: string[]; onChange(names: string[]): void }) {
+function Specialists({ config, chosen: saved, onChange }: { config: typeof defaultSpecialists; chosen: string[]; onChange(names: string[]): void }) {
   const inStages = approvedSpecialists(config.skills);
   const approved = [...new Set(inStages.map(s => s.name))].map(name => ({ name, stages: inStages.filter(s => s.name === name).map(s => s.stage === "implement" ? "Implement" : "Review").sort().join(", ") }));
+  // A ticket can still name a skill with the plugin it had.
+  const chosen = saved.map(name => installedName(name, known => approved.some(s => s.name === known)) ?? name);
   const checkOff = config.interfaceCheck === "off";
-  const unapproved = chosen.filter(name => name !== INTERFACE_SKILL && !approved.some(s => s.name === name));
+  const check = chosen.find(isInterfaceSkill);
+  const unapproved = chosen.filter(name => !isInterfaceSkill(name) && !approved.some(s => s.name === name));
   const offered: { name: string; note: string; refused?: true }[] = [...approved.map(s => ({ name: s.name, note: s.stages })),
-    ...(chosen.includes(INTERFACE_SKILL) || !checkOff ? [{ name: INTERFACE_SKILL, note: checkOff ? "Off in this project" : "Review" }] : []),
+    ...(check || !checkOff ? [{ name: check ?? INTERFACE_SKILL, note: checkOff ? "Off in this project" : "Review" }] : []),
     ...unapproved.map(name => ({ name, note: "Not approved", refused: true as const }))];
   if (!offered.length) return null;
   return (

@@ -31,7 +31,7 @@ function fixture(installed: Record<string, string[]>, trackers: Record<string, P
       },
     },
   };
-  const { handlers } = skillsService(bb as unknown as BbPluginApi, {
+  const { handlers, workerSkills, planningCommands } = skillsService(bb as unknown as BbPluginApi, {
     defaults: async () => defaultSkills,
     trackerKey: project => `tracker:${project}`,
     savedTracker: async project => (structuredClone(kv.get(`tracker:${project}`)) as TrackerConfig | undefined) ?? null,
@@ -41,7 +41,7 @@ function fixture(installed: Record<string, string[]>, trackers: Record<string, P
   const used = async (project: string) => (await handlers.skills({ project })).skills
     .flatMap(s => [s.implement.on && `build ${s.name}`, s.review.on && `review ${s.name}`]).filter(Boolean).sort();
   const saved = (project: string) => kv.get(`tracker:${project}`) as TrackerConfig | undefined;
-  return { handlers, row, used, saved, offline, later: (days: number) => { now = new Date(now.getTime() + days * 86_400_000); } };
+  return { handlers, workerSkills, planningCommands, row, used, saved, offline, later: (days: number) => { now = new Date(now.getTime() + days * 86_400_000); } };
 }
 
 const chosen = { skills: { reviewSkill: "audit" }, specialists: { mode: "manual" as const, interfaceCheck: "off" as const,
@@ -206,4 +206,25 @@ test("a project whose skills cannot be read is named and left as it is", async (
   await handlers.useSkillsInAll({ project: "proj_a", digest: plan.digest });
   offline.clear();
   assert.deepEqual(await used("proj_b"), before);
+});
+
+test("settings and tickets that name a skill with its plugin work where it is installed without one", async () => {
+  const claude = { id: "claude-code", name: "Claude Code" };
+  const old = { specialists: { mode: "manual" as const, skills: [{ name: "team:polish", stage: "review" as const }] } };
+  const { handlers, workerSkills, planningCommands, used, saved } = fixture(
+    { proj_a: ["tdd", "code-review", "better-interface", "polish", "to-spec"], proj_b: [...standard, "code-review", "mattpocock-skills:to-spec", "to-spec"] }, { proj_a: old });
+  assert.deepEqual(await used("proj_a"), ["build tdd", "review better-interface", "review code-review", "review polish"]);
+  const review = async () => workerSkills("proj_a", "review", claude, ["team:polish", CHECK]);
+  const expected = { skill: "code-review", specialists: ["polish"], interfaceSkill: "better-interface", standardsSkill: undefined };
+  assert.deepEqual(await review(), expected);
+  // A change in the list saves the name it shows. The ticket still has the old one.
+  await handlers.chooseSkill({ project: "proj_a", name: "polish", stage: "implement", on: true });
+  assert.deepEqual(saved("proj_a")?.specialists?.skills.map(s => s.name), ["polish", "polish"]);
+  assert.deepEqual(await review(), expected);
+  await handlers.chooseSkill({ project: "proj_a", name: "better-interface", stage: "review", on: false });
+  assert.equal(saved("proj_a")?.specialists?.interfaceCheck, "off");
+  assert.deepEqual(await planningCommands("proj_a", claude, ["to-spec"]), ["/to-spec"]);
+  // An unrelated skill can have the short name, so the plugin's goes first.
+  assert.equal((await workerSkills("proj_b", "review", claude, [])).skill, REVIEW);
+  assert.deepEqual(await planningCommands("proj_b", claude, ["to-spec"]), ["/mattpocock-skills:to-spec"]);
 });

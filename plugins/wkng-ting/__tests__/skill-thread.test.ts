@@ -5,7 +5,7 @@ import { shellGuidance, planningStep, planningGrill, skillThread, workerParent }
 const source = { hostId: "host_a", path: "/Users/me/code/app" };
 
 test("a skill thread runs the skill's command on the argument, in the project checkout", () => {
-  assert.deepEqual(skillThread({ project: "proj_a", source, skill: "grill-me", argument: "Skip weekends", title: "Idea: Skip weekends" }), {
+  assert.deepEqual(skillThread({ project: "proj_a", source, invoke: "/mattpocock-skills:grill-me", argument: "Skip weekends", title: "Idea: Skip weekends" }), {
     projectId: "proj_a",
     providerId: "claude-code",
     permissionMode: "auto",
@@ -16,11 +16,11 @@ test("a skill thread runs the skill's command on the argument, in the project ch
 });
 
 test("plugin skills are invoked by their namespaced command", () => {
-  assert.equal(skillThread({ project: "proj_a", source, skill: "grill-with-docs", argument: "Skip weekends", title: "t" }).prompt, "/mattpocock-skills:grill-with-docs Skip weekends\n\n" + shellGuidance);
+  assert.equal(skillThread({ project: "proj_a", source, invoke: "/mattpocock-skills:grill-with-docs", argument: "Skip weekends", title: "t" }).prompt, "/mattpocock-skills:grill-with-docs Skip weekends\n\n" + shellGuidance);
 });
 
 test("splitting a ticket runs /to-tickets on it", () => {
-  assert.equal(skillThread({ project: "proj_a", source, skill: "to-tickets", argument: "split #25", title: "t" }).prompt, "/mattpocock-skills:to-tickets split #25\n\n" + shellGuidance);
+  assert.equal(skillThread({ project: "proj_a", source, invoke: "/mattpocock-skills:to-tickets", argument: "split #25", title: "t" }).prompt, "/mattpocock-skills:to-tickets split #25\n\n" + shellGuidance);
 });
 
 test("shared planning defaults to the installed docs skill and limits edits to domain docs", () => {

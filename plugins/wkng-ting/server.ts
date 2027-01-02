@@ -32,7 +32,7 @@ import { serial } from "./serial.ts";
 import { createTokenReader } from "./tokens.ts";
 import { backlogService } from "./backlog-service.ts";
 import { createSpecThreads } from "./spec-threads.ts";
-import { PROVIDER, workerParent, command, shellGuidance, DEFAULT_GRILL, skillThread, type GrillSkill, type Skill } from "./skill-thread.ts";
+import { CLAUDE, PROVIDER, workerParent, shellGuidance, DEFAULT_GRILL, skillThread, type GrillSkill, type PlanningSkill, type Skill } from "./skill-thread.ts";
 import { executionSchema, defaultSpecialists, interfaceCheck, skillInput, defaultSkills, skillName } from "./execution-skills.ts";
 import { skillsService } from "./skills-service.ts";
 import { efforts } from "./effort.ts";
@@ -292,6 +292,9 @@ export default async function plugin(bb: BbPluginApi) {
     defaults: async () => executionSchema.parse(await settings.get()), trackerKey, savedTracker, now: () => new Date(),
   });
 
+  /** A planning skill's command in Claude Code. Throws when the project lacks the skill. */
+  const claudeCommand = async (project: string, skill: PlanningSkill) => (await planningCommands(project, CLAUDE, [skill]))[0]!;
+
   /** For GitHub issues and markdown tickets, which follow the settings and name no specialists. */
   const settingsSkills = (project: string, stage: "implement" | "review") => workerSkills(project, stage, { id: PROVIDER, name: PROVIDER }, []);
 
@@ -514,7 +517,7 @@ export default async function plugin(bb: BbPluginApi) {
   }
 
   const plans = createSpecThreads(bb, {
-    requireTracker, readDraft, saveDraft, stopSpec, log,
+    requireTracker, readDraft, saveDraft, stopSpec, log, skillCommand: claudeCommand,
     async forgetDraft(d) {
       await bb.storage.kv.delete(draftKey(d.threadId));
       bb.rpc.experimental_invalidate([...draftTag(d), ...draftsTag(d), ...boardTag(d)]);
@@ -598,12 +601,13 @@ export default async function plugin(bb: BbPluginApi) {
     if (t.location.kind === "local") {
       if (!t.specThreadId) throw new experimental_PluginRpcRefusal({ code: "invalid", message: "This ticket has no open spec thread." });
       const target = `markdown ticket ${t.label} in ${t.location.path}`;
-      const commands = {
-        grill: `${command(skill)} Grill ${target} and record agreed changes in the ticket.`,
-        triage: `${command("triage")} Triage ${target}. Record the outcome by updating its Status: line using the project's triage labels. Keep triage notes in the file.`,
-        split: `${command("to-tickets")} Split ${target} into smaller tickets that replace it in the same spec's issues folder. Update dependencies.`,
+      const invoke = await claudeCommand(project, action === "grill" ? skill : split ? "to-tickets" : "triage");
+      const steps = {
+        grill: `Grill ${target} and record agreed changes in the ticket.`,
+        triage: `Triage ${target}. Record the outcome by updating its Status: line using the project's triage labels. Keep triage notes in the file.`,
+        split: `Split ${target} into smaller tickets that replace it in the same spec's issues folder. Update dependencies.`,
       };
-      return plans.message(project, spec, t.specThreadId, commands[action] + " " + shellGuidance);
+      return plans.message(project, spec, t.specThreadId, `${invoke} ${steps[action]} ${shellGuidance}`);
     }
 
     if (t.location.kind !== "github") throw new Error("Open the Ting planning thread.");
@@ -622,7 +626,7 @@ export default async function plugin(bb: BbPluginApi) {
     const project = await bb.sdk.projects.get({ projectId: p.project });
     const source = project.sources.find((src) => src.isDefault);
     if (!source) throw new experimental_PluginRpcRefusal({ code: "invalid", message: `${project.name} has no default source` });
-    const thread = await bb.sdk.threads.spawn(skillThread({ ...p, source }));
+    const thread = await bb.sdk.threads.spawn(skillThread({ ...p, invoke: await claudeCommand(p.project, p.skill), source }));
     return String(thread.id);
   }
 
@@ -696,7 +700,7 @@ export default async function plugin(bb: BbPluginApi) {
       const s = await (await boardFor(project)).read.getSpec(spec);
       if (s.location.kind === "local") {
         if (!s.specThreadId) throw new experimental_PluginRpcRefusal({ code: "invalid", message: "This spec has no open spec thread." });
-        return plans.message(project, spec, s.specThreadId, `${command(skill)} Grill the spec in ${s.location.path} and record agreed changes there. ${shellGuidance}`);
+        return plans.message(project, spec, s.specThreadId, `${await claudeCommand(project, skill)} Grill the spec in ${s.location.path} and record agreed changes there. ${shellGuidance}`);
       }
       if (s.location.kind !== "github") throw new Error("Open the Ting planning thread.");
       const threadId = await startSkillThread({
@@ -715,9 +719,11 @@ export default async function plugin(bb: BbPluginApi) {
         await plans.advance(threadId);
         return null;
       }
+      const { projectId } = await bb.sdk.threads.get({ threadId });
+      const invoke = await claudeCommand(projectId, d.stage === "grilling" ? "to-spec" : "to-tickets");
       let step: { draft: Draft; prompt: string };
       try {
-        step = d.stage === "grilling" ? writeSpec(d) : makeTickets(d);
+        step = d.stage === "grilling" ? writeSpec(d, invoke) : makeTickets(d, invoke);
       } catch (error) {
         throw new experimental_PluginRpcRefusal({ code: "conflict", message: (error as Error).message });
       }

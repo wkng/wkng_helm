@@ -1,5 +1,5 @@
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
-import { command as skillCommand } from "./skill-thread.ts";
+import type { PlanningSkill } from "./skill-thread.ts";
 import type { Draft } from "./drafts.ts";
 import { createGit, fastForwardSpec, planningCommit, ensurePlanningTip } from "./git.ts";
 import { closeDraft, createGitHub } from "./github.ts";
@@ -13,6 +13,8 @@ import { ghToken } from "./trackers.ts";
 const instructions = "Work only in this spec worktree. Commit your planning files here, including ignored tracker files if necessary. Never push or open a PR. Ting handles publication. When asked to implement a ticket, run `bb wkng-ting run --ticket NN` here and wait for Ting to report the result.";
 
 export function createSpecThreads(bb: BbPluginApi, ops: {
+  /** The skill's command in Claude Code. Throws when the project lacks the skill. */
+  skillCommand(project: string, skill: PlanningSkill): Promise<string>;
   stopSpec(id: string): Promise<void>;
   log(message: string): void;
   requireTracker(project: string): Promise<TrackerConfig>;
@@ -166,7 +168,7 @@ export function createSpecThreads(bb: BbPluginApi, ops: {
       const d = await ops.readDraft(id);
       if (!d?.markdown || d.running || d.stage === "build") throw new Error("No pending planning step");
       const path = `${d.markdown.directory}/${d.markdown.slug}`;
-      const command = d.stage === "grilling" ? `${skillCommand("to-spec")} Write ${path}/spec.md` : `${skillCommand("to-tickets")} Split ${path}/spec.md into ${path}/issues/NN-title.md files`;
+      const command = d.stage === "grilling" ? `${await ops.skillCommand(d.project, "to-spec")} Write ${path}/spec.md` : `${await ops.skillCommand(d.project, "to-tickets")} Split ${path}/spec.md into ${path}/issues/NN-title.md files`;
       await sendPlanningCommand(d, `${command}.`);
       await ops.saveDraft({ ...d, running: true });
     });

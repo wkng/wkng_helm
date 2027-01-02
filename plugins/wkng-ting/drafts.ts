@@ -88,19 +88,19 @@ const KEEP_CHECKS = shellGuidance + " Follow the skill's steps, including any wh
 const SPEC_LINE = "SPEC: #<number>";
 const TICKETS_LINE = "TICKETS: #<number>";
 
-export function writeSpec(d: Draft): { draft: Draft; prompt: string } {
+export function writeSpec(d: Draft, invoke = command("to-spec")): { draft: Draft; prompt: string } {
   if (d.stage !== "grilling") throw new Error("The spec is already being written or done");
   return {
     draft: { ...d, stage: "spec", running: true, typedAt: null },
-    prompt: `${command("to-spec")}\n\n${KEEP_CHECKS} Only in the reply where the spec issue is published, end with one line: ${SPEC_LINE}`,
+    prompt: `${invoke}\n\n${KEEP_CHECKS} Only in the reply where the spec issue is published, end with one line: ${SPEC_LINE}`,
   };
 }
 
-export function makeTickets(d: Draft): { draft: Draft; prompt: string } {
+export function makeTickets(d: Draft, invoke = command("to-tickets")): { draft: Draft; prompt: string } {
   if (d.stage !== "tickets" || d.running || d.spec === null) throw new Error("write the spec first");
   return {
     draft: { ...d, running: true, typedAt: null },
-    prompt: `${command("to-tickets")} #${d.spec}\n\nMake each ticket a sub-issue of #${d.spec}. ${KEEP_CHECKS} Only in the reply where the tickets are published, end with one line: ${TICKETS_LINE}, #<number>, …`,
+    prompt: `${invoke} #${d.spec}\n\nMake each ticket a sub-issue of #${d.spec}. ${KEEP_CHECKS} Only in the reply where the tickets are published, end with one line: ${TICKETS_LINE}, #<number>, …`,
   };
 }
 

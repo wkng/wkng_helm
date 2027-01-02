@@ -1,12 +1,12 @@
 import { z } from "zod";
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 
-// Claude Code can expose unrelated commands under the same short name.
 export const skill = z.enum(["grill-me", "grill-with-docs", "to-tickets"]);
 export type Skill = z.infer<typeof skill>;
 /** What the thread of a spec runs. */
-export type PlanningSkill = Skill | "to-spec";
-export function command(name: PlanningSkill | "triage" | "setup-matt-pocock-skills") {
+export type PlanningSkill = Skill | "to-spec" | "triage";
+/** With the plugin, because Claude Code can have unrelated commands under the short name. Without the plugin it is the short name, see installedName. */
+export function command(name: PlanningSkill | "setup-matt-pocock-skills") {
   return `/mattpocock-skills:${name}`;
 }
 
@@ -44,15 +44,17 @@ export function planningStep(step: "to-spec" | "to-tickets", id: number, invoke 
 }
 
 export const PROVIDER = "claude-code";
+/** PROVIDER, as its skills are looked up and as messages call it. */
+export const CLAUDE = { id: PROVIDER, name: "Claude Code" };
 
-/** What to spawn for a thread that runs `skill` on `argument` in the checkout at `source`. */
-export function skillThread(p: { project: string; source: { hostId: string; path: string }; skill: Skill; argument: string; title: string }) {
+/** What to spawn for a thread that runs the skill command `invoke` on `argument` in the checkout at `source`. */
+export function skillThread(p: { project: string; source: { hostId: string; path: string }; invoke: string; argument: string; title: string }) {
   return {
     projectId: p.project,
     providerId: PROVIDER,
     permissionMode: "auto" as const,
     title: p.title,
-    prompt: `${command(p.skill)} ${p.argument}\n\n${shellGuidance}`,
+    prompt: `${p.invoke} ${p.argument}\n\n${shellGuidance}`,
     environment: { type: "host" as const, hostId: p.source.hostId, workspace: { type: "unmanaged" as const, path: p.source.path } },
   };
 }
