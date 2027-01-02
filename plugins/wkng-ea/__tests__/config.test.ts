@@ -8,6 +8,11 @@ import type { ConfigView } from "../profile-config.ts";
 
 const PLUGIN_ID = "wkng-ea";
 const TOOLS = ["ea_project_context", "ea_project_config", "ea_set_project_provider", "ea_set_profile", "ea_reset_profile"];
+const LEGACY_MIGRATION = `CREATE TABLE ea_bindings (
+    project_id TEXT PRIMARY KEY,
+    thread_id TEXT UNIQUE,
+    created_at INTEGER NOT NULL
+  )`;
 
 type Thread = ReturnType<typeof makeThreadResponse>;
 type SpawnArgs = Parameters<BbPluginApi["sdk"]["threads"]["spawn"]>[0];
@@ -84,7 +89,7 @@ function makeStartRequest(
   };
 }
 
-async function fixture(t: TestContext) {
+async function fixture(t: TestContext, options: { legacyBinding?: { projectId: string; threadId: string; createdAt: number } } = {}) {
   const projects = new Map([
     ["proj_alpha", { id: "proj_alpha", name: "Alpha", kind: "standard", sources: [], createdAt: 0, updatedAt: 0, gitRemoteUrl: null }],
     ["proj_beta", { id: "proj_beta", name: "Beta", kind: "standard", sources: [], createdAt: 0, updatedAt: 0, gitRemoteUrl: null }],
@@ -94,6 +99,7 @@ async function fixture(t: TestContext) {
   const firstTurns: Array<{ threadId: string; tools: string[]; instructions: string | null }> = [];
   const available = new Map(providers.map((provider) => [provider.id, provider.available]));
   let skills = skillCatalog;
+  let spawnFailure: string | null = null;
   let nextId = 0;
   let host: ReturnType<typeof createFakePluginHost>;
 
@@ -133,6 +139,7 @@ async function fixture(t: TestContext) {
     },
     threads: {
       spawn: async (args: SpawnArgs) => {
+        if (spawnFailure !== null) throw new Error(spawnFailure);
         spawns.push(args);
         const project = projects.get(args.projectId)!;
         const id = `thr_ea_${++nextId}`;
@@ -171,6 +178,12 @@ async function fixture(t: TestContext) {
   };
 
   host = createFakePluginHost({ pluginId: PLUGIN_ID, sdk });
+  if (options.legacyBinding) {
+    const { projectId, threadId, createdAt } = options.legacyBinding;
+    const db = host.bb.storage.database();
+    host.bb.storage.migrate(db, [LEGACY_MIGRATION]);
+    db.prepare("INSERT INTO ea_bindings (project_id, thread_id, created_at) VALUES (?, ?, ?)").run(projectId, threadId, createdAt);
+  }
   await plugin(host.bb);
   t.after(() => host.harness.lifecycle.dispose());
 
@@ -181,6 +194,7 @@ async function fixture(t: TestContext) {
     firstTurns,
     setAvailable(providerId: string, value: boolean) { available.set(providerId, value); },
     setSkills(next: SkillFixture[]) { skills = next; },
+    setSpawnFailure(message: string | null) { spawnFailure = message; },
     config(projectId: string) {
       return host.harness.behavior.callRpc("config", { projectId }) as Promise<ConfigView>;
     },
@@ -381,6 +395,33 @@ test("launch refuses a mismatched or unavailable effective selection and invokes
   await h.saveProjectProvider("proj_alpha", CURSOR);
   await assert.rejects(h.start("proj_alpha", CURSOR, "Full access", "full"), /Cursor does not support permission mode "full"/);
   assert.equal(h.spawns.length, 0);
+});
+
+test("a failed first EA launch leaves the project provider unset so another selection can start", async (t) => {
+  const f = await fixture(t);
+  f.setSpawnFailure("provider unavailable");
+  await assert.rejects(f.start("proj_alpha", CODEX), /provider unavailable/);
+  assert.equal((await f.config("proj_alpha")).projectProvider, null);
+  assert.equal(f.spawns.length, 0);
+
+  f.setSpawnFailure(null);
+  const { threadId } = await f.start("proj_alpha", CLAUDE);
+  const view = await f.config("proj_alpha");
+  assert.deepEqual(view.projectProvider, CLAUDE);
+  assert.equal(view.ea.threadId, threadId);
+});
+
+test("a legacy EA thread launched before profile skills keeps its empty skill selection", async (t) => {
+  const f = await fixture(t, { legacyBinding: { projectId: "proj_alpha", threadId: "thr_old", createdAt: 12 } });
+  f.threads.set("thr_old", makeThreadResponse({
+    id: "thr_old", projectId: "proj_alpha", providerId: "codex", pinnedAt: 100, createdAt: 12,
+  }));
+  await f.saveProjectProvider("proj_alpha", CODEX);
+  await f.saveProfile("proj_alpha", "ea", null, ["tdd"]);
+  const configured = await f.configure("thr_old", "proj_alpha");
+  assert.ok(configured.tools.map((tool) => tool.name).includes("ea_project_context"));
+  assert.doesNotMatch(configured.instructions ?? "", /Your profile skills/);
+  assert.doesNotMatch(configured.instructions ?? "", /"tdd"/);
 });
 
 test("EA configuration tools change only the bound project and never confirm a provider replacement", async (t) => {

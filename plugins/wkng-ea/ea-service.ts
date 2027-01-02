@@ -161,18 +161,22 @@ export function createEaService(store: BindingStore, sdk: Sdk, config: ConfigSer
       throw refusal("conflict", `The project EA for ${label(project)} is already starting. Try again once it is ready.`);
     }
 
+    let threadId: ThreadId;
     try {
       const thread = await sdk.threads.spawn(startSpawnArgs(project, request, claimToken, launch));
-      const threadId = asThreadId(String(thread.id));
+      threadId = asThreadId(String(thread.id));
       const binding = store.finishClaim(projectId, claimToken);
       if (binding.threadId !== threadId) {
         throw new Error(`The project EA binding for ${projectId} changed while starting.`);
       }
-      return { threadId };
     } catch (error) {
       store.releaseClaim(projectId, claimToken);
       throw error;
     }
+    if (launch.initialProjectProvider !== null) {
+      config.saveInitialProjectProvider(projectId, launch.initialProjectProvider);
+    }
+    return { threadId };
   }
 
   function bindStart(context: MessageDispatchHookContext): MessageDispatchHookDecision {
@@ -206,10 +210,9 @@ export function createEaService(store: BindingStore, sdk: Sdk, config: ConfigSer
     const threadId = asThreadId(context.thread.id);
     const binding = store.byThread(threadId);
     if (!binding || binding.projectId !== context.project.id) return empty;
-    const projectId = asProjectId(context.project.id);
     const saved = config.session(threadId);
     const selection = saved?.selection;
-    const skills = saved?.skills ?? config.currentSkills(projectId, EA_PROFILE);
+    const skills = saved?.skills ?? [];
     const projectName = JSON.stringify(context.project.name);
     const projectLabel = JSON.stringify(context.project.id);
     const launchText = selection === undefined

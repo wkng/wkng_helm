@@ -195,13 +195,17 @@ export function createConfigService(deps: {
       ...skillIssues(catalog, selection, skills).map((issue) => issue.reason),
     ];
     if (issues.length > 0) throw refuse("invalid", issues.join("\n"));
-    if (effective.selection === null) {
-      const proposed = { ...config, projectProvider: requested };
-      assertValid(catalog, proposed);
-      store.setProjectProvider(projectId, requested);
-      deps.changed?.(projectId);
+    const initialProjectProvider = effective.selection === null ? requested : null;
+    if (initialProjectProvider !== null) {
+      assertValid(catalog, { ...config, projectProvider: initialProjectProvider });
     }
-    return { selection, skills };
+    return { selection, skills, initialProjectProvider };
+  }
+
+  function saveInitialProjectProvider(projectId: ProjectId, selection: Selection) {
+    if (store.projectProvider(projectId) !== null) return;
+    store.setProjectProvider(projectId, selection);
+    deps.changed?.(projectId);
   }
 
   function recordLaunch(projectId: ProjectId, threadId: ThreadId, profile: ProfileId, selection: Selection, skills: string[]) {
@@ -211,10 +215,6 @@ export function createConfigService(deps: {
 
   function session(threadId: ThreadId) {
     return store.session(threadId);
-  }
-
-  function currentSkills(projectId: ProjectId, profile: ProfileId): string[] {
-    return store.profile(projectId, profile).skills;
   }
 
   async function requireEaBound(projectId: ProjectId, threadId: ThreadId): Promise<BoundBinding> {
@@ -233,7 +233,7 @@ export function createConfigService(deps: {
     return binding;
   }
 
-  return { read, saveProjectProvider, saveProfile, resetProfile, prepareEaLaunch, recordLaunch, session, currentSkills, requireEaBound };
+  return { read, saveProjectProvider, saveProfile, resetProfile, prepareEaLaunch, saveInitialProjectProvider, recordLaunch, session, requireEaBound };
 }
 
 export type ConfigService = ReturnType<typeof createConfigService>;
