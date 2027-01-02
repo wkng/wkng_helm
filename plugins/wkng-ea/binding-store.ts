@@ -28,9 +28,9 @@ export const migrations = [
   `CREATE TABLE ea_bindings (
     project_id TEXT PRIMARY KEY,
     thread_id TEXT UNIQUE,
-    created_at INTEGER NOT NULL,
-    claim_token TEXT
+    created_at INTEGER NOT NULL
   )`,
+  "ALTER TABLE ea_bindings ADD COLUMN claim_token TEXT",
 ];
 
 type BindingRow = {

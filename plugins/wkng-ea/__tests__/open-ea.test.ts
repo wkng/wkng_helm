@@ -12,6 +12,11 @@ import plugin from "../server.ts";
 
 const TOOL = "ea_project_context";
 const PLUGIN_ID = "wkng-ea";
+const LEGACY_MIGRATION = `CREATE TABLE ea_bindings (
+    project_id TEXT PRIMARY KEY,
+    thread_id TEXT UNIQUE,
+    created_at INTEGER NOT NULL
+  )`;
 type Thread = ReturnType<typeof makeThreadResponse>;
 type SpawnArgs = Parameters<BbPluginApi["sdk"]["threads"]["spawn"]>[0];
 type ConfigurationOverrides = Parameters<typeof makePluginAgentConfigurationContext>[0];
@@ -50,7 +55,7 @@ function makeStartRequest(
   return { ...request, ...overrides };
 }
 
-async function fixture(t: TestContext) {
+async function fixture(t: TestContext, options: { legacyBinding?: { projectId: string; threadId: string; createdAt: number } } = {}) {
   const projects = new Map([
     ["proj_alpha", { id: "proj_alpha", name: "Alpha", kind: "standard", sources: [], createdAt: 0, updatedAt: 0, gitRemoteUrl: null }],
     ["proj_beta", { id: "proj_beta", name: "Beta", kind: "standard", sources: [], createdAt: 0, updatedAt: 0, gitRemoteUrl: null }],
@@ -128,6 +133,12 @@ async function fixture(t: TestContext) {
   };
 
   host = createFakePluginHost({ pluginId: PLUGIN_ID, sdk });
+  if (options.legacyBinding) {
+    const { projectId, threadId, createdAt } = options.legacyBinding;
+    const db = host.bb.storage.database();
+    host.bb.storage.migrate(db, [LEGACY_MIGRATION]);
+    db.prepare("INSERT INTO ea_bindings (project_id, thread_id, created_at) VALUES (?, ?, ?)").run(projectId, threadId, createdAt);
+  }
   await plugin(host.bb);
   t.after(() => host.harness.lifecycle.dispose());
 
@@ -287,6 +298,19 @@ test("only the bound EA gets project context; unrelated threads, forks and other
 
   f.threads.set(ea, { ...f.threads.get(ea)!, originKind: "fork", sourceThreadId: unrelated.id });
   await assert.rejects(f.callTool(ea, "proj_alpha"), /fork/i);
+});
+
+test("an existing 074812f database upgrades and rolls back without losing its binding", async (t) => {
+  const f = await fixture(t, { legacyBinding: { projectId: "proj_alpha", threadId: "thr_old", createdAt: 12 } });
+  f.threads.set("thr_old", makeThreadResponse({ id: "thr_old", projectId: "proj_alpha", pinnedAt: 100, createdAt: 12 }));
+
+  assert.deepEqual(await f.open("proj_alpha"), { kind: "existing", threadId: "thr_old" });
+  assert.equal(f.spawns.length, 0);
+  const context = JSON.parse(textOf(await f.callTool("thr_old", "proj_alpha"))) as { project: { id: string } };
+  assert.equal(context.project.id, "proj_alpha");
+
+  f.host.bb.storage.migrate(f.host.bb.storage.database(), [LEGACY_MIGRATION]);
+  assert.deepEqual(await f.open("proj_alpha"), { kind: "existing", threadId: "thr_old" });
 });
 
 test("archived and missing bindings explain the problem and are not silently replaced", async (t) => {
