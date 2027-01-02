@@ -3,7 +3,7 @@
 import { createHash } from "node:crypto";
 import { experimental_PluginRpcRefusal, type BbPluginApi } from "@get-bb/plugin-sdk";
 import {
-  approvedSpecialists, catalog, defaultSpecialists, INTERFACE_SKILL, isLoadable, providerCommands, resolveSkills, resolveSpecialists, STANDARDS_SKILL, TOO_MANY, tooMany,
+  approvedSpecialists, catalog, defaultSpecialists, installedName, INTERFACE_SKILL, isInterfaceSkill, isLoadable, providerCommands, resolveSkills, resolveSpecialists, shortName, STANDARDS_SKILL, TOO_MANY, tooMany,
   type ExecutionSkills, type InstalledSkill, type Role, type SpecialistConfig, type WorkerSkills,
 } from "./execution-skills.ts";
 import { boardTag, trackersTag, type SkillRow, type TrackerConfig } from "./rpc.ts";
@@ -19,21 +19,21 @@ const NEW_DAYS = 7;
 const PERSON_ONLY = "Only you can start this one, so Ting can’t use it";
 const refuse = (code: "conflict" | "invalid" | "not_found", message: string) => new experimental_PluginRpcRefusal({ code, message });
 const bare = (name: string) => name.replace(/^\//, "");
-const shortName = (name: string) => name.split(":").at(-1)!;
 const checkIsOn = (config: SpecialistConfig) => config.interfaceCheck !== "off";
 
 /** Every skill a project can use or has chosen. `reserved`: the ones only a person may start. */
 function rows(tracker: Choices, defaults: ExecutionSkills, installed: InstalledSkill[], reserved: Set<string>): SkillRow[] {
   const config = tracker.specialists ?? defaultSpecialists;
-  const chosen = approvedSpecialists(config.skills);
+  const called = (name: string) => installedName(name, known => installed.some(s => s.name === known)) ?? name;
+  const chosen = approvedSpecialists(config.skills).map(s => ({ ...s, name: called(s.name) }));
   const main = { ...defaults, ...tracker.skills };
-  const leads = (name: string, stage: Stage) => bare(main[roleOf[stage]]) === name;
+  const leads = (name: string, stage: Stage) => called(bare(main[roleOf[stage]])) === name;
   // The interface check is a setting of its own, so it has a row whether or not its skill is installed.
-  const wanted = [...stages.map(stage => bare(main[roleOf[stage]])), ...chosen.map(s => s.name), INTERFACE_SKILL];
+  const wanted = [...stages.map(stage => called(bare(main[roleOf[stage]]))), ...chosen.map(s => s.name), called(INTERFACE_SKILL)];
   const missing = [...new Set(wanted)].filter(name => !installed.some(s => s.name === name));
 
   return [...installed, ...missing.map(name => ({ name, description: null }))].map(({ name, description }) => {
-    const isCheck = name === INTERFACE_SKILL;
+    const isCheck = isInterfaceSkill(name);
     const gone = missing.includes(name);
     const [implement, review] = stages.map(stage => {
       if (leads(name, stage)) return { on: true, locked: `Every ${stage === "implement" ? "build" : "review"} runs this skill. Choose another one in Settings.` };
@@ -109,19 +109,23 @@ export function skillsService(bb: BbPluginApi, ops: {
   }
 
   async function requireSpecialists(project: string, names: string[]) {
-    if (!names.length) return;
+    if (!names.length) return [];
     const installed = forWorkers(await listed(project));
-    const missing = names.find(name => !installed.some(s => s.name === name));
-    if (missing) throw Error(`/${missing} is unavailable for ${PROVIDER} in this project. Check Ting project skills or enable the skill.`);
-    const [reserved] = await reservedIn(project, installed.filter(s => names.includes(s.name)));
+    const known = names.map(name => {
+      const found = installedName(name, name => installed.some(s => s.name === name));
+      if (!found) throw Error(`/${name} is unavailable for ${PROVIDER} in this project. Check Ting project skills or enable the skill.`);
+      return found;
+    });
+    const [reserved] = await reservedIn(project, installed.filter(s => known.includes(s.name)));
     if (reserved) throw Error(`/${reserved} can only be started by a person, so Ting cannot use it as a specialist.`);
+    return known;
   }
 
   /** Finds the name that a provider uses for a skill. */
   async function knownTo(project: string, provider: string) {
     const names = new Set(provider === PROVIDER ? forWorkers(await listed(project)).map(s => s.name)
       : (await bb.sdk.projects.commands({ projectId: project, provider })).commands.filter(c => c.source === "skill").map(c => c.name));
-    return (name: string) => [name, shortName(name)].find(n => names.has(n));
+    return (name: string) => installedName(name, n => names.has(n));
   }
   function lacks(provider: { name: string }, skill: string, role: string): never {
     throw Error(`${provider.name} does not have the skill /${skill} in this project, so nothing was started. Add the skill for ${provider.name}, or choose another ${role} in Edit spec.`);
@@ -137,8 +141,7 @@ export function skillsService(bb: BbPluginApi, ops: {
 
   /**
    * What a worker on this provider has to load, by the names it knows them under. Throws when it lacks one.
-   * `specialists`: those of the ticket. The settings hold the names that Claude Code uses, and other providers can know
-   * the same skill without its plugin: "mattpocock-skills:implement" is "implement" in Codex.
+   * `specialists`: those of the ticket. The settings can name a skill with its plugin, and the provider can know it without.
    */
   async function workerSkills(project: string, stage: Stage, provider: { id: string; name: string }, specialists: string[]): Promise<WorkerSkills> {
     const tracker = await ops.savedTracker(project);
@@ -147,8 +150,8 @@ export function skillsService(bb: BbPluginApi, ops: {
       const { defaults, skills } = await skillCatalog({ project });
       const role = roleOf[stage];
       const skill = bare(resolveSkills(defaults, tracker?.skills, skills, [role], PROVIDER)[role]);
-      await requireSpecialists(project, own);
-      return { skill, specialists: own, interfaceSkill: INTERFACE_SKILL, standardsSkill: skills.find(s => s.name === STANDARDS_SKILL && s.providers.includes(PROVIDER))?.name };
+      const has = (name: string) => skills.some(s => s.name === name && s.providers.includes(PROVIDER));
+      return { skill, specialists: await requireSpecialists(project, own), interfaceSkill: installedName(INTERFACE_SKILL, has) ?? INTERFACE_SKILL, standardsSkill: has(STANDARDS_SKILL) ? STANDARDS_SKILL : undefined };
     }
     const main = bare({ ...await ops.defaults(), ...tracker?.skills }[roleOf[stage]]);
     const known = await knownTo(project, provider.id);
@@ -185,16 +188,17 @@ export function skillsService(bb: BbPluginApi, ops: {
   async function copyTo(project: string, current: TrackerConfig, source: TrackerConfig, defaults: ExecutionSkills) {
     const installed = forWorkers(await listed(project));
     const has = (name: string) => installed.some(s => s.name === name);
-    const wanted = approvedSpecialists(source.specialists?.skills ?? []);
+    const called = (name: string) => installedName(name, has) ?? name;
+    const wanted = approvedSpecialists(source.specialists?.skills ?? []).map(s => ({ ...s, name: called(s.name) }));
     const reserved = await reservedIn(project, installed.filter(s => wanted.some(w => w.name === s.name)));
     const usable = (name: string) => has(name) && !reserved.has(name);
     const leftOut = wanted.filter(s => !usable(s.name)).map(s => s.name);
     const skills: Partial<ExecutionSkills> = {};
     for (const role of Object.values(roleOf)) {
       const name = bare(source.skills?.[role] ?? defaults[role]);
-      if (!has(name)) leftOut.push(name);
+      if (!has(called(name))) leftOut.push(name);
       // Without its main skill a project cannot run, so it keeps its own.
-      const next = has(name) ? source.skills?.[role] : current.skills?.[role];
+      const next = has(called(name)) ? source.skills?.[role] : current.skills?.[role];
       if (next) skills[role] = next;
     }
     const { interfaceCheck: _, ...kept } = current.specialists ?? defaultSpecialists;
@@ -243,8 +247,9 @@ export function skillsService(bb: BbPluginApi, ops: {
       if (row[stage].locked) throw refuse("invalid", row[stage].locked);
       if (row[stage].on === on) return null;
       const config = tracker.specialists ?? defaultSpecialists;
-      const rest = config.skills.filter(s => s.name !== name || s.stage !== stage);
-      const specialists: SpecialistConfig = name === INTERFACE_SKILL ? { ...config, interfaceCheck: on ? "automatic" : "off" }
+      const called = (name: string) => installedName(name, known => usable.some(s => s.name === known)) ?? name;
+      const rest = config.skills.map(s => ({ ...s, name: called(s.name) })).filter(s => s.name !== name || s.stage !== stage);
+      const specialists: SpecialistConfig = isInterfaceSkill(name) ? { ...config, interfaceCheck: on ? "automatic" : "off" }
         : { ...config, skills: on ? [...rest, { name, stage }] : rest };
       if (tooMany(specialists.skills)) throw refuse("invalid", TOO_MANY);
       await save(project, { ...tracker, specialists });

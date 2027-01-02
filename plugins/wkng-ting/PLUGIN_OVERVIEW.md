@@ -2,8 +2,9 @@ Ting keeps a shared backlog in bb and also supports GitHub Issues.
 
 ## Skill routing
 
-Ting uses the installed Matt Pocock skills, in Claude Code unless a spec chooses [another provider](#models-per-spec). Enable the `mattpocock-skills` plugin for
-the worker account. Ting uses qualified command names to avoid collisions with other commands.
+Ting uses the installed Matt Pocock skills, in Claude Code unless a spec chooses [another provider](#models-per-spec). Install them for the worker
+account with `npx skills add mattpocock/skills -g`, or enable the `mattpocock-skills` plugin. Ting looks for the plugin's command first, such as
+`/mattpocock-skills:tdd`, and uses `/tdd` when the skill is installed without the plugin. The same goes for every skill name in settings and tickets.
 The skills own the interview, spec format, ticket breakdown, test strategy and review criteria.
 
 | Action | Skill | Ting handles |
