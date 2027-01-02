@@ -1,0 +1,49 @@
+{
+  "name": "bb-plugin-wkng-ea",
+  "version": "0.1.0",
+  "type": "module",
+  "description": "Open one project executive assistant in a pinned native bb thread and expose project context only to it.",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/wkng/wkng_helm.git",
+    "directory": "plugins/wkng-ea"
+  },
+  "keywords": [
+    "bb-plugin"
+  ],
+  "engines": {
+    "bb": ">=0.52",
+    "bbPluginSdk": ">=0.6.343"
+  },
+  "bb": {
+    "name": "Project EA [Experimental]",
+    "description": "Open one project's executive assistant in a pinned native bb thread and give only that thread access to its project context.",
+    "branding": {
+      "icon": "Bot"
+    },
+    "server": "./server.ts",
+    "app": "./app.tsx"
+  },
+  "packageManager": "pnpm@12.4.1",
+  "scripts": {
+    "typecheck": "tsc -p .",
+    "test": "node --test \"__tests__/**/*.test.ts\"",
+    "build": "bb plugin build ."
+  },
+  "dependencies": {
+    "@get-bb/plugin-sdk": "0.6.343",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@types/better-sqlite3": "^9.6.0",
+    "@types/node": "^22.0.0",
+    "@types/react": "^19.0.0",
+    "@types/react-dom": "^19.0.0",
+    "better-sqlite3": "^13.0.3",
+    "cron-parser": "^5.5.0",
+    "hono": "^4.11.9",
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0",
+    "typescript": "^7.1.2"
+  }
+}

@@ -2,6 +2,7 @@
   "name": "wkng-helm-lint",
   "private": true,
   "type": "module",
+  "packageManager": "pnpm@12.4.1",
   "scripts": {
     "lint": "cd .. && oxlint -c lint/oxlint.json --max-warnings=197 --ignore-pattern 'plugins/*/shared' plugins shared"
   },
